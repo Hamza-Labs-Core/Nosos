@@ -3,6 +3,7 @@
 use nosos_core::{Color, Item, Page, Rect, Result};
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
@@ -60,12 +61,118 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     }
     Ok(map)
 }
-fn fill(map: &mut Pixmap, r: Rect, p: &Paint<'_>, t: Transform) {
-    if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
-        map.fill_rect(rect, p, t, None)
+/// Work allowed for one page, in units of roughly one filled pixel. Each kind
+/// of item has its own allowance so that drawings cannot starve the text.
+struct Budget {
+    /// Rectangles, rules and placeholders.
+    shapes: u64,
+    /// Bitmaps, by composited pixel.
+    bitmaps: u64,
+    /// Glyphs, by covered pixel plus a fixed cost each.
+    glyphs: u64,
+}
+fn spend(budget: &mut u64, cost: f32) -> bool {
+    let cost = cost.max(0.) as u64;
+    if *budget < cost {
+        *budget = 0;
+        return false;
+    }
+    *budget -= cost;
+    true
+}
+/// The part of `r` on a page of the given size, if any.
+fn clip(r: Rect, width: f32, height: f32) -> Option<Rect> {
+    let (x, y) = (r.x.max(0.), r.y.max(0.));
+    let (w, h) = ((r.x + r.w).min(width) - x, (r.y + r.h).min(height) - y);
+    (w > 0. && h > 0.).then_some(Rect { x, y, w, h })
+}
+/// The part of a segment inside the page, with a small margin for its width.
+fn clip_segment(a: [f32; 2], b: [f32; 2], width: f32, height: f32) -> Option<[[f32; 2]; 2]> {
+    let (mut t0, mut t1) = (0f32, 1f32);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    for (p, q) in [
+        (-d[0], a[0] + 2.),
+        (d[0], width + 2. - a[0]),
+        (-d[1], a[1] + 2.),
+        (d[1], height + 2. - a[1]),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return None;
+            }
+        } else if p < 0. {
+            t0 = t0.max(q / p)
+        } else {
+            t1 = t1.min(q / p)
+        }
+    }
+    (t0 <= t1).then(|| {
+        [
+            [a[0] + d[0] * t0, a[1] + d[1] * t0],
+            [a[0] + d[0] * t1, a[1] + d[1] * t1],
+        ]
+    })
+}
+struct Canvas {
+    map: Pixmap,
+    scale: f32,
+    width: f32,
+    height: f32,
+    budget: Budget,
+}
+impl Canvas {
+    fn fill(&mut self, r: Rect, c: Color) {
+        let Some(r) = clip(r, self.width, self.height) else {
+            return;
+        };
+        if !spend(
+            &mut self.budget.shapes,
+            r.w * r.h * self.scale * self.scale + 64.,
+        ) {
+            return;
+        }
+        if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
+            let t = Transform::from_scale(self.scale, self.scale);
+            self.map.fill_rect(rect, &paint(c), t, None)
+        }
+    }
+    fn line(&mut self, a: [f32; 2], b: [f32; 2], c: Color, width: f32) {
+        let Some([a, b]) = clip_segment(a, b, self.width, self.height) else {
+            return;
+        };
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]) * self.scale;
+        if !spend(&mut self.budget.shapes, length * 4. + 64.) {
+            return;
+        }
+        let mut path = PathBuilder::new();
+        path.move_to(a[0], a[1]);
+        path.line_to(b[0], b[1]);
+        if let Some(path) = path.finish() {
+            let stroke = Stroke {
+                width,
+                ..Default::default()
+            };
+            let t = Transform::from_scale(self.scale, self.scale);
+            self.map.stroke_path(&path, &paint(c), &stroke, t, None)
+        }
+    }
+    fn placeholder(&mut self, r: Rect) {
+        self.fill(r, [220, 224, 230]);
+        let c = [140, 150, 160];
+        self.line([r.x, r.y], [r.x + r.w, r.y + r.h], c, 1.);
+        self.line([r.x + r.w, r.y], [r.x, r.y + r.h], c, 1.);
     }
 }
+/// Render a page. See [`render_with`] to abandon a page that is no longer wanted.
 pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
+    render_with(page, scale, &AtomicBool::new(false))
+}
+/// Render a page until `cancel` is set, then return `Err("cancelled")`.
+///
+/// The work for one page is bounded whatever the display list holds. Items
+/// outside the page are skipped, and each kind of item stops being drawn once
+/// its allowance for the page is spent.
+pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixmap> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
     if w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 || !(0.01..=8.).contains(&scale) {
@@ -73,11 +180,29 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
     }
     let mut map = Pixmap::new(w, h).ok_or("invalid page")?;
     map.fill(tiny_skia::Color::WHITE);
-    let t = Transform::from_scale(scale, scale);
+    let pixels = w as u64 * h as u64;
+    let mut canvas = Canvas {
+        map,
+        scale,
+        width: page.width,
+        height: page.height,
+        budget: Budget {
+            shapes: pixels * 8 + 2_000_000,
+            bitmaps: pixels * 3,
+            glyphs: pixels * 16 + 4_000_000,
+        },
+    };
+    let stopped = || cancel.load(Ordering::Relaxed);
     let mut remaining = 32_000_000u64;
     let mut images = std::collections::HashMap::new();
+    // One outline for every repeat of a glyph, with its bounds in font units.
+    let mut outlines = std::collections::HashMap::new();
     let mut count = 0;
+    let mut drawn = 0usize;
     for item in &page.items {
+        if stopped() {
+            return Err("cancelled");
+        }
         match item {
             Item::Glyphs {
                 origin,
@@ -86,43 +211,50 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
             } => {
                 let p = paint(*color);
                 for g in glyphs {
-                    let face = g.font.face();
-                    let k = g.size * scale / face.units_per_em() as f32;
-                    let mut outline = Outline(PathBuilder::new());
-                    if face.outline_glyph(GlyphId(g.id), &mut outline).is_some() {
-                        if let Some(path) = outline.0.finish() {
-                            let transform = Transform::from_row(
-                                k,
-                                0.,
-                                0.,
-                                -k,
-                                (origin[0] + g.x) * scale,
-                                (origin[1] + g.y) * scale,
-                            );
-                            map.fill_path(&path, &p, FillRule::Winding, transform, None)
-                        }
+                    drawn += 1;
+                    if drawn.is_multiple_of(512) && stopped() {
+                        return Err("cancelled");
                     }
+                    if canvas.budget.glyphs == 0 {
+                        break;
+                    }
+                    let face = g.font.face();
+                    let key = (std::ptr::from_ref(face) as usize, g.id);
+                    let outline = outlines.entry(key).or_insert_with(|| {
+                        let mut outline = Outline(PathBuilder::new());
+                        face.outline_glyph(GlyphId(g.id), &mut outline)?;
+                        outline.0.finish()
+                    });
+                    let Some(path) = outline else { continue };
+                    let k = g.size * scale / face.units_per_em() as f32;
+                    let (x, y) = ((origin[0] + g.x) * scale, (origin[1] + g.y) * scale);
+                    // Skip a glyph that cannot touch the pixmap before any
+                    // path work, and charge the rest by the area they cover.
+                    let b = path.bounds();
+                    let left = (x + b.left() * k).max(0.);
+                    let right = (x + b.right() * k).min(w as f32);
+                    let top = (y - b.bottom() * k).max(0.);
+                    let bottom = (y - b.top() * k).min(h as f32);
+                    if !(right > left && bottom > top) {
+                        continue;
+                    }
+                    let cost = (right - left + 1.) * (bottom - top + 1.) + 256.;
+                    if !spend(&mut canvas.budget.glyphs, cost) {
+                        break;
+                    }
+                    let transform = Transform::from_row(k, 0., 0., -k, x, y);
+                    canvas
+                        .map
+                        .fill_path(path, &p, FillRule::Winding, transform, None)
                 }
             }
-            Item::Line(a, b, c) => {
-                let mut path = PathBuilder::new();
-                path.move_to(a[0], a[1]);
-                path.line_to(b[0], b[1]);
-                if let Some(path) = path.finish() {
-                    map.stroke_path(
-                        &path,
-                        &paint(*c),
-                        &Stroke {
-                            width: 0.7,
-                            ..Default::default()
-                        },
-                        t,
-                        None,
-                    )
-                }
-            }
-            Item::Rect(r, c) => fill(&mut map, *r, &paint(*c), t),
+            Item::Line(a, b, c) => canvas.line(*a, *b, *c, 0.7),
+            Item::Rect(r, c) => canvas.fill(*r, *c),
             Item::Image(r, Some(data)) => {
+                // A bitmap off the page is never decoded.
+                let Some(visible) = clip(*r, page.width, page.height) else {
+                    continue;
+                };
                 count += 1;
                 let image = if count <= 128 {
                     images
@@ -133,9 +265,17 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                     None
                 };
                 let Some(image) = image else {
-                    placeholder(&mut map, *r, t);
+                    canvas.placeholder(*r);
                     continue;
                 };
+                // Past the allowance a bitmap is left out. A placeholder
+                // would hide the copies already drawn beneath it.
+                if !spend(
+                    &mut canvas.budget.bitmaps,
+                    visible.w * visible.h * scale * scale,
+                ) {
+                    continue;
+                }
                 let transform = Transform::from_row(
                     scale * r.w / image.width() as f32,
                     0.,
@@ -144,7 +284,7 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                     r.x * scale,
                     r.y * scale,
                 );
-                map.draw_pixmap(
+                canvas.map.draw_pixmap(
                     0,
                     0,
                     image.as_ref(),
@@ -156,25 +296,11 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                     None,
                 )
             }
-            Item::Image(r, None) => {
-                placeholder(&mut map, *r, t);
-            }
+            Item::Image(r, None) => canvas.placeholder(*r),
             Item::Link(..) => (),
         }
     }
-    Ok(map)
-}
-
-fn placeholder(map: &mut Pixmap, r: Rect, t: Transform) {
-    fill(map, r, &paint([220, 224, 230]), t);
-    let mut path = PathBuilder::new();
-    path.move_to(r.x, r.y);
-    path.line_to(r.x + r.w, r.y + r.h);
-    path.move_to(r.x + r.w, r.y);
-    path.line_to(r.x, r.y + r.h);
-    if let Some(path) = path.finish() {
-        map.stroke_path(&path, &paint([140, 150, 160]), &Stroke::default(), t, None)
-    }
+    Ok(canvas.map)
 }
 
 #[test]

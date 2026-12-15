@@ -6,6 +6,8 @@ use std::{
 };
 pub type Parts = BTreeMap<String, Arc<[u8]>>;
 const MB: usize = 1024 * 1024;
+/// Nodes in one parsed part.
+const NODES: usize = 300_000;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     if bytes.len() > 32 * MB || bytes.len() < 22 {
         return Err("invalid package size");
@@ -99,7 +101,7 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
         s,
         roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 300_000,
+            nodes_limit: NODES as u32,
             ..Default::default()
         },
     )
@@ -118,9 +120,13 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(data);
     let mut stack: Vec<Vec<u8>> = vec![];
-    // Budget source bytes plus estimated DOM and attribute storage. Keep
+    // Budget source bytes plus estimated DOM and attribute storage, and stay
+    // under the node limit of the strict parser, which rejects rather than
+    // cuts. Ordinary Word markup spends about a hundred nodes on a short
+    // paragraph, so the node count is what a long report reaches first. Keep
     // scanning after the cutoff to retain a trailing direct body/sectPr.
     let mut work = 0usize;
+    let mut nodes = 0usize;
     let mut prefix = None;
     let mut section = None;
     let mut tail = None;
@@ -137,6 +143,7 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
                     return Err("XML limit");
                 }
                 work += 96 + attrs * 64;
+                nodes += 1;
                 if prefix.is_some()
                     && stack.len() == 2
                     && stack[1].rsplit(|b| *b == b':').next() == Some(b"body")
@@ -152,7 +159,10 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
                 stack.pop();
             }
             Event::Eof => break,
-            _ => work += 96,
+            _ => {
+                work += 96;
+                nodes += 1
+            }
         }
         if stack.len() == 2 {
             if let Some((start, cost)) = section.take() {
@@ -161,7 +171,7 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
                 }
             }
         }
-        if prefix.is_none() && work > 24 * MB && !stack.is_empty() {
+        if prefix.is_none() && (work > 48 * MB || nodes > NODES - 8192) && !stack.is_empty() {
             let mut bytes = data[..end].to_vec();
             for tag in stack.iter().rev().take(stack.len().saturating_sub(2)) {
                 close(&mut bytes, tag)

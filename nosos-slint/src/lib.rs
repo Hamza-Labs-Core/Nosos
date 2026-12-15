@@ -4,6 +4,7 @@ use nosos_core::{Page, Rect, Result};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use unicode_casefold::UnicodeCaseFold;
 
@@ -61,6 +62,8 @@ struct Requests {
     desired: std::collections::HashMap<(usize, bool), Job>,
     queue: VecDeque<Job>,
     error: Option<&'static str>,
+    /// The job on the worker and the flag that abandons it.
+    running: Option<(Job, Arc<AtomicBool>)>,
 }
 impl Requests {
     fn request(&mut self, key: Job) {
@@ -68,11 +71,28 @@ impl Requests {
         if self.desired.insert(slot, key) == Some(key) {
             return;
         }
+        self.abandon(slot);
         self.queue.retain(|j| (j.page, j.thumbnail) != slot);
         self.queue.push_back(key);
     }
     fn pop(&mut self) -> Option<Job> {
         self.queue.pop_back()
+    }
+    /// Take the next job for the worker, with the flag that stops it.
+    fn start(&mut self) -> Option<(Job, Arc<AtomicBool>)> {
+        let job = self.pop()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running = Some((job, stop.clone()));
+        Some((job, stop))
+    }
+    /// Stop the worker when the page it is drawing is no longer wanted at
+    /// that scale, so a heavy stale page does not delay the visible one.
+    fn abandon(&mut self, slot: (usize, bool)) {
+        if let Some((job, stop)) = &self.running {
+            if (job.page, job.thumbnail) == slot {
+                stop.store(true, Ordering::Relaxed)
+            }
+        }
     }
     fn complete(&mut self, key: Job, error: Option<&'static str>) -> bool {
         let slot = (key.page, key.thumbnail);
@@ -86,6 +106,7 @@ impl Requests {
     fn cancel(&mut self, key: Job) {
         let slot = (key.page, key.thumbnail);
         if self.desired.remove(&slot).is_some() {
+            self.abandon(slot);
             self.queue.retain(|j| (j.page, j.thumbnail) != slot)
         }
     }
@@ -119,7 +140,10 @@ impl Cache {
     }
 }
 fn raster(page: &Page, scale: f32) -> Result<Pixels> {
-    let map = nosos_render::render(page, scale)?;
+    raster_with(page, scale, &AtomicBool::new(false))
+}
+fn raster_with(page: &Page, scale: f32, stop: &AtomicBool) -> Result<Pixels> {
+    let map = nosos_render::render_with(page, scale, stop)?;
     Ok(Pixels::clone_from_slice(
         map.data(),
         map.width(),
@@ -347,9 +371,13 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
     std::thread::spawn(move || {
         while receive.recv().is_ok() {
             loop {
-                let key = jobs.lock().unwrap().pop();
-                let Some(key) = key else { break };
-                let result = raster(&pages[key.page], key.scale);
+                let next = jobs.lock().unwrap().start();
+                let Some((key, stop)) = next else { break };
+                let result = raster_with(&pages[key.page], key.scale, &stop);
+                if stop.load(Ordering::Relaxed) {
+                    // Abandoned: the replacement is already queued.
+                    continue;
+                }
                 if ready.send((key, result)).is_err()
                     || weak.upgrade_in_event_loop(|w| w.invoke_refresh()).is_err()
                 {
@@ -538,4 +566,27 @@ fn pending_zoom_and_scroll() {
     assert_eq!(q.error, Some("failed"));
     assert!(q.complete(latest, None));
     assert_eq!(q.error, None);
+}
+
+#[test]
+fn stale_render_is_abandoned() {
+    let mut q = Requests::default();
+    let old = Job {
+        page: 0,
+        scale: 1.,
+        thumbnail: false,
+    };
+    q.request(old);
+    let (job, stop) = q.start().unwrap();
+    assert_eq!(job, old);
+    // Another page does not disturb the one being drawn.
+    q.request(Job { page: 1, ..old });
+    assert!(!stop.load(Ordering::Relaxed));
+    // A new scale for the same page does.
+    q.request(Job { scale: 2., ..old });
+    assert!(stop.load(Ordering::Relaxed));
+    let (job, stop) = q.start().unwrap();
+    assert_eq!(job.scale, 2.);
+    q.cancel(job);
+    assert!(stop.load(Ordering::Relaxed));
 }

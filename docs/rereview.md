@@ -315,3 +315,304 @@ assertion `left == right` failed
   left: (true, false, false, false)
  right: (false, true, true, false)
 ~~~
+
+# Third review of d191947
+
+Two reviews of d191947 asked for fixes. Each item below has a test in
+`nosos-render/tests/third_review.rs` that was written first and recorded
+failing on d191947. The output quoted is from those runs. Fixtures use
+`example.test`.
+
+## Decisions
+
+**Word order in right-to-left paragraphs.** The two reviews disagreed, and
+both were right about what they had tested. Numbers inside `w:rtl` runs were
+already correct (`b1_rtl_paragraph_numbers_inside_rtl_runs_stay_intact` passed
+before the fix). Digits and Latin words in runs of their own, which is how
+Word writes them, reversed the clause. An embedding is now opened only for a
+run whose direction differs from the paragraph:
+
+- a `w:rtl` run in a left-to-right paragraph, as before;
+- in a right-to-left paragraph that has `w:rtl` runs, a stretch of runs
+  without it that holds Latin letters or digits and no right-to-left letter.
+  Word resolves punctuation by the direction of its run, so "50%" keeps the
+  sign on the right. The plain algorithm would give "%50".
+
+Text with no directed run at all (ODF, plain strings) follows plain UAX #9.
+
+**Trailing space in a `w:rtl` run of a left-to-right paragraph.** Kept as it
+was: `عربي ` + `English` draws the space at the left end of the Arabic run.
+Word resolves a space by the direction of its own run, and this is what Word
+shows. Plain UAX #9 without the run property gives a space between the words;
+the test `b1_ltr_paragraph_rtl_run_space_follows_word` pins both results side
+by side. This rests on knowledge of Word, not on a comparison against Word in
+this round.
+
+**Explicit marks inside a run** (U+202A to U+202E, U+2066 to U+2069) are kept
+when balanced and closed at the end of the run. A closing mark with nothing of
+its own to close becomes a boundary neutral.
+
+**Parser bounds.** The work limit is 20,000,000 (was 2,000,000). A node costs
+8 (was 32), drawings and notes are charged for the subtree they search, and
+applying a style or a numbering definition is charged per property and
+attribute, which is the one place a small file multiplies work. The prefix
+kept from an oversized part is now bounded by nodes (under the strict parser's
+300,000) and 48 MB of estimated storage (was 24 MB). The old bound cut an
+ordinary 4,000-paragraph report before the work limit was ever reached.
+
+**Layout bounds.** 350,000 glyphs and rows placed, as before. New: 700,000
+shaped, so that clipped headers and notes are charged; 32,000 glyphs on a
+page before text continues on the next; 256 floating drawings and 1,024
+pictures on a page; four page areas of decoded pictures on a page; indents
+leave 36 pt of column and outdents stop at the page edge; a line is at least
+0.8 of its largest font size.
+
+**Render bounds.** Separate allowances for shapes, bitmaps and glyphs, so
+drawings cannot starve the text. Items outside the page are skipped before any
+path or decode work. When an allowance is spent the remaining items of that
+kind are left out. The page is still returned.
+
+## API
+
+Additive only. `nosos_render::render_with(page, scale, &AtomicBool)` returns
+`Err("cancelled")` once the flag is set; `render` is unchanged. The viewer
+uses it to abandon a page whose scale has been replaced.
+
+Behaviour that hosts may notice:
+
+- `Document::external` lists more (fields, ODF references).
+- A table wider than 64 columns and a list label over 4,096 bytes set
+  `truncated` and keep the document. They used to fail or end the body.
+- Documents that were truncated near page 79 are now complete.
+
+## Timings
+
+Release build, one run each, on a machine shared with other builds.
+
+| Reproduction | Before | After |
+| --- | --- | --- |
+| 600 sections sharing a 120 KB Arabic header, layout | 116 s | 0.64 s |
+| 5 sections, 130 KB header behind a 500 pt indent, layout | 30.3 s | 0.18 s |
+| 20,000 anchored placeholders, render at scale 2 | 86.4 s | 0.04 s |
+| One 3000 x 3000 picture, 128 full-page blits at scale 2 | 5.9 s | under 4 s test bound; blits capped at three page areas |
+| 306,000 glyphs at 144 pt on one page, render | 22.0 s | 0.07 s |
+| same, parse and layout | 2.85 s | 0.99 s |
+| 4 pt text on 1 pt lines, layout / render a page | 1.60 s / 1.14 s | 0.87 s / 0.26 s |
+| 40 justified 60,000-letter Arabic paragraphs, layout | 2.40 s | 1.77 s |
+| Typical 4,000-paragraph document | cut at paragraph 1,955 | complete, 160 pages |
+
+Still at about two seconds: 50 footnotes of 60,000 letters each lay out in
+2.1 s, and the full 350,000-glyph justified body in 1.8 s. Shaping plans are
+now cached per paragraph, which removed roughly half of the per-letter cost.
+
+## Recorded failures
+
+### b1_rtl_paragraph_split_plain_runs_keep_clause_order
+
+~~~text
+"السعر 100 ريال": got " رعسلا100لاير ", want "لاير 100 رعسلا"
+"مرحبا Word عالم": got " ابحرمWordملاع ", want "ملاع Word ابحرم"
+"الفقرة (3) أعلاه": got "( ةرقفلا3هالعأ )", want "هالعأ )3( ةرقفلا"
+"بتاريخ 14/12/2026 تم": got " خيراتب14/12/2026مت ", want "مت 14/12/2026 خيراتب"
+"من 10 إلى 20 يوما": got " نم10 ىلإ 20اموي ", want "اموي 20 ىلإ 10 نم"
+~~~
+
+### b1_docx_price_clause_reads_from_the_right
+
+~~~text
+  left: " رعسلا100لاير "
+ right: "لاير 100 رعسلا"
+~~~
+
+### b1_literal_bidi_controls_do_not_escape_their_run
+
+~~~text
+  left: "def cba"
+ right: "cba def"
+~~~
+
+### h2_shared_header_is_flowed_once_across_sections
+
+~~~text
+60 sections sharing one header took 46.4271834s
+~~~
+
+### h2_narrow_header_is_bounded_and_stays_on_the_page
+
+~~~text
+narrow header took 10.1049178s
+~~~
+
+### h2_reflow_for_every_section_width_is_charged
+
+~~~text
+200 section widths took 142.4628443s
+~~~
+
+### f3_floats_are_capped_on_a_page
+
+~~~text
+16923 floating placeholders on one page
+~~~
+
+### f3_floats_are_clipped_to_the_page
+
+~~~text
+placeholder extends past the page: Rect { x: 236.22047, y: 236.22047, w: 1024.0, h: 1024.0 }
+~~~
+
+### f3_repeated_anchored_image_is_bounded_by_area
+
+~~~text
+128 page areas of pictures on one page
+~~~
+
+### f3_render_bounds_repeated_blits
+
+~~~text
+128 full-page blits took 5.9479362s
+~~~
+
+### f3_render_bounds_placeholders
+
+~~~text
+20000 placeholders took 67.1958332s
+~~~
+
+### f3_render_can_be_cancelled
+
+~~~text
+error[E0425]: cannot find function `render_with` in crate `nosos_render`
+~~~
+
+### d4_exact_line_height_has_a_floor
+
+~~~text
+144 pt text on a 1 pt line
+~~~
+
+### d4_negative_indents_are_clamped_to_the_page
+
+~~~text
+line outside the page: Rect { x: -1928.0, y: 72.0, w: 4450.412, h: 19.8 }
+~~~
+
+### d4_single_page_of_huge_glyphs_is_bounded
+
+~~~text
+314783 glyphs on one page
+~~~
+
+### d4_tiny_text_pages_have_a_glyph_cap
+
+~~~text
+90882 glyphs on one page
+~~~
+
+### d4_render_culls_and_bounds_host_glyph_lists
+
+~~~text
+off-page glyphs took 3.0750921s
+~~~
+
+### t5_typical_4000_paragraph_document_is_complete
+
+~~~text
+parser truncated an ordinary document
+~~~
+
+### e6_padded_field_instruction_is_read
+
+~~~text
+  left: []
+ right: ["https://example.test/p.png"]
+~~~
+
+### e6_switches_before_the_target_do_not_hide_it
+
+~~~text
+  left: []
+ right: ["https://example.test/x"]
+~~~
+
+### e6_every_fetching_field_is_listed
+
+~~~text
+  left: []
+ right: ["\\\\example.test\\share\\book.xlsx"]
+~~~
+
+### e6_nested_fields_are_read
+
+~~~text
+  left: []
+ right: ["https://example.test/nested.png"]
+~~~
+
+### e6_odf_references_are_inventoried
+
+~~~text
+  left: []
+ right: ["/srv/example/object", "Pictures/../../outside.png", "http://example.test/fill.png", "https://example.test/applet", "https://example.test/ole", "https://example.test/page.png", "https://example.test/plugin", "https://example.test/s.js"]
+~~~
+
+### m_table_wider_than_the_column_limit_is_clamped
+
+~~~text
+one wide table must not reject the document: "column limit"
+~~~
+
+### m_long_list_marker_does_not_end_the_body
+
+~~~text
+"•  item" missing from "BEFORE\nDocument truncated · تم اقتطاع المستند\n"
+~~~
+
+### m_urdu_is_recognised_in_every_spelling
+
+~~~text
+w:bidi="UR-PK": 21 kashidas
+w:bidi="ur_PK": 21 kashidas
+w:val="UR-PK": 21 kashidas
+w:val="en-US" w:bidi="Ur": 21 kashidas
+ODF fo:language="ur" style:language-complex="ur": 19 kashidas
+ODF fo:language="en" fo:country="US" style:language-complex="UR" style:country-complex="PK": 19 kashidas
+ODF fo:language="ur": 19 kashidas
+~~~
+
+### l_rtl_first_line_indent_stays_inside_the_margin
+
+~~~text
+first line starts at 0
+~~~
+
+### l_line_elided_to_the_ellipsis_keeps_its_metrics
+
+~~~text
+ellipsis line has no height: Metrics { ascent: 0.0, descent: 0.0, line_gap: 0.0, baseline: 0.0, underline: 0.0, underline_thickness: 0.0 }
+~~~
+
+### l_document_default_bold_survives_a_table_and_paragraph_style
+
+~~~text
+default bold toggled off by a paragraph style
+~~~
+
+### l_start_and_end_table_borders_are_drawn
+
+~~~text
+  left: [None, None, None, None]
+ right: [None, Some([0, 0, 255]), None, Some([255, 0, 0])]
+~~~
+
+## Earlier tests that changed
+
+- `odt_work` reaches the work limit through a costly style. 24,000 plain
+  header paragraphs no longer come near it.
+- `style_parts_are_bounded` uses 320,000 elements to reach the node bound.
+- `a11_hostile_parse_time_bounded` showed a real cost once its header was no
+  longer cut by the parser: every page walked 30,000 header paragraphs for
+  floating drawings. The walk is now done once per header (2.5 s to 0.35 s).
+
+Before and after pictures are in `docs/review3`.
+

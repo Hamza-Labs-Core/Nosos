@@ -40,7 +40,7 @@ pub enum Affinity {
 }
 use hyphenation::{Hyphenator, Language, Load, Standard};
 pub use rustybuzz::ttf_parser;
-use rustybuzz::{Direction, Face, UnicodeBuffer};
+use rustybuzz::{Direction, Face, ShapePlan, UnicodeBuffer};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_joining_type::{get_joining_type, JoiningType::*};
@@ -103,7 +103,7 @@ impl Font {
         let covers = |font: Self| {
             g.chars().all(|c| {
                 c.is_control()
-                    || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}')
+                    || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe0f}' | '\u{feff}')
                     || font.face().glyph_index(c).is_some()
             })
         };
@@ -279,6 +279,10 @@ struct Paragraph<'a> {
     options: Options,
     units: Vec<Unit>,
     rtl: bool,
+    /// Shaping plans by font, direction and script. Words and the spaces
+    /// between them are separate runs when their fonts differ, so a long
+    /// paragraph has tens of thousands of runs and a handful of plans.
+    plans: std::cell::RefCell<std::collections::HashMap<(u8, bool, rustybuzz::Script), ShapePlan>>,
 }
 fn digit(c: char, base: u32) -> char {
     if base != 0 && c.is_ascii_digit() {
@@ -384,18 +388,21 @@ impl Paragraph<'_> {
             });
             buf.guess_segment_properties();
             let face = u.font.buzz();
-            let metrics = u.font.metrics(u.style.size);
-            line.metrics.ascent = line.metrics.ascent.max(metrics.ascent);
-            line.metrics.baseline = line.metrics.ascent;
-            line.metrics.descent = line.metrics.descent.max(metrics.descent);
-            line.metrics.line_gap = line.metrics.line_gap.max(metrics.line_gap);
-            line.metrics.underline = line.metrics.underline.max(metrics.underline);
-            line.metrics.underline_thickness = line
-                .metrics
-                .underline_thickness
-                .max(metrics.underline_thickness);
+            grow(&mut line.metrics, u.font.metrics(u.style.size));
             let scale = u.style.size / face.units_per_em() as f32;
-            let shaped = rustybuzz::shape(face, self.options.features, buf);
+            let mut plans = self.plans.borrow_mut();
+            let plan = plans
+                .entry((u.font.0, rtl, buf.script()))
+                .or_insert_with(|| {
+                    ShapePlan::new(
+                        face,
+                        buf.direction(),
+                        Some(buf.script()),
+                        buf.language().as_ref(),
+                        self.options.features,
+                    )
+                });
+            let shaped = rustybuzz::shape_with_plan(face, plan, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -584,6 +591,51 @@ impl Paragraph<'_> {
         }
     }
 }
+fn grow(line: &mut Metrics, font: Metrics) {
+    line.ascent = line.ascent.max(font.ascent);
+    line.baseline = line.ascent;
+    line.descent = line.descent.max(font.descent);
+    line.line_gap = line.line_gap.max(font.line_gap);
+    line.underline = line.underline.max(font.underline);
+    line.underline_thickness = line.underline_thickness.max(font.underline_thickness);
+}
+/// Byte ranges of left-to-right runs inside a right-to-left paragraph.
+///
+/// Word resolves spaces and punctuation by the direction of their own run. A
+/// run without the right-to-left property that holds only Latin text or
+/// numbers is therefore a left-to-right unit, so "50%" keeps its sign on the
+/// right. Text with no directed run at all (ODF, plain strings) and runs that
+/// hold right-to-left letters follow the plain bidirectional algorithm.
+fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
+    use unicode_bidi::BidiClass::*;
+    let mut plain: Vec<Range<usize>> = vec![];
+    let mut push = |r: Range<usize>| match plain.last_mut() {
+        Some(last) if last.end == r.start => last.end = r.end,
+        _ if r.is_empty() => (),
+        _ => plain.push(r),
+    };
+    let mut pos = 0;
+    for s in spans {
+        push(pos..s.range.start);
+        if !s.style.rtl {
+            push(s.range.clone())
+        }
+        pos = s.range.end
+    }
+    push(pos..text.len());
+    plain.retain(|r| {
+        let mut strong = false;
+        for c in text[r.clone()].chars() {
+            match unicode_bidi::bidi_class(c) {
+                R | AL | B => return false,
+                L | EN => strong = true,
+                _ => (),
+            }
+        }
+        strong
+    });
+    plain
+}
 static ENGLISH: LazyLock<Option<Standard>> =
     LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
 /// Lay out one paragraph. Spans are sorted, non-overlapping and use source byte offsets.
@@ -612,10 +664,30 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         }
         prev = s.range.end
     }
+    let base = options.rtl.unwrap_or_else(|| {
+        unicode_bidi::BidiInfo::new(text, None)
+            .paragraphs
+            .first()
+            .is_some_and(|p| p.level.is_rtl())
+    });
+    let ltr = if base && spans.iter().any(|s| s.style.rtl) {
+        ltr_runs(text, spans)
+    } else {
+        vec![]
+    };
+    let mut ltr = ltr.into_iter().peekable();
     let mut units = vec![];
     let mut positions = vec![];
     let mut display = String::new();
-    let mut embedded = false;
+    // The embedding opened for the current run, and the explicit marks the
+    // run text has opened itself (true for an isolate).
+    let mut embedded = None;
+    let mut literal: Vec<bool> = vec![];
+    let close = |display: &mut String, literal: &mut Vec<bool>| {
+        while let Some(isolate) = literal.pop() {
+            display.push(if isolate { '\u{2069}' } else { '\u{202c}' })
+        }
+    };
     let mut arabic = options.rtl.unwrap_or(true);
     for (start, g) in text.grapheme_indices(true) {
         if g.len() > options.limits.grapheme.min(4096) {
@@ -624,10 +696,32 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         let index = spans.partition_point(|s| s.range.end <= start);
         let matched = spans.get(index).filter(|s| s.range.contains(&start));
         let style = matched.map_or_else(Style::default, |s| s.style);
-        // An embedding, unlike an isolate, participates in surrounding neutral resolution.
-        let embed = style.rtl && !g.contains(['\n', '\r', '\u{2029}']);
+        while ltr.peek().is_some_and(|r| r.end <= start) {
+            ltr.next();
+        }
+        let separator = g
+            .chars()
+            .any(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::B);
+        // An embedding, unlike an isolate, participates in surrounding neutral
+        // resolution. A run in the paragraph direction needs none: nesting it
+        // would lift it above the numbers and Latin words between such runs
+        // and reverse the clause.
+        let embed = if separator {
+            None
+        } else if style.rtl {
+            (!base).then_some('\u{202b}')
+        } else {
+            ltr.peek()
+                .is_some_and(|r| r.contains(&start))
+                .then_some('\u{202a}')
+        };
         if embed != embedded {
-            display.push(if embed { '\u{202b}' } else { '\u{202c}' });
+            // Explicit marks typed into a run end with it.
+            close(&mut display, &mut literal);
+            if embedded.is_some() {
+                display.push('\u{202c}')
+            }
+            display.extend(embed);
             embedded = embed;
         }
         let first = g.chars().next().unwrap();
@@ -645,7 +739,35 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         };
         let offset = display.len();
         positions.push(offset);
-        display.extend(g.chars().map(|c| digit(c, digit_base)));
+        for c in g.chars() {
+            // Keep balanced marks. A closing mark with nothing of its own to
+            // close would end the run embedding, so it becomes a boundary neutral.
+            let keep = match c {
+                '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}' | '\u{2066}'..='\u{2068}' => {
+                    literal.len() < 32 && {
+                        literal.push(c >= '\u{2066}');
+                        true
+                    }
+                }
+                '\u{202c}' => literal.last() == Some(&false) && literal.pop().is_some(),
+                '\u{2069}' => literal
+                    .iter()
+                    .rposition(|isolate| *isolate)
+                    .is_some_and(|i| {
+                        literal.truncate(i);
+                        true
+                    }),
+                _ => true,
+            };
+            display.push(if keep {
+                digit(c, digit_base)
+            } else {
+                '\u{200b}'
+            })
+        }
+        if separator {
+            literal.clear()
+        }
         units.push(Unit {
             start,
             end: start + g.len(),
@@ -656,15 +778,10 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             font: style.font.fallback(&display[offset..]),
         });
     }
-    if embedded {
+    close(&mut display, &mut literal);
+    if embedded.is_some() {
         display.push('\u{202c}')
     }
-    let base = options.rtl.unwrap_or_else(|| {
-        unicode_bidi::BidiInfo::new(text, None)
-            .paragraphs
-            .first()
-            .is_some_and(|p| p.level.is_rtl())
-    });
     let bidi = BidiInfo::new(
         &display,
         Some(if base { Level::rtl() } else { Level::ltr() }),
@@ -678,6 +795,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         options,
         units,
         rtl,
+        plans: Default::default(),
     };
     let units = &p.units;
     let empty = HashSet::new();
@@ -795,6 +913,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
                     }
                     line.width += advance;
                     line.truncated = true;
+                    grow(&mut line.metrics, font.metrics(size));
                 }
             }
             lines.push(line);

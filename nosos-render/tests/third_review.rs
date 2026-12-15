@@ -1,0 +1,1073 @@
+// SPDX-License-Identifier: MPL-2.0
+// Third review reproductions. Each test asserts the CORRECT behaviour and was
+// recorded failing before its fix (see docs/rereview.md).
+use nosos_core::*;
+use nosos_text::{Font, Glyph, Options, Span, Style};
+use std::io::{Cursor, Write};
+use std::time::{Duration, Instant};
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+fn pack_bytes(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut w = ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        w.start_file(
+            *name,
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+fn pack(parts: &[(&str, &str)]) -> Vec<u8> {
+    let v: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (*n, d.as_bytes())).collect();
+    pack_bytes(&v)
+}
+const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="urn:relationships" xmlns:a="urn:drawing" xmlns:wp="urn:wp" xmlns:mc="urn:mc" xmlns:v="urn:v""#;
+const ONS: &str = r#"xmlns:office="urn:office" xmlns:text="urn:text" xmlns:draw="urn:draw" xmlns:xlink="urn:xlink" xmlns:style="urn:style" xmlns:fo="urn:fo" xmlns:svg="urn:svg" xmlns:script="urn:script""#;
+const SECT: &str = r#"<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="1440" w:right="1440" w:top="1440" w:bottom="1440"/>"#;
+const RELS: &str = r#"<Relationships><Relationship Id="h" Target="header1.xml"/></Relationships>"#;
+// A second or two is the target. The bound leaves room for a slow shared runner
+// while staying far below every recorded failure.
+const LIMIT: Duration = Duration::from_secs(4);
+fn word_sect(xml: &str, sect: &str) -> String {
+    format!(r#"<w:document {NS}><w:body>{xml}<w:sectPr>{sect}</w:sectPr></w:body></w:document>"#)
+}
+fn doc(xml: &str) -> Vec<u8> {
+    pack(&[("word/document.xml", &word_sect(xml, SECT))])
+}
+fn odt(styles: &str, content: &str) -> Vec<u8> {
+    pack(&[
+        (
+            "content.xml",
+            &format!("<office:document-content {ONS}>{content}</office:document-content>"),
+        ),
+        (
+            "styles.xml",
+            &format!("<office:document-styles {ONS}>{styles}</office:document-styles>"),
+        ),
+    ])
+}
+fn all_text(p: &[Page]) -> String {
+    p.iter().map(|p| p.text.as_str()).collect()
+}
+fn visual(text: &str, line: &nosos_text::Line) -> String {
+    // A letter can be drawn with several glyphs. Count each source letter once.
+    let mut bytes: Vec<usize> = line.glyphs.iter().map(|g| g.byte).collect();
+    bytes.dedup();
+    bytes
+        .into_iter()
+        .map(|b| text[b..].chars().next().unwrap())
+        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect()
+}
+fn lay(parts: &[(&str, bool)], rtl: Option<bool>) -> String {
+    let mut text = String::new();
+    let mut spans = vec![];
+    for (t, rtl) in parts {
+        let start = text.len();
+        text.push_str(t);
+        spans.push(Span {
+            range: start..text.len(),
+            style: Style {
+                rtl: *rtl,
+                ..Default::default()
+            },
+        });
+    }
+    let options = Options {
+        rtl,
+        width: 5000.,
+        ..Default::default()
+    };
+    visual(
+        &text,
+        &nosos_text::layout(&text, &spans, options).unwrap()[0],
+    )
+}
+fn plain(text: &str, rtl: bool) -> String {
+    let options = Options {
+        rtl: Some(rtl),
+        width: 5000.,
+        ..Default::default()
+    };
+    visual(text, &nosos_text::layout(text, &[], options).unwrap()[0])
+}
+fn rnd_arabic(n: usize, seed: u32, spaces: bool) -> String {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s.wrapping_mul(1103515245).wrapping_add(12345);
+            let k = (s >> 16) % 29;
+            if spaces && k == 28 {
+                ' '
+            } else {
+                char::from_u32(0x628 + k % 20).unwrap()
+            }
+        })
+        .collect()
+}
+fn rnd_ascii(n: usize, seed: u32) -> String {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            char::from(b'a' + ((s >> 24) % 26) as u8)
+        })
+        .collect()
+}
+fn glyphs(p: &Page) -> usize {
+    p.items
+        .iter()
+        .map(|i| match i {
+            Item::Glyphs { glyphs, .. } => glyphs.len(),
+            _ => 0,
+        })
+        .sum()
+}
+fn images(p: &Page) -> Vec<Rect> {
+    p.items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Image(r, _) => Some(*r),
+            _ => None,
+        })
+        .collect()
+}
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let mut map = tiny_skia::Pixmap::new(w, h).unwrap();
+    map.fill(tiny_skia::Color::from_rgba8(200, 30, 30, 255));
+    map.encode_png().unwrap()
+}
+
+// ---------- 1. Arabic word order in right-to-left paragraphs ----------
+
+/// Word writes digits and Latin words without `w:rtl`, while the Arabic around
+/// them carries it. The clause must read from the right.
+#[test]
+fn b1_rtl_paragraph_split_plain_runs_keep_clause_order() {
+    // Visual order, left to right. A plain run of Latin text or digits is a
+    // left-to-right unit, as in Word, so the percent sign stays on its right.
+    let cases: [(&[(&str, bool)], &str); 6] = [
+        (
+            &[("السعر ", true), ("100", false), (" ريال", true)],
+            "لاير 100 رعسلا",
+        ),
+        (
+            &[("مرحبا ", true), ("Word", false), (" عالم", true)],
+            "ملاع Word ابحرم",
+        ),
+        (
+            &[("الفقرة (", true), ("3", false), (") أعلاه", true)],
+            "هالعأ )3( ةرقفلا",
+        ),
+        (
+            &[("بتاريخ ", true), ("14/12/2026", false), (" تم", true)],
+            "مت 14/12/2026 خيراتب",
+        ),
+        (
+            &[("نسبة ", true), ("50%", false), (" فقط", true)],
+            "طقف 50% ةبسن",
+        ),
+        (
+            &[
+                ("من ", true),
+                ("10", false),
+                (" إلى ", true),
+                ("20", false),
+                (" يوما", true),
+            ],
+            "اموي 20 ىلإ 10 نم",
+        ),
+    ];
+    let mut bad = vec![];
+    for (parts, want) in cases {
+        let text: String = parts.iter().map(|p| p.0).collect();
+        let got = lay(parts, Some(true));
+        if got != want {
+            bad.push(format!("{text:?}: got {got:?}, want {want:?}"))
+        }
+    }
+    assert!(bad.is_empty(), "clause order reversed:\n{}", bad.join("\n"));
+    // Runs split inside a Latin phrase stay one left-to-right unit.
+    assert_eq!(
+        lay(
+            &[
+                ("نسخة ", true),
+                ("Word", false),
+                (" ", false),
+                ("2016", false),
+                (" جديدة", true)
+            ],
+            Some(true)
+        ),
+        "ةديدج Word 2016 ةخسن"
+    );
+    // Without any directed run the plain algorithm applies, as for ODF.
+    assert_eq!(plain("نسبة 50% فقط", true), "طقف %50 ةبسن");
+    assert_eq!(
+        lay(
+            &[("نسبة ", false), ("50%", false), (" فقط", false)],
+            Some(true)
+        ),
+        "طقف %50 ةبسن"
+    );
+}
+
+/// The other reviewer's shapes: numbers inside `w:rtl` runs, and Latin between
+/// plain spaces. These were already right and must stay right.
+#[test]
+fn b1_rtl_paragraph_numbers_inside_rtl_runs_stay_intact() {
+    assert_eq!(
+        lay(
+            &[("السعر: ", true), ("1,250.50", true), (" ريال", true)],
+            Some(true)
+        ),
+        "لاير 1,250.50 :رعسلا"
+    );
+    assert_eq!(
+        lay(
+            &[
+                ("نسخة", true),
+                (" ", false),
+                ("Word 2016", false),
+                (" ", false),
+                ("جديدة", true)
+            ],
+            Some(true)
+        ),
+        "ةديدج Word 2016 ةخسن"
+    );
+    for text in ["3.14", "1,000", "10:30", "2026/12/14", "50%"] {
+        assert_eq!(lay(&[(text, true)], Some(true)), plain(text, true));
+    }
+}
+
+/// The same defect through a document.
+#[test]
+fn b1_docx_price_clause_reads_from_the_right() {
+    let rtl = |t: &str| {
+        format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#)
+    };
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr>{}<w:r><w:t>100</w:t></w:r>{}</w:p>"#,
+        rtl("السعر "),
+        rtl(" ريال")
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    let line = &pages[0].lines[0].line;
+    let text = "السعر 100 ريال";
+    assert_eq!(visual(text, line), "لاير 100 رعسلا");
+}
+
+/// A stray pop or an unclosed override inside a run must not leak past it.
+#[test]
+fn b1_literal_bidi_controls_do_not_escape_their_run() {
+    // A literal PDF used to close the run embedding early.
+    assert_eq!(lay(&[("10\u{202c} 20", true)], Some(false)), "20 10");
+    // An unclosed override used to swallow the closing mark of the run.
+    let text = "\u{202e}abc def";
+    let spans = [
+        Span {
+            range: 0..6,
+            style: Style {
+                rtl: true,
+                ..Default::default()
+            },
+        },
+        Span {
+            range: 6..text.len(),
+            style: Style::default(),
+        },
+    ];
+    let options = Options {
+        rtl: Some(false),
+        width: 5000.,
+        ..Default::default()
+    };
+    let line = &nosos_text::layout(text, &spans, options).unwrap()[0];
+    assert_eq!(visual(text, line), "cba def");
+    // Balanced literal controls keep their meaning.
+    assert_eq!(
+        lay(&[("a \u{202e}bcd\u{202c} e", false)], Some(false)),
+        "a dcb e"
+    );
+    // An unclosed isolate is closed with the run as well.
+    assert_eq!(
+        lay(&[("\u{2067}10 20", true), (" abc def", false)], Some(false)),
+        "20 10 abc def"
+    );
+}
+
+/// Decision on the open question. Word resolves a space by the direction of
+/// its own run, so a trailing space in a `w:rtl` run sits at the left end of
+/// that run. Plain UAX #9 without the run property would give "يبرع English".
+#[test]
+fn b1_ltr_paragraph_rtl_run_space_follows_word() {
+    assert_eq!(
+        lay(&[("عربي ", true), ("English", false)], Some(false)),
+        " يبرعEnglish"
+    );
+    assert_eq!(plain("عربي English", false), "يبرع English");
+    // A plain space between two rtl runs still joins them into one clause.
+    assert_eq!(
+        lay(
+            &[
+                ("Name: ", false),
+                ("أحمد", true),
+                (" ", false),
+                ("علي", true)
+            ],
+            Some(false)
+        ),
+        "Name: يلع دمحأ"
+    );
+}
+
+// ---------- 2. Header re-flow ----------
+
+fn sections(n: usize, sect: impl Fn(usize) -> String) -> String {
+    (0..n)
+        .map(|i| {
+            format!(
+                r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="h"/>{}</w:sectPr></w:pPr><w:r><w:t>x{i}</w:t></w:r></w:p>"#,
+                sect(i)
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn h2_shared_header_is_flowed_once_across_sections() {
+    let header = format!(
+        r#"<w:hdr {NS}><w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>{}</w:t></w:r></w:p></w:hdr>"#,
+        rnd_arabic(62000, 7, true)
+    );
+    let body = sections(60, |_| SECT.into());
+    let bytes = pack(&[
+        ("word/document.xml", &word_sect(&body, SECT)),
+        ("word/_rels/document.xml.rels", RELS),
+        ("word/header1.xml", &header),
+    ]);
+    let d = parse(&bytes).unwrap();
+    let t = Instant::now();
+    let pages = layout(&d).unwrap();
+    let took = t.elapsed();
+    let text = all_text(&pages);
+    assert!(text.contains("x0\n") && text.contains("x59\n"), "body lost");
+    assert!(took < LIMIT, "60 sections sharing one header took {took:?}");
+}
+
+#[test]
+fn h2_narrow_header_is_bounded_and_stays_on_the_page() {
+    let header = format!(
+        r#"<w:hdr {NS}><w:p><w:pPr><w:ind w:left="10000"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p></w:hdr>"#,
+        rnd_ascii(130_000, 7)
+    );
+    let mut body = format!(
+        r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="h"/>{SECT}</w:sectPr></w:pPr></w:p>"#
+    );
+    for _ in 1..3 {
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:sectPr>{SECT}</w:sectPr></w:pPr></w:p>"#
+        ));
+    }
+    let bytes = pack(&[
+        ("word/document.xml", &word_sect(&body, SECT)),
+        ("word/_rels/document.xml.rels", RELS),
+        ("word/header1.xml", &header),
+    ]);
+    let d = parse(&bytes).unwrap();
+    let t = Instant::now();
+    let pages = layout(&d).unwrap();
+    let took = t.elapsed();
+    for l in pages.iter().flat_map(|p| &p.lines) {
+        assert!(
+            l.bounds.x >= 0. && l.bounds.x + l.bounds.w <= 612.5,
+            "line outside the page: {:?}",
+            l.bounds
+        );
+    }
+    // An indent wider than the page leaves a usable column, not one letter a line.
+    let widest = pages[0]
+        .lines
+        .iter()
+        .map(|l| l.line.glyphs.len())
+        .max()
+        .unwrap();
+    assert!(widest >= 4, "column collapsed to {widest} glyph(s) a line");
+    assert!(pages[0].truncated, "clipped header not reported");
+    assert!(took < LIMIT, "narrow header took {took:?}");
+}
+
+/// A different page width for every section defeats any cache. The repeated
+/// shaping has to be charged instead.
+#[test]
+fn h2_reflow_for_every_section_width_is_charged() {
+    let header = format!(
+        r#"<w:hdr {NS}><w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>{}</w:t></w:r></w:p></w:hdr>"#,
+        rnd_arabic(62000, 7, true)
+    );
+    let body = sections(200, |i| {
+        format!(
+            r#"<w:pgSz w:w="{}" w:h="15840"/><w:pgMar w:left="1440" w:right="1440" w:top="1440" w:bottom="1440"/>"#,
+            9000 + i * 20
+        )
+    });
+    let bytes = pack(&[
+        ("word/document.xml", &word_sect(&body, SECT)),
+        ("word/_rels/document.xml.rels", RELS),
+        ("word/header1.xml", &header),
+    ]);
+    let d = parse(&bytes).unwrap();
+    let t = Instant::now();
+    let pages = layout(&d).unwrap();
+    let took = t.elapsed();
+    assert!(all_text(&pages).contains("x0\n"));
+    assert!(took < LIMIT, "200 section widths took {took:?}");
+}
+
+// ---------- 3. Floats and images ----------
+
+fn anchors(n: usize, offset: i64) -> String {
+    let runs: String = (0..n)
+        .map(|_| {
+            format!(
+                r#"<w:r><w:drawing><wp:anchor><wp:positionH><wp:posOffset>{offset}</wp:posOffset></wp:positionH><wp:positionV><wp:posOffset>{offset}</wp:posOffset></wp:positionV><wp:extent cx="99999999" cy="99999999"/><a:blip r:embed="none"/></wp:anchor></w:drawing></w:r>"#
+            )
+        })
+        .collect();
+    format!("<w:p><w:r><w:t>body</w:t></w:r>{runs}</w:p>")
+}
+
+#[test]
+fn f3_floats_are_capped_on_a_page() {
+    let d = parse(&doc(&anchors(20_000, 0))).unwrap();
+    let pages = layout(&d).unwrap();
+    let n = images(&pages[0]).len();
+    assert!(n <= 256, "{n} floating placeholders on one page");
+    assert!(pages[0].truncated, "dropped floats not reported");
+    assert!(pages[0].text.contains("body"));
+    let t = Instant::now();
+    nosos_render::render(&pages[0], 2.).unwrap();
+    let took = t.elapsed();
+    assert!(took < LIMIT, "placeholder page took {took:?}");
+}
+
+#[test]
+fn f3_floats_are_clipped_to_the_page() {
+    // Partly on the page.
+    let d = parse(&doc(&anchors(1, 3_000_000))).unwrap();
+    let pages = layout(&d).unwrap();
+    let r = images(&pages[0]);
+    assert_eq!(r.len(), 1);
+    assert!(
+        r[0].x + r[0].w <= 612.01 && r[0].y + r[0].h <= 792.01,
+        "placeholder extends past the page: {:?}",
+        r[0]
+    );
+    // Entirely outside.
+    let d = parse(&doc(&anchors(3, 900_000_000))).unwrap();
+    let pages = layout(&d).unwrap();
+    assert!(images(&pages[0]).is_empty(), "off-page float kept");
+}
+
+#[test]
+fn f3_repeated_anchored_image_is_bounded_by_area() {
+    let runs: String = (0..128)
+        .map(|_| r#"<w:r><w:drawing><wp:anchor><wp:extent cx="7772400" cy="10058400"/><a:blip r:embed="i"/></wp:anchor></w:drawing></w:r>"#)
+        .collect();
+    let bytes = pack_bytes(&[
+        (
+            "word/document.xml",
+            word_sect(
+                &format!("<w:p><w:r><w:t>body</w:t></w:r>{runs}</w:p>"),
+                SECT,
+            )
+            .as_bytes(),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            br#"<Relationships><Relationship Id="i" Target="media/i.png"/></Relationships>"#,
+        ),
+        ("word/media/i.png", &png(3000, 3000)),
+    ]);
+    let d = parse(&bytes).unwrap();
+    let pages = layout(&d).unwrap();
+    let area: f32 = images(&pages[0]).iter().map(|r| r.w * r.h).sum();
+    assert!(
+        area <= 612. * 792. * 4.01,
+        "{} page areas of pictures on one page",
+        area / (612. * 792.)
+    );
+    assert!(pages[0].truncated, "dropped pictures not reported");
+    let t = Instant::now();
+    let map = nosos_render::render(&pages[0], 1.).unwrap();
+    let took = t.elapsed();
+    let px = map.pixel(300, 400).unwrap();
+    assert!(px.red() > 150 && px.green() < 80, "picture not drawn");
+    assert!(took < LIMIT, "picture page took {took:?}");
+}
+
+/// A display list built by a host gets the same protection as one from layout.
+#[test]
+fn f3_render_bounds_repeated_blits() {
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    let full = Rect {
+        x: 0.,
+        y: 0.,
+        w: page.width,
+        h: page.height,
+    };
+    let blob: std::sync::Arc<[u8]> = png(3000, 3000).into();
+    for _ in 0..128 {
+        page.items.push(Item::Image(full, Some(blob.clone())))
+    }
+    let t = Instant::now();
+    let map = nosos_render::render(&page, 2.).unwrap();
+    let took = t.elapsed();
+    let px = map.pixel(10, 10).unwrap();
+    assert!(px.red() > 150 && px.green() < 80, "picture not drawn");
+    assert!(took < LIMIT, "128 full-page blits took {took:?}");
+}
+
+#[test]
+fn f3_render_bounds_placeholders() {
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    let huge = Rect {
+        x: -50_000.,
+        y: -50_000.,
+        w: 100_000.,
+        h: 100_000.,
+    };
+    for _ in 0..20_000 {
+        page.items.push(Item::Image(huge, None))
+    }
+    let t = Instant::now();
+    nosos_render::render(&page, 2.).unwrap();
+    let took = t.elapsed();
+    assert!(took < LIMIT, "20000 placeholders took {took:?}");
+}
+
+#[test]
+fn f3_render_can_be_cancelled() {
+    let page = layout(&parse(&doc("<w:p><w:r><w:t>text</w:t></w:r></w:p>")).unwrap())
+        .unwrap()
+        .remove(0);
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(
+        nosos_render::render_with(&page, 1., &stop).err(),
+        Some("cancelled")
+    );
+    stop.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(nosos_render::render_with(&page, 1., &stop).is_ok());
+}
+
+// ---------- 4. Glyph-dense pages ----------
+
+#[test]
+fn d4_exact_line_height_has_a_floor() {
+    let text = "\u{2588}".repeat(400);
+    let body = format!(
+        r#"<w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="288"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    let h = pages[0].lines[0].bounds.h;
+    assert!(h >= 144. * 0.8 - 0.01, "144 pt text on a {h} pt line");
+    // An ordinary exact pitch is honoured.
+    let body = r#"<w:p><w:pPr><w:spacing w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#;
+    let pages = layout(&parse(&doc(body)).unwrap()).unwrap();
+    assert_eq!(pages[0].lines[0].bounds.h, 14.);
+}
+
+#[test]
+fn d4_negative_indents_are_clamped_to_the_page() {
+    let body = format!(
+        r#"<w:p><w:pPr><w:ind w:left="-40000" w:right="-40000"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>"#,
+        "word ".repeat(600)
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    for l in pages.iter().flat_map(|p| &p.lines) {
+        assert!(
+            l.bounds.x >= -0.01 && l.bounds.x + l.bounds.w <= 612.01,
+            "line outside the page: {:?}",
+            l.bounds
+        );
+    }
+    // A modest outdent into the margin is kept.
+    let body = r#"<w:p><w:pPr><w:ind w:left="-720"/></w:pPr><w:r><w:t>out</w:t></w:r></w:p>"#;
+    let pages = layout(&parse(&doc(body)).unwrap()).unwrap();
+    assert_eq!(pages[0].lines[0].bounds.x, 36.);
+}
+
+#[test]
+fn d4_single_page_of_huge_glyphs_is_bounded() {
+    let mut body = String::new();
+    for i in 0..700u32 {
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:ind w:left="-40000" w:right="-40000"/><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="288"/><w:szCs w:val="288"/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+            rnd_arabic(400, 2000 + i, false)
+        ));
+    }
+    let sect = r#"<w:pgSz w:w="48000" w:h="48000"/><w:pgMar w:left="720" w:right="720" w:top="720" w:bottom="720"/>"#;
+    let bytes = pack(&[("word/document.xml", &word_sect(&body, sect))]);
+    let t = Instant::now();
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    let laid = t.elapsed();
+    let most = pages.iter().map(glyphs).max().unwrap();
+    assert!(most <= 40_000, "{most} glyphs on one page");
+    let t = Instant::now();
+    nosos_render::render(&pages[0], 1.).unwrap();
+    let drawn = t.elapsed();
+    assert!(laid < LIMIT, "layout took {laid:?}");
+    assert!(drawn < LIMIT, "render took {drawn:?}");
+}
+
+#[test]
+fn d4_tiny_text_pages_have_a_glyph_cap() {
+    let text: String = "Wm".repeat(30_000);
+    let paras: String = (0..40)
+        .map(|i| {
+            format!(
+                r#"<w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="8"/></w:rPr><w:t>{text}</w:t></w:r><w:r><w:t>{i}</w:t></w:r></w:p>"#
+            )
+        })
+        .collect();
+    let d = parse(&doc(&paras)).unwrap();
+    let t = Instant::now();
+    let pages = layout(&d).unwrap();
+    let laid = t.elapsed();
+    let most = pages.iter().map(glyphs).max().unwrap();
+    assert!(most <= 40_000, "{most} glyphs on one page");
+    let t = Instant::now();
+    nosos_render::render(&pages[0], 1.).unwrap();
+    let drawn = t.elapsed();
+    assert!(laid < LIMIT, "layout took {laid:?}");
+    assert!(drawn < LIMIT, "render took {drawn:?}");
+}
+
+/// Glyphs that cannot touch the pixmap cost nothing, and one outline serves
+/// every repeat of a glyph.
+#[test]
+fn d4_render_culls_and_bounds_host_glyph_lists() {
+    let font = Font::resolve("", false, false);
+    let id = font.face().glyph_index('W').unwrap().0;
+    let glyph = |x: f32, size: f32| Glyph {
+        font,
+        size,
+        id,
+        byte: 0,
+        x,
+        y: 0.,
+        advance: 0.,
+        span: None,
+    };
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    page.items.push(Item::Glyphs {
+        origin: [5000., 5000.],
+        glyphs: (0..300_000).map(|_| glyph(0., 144.)).collect(),
+        color: [0, 0, 0],
+    });
+    page.items.push(Item::Glyphs {
+        origin: [100., 100.],
+        glyphs: vec![glyph(0., 24.)],
+        color: [0, 0, 0],
+    });
+    let t = Instant::now();
+    let map = nosos_render::render(&page, 1.).unwrap();
+    let took = t.elapsed();
+    assert!(
+        map.pixels().iter().any(|p| p.red() < 100),
+        "visible glyph was not drawn"
+    );
+    assert!(
+        took < Duration::from_secs(1),
+        "off-page glyphs took {took:?}"
+    );
+
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    page.items.push(Item::Glyphs {
+        origin: [100., 300.],
+        glyphs: (0..300_000).map(|_| glyph(0., 144.)).collect(),
+        color: [0, 0, 0],
+    });
+    let t = Instant::now();
+    nosos_render::render(&page, 1.).unwrap();
+    let took = t.elapsed();
+    assert!(took < LIMIT, "300000 stacked glyphs took {took:?}");
+}
+
+// ---------- 5. Ordinary long documents ----------
+
+#[test]
+fn t5_typical_4000_paragraph_document_is_complete() {
+    let run = |t: &str| {
+        format!(
+            r#"<w:r w:rsidRPr="00A1B2C3"><w:rPr><w:rFonts w:hint="cs"/><w:rtl/><w:lang w:bidi="ar-SA"/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#
+        )
+    };
+    let n = 4000;
+    let mut body = String::new();
+    for i in 0..n {
+        body.push_str(r#"<w:p w:rsidR="00A1B2C3" w:rsidRDefault="00A1B2C3"><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr>"#);
+        for w in ["هذه ", "فقرة ", "عادية ", "من ", "تقرير ", "سنوي "] {
+            body.push_str(&run(w));
+            body.push_str(r#"<w:proofErr w:type="gramStart"/>"#);
+        }
+        body.push_str(&run(&format!("رقم {i}")));
+        body.push_str("</w:p>");
+    }
+    let d = parse(&doc(&body)).unwrap();
+    assert!(!d.truncated, "parser truncated an ordinary document");
+    let pages = layout(&d).unwrap();
+    assert!(pages.iter().all(|p| !p.truncated), "layout truncated");
+    assert!(all_text(&pages).contains(&format!("رقم {}\n", n - 1)));
+}
+
+// ---------- 6. External inventory ----------
+
+fn externals(body: &str) -> Vec<String> {
+    parse(&doc(body))
+        .unwrap()
+        .external
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+fn complex(instr: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>result</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn e6_padded_field_instruction_is_read() {
+    let pad = " ".repeat(5000);
+    let got = externals(&format!(
+        r#"<w:p><w:fldSimple w:instr='{pad}INCLUDEPICTURE "https://example.test/p.png"'/></w:p>"#
+    ));
+    assert_eq!(got, ["https://example.test/p.png"]);
+}
+
+#[test]
+fn e6_switches_before_the_target_do_not_hide_it() {
+    for (instr, want) in [
+        (
+            r#" HYPERLINK \l "top" "https://example.test/x" "#,
+            "https://example.test/x",
+        ),
+        (
+            r#" INCLUDEPICTURE \d "https://example.test/p.png" "#,
+            "https://example.test/p.png",
+        ),
+        (
+            r#" HYPERLINK \o "tip" "https://example.test/tip" "#,
+            "https://example.test/tip",
+        ),
+        (
+            r#" INCLUDETEXT \! "https://example.test/t.docx" "#,
+            "https://example.test/t.docx",
+        ),
+        (
+            r#" INCLUDEPICTURE \c PNG32 https://example.test/bare.png \* MERGEFORMAT "#,
+            "https://example.test/bare.png",
+        ),
+    ] {
+        assert_eq!(externals(&complex(instr)), [want], "{instr}");
+    }
+    // A bookmark link stays inside the document.
+    assert!(externals(&complex(r#" HYPERLINK \l "top" "#)).is_empty());
+}
+
+#[test]
+fn e6_every_fetching_field_is_listed() {
+    for (instr, want) in [
+        (
+            r#" LINK Excel.Sheet.12 "\\\\example.test\\share\\book.xlsx" "Sheet1!R1C1" \a \f 4 \h "#,
+            r"\\example.test\share\book.xlsx",
+        ),
+        (
+            r#" DDEAUTO excel "\\\\example.test\\s\\a.xls" R1C1 "#,
+            r"\\example.test\s\a.xls",
+        ),
+        (
+            r#" DDE excel "https://example.test/dde.xls" R1C1 "#,
+            "https://example.test/dde.xls",
+        ),
+        (
+            r#" IMPORT "http://example.test/i.png" "#,
+            "http://example.test/i.png",
+        ),
+        (
+            r#" RD "https://example.test/chapter.docx" \f "#,
+            "https://example.test/chapter.docx",
+        ),
+        (
+            r#" INCLUDE "https://example.test/inc.docx" "#,
+            "https://example.test/inc.docx",
+        ),
+        (
+            r#" DATABASE \d "\\\\example.test\\data\\db.mdb" \s "SELECT * FROM t" "#,
+            r"\\example.test\data\db.mdb",
+        ),
+    ] {
+        assert_eq!(externals(&complex(instr)), [want], "{instr}");
+    }
+}
+
+#[test]
+fn e6_nested_fields_are_read() {
+    // The inner field supplies the address of the outer one.
+    let body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> INCLUDEPICTURE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> QUOTE "https://example.test/nested.png" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText> \d </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_eq!(externals(body), ["https://example.test/nested.png"]);
+    // A field in the result of another one is still inventoried, across paragraphs.
+    let body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF 1 = 1 </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> INCLUDETEXT "https://example.test/inner.docx" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_eq!(externals(body), ["https://example.test/inner.docx"]);
+}
+
+#[test]
+fn e6_odf_references_are_inventoried() {
+    let styles = r#"<office:styles><draw:fill-image draw:name="bg" xlink:href="http://example.test/fill.png"/></office:styles>"#;
+    let content = r#"<office:body><office:text><draw:frame text:anchor-type="page"><draw:image xlink:href="https://example.test/page.png"/></draw:frame><text:p>a<draw:frame><draw:object xlink:href="/srv/example/object"/></draw:frame><draw:frame><draw:object-ole xlink:href="https://example.test/ole"/></draw:frame><draw:frame><draw:plugin xlink:href="https://example.test/plugin"/></draw:frame><draw:frame><draw:applet xlink:href="https://example.test/applet"/></draw:frame><text:script script:language="JavaScript" xlink:href="https://example.test/s.js"/></text:p><text:p><draw:frame><draw:image xlink:href="Pictures/../../outside.png"/></draw:frame></text:p><text:p><draw:frame><draw:image xlink:href="Pictures/inside.png"/></draw:frame><draw:frame><draw:object xlink:href="./Object 1"/></draw:frame></text:p></office:text></office:body>"#;
+    let d = parse(&odt(styles, content)).unwrap();
+    let mut got: Vec<_> = d.external.iter().map(|s| s.to_string()).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "/srv/example/object",
+            "Pictures/../../outside.png",
+            "http://example.test/fill.png",
+            "https://example.test/applet",
+            "https://example.test/ole",
+            "https://example.test/page.png",
+            "https://example.test/plugin",
+            "https://example.test/s.js",
+        ]
+    );
+}
+
+// ---------- Medium ----------
+
+#[test]
+fn m_table_wider_than_the_column_limit_is_clamped() {
+    let cells: String = (0..70)
+        .map(|i| format!("<w:tc><w:p><w:r><w:t>c{i};</w:t></w:r></w:p></w:tc>"))
+        .collect();
+    let d = parse(&doc(&format!(
+        "<w:p><w:r><w:t>BEFORE</w:t></w:r></w:p><w:tbl><w:tr>{cells}</w:tr><w:tr><w:tc><w:tcPr><w:gridSpan w:val='70'/></w:tcPr><w:p><w:r><w:t>wide;</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>AFTER</w:t></w:r></w:p>"
+    )))
+    .expect("one wide table must not reject the document");
+    assert!(d.truncated, "dropped cells not reported");
+    let Block::Table(rows) = &d.blocks[1] else {
+        panic!()
+    };
+    assert_eq!(rows[0].len(), 64);
+    assert_eq!(rows[1].iter().map(|c| c.span).sum::<usize>(), 64);
+    let cell = |row: usize, i: usize| rows[row][i].paragraphs[0].runs[0].text.as_str();
+    assert_eq!(
+        (cell(0, 0), cell(0, 63), cell(1, 0)),
+        ("c0;", "c63;", "wide;")
+    );
+    let text = all_text(&layout(&d).unwrap());
+    assert!(text.contains("BEFORE") && text.contains("AFTER"));
+}
+
+#[test]
+fn m_long_list_marker_does_not_end_the_body() {
+    let numbering = format!(
+        r#"<w:numbering {NS}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="900"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="{}"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+        "%1".repeat(2000)
+    );
+    let body = r#"<w:p><w:r><w:t>BEFORE</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p><w:p><w:r><w:t>AFTER-1</w:t></w:r></w:p><w:p><w:r><w:t>AFTER-2</w:t></w:r></w:p>"#;
+    let d = parse(&pack(&[
+        ("word/document.xml", &word_sect(body, SECT)),
+        ("word/numbering.xml", &numbering),
+    ]))
+    .unwrap();
+    let text = all_text(&layout(&d).unwrap());
+    for s in ["BEFORE", "•  item", "AFTER-1", "AFTER-2"] {
+        assert!(text.contains(s), "{s:?} missing from {text:?}");
+    }
+}
+
+fn kashidas(bytes: &[u8]) -> (usize, usize) {
+    let pages = layout(&parse(bytes).unwrap()).unwrap();
+    (
+        pages[0].lines.len(),
+        pages[0].lines.iter().map(|l| l.line.kashidas).sum(),
+    )
+}
+
+#[test]
+fn m_urdu_is_recognised_in_every_spelling() {
+    let text = "یہ ایک مثال ہے کہ اردو متن میں کشیدہ نہیں ہونا چاہیے اور یہ لمبا جملہ ہے تاکہ سطر مکمل ہو سکے اور دوسری سطر پر جائے ".repeat(4);
+    let mut bad = vec![];
+    for attr in [
+        r#"w:bidi="UR-PK""#,
+        r#"w:bidi="ur_PK""#,
+        r#"w:bidi="ur-PK""#,
+        r#"w:val="UR-PK""#,
+        r#"w:val="en-US" w:bidi="Ur""#,
+    ] {
+        let xml = format!(
+            r#"<w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:rPr><w:lang {attr}/><w:rtl/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        );
+        let (lines, n) = kashidas(&doc(&xml));
+        assert!(lines > 2);
+        if n != 0 {
+            bad.push(format!("{attr}: {n} kashidas"))
+        }
+    }
+    for props in [
+        r#"fo:language="ur" style:language-complex="ur""#,
+        r#"fo:language="en" fo:country="US" style:language-complex="UR" style:country-complex="PK""#,
+        r#"fo:language="ur""#,
+    ] {
+        let content = format!(
+            r#"<office:automatic-styles><style:style style:name="U" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb" fo:text-align="justify"/><style:text-properties {props}/></style:style></office:automatic-styles><office:body><office:text><text:p text:style-name="U">{text}</text:p></office:text></office:body>"#
+        );
+        let (lines, n) = kashidas(&odt("", &content));
+        assert!(lines > 2);
+        if n != 0 {
+            bad.push(format!("ODF {props}: {n} kashidas"))
+        }
+    }
+    assert!(bad.is_empty(), "Urdu stretched:\n{}", bad.join("\n"));
+    // Arabic is still stretched.
+    let xml = format!(
+        r#"<w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr><w:r><w:rPr><w:lang w:bidi="AR-SA"/><w:rtl/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+        "هذه فقرة عربية طويلة تستخدم الكشيدة عند ضبط السطور في المستند ".repeat(6)
+    );
+    assert!(kashidas(&doc(&xml)).1 > 0);
+}
+
+// ---------- Low ----------
+
+#[test]
+fn l_rtl_first_line_indent_stays_inside_the_margin() {
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/><w:jc w:val="right"/><w:ind w:firstLine="1440"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+        "كلمة ".repeat(60)
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    let first = pages[0].lines[0].bounds;
+    assert!(first.x >= 71.99, "first line starts at {}", first.x);
+    // A left-to-right first line pushed to the right edge stays inside as well.
+    let body = format!(
+        r#"<w:p><w:pPr><w:jc w:val="right"/><w:ind w:firstLine="1440"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>"#,
+        "word ".repeat(60)
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    let first = pages[0].lines[0].bounds;
+    assert!(
+        first.x + first.w <= 540.01,
+        "first line ends at {}",
+        first.x + first.w
+    );
+    // The default right-aligned first line is indented from the right.
+    let body = format!(
+        r#"<w:p><w:pPr><w:bidi/><w:ind w:firstLine="1440"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>{}</w:t></w:r></w:p>"#,
+        "كلمة ".repeat(60)
+    );
+    let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+    let (first, second) = (pages[0].lines[0].bounds, pages[0].lines[1].bounds);
+    assert!((first.x + first.w - 468.).abs() < 0.01);
+    assert!((second.x + second.w - 540.).abs() < 0.01);
+}
+
+#[test]
+fn l_line_elided_to_the_ellipsis_keeps_its_metrics() {
+    let options = Options {
+        width: 2.,
+        ellipsis: true,
+        ..Default::default()
+    };
+    let line = nosos_text::measure("مرحبا بالعالم", &[], options).unwrap();
+    assert!(line.truncated);
+    assert_eq!(line.glyphs.len(), 1);
+    assert!(
+        line.metrics.ascent > 0. && line.metrics.descent > 0.,
+        "ellipsis line has no height: {:?}",
+        line.metrics
+    );
+}
+
+#[test]
+fn l_document_default_bold_survives_a_table_and_paragraph_style() {
+    let styles = r#"<w:styles xmlns:w="w"><w:docDefaults><w:rPrDefault><w:rPr><w:b/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="table" w:styleId="T"><w:tblPr/></w:style><w:style w:type="paragraph" w:styleId="P"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="character" w:styleId="C"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="table" w:styleId="TB"><w:rPr><w:b/></w:rPr></w:style></w:styles>"#;
+    let cell = |table: &str, run: &str| {
+        let xml = format!(
+            r#"<w:tbl><w:tblPr><w:tblStyle w:val="{table}"/></w:tblPr><w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="P"/></w:pPr><w:r>{run}<w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        );
+        let d = parse(&pack(&[
+            ("word/document.xml", &word_sect(&xml, SECT)),
+            ("word/styles.xml", styles),
+        ]))
+        .unwrap();
+        let Block::Table(rows) = &d.blocks[0] else {
+            panic!()
+        };
+        rows[0][0].paragraphs[0].runs[0].format.bold
+    };
+    assert!(
+        cell("T", ""),
+        "default bold toggled off by a paragraph style"
+    );
+    assert!(
+        cell("T", r#"<w:rPr><w:rStyle w:val="C"/></w:rPr>"#),
+        "default bold toggled off by a character style"
+    );
+    // Two style layers still toggle against each other.
+    let plain = r#"<w:styles xmlns:w="w"><w:style w:type="table" w:styleId="TB"><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="P"><w:rPr><w:b/></w:rPr></w:style></w:styles>"#;
+    let xml = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TB"/></w:tblPr><w:tr><w:tc><w:p><w:pPr><w:pStyle w:val="P"/></w:pPr><w:r><w:t>X</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let d = parse(&pack(&[
+        ("word/document.xml", &word_sect(xml, SECT)),
+        ("word/styles.xml", plain),
+    ]))
+    .unwrap();
+    let Block::Table(rows) = &d.blocks[0] else {
+        panic!()
+    };
+    assert!(!rows[0][0].paragraphs[0].runs[0].format.bold);
+}
+
+#[test]
+fn l_start_and_end_table_borders_are_drawn() {
+    let sides = |table: &str, cell: &str| {
+        let xml = format!(
+            r#"<w:tbl><w:tblPr>{table}</w:tblPr><w:tr><w:tc><w:tcPr>{cell}</w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+        );
+        let d = parse(&doc(&xml)).unwrap();
+        let Block::Table(rows) = &d.blocks[0] else {
+            panic!()
+        };
+        rows[0][0].sides
+    };
+    let (red, blue) = (Some([255, 0, 0]), Some([0, 0, 255]));
+    let borders =
+        r#"<w:start w:val="single" w:color="FF0000"/><w:end w:val="single" w:color="0000FF"/>"#;
+    // [top, right, bottom, left]
+    assert_eq!(
+        sides(&format!("<w:tblBorders>{borders}</w:tblBorders>"), ""),
+        [None, blue, None, red]
+    );
+    assert_eq!(
+        sides(
+            &format!("<w:bidiVisual/><w:tblBorders>{borders}</w:tblBorders>"),
+            ""
+        ),
+        [None, red, None, blue]
+    );
+    assert_eq!(
+        sides("", &format!("<w:tcBorders>{borders}</w:tcBorders>")),
+        [None, blue, None, red]
+    );
+    assert_eq!(
+        sides(
+            "<w:bidiVisual/>",
+            &format!("<w:tcBorders>{borders}</w:tcBorders>")
+        ),
+        [None, red, None, blue]
+    );
+}

@@ -1025,7 +1025,7 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..170000)
+        (0..320000)
             .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );
