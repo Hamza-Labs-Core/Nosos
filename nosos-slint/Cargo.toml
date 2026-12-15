@@ -1,0 +1,12 @@
+[package]
+license = "MPL-2.0"
+name="nosos-slint"
+version="0.1.0"
+edition="2021"
+rust-version="1.95"
+
+[dependencies]
+nosos-core.workspace=true
+nosos-render.workspace=true
+slint.workspace=true
+arboard={version="3",default-features=false}

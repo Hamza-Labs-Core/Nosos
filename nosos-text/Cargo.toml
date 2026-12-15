@@ -1,0 +1,14 @@
+[package]
+license = "MPL-2.0"
+name="nosos-text"
+version="0.1.0"
+edition="2021"
+rust-version="1.95"
+
+[dependencies]
+rustybuzz="0.20"
+unicode-bidi="0.3"
+unicode-linebreak="0.1"
+unicode-segmentation="1"
+unicode-joining-type="1"
+hyphenation={version="0.8",features=["embed_en-us"]}

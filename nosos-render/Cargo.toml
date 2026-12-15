@@ -1,0 +1,14 @@
+[package]
+license = "MPL-2.0"
+name="nosos-render"
+version="0.1.0"
+edition="2021"
+rust-version="1.95"
+
+[dependencies]
+nosos-core.workspace=true
+nosos-text.workspace=true
+tiny-skia="0.12"
+image={version="0.25",default-features=false,features=["png","jpeg"]}
+[dev-dependencies]
+zip={version="6",default-features=false}

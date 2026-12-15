@@ -1,0 +1,21 @@
+[package]
+license = "MPL-2.0"
+name="nosos-fuzz"
+version="0.0.0"
+edition="2021"
+publish=false
+
+[package.metadata]
+cargo-fuzz=true
+
+[dependencies]
+libfuzzer-sys="0.4"
+nosos-core={path="../nosos-core"}
+nosos-render={path="../nosos-render"}
+
+[[bin]]
+name="attachment"
+path="fuzz_targets/attachment.rs"
+test=false
+doc=false
+bench=false
