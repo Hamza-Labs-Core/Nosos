@@ -158,9 +158,10 @@ impl Requests {
 const NEAR: usize = 1;
 /// The pages that touch the part of the view from `top` to `bottom`, in
 /// logical pixels. `pages` holds the offset and height of each page in
-/// points, and `gap` is the space the view leaves under every page. The gap
-/// is not part of its page: a view that shows only the gap under a page does
-/// not show that page.
+/// points, and `gap` is the space the view leaves between pages: the list
+/// puts half of it above each page and half under it. The gap is not part of
+/// its page: a view that shows only the gap beside a page does not show that
+/// page.
 fn visible_pages(
     pages: &[(f32, f32)],
     top: f32,
@@ -168,7 +169,7 @@ fn visible_pages(
     scale: f32,
     gap: f32,
 ) -> Range<usize> {
-    let start = |i: usize| pages[i].0 * scale + gap * i as f32;
+    let start = |i: usize| pages[i].0 * scale + gap * i as f32 + gap / 2.;
     let first = (0..pages.len())
         .find(|&i| start(i) + pages[i].1 * scale > top)
         .unwrap_or(pages.len());
@@ -973,22 +974,26 @@ fn scrolling_drops_renders_outside_the_view() {
 
 #[test]
 fn visible_pages_follow_the_scroll_position() {
-    // Three pages of 100 points at scale 2: each takes 200 px and an 18 px gap.
+    // Three pages of 100 points at scale 2: each takes 200 px in a row of
+    // 218 px, with 9 px of the gap above it and 9 px under it. The pages are
+    // at 9..209, 227..427 and 445..645.
     let pages = [(0., 100.), (100., 100.), (200., 100.)];
     assert_eq!(visible_pages(&pages, 0., 150., 2., 18.), 0..1);
-    assert_eq!(visible_pages(&pages, 0., 218., 2., 18.), 0..1);
-    assert_eq!(visible_pages(&pages, 0., 219., 2., 18.), 0..2);
-    assert_eq!(visible_pages(&pages, 199., 300., 2., 18.), 0..2);
-    // The gap under a page is not the page.
-    assert_eq!(visible_pages(&pages, 200., 300., 2., 18.), 1..2);
+    assert_eq!(visible_pages(&pages, 0., 227., 2., 18.), 0..1);
+    assert_eq!(visible_pages(&pages, 0., 228., 2., 18.), 0..2);
+    assert_eq!(visible_pages(&pages, 208., 300., 2., 18.), 0..2);
+    // The gap beside a page is not the page.
+    assert_eq!(visible_pages(&pages, 209., 300., 2., 18.), 1..2);
     assert_eq!(visible_pages(&pages, 217., 300., 2., 18.), 1..2);
-    assert_eq!(visible_pages(&pages, 201., 217., 2., 18.), 1..1);
+    assert_eq!(visible_pages(&pages, 210., 227., 2., 18.), 1..1);
+    assert_eq!(visible_pages(&pages, 0., 9., 2., 18.), 0..0);
     assert_eq!(visible_pages(&pages, 300., 900., 2., 18.), 1..3);
     assert_eq!(visible_pages(&pages, 5000., 6000., 2., 18.), 3..3);
     assert_eq!(visible_pages(&[], 0., 100., 1., 18.), 0..0);
     // The gap is the one the list reports.
-    assert_eq!(visible_pages(&pages, 201., 300., 2., 4.), 1..2);
-    assert_eq!(visible_pages(&pages, 201., 203., 2., 4.), 1..1);
+    assert_eq!(visible_pages(&pages, 201., 300., 2., 4.), 0..2);
+    assert_eq!(visible_pages(&pages, 202., 300., 2., 4.), 1..2);
+    assert_eq!(visible_pages(&pages, 203., 205., 2., 4.), 1..1);
 }
 
 #[cfg(test)]
@@ -1085,7 +1090,8 @@ fn warning_is_due_while_a_partial_page_is_in_view() {
     assert!(noticed(&s, &spans, Some([0., 500., 1., 18.])));
     assert!(noticed(&s, &spans, Some([height - 10., 500., 1., 18.])));
     // Only the gap under the page is in view: the page is not.
-    assert!(!noticed(&s, &spans, Some([height, 500., 1., 18.])));
+    assert!(noticed(&s, &spans, Some([height + 8., 500., 1., 18.])));
+    assert!(!noticed(&s, &spans, Some([height + 9., 500., 1., 18.])));
     assert!(!noticed(&s, &spans, Some([height + 18., 500., 1., 18.])));
     assert!(!noticed(&s, &spans, Some([2. * height, 500., 1., 18.])));
     assert!(noticed(&s, &spans, Some([10., 500., 1., 18.])));

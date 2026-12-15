@@ -824,7 +824,8 @@ the development machine; the CI run of the pull request is the test record.
 2. **The warning has a place of its own.** The bar's area above the pages is
    always there and is only filled when there is something to say, so the
    pages do not move. The view reports the real viewport of the page list,
-   and the gap under a page is no longer part of the page.
+   and the gap between pages (half above a page, half under it) is no
+   longer part of the page.
 3. **The cancellation test proves the cancel and the re-render.** The render
    worker has a hidden probe (`Probe`, `Step`, `window_probed`) that records
    each request, start, abandonment and completion and can keep the worker

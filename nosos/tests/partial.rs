@@ -25,7 +25,7 @@ const NARROW: u32 = 200;
 const RAIL: usize = 140;
 /// A column through the middle of the pages, clear of their text.
 const COLUMN: usize = 420;
-/// The gap the view leaves under every page.
+/// The gap the view leaves between pages: half above each page, half under.
 const GAP: usize = 18;
 
 type Task = Box<dyn FnOnce() + Send>;
@@ -407,11 +407,14 @@ fn partial_page_warning_follows_what_is_on_screen() {
         }
     }
     assert_eq!(tops.len(), 2, "the second page never came into view: {tops:?}");
-    assert_eq!(tops[0], book, "the pages moved while the first one scrolled");
+    // The first page is now cut by the top of the list, so its first row in
+    // the frame is the top of the list: half a gap above where it began.
+    let view = tops[0];
+    assert_eq!(book, view + GAP / 2, "the list does not begin under the bar");
     assert!(warned() && stage.bar() == Some(arabic), "the warning scrolled away");
     let second = tops[1];
     // The first page ends a gap above the second. Six rows more and it is out.
-    let past = second - GAP - book + 6;
+    let past = second - GAP - view + 6;
     wheel(win.window(), -(past as f32));
     stage.until("the warning to go with the page", || !warned());
     stage.wait_for("the bar to go", |s| s.bar().is_none());
@@ -420,14 +423,14 @@ fn partial_page_warning_follows_what_is_on_screen() {
         [second - past],
         "the pages moved when the warning went"
     );
-    assert_eq!(second - past, book + GAP - 6);
+    assert_eq!(second - past, view + GAP - 6);
     // Back up by the same amount: the page and the warning return in place.
     wheel(win.window(), past as f32);
     stage.until("the warning to come back with the page", warned);
     stage.wait_for("the bar to come back", |s| s.bar() == Some(arabic));
     assert_eq!(
         stage.page_tops(arabic),
-        [book, second],
+        tops,
         "the pages moved when the warning came back"
     );
 

@@ -33,10 +33,11 @@ export component DocumentViewer inherits Rectangle {
     // answer follows each render.
     pure callback partial(int, float, bool, int) -> bool;
     // The visible part of the page list changed: top and height in logical
-    // pixels, the scale, and the gap under every page. The host stops drawing
+    // pixels, the scale, and the gap between pages. The host stops drawing
     // pages scrolled past and works out which pages are in view.
     callback scrolled(float, float, float, float);
-    // The gap under every page. The only definition: the host is told.
+    // The gap between pages: a row holds its page in the middle, with half the
+    // gap above it and half under it. The only definition: the host is told.
     private property <length> gap: 18px;
     pure function page-width(i: int) -> float { return max(1, i < sizes.length ? sizes[i].w : paper-width); }
     pure function page-height(i: int) -> float { return max(1, i < sizes.length ? sizes[i].h : paper-height); }
