@@ -23,7 +23,7 @@ export component DocumentViewer inherits Rectangle {
     in property <bool> partial-notice;
     // The warning, in the language of the interface. It speaks of a page in
     // view, not of one page: the small pages in the rail say which.
-    out property <string> partial-text: root.rtl ? "تعذّر عرض جزء من صفحة معروضة" : "Part of a page in view couldn't be shown";
+    out property <string> partial-text: root.rtl ? "تعذّر عرض جزء من إحدى الصفحات الظاهرة" : "Part of a page in view couldn't be shown";
     // What the mark on a small page says, for a page counted from zero.
     public pure function incomplete-text(page: int) -> string {
         return root.rtl ? "الصفحة " + (page + 1) + " غير مكتملة" : "Page " + (page + 1) + " is incomplete";
@@ -125,6 +125,8 @@ export component DocumentViewer inherits Rectangle {
                         wrap: word-wrap;
                         color: #4a3500;
                         text: root.partial-text;
+                        // Nothing to read aloud while there is no warning.
+                        accessible-label: root.partial-notice ? root.partial-text : "";
                     }
                 }
             }
@@ -188,6 +190,11 @@ export component DocumentViewer inherits Rectangle {
                         width: 96px;
                         height: 96px * root.page-height(i) / root.page-width(i);
                         source: root.raster(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0);
+                        // The small page shown here has part of it left out.
+                        // One answer for the mark and for the tip. The raster
+                        // is read first, so the host answers for the raster
+                        // it has just handed over.
+                        private property <bool> incomplete: self.source.width >= 0 && root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0);
                     }
                     Text {
                         y: thumb.height;
@@ -199,7 +206,7 @@ export component DocumentViewer inherits Rectangle {
                     }
                     tap := TouchArea { clicked => { root.jump(i,0); } }
                     // The small page is drawn with part of it left out.
-                    if root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0): Rectangle {
+                    if thumb.incomplete: Rectangle {
                         x: 6px;
                         y: 0px;
                         width: 16px;
@@ -221,7 +228,7 @@ export component DocumentViewer inherits Rectangle {
                         }
                     }
                     // The same in words, while the pointer is on the small page.
-                    if tap.has-hover && root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0): Rectangle {
+                    if tap.has-hover && thumb.incomplete: Rectangle {
                         x: 4px;
                         y: 18px;
                         width: 104px;

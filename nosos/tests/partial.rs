@@ -65,6 +65,8 @@ impl platform::Platform for Headless {
 type Rgb = (u8, u8, u8);
 const AMBER: Rgb = (0xff, 0xf1, 0xc2);
 const WHITE: Rgb = (0xff, 0xff, 0xff);
+/// The fill of the tip under the pointer.
+const TIP: Rgb = (0x2b, 0x2f, 0x36);
 /// The warning bar in a frame: the left, top, right and bottom of its fill.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Bar {
@@ -170,6 +172,39 @@ impl Stage {
             .flat_map(|y| (bar.left..=bar.right).map(move |x| (x, y)))
             .filter(|&(x, y)| self.pixel(x, y).0 < 160)
             .count()
+    }
+    /// The lines of text in the bar: each a run of rows that hold text, as
+    /// its first and last row.
+    fn bands(&self, bar: Bar) -> Vec<(usize, usize)> {
+        let mut bands: Vec<(usize, usize)> = vec![];
+        for y in bar.top..=bar.bottom {
+            if (bar.left..=bar.right).any(|x| self.pixel(x, y).0 < 160) {
+                match bands.last_mut() {
+                    Some(band) if band.1 + 1 == y => band.1 = y,
+                    _ => bands.push((y, y)),
+                }
+            }
+        }
+        bands
+    }
+    /// The first and last column of the bar that hold text.
+    fn ink_span(&self, bar: Bar) -> (usize, usize) {
+        let columns: Vec<usize> = (bar.left..=bar.right)
+            .filter(|&x| (bar.top..=bar.bottom).any(|y| self.pixel(x, y).0 < 160))
+            .collect();
+        (columns[0], columns[columns.len() - 1])
+    }
+    /// The first row under the bar with the fill of a mark.
+    fn mark_top(&self, bar: Bar) -> usize {
+        let height = self.frame.as_slice().len() / self.width;
+        (bar.bottom + 3..height)
+            .find(|&y| (0..self.width).any(|x| self.pixel(x, y) == AMBER))
+            .expect("no mark")
+    }
+    /// How many pixels have the fill of the tip.
+    fn tip(&self) -> usize {
+        let p = self.frame.as_slice();
+        p.iter().filter(|p| (p.r, p.g, p.b) == TIP).count()
     }
     /// The marks on the small pages: how many pixels of the fill lie under
     /// the bar, and the columns they span.
@@ -382,9 +417,21 @@ fn partial_page_warning_follows_what_is_on_screen() {
     assert_eq!((english.top, english.left, english.right), (arabic.top, arabic.left, arabic.right));
     let ink = stage.ink(english);
     assert!(ink >= 40, "the bar has no text: {ink} dark pixels in {english:?}");
+    assert_eq!(stage.bands(english).len(), 1, "the wide bar is not one line");
     stage.wait_for("the mark on the left", |s| s.marks(english).0 >= 60);
     let (_, left, right) = stage.marks(english);
     assert!(right < RAIL, "the mark is not in the rail on the left: {left}..{right}");
+    // The pointer on the marked small page brings up the tip, and only then.
+    let before = stage.tip();
+    let on_page = LogicalPosition::new(left as f32 + 40., stage.mark_top(english) as f32 + 40.);
+    win.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: on_page });
+    stage.settle();
+    let tip = stage.tip();
+    assert!(tip >= before + 500, "no tip on the marked page: {before} then {tip}");
+    win.window().dispatch_event(WindowEvent::PointerExited);
+    stage.settle();
+    assert_eq!(stage.tip(), before, "the tip stayed after the pointer left");
     win.set_rtl(true);
     stage.settle();
     assert_eq!(stage.bar(), Some(arabic), "the bar changed after a round trip");
@@ -423,7 +470,11 @@ fn partial_page_warning_follows_what_is_on_screen() {
         [second - past],
         "the pages moved when the warning went"
     );
-    assert_eq!(second - past, view + GAP - 6);
+    // Nothing of the first page is left: from the top of the list down to
+    // the second page there is only the gap.
+    for y in view..second - past {
+        assert_ne!(stage.pixel(COLUMN, y), WHITE, "row {y} still shows the first page");
+    }
     // Back up by the same amount: the page and the warning return in place.
     wheel(win.window(), past as f32);
     stage.until("the warning to come back with the page", warned);
@@ -504,6 +555,25 @@ fn partial_page_warning_follows_what_is_on_screen() {
         "the warning did not wrap: {narrow:?} against {english:?}"
     );
     assert!(stage.ink(narrow) >= 40, "the wrapped warning has no text");
+    // The text is on several lines, each whole, with the fill of the bar
+    // around them: above the first, under the last and on both sides.
+    let lines = stage.bands(narrow);
+    assert!(lines.len() >= 2, "the warning is not on several lines: {lines:?}");
+    assert!(
+        lines.iter().all(|line| line.1 - line.0 >= 4),
+        "a line of the warning is cut: {lines:?} in {narrow:?}"
+    );
+    let (first, last) = (lines[0], lines[lines.len() - 1]);
+    assert!(
+        first.0 >= narrow.top + 2 && last.1 + 2 <= narrow.bottom,
+        "the warning runs out of its bar: {lines:?} in {narrow:?}"
+    );
+    let (left, right) = stage.ink_span(narrow);
+    assert!(
+        left >= narrow.left + 2 && right + 2 <= narrow.right,
+        "the warning is cut at the side: {left}..{right} in {narrow:?}"
+    );
+    assert!(narrow.bottom + 1 < HEIGHT as usize, "the bar runs out of the window");
     assert!(warned());
     win.hide().unwrap();
 }

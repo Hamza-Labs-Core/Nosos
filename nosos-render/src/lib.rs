@@ -198,7 +198,7 @@ pub struct Rendered {
 /// can say which.
 pub const PARTIAL_NOTICE: [&str; 2] = [
     "Part of a page in view couldn't be shown",
-    "تعذّر عرض جزء من صفحة معروضة",
+    "تعذّر عرض جزء من إحدى الصفحات الظاهرة",
 ];
 /// Render a page, without the report of what was left out.
 #[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]

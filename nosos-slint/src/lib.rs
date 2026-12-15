@@ -377,16 +377,6 @@ impl Session {
     pub fn displayed_partial(&self, i: usize, thumbnail: bool) -> bool {
         self.shown.get(&(i, thumbnail)).copied().unwrap_or(false)
     }
-    /// The same question for a raster the view is about to be handed. The
-    /// view asks it together with the raster, in either order.
-    fn offered_partial(&self, i: usize, scale: f32, thumbnail: bool) -> bool {
-        self.pages.get(i).is_some_and(|page| {
-            let key = job(i, page, scale, thumbnail);
-            self.cache[thumbnail as usize]
-                .shown(key)
-                .is_some_and(|e| e.2)
-        })
-    }
     fn note(&mut self, key: Job, partial: bool) {
         let slot = (key.page, key.scale.to_bits());
         if key.thumbnail {
@@ -500,87 +490,106 @@ fn noticed(state: &Session, spans: &[(f32, f32)], view: Option<[f32; 4]>) -> boo
         _ => state.shown.iter().any(|(slot, partial)| !slot.1 && *partial),
     }
 }
-/// A step in the life of a render, for [`Probe`].
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// The view asked for the raster and it was queued.
-    Requested,
-    /// The worker took it.
-    Started,
-    /// The worker gave it up: it was replaced or scrolled out of view.
-    Abandoned,
-    /// It was drawn and handed to the view.
-    Completed,
-}
-/// One entry of the log of a [`Probe`]: step, page, scale, thumbnail.
-#[doc(hidden)]
-pub type Record = (Step, usize, f32, bool);
 /// Instrumentation of the render worker for the tests of this workspace. It
-/// is not part of the supported interface and may change without notice.
+/// is public only with the feature `test-probe`, which no release build has.
+mod probe {
+    use super::Job;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    /// A step in the life of a render, for [`Probe`].
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Step {
+        /// The view asked for the raster and it was queued.
+        Requested,
+        /// The worker took it.
+        Started,
+        /// The worker gave it up: it was replaced or scrolled out of view.
+        Abandoned,
+        /// It was drawn and handed to the view.
+        Completed,
+    }
+    /// One entry of the log of a [`Probe`]: step, page, scale, thumbnail.
+    pub type Record = (Step, usize, f32, bool);
+    /// Instrumentation of the render worker for the tests of this workspace. It
+    /// is not part of the supported interface and may change without notice.
+    pub struct Probe {
+        /// The page whose full-size render waits on the worker, or `usize::MAX`.
+        hold: std::sync::atomic::AtomicUsize,
+        /// Every step so far: step, page, scale, thumbnail. `None` records nothing.
+        log: Option<Mutex<Vec<Record>>>,
+    }
+    impl Default for Probe {
+        fn default() -> Self {
+            Self {
+                hold: std::sync::atomic::AtomicUsize::new(usize::MAX),
+                log: None,
+            }
+        }
+    }
+    // Only the tests record, hold and read the log.
+    #[cfg_attr(not(feature = "test-probe"), allow(dead_code))]
+    impl Probe {
+        /// A probe that keeps a log.
+        pub fn recording() -> Self {
+            Self {
+                log: Some(Mutex::new(vec![])),
+                ..Default::default()
+            }
+        }
+        /// Keep the worker waiting when it takes a full-size render of `page`,
+        /// until the render is abandoned or the hold is lifted with `None`.
+        pub fn hold(&self, page: Option<usize>) {
+            self.hold.store(page.unwrap_or(usize::MAX), Ordering::Relaxed)
+        }
+        /// The steps recorded so far: step, page, scale, thumbnail.
+        pub fn log(&self) -> Vec<Record> {
+            self.log
+                .as_ref()
+                .map(|log| log.lock().unwrap().clone())
+                .unwrap_or_default()
+        }
+        pub(crate) fn note(&self, step: Step, job: Job) {
+            if let Some(log) = &self.log {
+                log.lock()
+                    .unwrap()
+                    .push((step, job.page, job.scale, job.thumbnail))
+            }
+        }
+        /// Wait while `job` is held and not yet abandoned.
+        pub(crate) fn wait(&self, job: Job, stop: &AtomicBool) {
+            while !job.thumbnail
+                && self.hold.load(Ordering::Relaxed) == job.page
+                && !stop.load(Ordering::Relaxed)
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1))
+            }
+        }
+    }
+}
+#[cfg(not(feature = "test-probe"))]
+use probe::{Probe, Step};
+#[cfg(feature = "test-probe")]
 #[doc(hidden)]
-pub struct Probe {
-    /// The page whose full-size render waits on the worker, or `usize::MAX`.
-    hold: std::sync::atomic::AtomicUsize,
-    /// Every step so far: step, page, scale, thumbnail. `None` records nothing.
-    log: Option<Mutex<Vec<Record>>>,
-}
-impl Default for Probe {
-    fn default() -> Self {
-        Self {
-            hold: std::sync::atomic::AtomicUsize::new(usize::MAX),
-            log: None,
-        }
-    }
-}
-impl Probe {
-    /// A probe that keeps a log.
-    pub fn recording() -> Self {
-        Self {
-            log: Some(Mutex::new(vec![])),
-            ..Default::default()
-        }
-    }
-    /// Keep the worker waiting when it takes a full-size render of `page`,
-    /// until the render is abandoned or the hold is lifted with `None`.
-    pub fn hold(&self, page: Option<usize>) {
-        self.hold.store(page.unwrap_or(usize::MAX), Ordering::Relaxed)
-    }
-    /// The steps recorded so far: step, page, scale, thumbnail.
-    pub fn log(&self) -> Vec<Record> {
-        self.log
-            .as_ref()
-            .map(|log| log.lock().unwrap().clone())
-            .unwrap_or_default()
-    }
-    fn note(&self, step: Step, job: Job) {
-        if let Some(log) = &self.log {
-            log.lock()
-                .unwrap()
-                .push((step, job.page, job.scale, job.thumbnail))
-        }
-    }
-    /// Wait while `job` is held and not yet abandoned.
-    fn wait(&self, job: Job, stop: &AtomicBool) {
-        while !job.thumbnail
-            && self.hold.load(Ordering::Relaxed) == job.page
-            && !stop.load(Ordering::Relaxed)
-        {
-            std::thread::sleep(std::time::Duration::from_millis(1))
-        }
-    }
-}
+pub use probe::{Probe, Record, Step};
 fn invalidate(model: &VecModel<i32>, i: usize) {
     if let Some(old) = model.row_data(i) {
         model.set_row_data(i, old.wrapping_add(1))
     }
 }
 pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::PlatformError> {
-    window_probed(session, Arc::new(Probe::default()))
+    open(session, Arc::new(Probe::default()))
 }
 /// [`window`] with the render worker instrumented. For tests.
+#[cfg(feature = "test-probe")]
 #[doc(hidden)]
 pub fn window_probed(
+    session: Session,
+    probe: Arc<Probe>,
+) -> std::result::Result<ViewerWindow, slint::PlatformError> {
+    open(session, probe)
+}
+fn open(
     session: Session,
     probe: Arc<Probe>,
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
@@ -690,9 +699,9 @@ pub fn window_probed(
         }
     });
     let s = session.clone();
-    win.on_partial(move |i, k, thumb, _| {
-        s.borrow().offered_partial(i.max(0) as usize, k, thumb)
-    });
+    // The view reads the raster first, so this is the answer for the raster
+    // it was just handed and shows, not for what the cache holds.
+    win.on_partial(move |i, _, thumb, _| s.borrow().displayed_partial(i.max(0) as usize, thumb));
     let scrolling = requests.clone();
     let tell = announce.clone();
     win.on_scrolled(move |top, height, scale, gap| {
@@ -1042,7 +1051,6 @@ fn warning_follows_the_raster_on_screen() {
     s.cache[0].insert(sound, Pixels::new(1, 1), false);
     // In the cache is not on screen: only what was handed out counts.
     assert!(!s.displayed_partial(0, false));
-    assert!(s.offered_partial(0, 1., false));
     let handed = s.hand_out(old);
     assert!(handed.pixels.is_some() && handed.exact && handed.changed);
     assert!(s.displayed_partial(0, false));
@@ -1050,7 +1058,6 @@ fn warning_follows_the_raster_on_screen() {
     let handed = s.hand_out(new);
     assert!(handed.pixels.is_some() && !handed.exact && !handed.changed);
     assert!(s.displayed_partial(0, false));
-    assert!(s.offered_partial(0, 2., false));
     assert!(!s.hand_out(sound).changed);
     assert!(!s.displayed_partial(1, false));
     assert!(!s.displayed_partial(2, false));
@@ -1123,7 +1130,6 @@ fn warning_outlives_the_cache_entry() {
         s.hand_out(other);
     }
     assert!(s.cache[0].get(partial).is_none(), "the entry is still cached");
-    assert!(!s.offered_partial(0, 1., false));
     assert!(s.displayed_partial(0, false));
     assert!(noticed(&s, &spans, Some([0., 500., 1., 18.])));
     assert!(noticed(&s, &spans, None));

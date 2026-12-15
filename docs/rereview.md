@@ -873,3 +873,42 @@ the development machine; the CI run of the pull request is the test record.
 Not covered: the pixels of the Arabic text are not checked, because the
 fonts of a CI runner are not known to hold Arabic. The tip under the pointer
 is not exercised.
+
+# Fourth review of PR #1 (round 7)
+
+One review of `be968f5` said ship and one asked for one change before the
+merge and seven small ones. Nothing was built, tested or run on the
+development machine. The lock file was brought up to date with
+`cargo update -w --offline`, which resolves versions and compiles nothing.
+
+1. **The application is built with accessibility.** `nosos/Cargo.toml` turns
+   on the `accessibility` feature of Slint, which brings in AccessKit, so the
+   labels of the view reach screen readers. Eighteen crates are new in the
+   lock file, all under MIT, Apache-2.0 or both: `accesskit`,
+   `accesskit_atspi_common`, `accesskit_consumer`, `accesskit_ios`,
+   `accesskit_macos`, `accesskit_unix`, `accesskit_windows`,
+   `accesskit_winit` (Apache-2.0 only), `atspi`, `atspi-common`,
+   `atspi-proxies`, `phf`, `phf_generator`, `phf_macros`, `phf_shared`,
+   `zbus-lockstep`, `zbus-lockstep-macros` and `zbus_xml` (MIT only for the
+   last seven). CI has no desktop session and does not inspect the tree a
+   screen reader sees; `accessibility_is_compiled_in` checks only that the
+   feature is on and the window backend is locked with AccessKit.
+2. **One answer for the mark and its tip.** A small page has one property,
+   `incomplete`, read by both. It reads the raster first and then asks the
+   host, which answers from the record of what it handed out, not from the
+   cache.
+3. **No warning, nothing to read aloud.** The text of the bar has an empty
+   accessible label while there is no warning.
+4. **The test checks the first page has left the view** by looking at the
+   rows from the top of the list to the second page.
+5. **The narrow-window test checks the lines of the warning**: at least two,
+   each whole, with the fill of the bar above, under and beside them.
+6. **The refund test fails without the refund**: the last picture is 16
+   million pixels, more than the 15,222,784 a charged first picture leaves.
+7. **Arabic wording**: "تعذّر عرض جزء من إحدى الصفحات الظاهرة".
+8. **The worker probe is behind the feature `test-probe`**, which only the
+   tests of the application turn on. `Probe`, `Step`, `Record` and
+   `window_probed` are not in the crate without it.
+
+The window test now also moves the pointer onto the marked small page and
+checks that the tip appears and goes.

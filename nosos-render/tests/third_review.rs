@@ -1109,10 +1109,14 @@ fn r6_picture_over_the_decoder_limit_is_refunded() {
     let bytes = encoded(image::DynamicImage::ImageRgba8(image::RgbaImage::new(
         4096, 4096,
     )));
-    // Two separate pictures of 16.8 million pixels against an allowance of 32 million.
+    // Two separate pictures of 16.8 million pixels against an allowance of 32
+    // million. Without the refund the first would leave 15,222,784 pixels, so
+    // the last picture is 16 million: grey, which the decoder has room for.
     let (first, second): (std::sync::Arc<[u8]>, std::sync::Arc<[u8]>) =
         (bytes.to_vec().into(), bytes.to_vec().into());
-    let sound: std::sync::Arc<[u8]> = png(2000, 2000).into();
+    let sound = encoded(image::DynamicImage::ImageLuma8(
+        image::GrayImage::from_pixel(4000, 4000, image::Luma([40])),
+    ));
     let mut page = layout(&Document::default()).unwrap().remove(0);
     let slot = |y: f32| Rect {
         x: 100.,
@@ -1129,7 +1133,7 @@ fn r6_picture_over_the_decoder_limit_is_refunded() {
     assert!(marked(r.pixmap.pixel(150, 260).unwrap()));
     let px = r.pixmap.pixel(150, 410).unwrap();
     assert!(
-        px.red() > 150 && px.green() < 80,
+        !marked(px) && px.red() < 80 && px.green() < 80 && px.alpha() == 255,
         "pictures that were never decoded used up the allowance: {px:?}"
     );
 }

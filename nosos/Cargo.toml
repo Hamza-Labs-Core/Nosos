@@ -8,4 +8,8 @@ rust-version="1.95"
 
 [dependencies]
 nosos-slint.workspace=true
-slint={workspace=true,features=["backend-winit","renderer-software"]}
+# `accessibility` hands the labels of the view to screen readers (AccessKit).
+slint={workspace=true,features=["backend-winit","renderer-software","accessibility"]}
+
+[dev-dependencies]
+nosos-slint={workspace=true,features=["test-probe"]}
