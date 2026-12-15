@@ -8,4 +8,4 @@ rust-version="1.95"
 [dependencies]
 nosos-text.workspace=true
 roxmltree="0.21"
-zip={version="6",default-features=false,features=["deflate-flate2-zlib-rs"]}
+zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}

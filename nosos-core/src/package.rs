@@ -52,7 +52,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     let mut total = 0;
     for i in 0..count {
         let mut file = archive.by_index(i).map_err(|_| "invalid entry")?;
-        let name = file.name().to_owned();
+        let name = file.name().map_err(|_| "invalid entry name")?.into_owned();
         if name.len() > 512
             || name.is_empty()
             || name.starts_with('/')
