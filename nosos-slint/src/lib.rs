@@ -512,6 +512,9 @@ pub enum Step {
     /// It was drawn and handed to the view.
     Completed,
 }
+/// One entry of the log of a [`Probe`]: step, page, scale, thumbnail.
+#[doc(hidden)]
+pub type Record = (Step, usize, f32, bool);
 /// Instrumentation of the render worker for the tests of this workspace. It
 /// is not part of the supported interface and may change without notice.
 #[doc(hidden)]
@@ -519,7 +522,7 @@ pub struct Probe {
     /// The page whose full-size render waits on the worker, or `usize::MAX`.
     hold: std::sync::atomic::AtomicUsize,
     /// Every step so far: step, page, scale, thumbnail. `None` records nothing.
-    log: Option<Mutex<Vec<(Step, usize, f32, bool)>>>,
+    log: Option<Mutex<Vec<Record>>>,
 }
 impl Default for Probe {
     fn default() -> Self {
@@ -543,7 +546,7 @@ impl Probe {
         self.hold.store(page.unwrap_or(usize::MAX), Ordering::Relaxed)
     }
     /// The steps recorded so far: step, page, scale, thumbnail.
-    pub fn log(&self) -> Vec<(Step, usize, f32, bool)> {
+    pub fn log(&self) -> Vec<Record> {
         self.log
             .as_ref()
             .map(|log| log.lock().unwrap().clone())
