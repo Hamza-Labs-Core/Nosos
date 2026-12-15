@@ -6,6 +6,8 @@ use std::{
 };
 pub type Parts = BTreeMap<String, Arc<[u8]>>;
 const MB: usize = 1024 * 1024;
+/// Nodes in one parsed part.
+const NODES: usize = 300_000;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     if bytes.len() > 32 * MB || bytes.len() < 22 {
         return Err("invalid package size");
@@ -99,7 +101,7 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
         s,
         roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 300_000,
+            nodes_limit: NODES as u32,
             ..Default::default()
         },
     )
@@ -112,31 +114,108 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
     Ok(tree)
 }
 
+/// The most estimated memory for a part that is parsed, read and dropped on
+/// its own: a header, the notes, the comments, a relationship part.
+pub const PART: usize = 16 * MB;
+/// Estimated memory for the main document part.
+pub const MAIN: usize = 48 * MB;
+/// Estimated memory for every parsed part alive at one time: the main part,
+/// the parts that stay parsed beside it (styles, settings, numbering and its
+/// relationships), and the one part being read on its own.
+pub const SHARED: usize = 64 * MB;
+/// The share of [`SHARED`] kept back for the part being read on its own, so
+/// that a large body and large styles cannot leave nothing for the notes.
+pub const RESERVE: usize = 8 * MB;
+
 /// Bound the DOM without dropping the entire body. Close open elements at a token
 /// boundary, and keep the normal strict XML parser for the retained prefix.
-pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
+///
+/// `budget` is the estimated memory the parsed part may take. What the part
+/// uses is taken off it, so parts that are held in memory together are given
+/// one budget between them rather than a full allowance each.
+pub fn bounded_xml<'a>(
+    data: &'a [u8],
+    budget: &mut usize,
+) -> Result<(std::borrow::Cow<'a, [u8]>, bool)> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(data);
     let mut stack: Vec<Vec<u8>> = vec![];
-    // Budget source bytes plus estimated DOM and attribute storage. Keep
-    // scanning after the cutoff to retain a trailing direct body/sectPr.
+    // Estimate what the strict parser allocates for the retained prefix, and
+    // stay under its node limit, which rejects rather than cuts. It reserves
+    // one attribute record for every `=` in the text, wherever the sign is,
+    // and one node record for every `<`; an element that declares a
+    // namespace copies the whole scope it inherits. Ordinary Word markup
+    // spends about a hundred nodes on a short paragraph, so the node count is
+    // what a long report reaches first. The cut is made in front of the token
+    // that does not fit, since one text or comment can be the whole part.
+    // Keep scanning after the cutoff to retain a trailing direct body/sectPr.
+    const NODE: usize = 80;
+    const ATTRIBUTE: usize = 72;
+    const SCOPE: usize = 8;
+    let count = |source: &[u8], byte: u8| source.iter().filter(|b| **b == byte).count();
+    let limit = *budget;
     let mut work = 0usize;
+    let mut nodes = 0usize;
     let mut prefix = None;
     let mut section = None;
     let mut tail = None;
+    // Namespaces in scope for each open element.
+    let mut scopes: Vec<usize> = vec![];
+    let mut rooted = false;
     loop {
         let at = reader.buffer_position() as usize;
         let event = reader.read_event().map_err(|_| "invalid XML")?;
         let end = reader.buffer_position() as usize;
-        work += end - at;
+        let source = data.get(at..end).unwrap_or_default();
+        let mut cost = end - at + ATTRIBUTE * count(source, b'=');
+        let mut scope = scopes.last().copied().unwrap_or(1);
+        let mut node = 0;
         match &event {
             Event::DocType(_) => return Err("DTD disabled"),
             Event::Start(e) | Event::Empty(e) => {
-                let attrs = e.attributes().take(65).count();
+                let mut attrs = 0;
+                let mut declared = 0;
+                for a in e.attributes().take(65) {
+                    attrs += 1;
+                    let key = a.as_ref().map_or(&b""[..], |a| a.key.as_ref());
+                    if key == b"xmlns" || key.starts_with(b"xmlns:") {
+                        declared += 1
+                    }
+                }
                 if attrs > 64 || stack.len() >= 64 {
                     return Err("XML limit");
                 }
-                work += 96 + attrs * 64;
+                if declared > 0 {
+                    scope += declared;
+                    cost += scope * SCOPE
+                }
+                cost += NODE;
+                node = 1
+            }
+            Event::End(_) | Event::Eof => (),
+            _ => {
+                // A comment or a CDATA section can be full of `<`.
+                cost += NODE * count(source, b'<').max(1);
+                node = 1
+            }
+        }
+        if prefix.is_none() && (work + cost > limit || nodes + node > NODES - 8192) {
+            if !rooted {
+                // Not even the root element fits what is left of the budget.
+                return Ok((std::borrow::Cow::Borrowed(&b"<x/>"[..]), true));
+            }
+            let mut bytes = data[..at].to_vec();
+            for tag in stack.iter().rev().take(stack.len().saturating_sub(2)) {
+                close(&mut bytes, tag)
+            }
+            prefix = Some((bytes, stack[..stack.len().min(2)].to_vec()));
+            *budget = limit.saturating_sub(work);
+        }
+        work += cost;
+        nodes += node;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                rooted = true;
                 if prefix.is_some()
                     && stack.len() == 2
                     && stack[1].rsplit(|b| *b == b':').next() == Some(b"body")
@@ -145,14 +224,16 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
                     section = Some((at, work));
                 }
                 if matches!(event, Event::Start(_)) {
-                    stack.push(e.name().as_ref().to_owned())
+                    stack.push(e.name().as_ref().to_owned());
+                    scopes.push(scope)
                 }
             }
             Event::End(_) => {
                 stack.pop();
+                scopes.pop();
             }
             Event::Eof => break,
-            _ => work += 96,
+            _ => (),
         }
         if stack.len() == 2 {
             if let Some((start, cost)) = section.take() {
@@ -161,13 +242,9 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
                 }
             }
         }
-        if prefix.is_none() && work > 24 * MB && !stack.is_empty() {
-            let mut bytes = data[..end].to_vec();
-            for tag in stack.iter().rev().take(stack.len().saturating_sub(2)) {
-                close(&mut bytes, tag)
-            }
-            prefix = Some((bytes, stack[..stack.len().min(2)].to_vec()));
-        }
+    }
+    if prefix.is_none() {
+        *budget = limit.saturating_sub(work)
     }
     fn close(data: &mut Vec<u8>, tag: &[u8]) {
         data.extend_from_slice(b"</");

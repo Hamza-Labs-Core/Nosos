@@ -14,5 +14,9 @@ arboard={version="3",default-features=false}
 
 unicode-casefold="0.2"
 
+[features]
+# Makes the worker probe public for the tests of the workspace. Not for hosts.
+test-probe=[]
+
 [dev-dependencies]
 zip={version="9.9",default-features=false}

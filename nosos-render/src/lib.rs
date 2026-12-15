@@ -3,6 +3,7 @@
 use nosos_core::{Color, Item, Page, Rect, Result};
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
 };
@@ -29,6 +30,8 @@ fn paint(c: Color) -> Paint<'static> {
     p.set_color_rgba8(c[0], c[1], c[2], 255);
     p
 }
+/// The error of a picture that is sound but over a limit of the renderer.
+const OVER: &str = "image budget";
 #[cfg(test)]
 std::thread_local! {static ATTEMPTS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
 fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
@@ -37,9 +40,12 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .map_err(|_| "image format")?
         .into_dimensions()
         .map_err(|_| "image dimensions")?;
-    *remaining = remaining
-        .checked_sub(u64::from(w) * u64::from(h))
-        .ok_or("image budget")?;
+    // A picture that is never decoded takes nothing from the pictures after it.
+    if w > 4096 || h > 4096 {
+        return Err(OVER);
+    }
+    let pixels = u64::from(w) * u64::from(h);
+    *remaining = remaining.checked_sub(pixels).ok_or(OVER)?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "image format")?;
@@ -50,22 +56,172 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     reader.limits(limits);
     #[cfg(test)]
     ATTEMPTS.with(|a| a.set(a.get() + 1));
-    let img = reader
-        .decode()
-        .map_err(|_| "invalid or oversized image")?
-        .into_rgba8();
+    let img = match reader.decode() {
+        Ok(img) => img.into_rgba8(),
+        // A sound picture that needs more memory than the decoder may take
+        // is content this renderer left out, not a damaged file. It was
+        // turned away before any of it was decoded, so it gives back what it
+        // was charged. A damaged picture stays charged: the decoder worked
+        // on it until it failed.
+        Err(image::ImageError::Limits(_)) => {
+            *remaining += pixels;
+            return Err(OVER);
+        }
+        Err(_) => return Err("invalid image"),
+    };
     let mut map = Pixmap::new(img.width(), img.height()).ok_or("empty image")?;
     for (pixel, v) in map.pixels_mut().iter_mut().zip(img.pixels()) {
         *pixel = tiny_skia::ColorU8::from_rgba(v[0], v[1], v[2], v[3]).premultiply()
     }
     Ok(map)
 }
-fn fill(map: &mut Pixmap, r: Rect, p: &Paint<'_>, t: Transform) {
-    if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
-        map.fill_rect(rect, p, t, None)
+/// Work allowed for one page, in units of roughly one filled pixel. Each kind
+/// of item has its own allowance so that drawings cannot starve the text.
+struct Budget {
+    /// Rectangles, rules and placeholders.
+    shapes: u64,
+    /// Bitmaps, by composited pixel.
+    bitmaps: u64,
+    /// Glyphs, by covered pixel plus a fixed cost each.
+    glyphs: u64,
+}
+/// Take `cost` from the allowance if it is there. An item that does not fit
+/// is left out on its own: the allowance stays for the smaller ones after it.
+fn spend(budget: &mut u64, cost: f32) -> bool {
+    let cost = cost.max(0.) as u64;
+    if *budget < cost {
+        return false;
+    }
+    *budget -= cost;
+    true
+}
+/// The part of `r` on a page of the given size, if any.
+fn clip(r: Rect, width: f32, height: f32) -> Option<Rect> {
+    let (x, y) = (r.x.max(0.), r.y.max(0.));
+    let (w, h) = ((r.x + r.w).min(width) - x, (r.y + r.h).min(height) - y);
+    (w > 0. && h > 0.).then_some(Rect { x, y, w, h })
+}
+/// The part of a segment inside the page, with a small margin for its width.
+fn clip_segment(a: [f32; 2], b: [f32; 2], width: f32, height: f32) -> Option<[[f32; 2]; 2]> {
+    let (mut t0, mut t1) = (0f32, 1f32);
+    let d = [b[0] - a[0], b[1] - a[1]];
+    for (p, q) in [
+        (-d[0], a[0] + 2.),
+        (d[0], width + 2. - a[0]),
+        (-d[1], a[1] + 2.),
+        (d[1], height + 2. - a[1]),
+    ] {
+        if p == 0. {
+            if q < 0. {
+                return None;
+            }
+        } else if p < 0. {
+            t0 = t0.max(q / p)
+        } else {
+            t1 = t1.min(q / p)
+        }
+    }
+    (t0 <= t1).then(|| {
+        [
+            [a[0] + d[0] * t0, a[1] + d[1] * t0],
+            [a[0] + d[0] * t1, a[1] + d[1] * t1],
+        ]
+    })
+}
+struct Canvas {
+    map: Pixmap,
+    scale: f32,
+    width: f32,
+    height: f32,
+    budget: Budget,
+    /// Something on the page was left out to stay within the allowance.
+    partial: bool,
+}
+impl Canvas {
+    fn fill(&mut self, r: Rect, c: Color) {
+        let Some(r) = clip(r, self.width, self.height) else {
+            return;
+        };
+        if !spend(
+            &mut self.budget.shapes,
+            r.w * r.h * self.scale * self.scale + 64.,
+        ) {
+            self.partial = true;
+            return;
+        }
+        if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
+            let t = Transform::from_scale(self.scale, self.scale);
+            self.map.fill_rect(rect, &paint(c), t, None)
+        }
+    }
+    fn line(&mut self, a: [f32; 2], b: [f32; 2], c: Color, width: f32) {
+        let Some([a, b]) = clip_segment(a, b, self.width, self.height) else {
+            return;
+        };
+        let length = (b[0] - a[0]).hypot(b[1] - a[1]) * self.scale;
+        if !spend(&mut self.budget.shapes, length * 4. + 64.) {
+            self.partial = true;
+            return;
+        }
+        let mut path = PathBuilder::new();
+        path.move_to(a[0], a[1]);
+        path.line_to(b[0], b[1]);
+        if let Some(path) = path.finish() {
+            let stroke = Stroke {
+                width,
+                ..Default::default()
+            };
+            let t = Transform::from_scale(self.scale, self.scale);
+            self.map.stroke_path(&path, &paint(c), &stroke, t, None)
+        }
+    }
+    fn placeholder(&mut self, r: Rect) {
+        self.fill(r, [220, 224, 230]);
+        let c = [140, 150, 160];
+        self.line([r.x, r.y], [r.x + r.w, r.y + r.h], c, 1.);
+        self.line([r.x + r.w, r.y], [r.x, r.y + r.h], c, 1.);
     }
 }
+/// A rendered page, and whether all of it could be drawn.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Rendered {
+    pub pixmap: Pixmap,
+    /// Part of the page was left out to keep the work for one page bounded.
+    /// The allowance grows with the pixel size, so the same page can be whole
+    /// at one zoom and partial at another. A host must tell the reader; see
+    /// [`PARTIAL_NOTICE`].
+    pub partial: bool,
+}
+/// What to tell the reader while a partial page is in view, in English and
+/// Arabic. It does not name the page: a host that shows it beside one page
+/// can say which.
+pub const PARTIAL_NOTICE: [&str; 2] = [
+    "Part of a page in view couldn't be shown",
+    "تعذّر عرض جزء من إحدى الصفحات الظاهرة",
+];
+/// Render a page, without the report of what was left out.
+#[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]
 pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
+    render_checked(page, scale, &AtomicBool::new(false)).map(|r| r.pixmap)
+}
+/// Render a page until `cancel` is set, then return `Err("cancelled")`,
+/// without the report of what was left out.
+#[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]
+pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixmap> {
+    render_checked(page, scale, cancel).map(|r| r.pixmap)
+}
+/// Render a page until `cancel` is set, then return `Err("cancelled")`.
+///
+/// The work for one page is bounded whatever the display list holds. Items
+/// outside the page are skipped. An item that does not fit the allowance left
+/// for its kind is left out, a picture with a placeholder in its place, and
+/// the result says so in [`Rendered::partial`]. A page that layout produced
+/// within its own limits fits at every scale, unless it holds a picture this
+/// renderer does not decode: one over 4,096 pixels a side, or one that needs
+/// more than 48 MiB to decode. Such a picture is a placeholder and the page
+/// is partial.
+pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
     if w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 || !(0.01..=8.).contains(&scale) {
@@ -73,11 +229,32 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
     }
     let mut map = Pixmap::new(w, h).ok_or("invalid page")?;
     map.fill(tiny_skia::Color::WHITE);
-    let t = Transform::from_scale(scale, scale);
+    let pixels = w as u64 * h as u64;
+    let mut canvas = Canvas {
+        map,
+        scale,
+        width: page.width,
+        height: page.height,
+        budget: Budget {
+            shapes: pixels * 8 + 2_000_000,
+            // Layout allows four page areas of pictures on a page.
+            bitmaps: pixels * 4 + pixels / 8 + 4096,
+            // Layout allows 32,000 glyphs on a page, at 256 each before
+            // their area, so a page it produced fits at a thumbnail scale.
+            glyphs: pixels * 16 + 12_000_000,
+        },
+        partial: false,
+    };
+    let stopped = || cancel.load(Ordering::Relaxed);
     let mut remaining = 32_000_000u64;
     let mut images = std::collections::HashMap::new();
-    let mut count = 0;
+    // One outline for every repeat of a glyph, with its bounds in font units.
+    let mut outlines = std::collections::HashMap::new();
+    let mut drawn = 0usize;
     for item in &page.items {
+        if stopped() {
+            return Err("cancelled");
+        }
         match item {
             Item::Glyphs {
                 origin,
@@ -86,56 +263,76 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
             } => {
                 let p = paint(*color);
                 for g in glyphs {
-                    let face = g.font.face();
-                    let k = g.size * scale / face.units_per_em() as f32;
-                    let mut outline = Outline(PathBuilder::new());
-                    if face.outline_glyph(GlyphId(g.id), &mut outline).is_some() {
-                        if let Some(path) = outline.0.finish() {
-                            let transform = Transform::from_row(
-                                k,
-                                0.,
-                                0.,
-                                -k,
-                                (origin[0] + g.x) * scale,
-                                (origin[1] + g.y) * scale,
-                            );
-                            map.fill_path(&path, &p, FillRule::Winding, transform, None)
-                        }
+                    drawn += 1;
+                    if drawn.is_multiple_of(512) && stopped() {
+                        return Err("cancelled");
                     }
+                    let face = g.font.face();
+                    let key = (std::ptr::from_ref(face) as usize, g.id);
+                    let outline = outlines.entry(key).or_insert_with(|| {
+                        let mut outline = Outline(PathBuilder::new());
+                        face.outline_glyph(GlyphId(g.id), &mut outline)?;
+                        outline.0.finish()
+                    });
+                    let Some(path) = outline else { continue };
+                    let k = g.size * scale / face.units_per_em() as f32;
+                    let (x, y) = ((origin[0] + g.x) * scale, (origin[1] + g.y) * scale);
+                    // Skip a glyph that cannot touch the pixmap before any
+                    // path work, and charge the rest by the area they cover.
+                    let b = path.bounds();
+                    let left = (x + b.left() * k).max(0.);
+                    let right = (x + b.right() * k).min(w as f32);
+                    let top = (y - b.bottom() * k).max(0.);
+                    let bottom = (y - b.top() * k).min(h as f32);
+                    if !(right > left && bottom > top) {
+                        continue;
+                    }
+                    let cost = (right - left + 1.) * (bottom - top + 1.) + 256.;
+                    if !spend(&mut canvas.budget.glyphs, cost) {
+                        canvas.partial = true;
+                        continue;
+                    }
+                    let transform = Transform::from_row(k, 0., 0., -k, x, y);
+                    canvas
+                        .map
+                        .fill_path(path, &p, FillRule::Winding, transform, None)
                 }
             }
-            Item::Line(a, b, c) => {
-                let mut path = PathBuilder::new();
-                path.move_to(a[0], a[1]);
-                path.line_to(b[0], b[1]);
-                if let Some(path) = path.finish() {
-                    map.stroke_path(
-                        &path,
-                        &paint(*c),
-                        &Stroke {
-                            width: 0.7,
-                            ..Default::default()
-                        },
-                        t,
-                        None,
-                    )
-                }
-            }
-            Item::Rect(r, c) => fill(&mut map, *r, &paint(*c), t),
+            Item::Line(a, b, c) => canvas.line(*a, *b, *c, 0.7),
+            Item::Rect(r, c) => canvas.fill(*r, *c),
             Item::Image(r, Some(data)) => {
-                count += 1;
-                let image = if count <= 128 {
-                    images
-                        .entry(data.as_ptr())
-                        .or_insert_with(|| decode(data, &mut remaining).ok())
-                        .as_ref()
-                } else {
-                    None
-                };
-                let Some(image) = image else {
-                    placeholder(&mut map, *r, t);
+                // A bitmap off the page is never decoded.
+                let Some(visible) = clip(*r, page.width, page.height) else {
                     continue;
                 };
+                // At most 128 different pictures are decoded for one page.
+                // Every further use of one of them is free.
+                let key = data.as_ptr();
+                if images.len() < 128 || images.contains_key(&key) {
+                    images
+                        .entry(key)
+                        .or_insert_with(|| decode(data, &mut remaining).map_err(|e| e == OVER));
+                }
+                let image = match images.get(&key) {
+                    Some(Ok(image)) => image,
+                    other => {
+                        // A damaged picture is the document's own fault. One
+                        // over a limit is content this renderer left out.
+                        canvas.partial |= !matches!(other, Some(Err(false)));
+                        canvas.placeholder(*r);
+                        continue;
+                    }
+                };
+                // Past the allowance this bitmap is left out and marked. The
+                // allowance stays for the bitmaps after it.
+                if !spend(
+                    &mut canvas.budget.bitmaps,
+                    visible.w * visible.h * scale * scale,
+                ) {
+                    canvas.partial = true;
+                    canvas.placeholder(*r);
+                    continue;
+                }
                 let transform = Transform::from_row(
                     scale * r.w / image.width() as f32,
                     0.,
@@ -144,7 +341,7 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                     r.x * scale,
                     r.y * scale,
                 );
-                map.draw_pixmap(
+                canvas.map.draw_pixmap(
                     0,
                     0,
                     image.as_ref(),
@@ -156,25 +353,14 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                     None,
                 )
             }
-            Item::Image(r, None) => {
-                placeholder(&mut map, *r, t);
-            }
+            Item::Image(r, None) => canvas.placeholder(*r),
             Item::Link(..) => (),
         }
     }
-    Ok(map)
-}
-
-fn placeholder(map: &mut Pixmap, r: Rect, t: Transform) {
-    fill(map, r, &paint([220, 224, 230]), t);
-    let mut path = PathBuilder::new();
-    path.move_to(r.x, r.y);
-    path.line_to(r.x + r.w, r.y + r.h);
-    path.move_to(r.x + r.w, r.y);
-    path.line_to(r.x, r.y + r.h);
-    if let Some(path) = path.finish() {
-        map.stroke_path(&path, &paint([140, 150, 160]), &Stroke::default(), t, None)
-    }
+    Ok(Rendered {
+        pixmap: canvas.map,
+        partial: canvas.partial,
+    })
 }
 
 #[test]
@@ -196,8 +382,9 @@ fn damaged_blob_once() {
             Some(blob.clone()),
         ))
     }
-    render(&page, 0.1).unwrap();
+    let r = render_checked(&page, 0.1, &AtomicBool::new(false)).unwrap();
     assert_eq!(ATTEMPTS.with(|a| a.get()), 1);
+    assert!(!r.partial, "a damaged picture is not content left out");
 }
 
 #[test]
@@ -207,4 +394,40 @@ fn charge_failed_decode() {
     let mut budget = 4096;
     assert!(decode(&png, &mut budget).is_err());
     assert_eq!(budget, 0);
+}
+
+#[test]
+fn oversized_picture_is_not_charged() {
+    // Only the header is read: 5000 by 6000 pixels are never decoded.
+    let mut png = Pixmap::new(8, 8).unwrap().encode_png().unwrap();
+    png[16..20].copy_from_slice(&5000u32.to_be_bytes());
+    png[20..24].copy_from_slice(&6000u32.to_be_bytes());
+    // The header chunk carries a checksum of its type and its data.
+    let mut crc = !0u32;
+    for byte in &png[12..29] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            }
+        }
+    }
+    png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    let mut budget = 32_000_000;
+    assert_eq!(decode(&png, &mut budget).err(), Some(OVER));
+    assert_eq!(budget, 32_000_000);
+}
+
+#[test]
+fn picture_over_the_decoder_limit_is_refunded() {
+    // Sound, 4096 pixels a side, and more than the decoder may allocate.
+    let mut png = Cursor::new(vec![]);
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(4096, 4096))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut budget = 32_000_000;
+    assert_eq!(decode(png.get_ref(), &mut budget).err(), Some(OVER));
+    assert_eq!(budget, 32_000_000, "a picture never decoded was charged");
 }

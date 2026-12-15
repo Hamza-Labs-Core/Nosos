@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+// These tests draw through the plain entry point, which is kept for hosts
+// that do not show the result to a reader.
+#![allow(deprecated)]
 // Re-review adversarial reproductions. Each asserts the CORRECT behaviour.
 use nosos_core::*;
 use nosos_text::{Font, Options, Span, Style};
@@ -496,7 +499,9 @@ fn a11_hostile_parse_time_bounded() {
         .collect();
     let bytes = pack(&refs);
     let t = std::time::Instant::now();
-    let r = nosos_core::parse(&bytes).and_then(|d| layout(&d).map(|p| (d.truncated, p.len())));
+    let parsed = nosos_core::parse(&bytes);
+    eprintln!("parsed in {:?}", t.elapsed());
+    let r = parsed.and_then(|d| layout(&d).map(|p| (d.truncated, p.len())));
     eprintln!("{:?} in {:?}", r, t.elapsed());
     assert!(t.elapsed().as_secs_f32() < 5.);
 }
@@ -756,13 +761,18 @@ fn odt_work() {
         ),
         (
             "styles.xml",
+            // The work limit is reached through a style that is costly to
+            // apply. Plain paragraphs no longer come near it.
             &format!(
-                "<styles><header>{}</header></styles>",
-                "<p>header</p>".repeat(24000)
+                "<styles><style name='s'>{}</style><header>{}</header></styles>",
+                "<text-properties font-size='12pt'/>".repeat(1000),
+                "<p style-name='s'>header</p>".repeat(24000)
             ),
         ),
     ]);
+    let t = std::time::Instant::now();
     let d = parse(&data).unwrap();
+    eprintln!("parsed in {:?}", t.elapsed());
     assert!(d.truncated);
     assert!(all_text(&pages(&data)).contains("body"));
 }

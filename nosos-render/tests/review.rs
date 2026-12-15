@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+// These tests draw through the plain entry point, which is kept for hosts
+// that do not show the result to a reader.
+#![allow(deprecated)]
 // Review reproductions. Each test asserts the CORRECT behaviour; a failure demonstrates a defect.
 use nosos_core::*;
 use nosos_text::{Font, Options, Span, Style};
@@ -1025,7 +1028,7 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..170000)
+        (0..320000)
             .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );

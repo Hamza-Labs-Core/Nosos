@@ -8,7 +8,9 @@ fn tag(n: Node<'_>) -> &str {
 }
 fn attr<'a>(n: Node<'a>, k: &str) -> &'a str {
     n.attributes()
-        .find(|a| a.name() == k && (a.value().len() <= 4096 || matches!(k, "href" | "Target")))
+        .find(|a| {
+            a.name() == k && (a.value().len() <= 4096 || matches!(k, "href" | "Target" | "instr"))
+        })
         .map_or("", |a| a.value())
 }
 fn child<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
@@ -16,6 +18,30 @@ fn child<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
 }
 fn value<'a>(n: Node<'a>, k: &str) -> &'a str {
     child(n, k).map_or("", |c| attr(c, "val"))
+}
+/// A border named by reading direction is stored with the physical name that
+/// a left-to-right table gives it. Mirrored tables swap the pair afterwards.
+fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
+    child(borders, side).or_else(|| match side {
+        "left" => child(borders, "start"),
+        "right" => child(borders, "end"),
+        _ => None,
+    })
+}
+/// The languages that change shaping or justification. Tags differ in case
+/// and separator between producers ("ur-PK", "UR_pk").
+fn language(tag: &str) -> Option<&'static str> {
+    let code = tag.split(['-', '_']).next().unwrap_or_default();
+    ["fa", "ur", "ar"]
+        .into_iter()
+        .find(|known| code.eq_ignore_ascii_case(known))
+}
+/// A reference that leaves the package: any scheme or network path, an
+/// absolute path, or a relative one that climbs out with "..".
+fn outside(url: &str) -> bool {
+    classify_link(url) != LinkScheme::Relative
+        || url.starts_with('/')
+        || url.split('/').any(|part| part == "..")
 }
 fn on(s: &str) -> bool {
     !matches!(s, "false" | "0" | "off" | "none")
@@ -148,12 +174,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                 } else {
                     attr(prop, "bidi")
                 };
-                f.language = match lang.split('-').next() {
-                    Some("fa") => Some("fa"),
-                    Some("ur") => Some("ur"),
-                    Some("ar") => Some("ar"),
-                    _ => None,
-                }
+                f.language = language(lang)
             }
             "rFonts" => {
                 for (key, slot) in [
@@ -234,6 +255,13 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                         "break-after" => f.break_after = v == "page",
                         "hyphenate" => f.hyphenate = on(v),
                         "num-format" => f.eastern = v == "١",
+                        // The complex-script language governs Arabic-script text.
+                        "language-complex" => f.language = language(v),
+                        "language" if prop.attributes().all(|a| a.name() != "language-complex") => {
+                            if let Some(known) = language(v) {
+                                f.language = Some(known)
+                            }
+                        }
                         _ => (),
                     }
                 }
@@ -261,11 +289,13 @@ struct Reader<'a> {
     directory: String,
     default: Format,
     work: usize,
+    /// The number of the last `w:r` read.
+    run: u32,
 }
 impl<'a> Reader<'a> {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 2_000_000 {
+        if self.work > 20_000_000 {
             Err("document work limit")
         } else {
             Ok(())
@@ -274,7 +304,23 @@ impl<'a> Reader<'a> {
     fn style(&mut self, id: &str, f: &mut Format, toggle_layer: bool) -> Result<()> {
         let mut id = id;
         let mut stack = vec![];
-        let inherited = (self.word && toggle_layer).then(|| f.clone());
+        // A toggle switched on by the document defaults is not a style layer
+        // to toggle against: the property stays on.
+        let inherited = (self.word && toggle_layer).then(|| {
+            let mut base = f.clone();
+            let d = &self.default;
+            base.bold &= !d.bold;
+            base.italic &= !d.italic;
+            base.strike &= !d.strike;
+            base.hidden &= !d.hidden;
+            if d.cs_bold == Some(true) {
+                base.cs_bold = Some(false)
+            }
+            if d.cs_italic == Some(true) {
+                base.cs_italic = Some(false)
+            }
+            base
+        });
         while !id.is_empty() {
             let Some(&n) = self.styles.get(id) else { break };
             if stack.len() == 24 || stack.contains(&n) {
@@ -289,14 +335,25 @@ impl<'a> Reader<'a> {
             };
         }
         for n in stack.into_iter().rev() {
-            for _ in n.descendants() {
-                self.charge(1)?
+            // Applying a style reads every property and its attributes.
+            for d in n.descendants() {
+                self.charge(1 + d.attributes().len())?
             }
             apply(n, f, inherited.as_ref())
         }
         Ok(())
     }
     fn metadata(&mut self, n: Node<'a>) {
+        // Any ODF element can point outside the package: pictures, objects,
+        // plugins, applets, scripts, fill images, linked sections, and
+        // hyperlinks on text or on a drawing. They are listed here, from the
+        // whole tree, whether or not the element is ever laid out.
+        if !self.word {
+            let url = attr(n, "href");
+            if !url.is_empty() && outside(url) {
+                self.doc.external.push(url.into())
+            }
+        }
         let section = &mut self.doc.section;
         match tag(n) {
             "style" => {
@@ -315,15 +372,6 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
-            "background-image" | "section-source" | "table-source" | "object"
-            | "floating-frame"
-                if !self.word =>
-            {
-                let url = attr(n, "href");
-                if classify_link(url) != LinkScheme::Relative || url.starts_with("../") {
-                    self.doc.external.push(url.into())
-                }
-            }
             "changed-region" => {
                 self.revisions.insert(attr(n, "id"), n);
             }
@@ -419,7 +467,7 @@ impl<'a> Reader<'a> {
         }
     }
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
-        self.charge(32)?;
+        self.charge(8)?;
         let mut f = base.clone();
         let mut picture = None;
         let mut text = String::new();
@@ -432,6 +480,10 @@ impl<'a> Reader<'a> {
                 "pPr" | "rPr" | "instrText" | "object" | "oleObject" | "control" | "script"
                 | "scripts" | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
                 "r" => {
+                    // Everything inside one `w:r` is one run, however many
+                    // text children it has.
+                    self.run += 1;
+                    f.run = self.run;
                     if let Some(r) = child(n, "rPr") {
                         self.style(value(r, "rStyle"), &mut f, true)?;
                         properties(r, &mut f)
@@ -508,6 +560,7 @@ impl<'a> Reader<'a> {
                 "annotation" | "note" => {
                     let comment = tag(n) == "annotation";
                     let mut note = Paragraph::default();
+                    self.charge(n.descendants().count())?;
                     for c in n.descendants().filter(|c| tag(*c) == "p") {
                         if c.ancestors()
                             .skip(1)
@@ -539,15 +592,15 @@ impl<'a> Reader<'a> {
                         Arc::from(attr(n, "href"))
                     };
                     if !href.is_empty() {
-                        f.link = Some(href.clone());
+                        f.link = Some(href);
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
-                        if !self.word {
-                            self.doc.external.push(href)
-                        }
                     }
                 }
                 "drawing" | "image" | "pict" => {
+                    // The subtree is searched for text boxes, the picture,
+                    // its extent and its anchor.
+                    self.charge(4 * n.descendants().count())?;
                     let mut boxes = false;
                     for boxed in n.descendants().filter(|a| {
                         tag(*a) == "txbxContent"
@@ -582,12 +635,7 @@ impl<'a> Reader<'a> {
                         (url, ext, dim("cx"), dim("cy"))
                     } else {
                         let url = attr(n, "href");
-                        let ext = classify_link(url) != LinkScheme::Relative
-                            || url.starts_with('/')
-                            || url.starts_with("..");
-                        if ext {
-                            self.doc.external.push(url.into())
-                        }
+                        let ext = outside(url);
                         let parent = n.parent_element().unwrap_or(n);
                         (
                             Arc::<str>::from(url),
@@ -682,8 +730,8 @@ impl<'a> Reader<'a> {
         let num = self.numbering.get(&*f.list).copied();
         let abstract_num = num.and_then(|a| self.abstracts.get(value(a, "abstractNumId")).copied());
         for node in [num, abstract_num].into_iter().flatten() {
-            for _ in node.descendants() {
-                self.charge(1)?
+            for d in node.descendants() {
+                self.charge(1 + d.attributes().len())?
             }
         }
         let level = |j: usize| {
@@ -735,7 +783,9 @@ impl<'a> Reader<'a> {
                 &number(count.checked_sub(1).unwrap_or(base), fmt),
             );
             if label.len() > 4096 {
-                return Err("document work limit");
+                // One absurd label costs its own marker, not the document.
+                self.doc.truncated = true;
+                return Ok("•  ".into());
             }
         }
         self.charge(label.len())?;
@@ -943,6 +993,12 @@ impl<'a> Reader<'a> {
                     covered -= 1;
                     continue;
                 }
+                if col >= 64 {
+                    // Keep the table and the document. Only the cells past
+                    // the column limit are dropped.
+                    self.doc.truncated = true;
+                    break;
+                }
                 let pr = child(c, "tcPr")
                     .or_else(|| {
                         self.styles
@@ -957,7 +1013,7 @@ impl<'a> Reader<'a> {
                 }
                 .parse::<usize>()
                 .unwrap_or(1)
-                .clamp(1, 64);
+                .clamp(1, 64 - col);
                 self.charge(128)?;
                 covered = span - 1;
                 let mut cell = Cell {
@@ -991,7 +1047,7 @@ impl<'a> Reader<'a> {
                     cell.fill = color(attr(sh, "fill"))
                 }
                 let border = |side: &str| -> Option<Option<Color>> {
-                    let edge = |node: Node<'_>| {
+                    let drawn = |node: Node<'_>| {
                         if matches!(attr(node, "val"), "nil" | "none") {
                             None
                         } else {
@@ -1001,13 +1057,13 @@ impl<'a> Reader<'a> {
                     borders
                         .iter()
                         .flatten()
-                        .find_map(|b| child(*b, side).map(edge))
+                        .find_map(|b| edge(*b, side).map(drawn))
                 };
                 let odf = attr(pr, "border").split_whitespace().find_map(color);
                 cell.border = odf;
                 let local = child(pr, "tcBorders");
                 let local_color = |key: &str| {
-                    local.and_then(|v| child(v, key)).map(|v| {
+                    local.and_then(|v| edge(v, key)).map(|v| {
                         if matches!(attr(v, "val"), "nil" | "none") {
                             None
                         } else {
@@ -1062,9 +1118,6 @@ impl<'a> Reader<'a> {
                 }
                 row.push(cell);
                 col += span;
-                if col > 64 {
-                    return Err("column limit");
-                }
             }
             if !row.is_empty() {
                 inside.push(inner);
@@ -1144,74 +1197,222 @@ fn part_rels(path: &str) -> String {
         None => format!("_rels/{path}.rels"),
     }
 }
-fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
-    fn record(s: &str, urls: &mut Vec<Arc<str>>) {
-        let Some((name, args)) = s.trim().split_once(char::is_whitespace) else {
-            return;
-        };
-        if !["INCLUDEPICTURE", "INCLUDETEXT", "HYPERLINK"]
-            .iter()
-            .any(|x| name.eq_ignore_ascii_case(x))
-        {
-            return;
+/// One argument of a field instruction.
+enum Token {
+    Switch(char),
+    Text(String),
+}
+/// Split a field instruction the way Word does: arguments are separated by
+/// spaces unless quoted, a backslash escapes a backslash or a quote, and a
+/// backslash followed by one other character is a switch.
+fn field_tokens(instruction: &str) -> Vec<Token> {
+    let mut out = vec![];
+    let mut chars = instruction.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
         }
-        let args = args.trim_start();
-        let target = if let Some(rest) = args.strip_prefix('"') {
-            rest.split('"').next().unwrap_or("")
-        } else {
-            args.split_whitespace().next().unwrap_or("")
-        };
-        if !target.is_empty() && !target.starts_with('#') && !target.starts_with("\\l") {
-            let path = if target.starts_with(r"\\\\") {
-                target.replace(r"\\", r"\")
-            } else {
-                target.to_owned()
-            };
-            urls.push(path.into())
+        let quoted = matches!(c, '"' | '\u{201c}');
+        if quoted {
+            chars.next();
+        } else if c == '\\' {
+            let mut ahead = chars.clone();
+            ahead.next();
+            if let Some(k) = ahead.next().filter(|k| *k != '\\' && !k.is_whitespace()) {
+                chars = ahead;
+                out.push(Token::Switch(k.to_ascii_lowercase()));
+                continue;
+            }
+        }
+        let mut text = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' | '\u{201d}' if quoted => break,
+                c if !quoted && c.is_whitespace() => break,
+                '\\' if matches!(chars.peek(), Some('\\' | '"')) => {
+                    text.extend(chars.next());
+                }
+                _ => text.push(c),
+            }
+        }
+        out.push(Token::Text(text));
+    }
+    out
+}
+/// An argument that names something outside the document wherever it appears.
+fn url_like(s: &str) -> bool {
+    use LinkScheme::*;
+    let b = s.as_bytes();
+    matches!(classify_link(s), Http | Https | File | Unc)
+        || s.contains('\\')
+        || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
+}
+/// List what a field would fetch. `nested` marks a field inside another
+/// field, whose arguments may become the address of the outer one.
+fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {
+    let mut tokens = field_tokens(instruction).into_iter();
+    let Some(Token::Text(name)) = tokens.next() else {
+        return;
+    };
+    // The position of the address among the plain arguments, the switches
+    // that take a value, and those of them whose value is a file.
+    let (address, valued, files) = match name.to_ascii_uppercase().as_str() {
+        "HYPERLINK" => (Some(0), "lot", ""),
+        "INCLUDEPICTURE" | "IMPORT" => (Some(0), "c", ""),
+        "INCLUDETEXT" | "INCLUDE" => (Some(0), "cntx", "t"),
+        "RD" => (Some(0), "", ""),
+        "LINK" => (Some(1), "f", ""),
+        "DDE" | "DDEAUTO" => (Some(1), "", ""),
+        // The connection string names the source as the data file does.
+        "DATABASE" => (None, "bcdflst", "cd"),
+        _ if nested => (None, "", ""),
+        _ => return,
+    };
+    let mut position = 0;
+    let mut value_of = None;
+    for token in tokens {
+        match token {
+            Token::Switch(k) => value_of = (valued.contains(k) || "*#@".contains(k)).then_some(k),
+            Token::Text(text) => {
+                let listed = match value_of.take() {
+                    // The value of a switch is fetched only when the switch
+                    // names a file. A date picture such as "dd\MM" is not
+                    // an address, whatever it looks like.
+                    Some(k) => files.contains(k),
+                    None => {
+                        position += 1;
+                        Some(position - 1) == address && !text.starts_with('#') || url_like(&text)
+                    }
+                };
+                if listed && !text.is_empty() {
+                    urls.push(text.into())
+                }
+            }
         }
     }
-    let mut instruction = String::new();
+}
+/// Add the result of an inner field to the instruction of the outer one, as
+/// one quoted argument.
+fn argument(outer: &mut String, result: &str) {
+    if !result.trim().is_empty() {
+        outer.push_str(" \"");
+        outer.push_str(&result.replace('\\', "\\\\").replace('"', "\\\""));
+        outer.push_str("\" ");
+    }
+}
+fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
+    // Complex fields nest and may span paragraphs. Each open field collects
+    // its instruction and, after the separator, its cached result.
+    let mut open: Vec<(String, Option<String>)> = vec![];
+    let mut overflow = 0usize;
+    let mut loose = String::new();
     for n in tree.descendants().filter(|n| n.is_element()) {
         match tag(n) {
-            "fldSimple" => record(attr(n, "instr"), urls),
-            "instrText" => instruction.push_str(n.text().unwrap_or_default()),
-            "fldChar" | "p" if !instruction.is_empty() => {
-                record(&instruction, urls);
-                instruction.clear()
+            "fldSimple" => {
+                record_field(attr(n, "instr"), !open.is_empty(), urls);
+                // Inside the instruction of a complex field, the result of a
+                // simple field is an argument of the outer one.
+                if let Some((outer, None)) = open.last_mut() {
+                    let mut result = String::new();
+                    for t in n.descendants().filter(|t| tag(*t) == "t") {
+                        if result.len() < 4096 {
+                            result.push_str(t.text().unwrap_or_default())
+                        }
+                    }
+                    argument(outer, &result)
+                }
             }
+            "instrText" => {
+                let text = n.text().unwrap_or_default();
+                match open.last_mut() {
+                    Some((instruction, None)) => instruction.push_str(text),
+                    _ => loose.push_str(text),
+                }
+            }
+            "t" => {
+                if let Some((_, Some(result))) = open.last_mut() {
+                    if result.len() < 4096 {
+                        result.push_str(n.text().unwrap_or_default())
+                    }
+                }
+            }
+            "fldChar" => match attr(n, "fldCharType") {
+                "begin" if open.len() < 64 => open.push(Default::default()),
+                "begin" => overflow += 1,
+                "separate" => {
+                    if let Some((_, result)) = open.last_mut() {
+                        result.get_or_insert_default();
+                    }
+                }
+                "end" if overflow > 0 => overflow -= 1,
+                "end" => {
+                    let Some((instruction, result)) = open.pop() else {
+                        continue;
+                    };
+                    record_field(&instruction, !open.is_empty(), urls);
+                    // The result of an inner field is an argument of the outer one.
+                    if let (Some((outer, None)), Some(result)) = (open.last_mut(), result) {
+                        argument(outer, &result)
+                    }
+                }
+                _ => (),
+            },
             _ => (),
         }
     }
-    record(&instruction, urls)
+    record_field(&loose, false, urls);
+    while let Some((instruction, _)) = open.pop() {
+        record_field(&instruction, !open.is_empty(), urls)
+    }
 }
-pub fn parse(bytes: &[u8]) -> Result<Document> {
-    let parts = unpack(bytes)?;
-    let root = parts.get("_rels/.rels").map(|data| xml(data)).transpose()?;
-    let target = root
-        .as_ref()
-        .and_then(|tree| {
-            tree.descendants().find(|n| {
-                tag(*n) == "Relationship"
-                    && attr(*n, "Type").ends_with("/officeDocument")
-                    && !attr(*n, "TargetMode").eq_ignore_ascii_case("External")
-                    && classify_link(attr(*n, "Target")) == LinkScheme::Relative
-            })
+/// The main part named by the package relationships, if they name one. The
+/// relationships are read and dropped here, before anything else is parsed.
+fn main_part(parts: &Parts) -> Result<Option<String>> {
+    let mut allowance = package::PART;
+    let Some(data) = parts.get("_rels/.rels") else {
+        return Ok(None);
+    };
+    let (bytes, _) = package::bounded_xml(data, &mut allowance)?;
+    let tree = xml(&bytes)?;
+    let target = tree
+        .descendants()
+        .find(|n| {
+            tag(*n) == "Relationship"
+                && attr(*n, "Type").ends_with("/officeDocument")
+                && !attr(*n, "TargetMode").eq_ignore_ascii_case("External")
+                && classify_link(attr(*n, "Target")) == LinkScheme::Relative
         })
         .map(|n| {
             attr(n, "Target")
                 .trim_start_matches('/')
                 .trim_start_matches("./")
+                .to_owned()
         });
+    Ok(target)
+}
+pub fn parse(bytes: &[u8]) -> Result<Document> {
+    let parts = unpack(bytes)?;
+    let target = main_part(&parts)?;
     let path = target.unwrap_or_else(|| {
         if parts.contains_key("word/document.xml") {
-            "word/document.xml"
+            "word/document.xml".to_owned()
         } else {
-            "content.xml"
+            "content.xml".to_owned()
         }
     });
+    let path = path.as_str();
     let word = path != "content.xml";
     let primary_name = part_rels(path);
-    let (bounded, truncated) = package::bounded_xml(parts.get(path).ok_or("missing document")?)?;
+    // Every parsed tree alive at one time is charged to one total. The main
+    // part, the style parts and the main relationships are held until the
+    // end. The notes, the comments, the headers and the other relationship
+    // parts are read one at a time beside them, from what the held parts
+    // left and a reserve kept back for them.
+    let mut budget = package::MAIN;
+    let (bounded, truncated) =
+        package::bounded_xml(parts.get(path).ok_or("missing document")?, &mut budget)?;
+    budget += package::SHARED - package::RESERVE - package::MAIN;
     let main = xml(&bounded)?;
     if tag(main.root_element()) != if word { "document" } else { "document-content" } {
         return Err("wrong root");
@@ -1224,13 +1425,21 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         ..Default::default()
     };
     reader.doc.truncated = truncated;
+    reader.doc.directed_runs = word;
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
-    let primary = parts
+    let primary_bytes = parts
         .get(&primary_name)
         .filter(|_| word)
-        .map(|data| xml(data))
+        .map(|data| package::bounded_xml(data, &mut budget))
+        .transpose()?;
+    let primary = primary_bytes
+        .as_ref()
+        .map(|(bytes, truncated)| {
+            reader.doc.truncated |= truncated;
+            xml(bytes)
+        })
         .transpose()?;
     if let Some(rels) = &primary {
         for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
@@ -1246,7 +1455,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     ] {
         if word == name.starts_with("word/") {
             if let Some(data) = parts.get(name) {
-                let (prefix, truncated) = package::bounded_xml(data)?;
+                let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
             }
@@ -1256,6 +1465,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         .iter()
         .map(|bytes| xml(bytes))
         .collect::<Result<Vec<_>>>()?;
+    // What one part read beside the held ones may take.
+    let spare = (budget + package::RESERVE).min(package::PART);
     for tree in extras.iter().chain(std::iter::once(&main)) {
         for n in tree.descendants().filter(|n| n.is_element()) {
             if tag(n) != "Relationship" {
@@ -1266,7 +1477,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     if word {
         for (name, data) in &parts {
             if name.ends_with(".rels") && name != &primary_name {
-                let rels = xml(data)?;
+                let mut allowance = spare;
+                let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
+                reader.doc.truncated |= truncated;
+                let rels = xml(&bytes)?;
                 for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
                     if attr(n, "TargetMode").eq_ignore_ascii_case("External")
                         || classify_link(attr(n, "Target")) != LinkScheme::Relative
@@ -1315,7 +1529,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             reader.insertions.clear();
             reader.directory = directory(name);
             if let Some(data) = parts.get(&part_rels(name)) {
-                let rels = xml(data)?;
+                let mut allowance = spare;
+                let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
+                reader.doc.truncated |= truncated;
+                let rels = xml(&bytes)?;
                 for n in rels.descendants().filter(|x| tag(*x) == "Relationship") {
                     let target = attr(n, "Target");
                     let external = attr(n, "TargetMode").eq_ignore_ascii_case("External")
@@ -1325,7 +1542,9 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                         .insert(attr(n, "Id").into(), (target.into(), external));
                 }
             }
-            let (prefix, truncated) = package::bounded_xml(data)?;
+            // The relationships of this part were dropped above.
+            let mut allowance = spare;
+            let (prefix, truncated) = package::bounded_xml(data, &mut allowance)?;
             reader.doc.truncated |= truncated;
             let tree = xml(&prefix)?;
             inventory_fields(&tree, &mut reader.doc.external);
@@ -1408,5 +1627,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             r.format.highlight = Some([255, 246, 187])
         }
     }
+    // One entry for each target, in the order first met.
+    let mut seen = std::collections::HashSet::new();
+    reader.doc.external.retain(|url| seen.insert(url.clone()));
     Ok(reader.doc)
 }
