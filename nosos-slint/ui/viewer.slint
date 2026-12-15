@@ -1,7 +1,7 @@
+// SPDX-License-Identifier: MPL-2.0
 import { Button, LineEdit, ListView, Slider } from "std-widgets.slint";
-
+export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
-
 export component DocumentViewer inherits Rectangle {
     in property <int> pages;
     in property <float> paper-width;
@@ -9,55 +9,88 @@ export component DocumentViewer inherits Rectangle {
     in-out property <bool> dark: false;
     in-out property <bool> rtl: true;
     in-out property <float> zoom: 0;
-    pure callback raster(int, float) -> image;
+    in property <[SheetSize]> sizes;
+    in property <[int]> versions;
+    in property <[int]> marks;
+    in property <string> status;
+    in property <string> error-text;
+    in property <float> match-y;
+    callback about();
+    pure callback raster(int, float, bool, int) -> image;
+    pure function page-width(i: int) -> float { return max(1, i < sizes.length ? sizes[i].w : paper-width); }
+    pure function page-height(i: int) -> float { return max(1, i < sizes.length ? sizes[i].h : paper-height); }
+    private property <float> dpr: 1px / 1phx;
+    forward-focus: keys;
     pure callback highlights(int, int) -> [Highlight];
     callback select(int, float, float, bool);
     callback copy();
-    callback find(string) -> int;
+    callback find(string, bool) -> int;
     callback activate(int, float, float);
-    private property <int> revision;
-    private property <float> scale: zoom > 0 ? zoom : max(0.1, (book.width / 1px - 36) / max(1, paper-width));
+    private property <float> scale: zoom > 0 ? zoom : max(0.1, floor((book.width / 1px - 36) * 64 / max(1, paper-width)) / 64);
     private property <length> stride: paper-height * scale * 1px + 18px;
     background: dark ? #202328 : #e8ebef;
-    function jump(page: int) {
+    function jump(page: int, y: float) {
         if page >= 0 {
-            book.content-y = -min(page * stride, max(0px, pages * stride - book.height));
+            book.content-y = -min((page < sizes.length ? sizes[page].offset * root.scale * 1px + page * 18px : page * stride) + max(0px, y * root.scale * 1px - book.height / 3), max(0px, book.content-height - book.height));
+        }
+    }
+    function search(back: bool) {
+        let i = root.find(query.text, back);
+        root.jump(i, root.match-y);
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
+            if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
+            return reject;
         }
     }
     VerticalLayout {
         spacing: 8px;
         padding: 8px;
         HorizontalLayout {
-            spacing: 6px;
-            Button { text: root.dark ? "☀" : "☾"; clicked => { root.dark = !root.dark; } }
-            Button { text: root.rtl ? "نسخ" : "Copy"; clicked => { root.copy(); } }
-            Button { text: "−"; clicked => { root.zoom = max(0.25, root.scale / 1.2); } }
-            Button { text: root.rtl ? "ملاءمة العرض" : "Fit width"; clicked => { root.zoom = 0; } }
-            Button { text: "+"; clicked => { root.zoom = min(4, root.scale * 1.2); } }
-            Button { text: root.rtl ? "التالي" : "Next"; clicked => { root.jump(root.find(query.text)); root.revision += 1; } }
+            spacing: 5px;
+            if root.rtl: Button { text: "عن"; clicked => { root.about(); } }
+            if root.rtl: Button { text: root.dark ? "☀" : "☾"; clicked => { root.dark = !root.dark; } }
+            if root.rtl: Button { text: "نسخ"; clicked => { root.copy(); } }
+            if root.rtl: Button { text: "−"; clicked => { root.zoom = max(0.25, root.scale / 1.2); } }
+            if root.rtl: Button { text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
+            if root.rtl: Button { text: "+"; clicked => { root.zoom = min(4, root.scale * 1.2); } }
+            if root.rtl: Button { text: "التالي"; clicked => { root.search(false); } }
+            if root.rtl: Button { text: "السابق"; clicked => { root.search(true); } }
+            Text { text: root.status; color: root.dark ? white : black; horizontal-stretch: 0; }
             query := LineEdit {
                 placeholder-text: root.rtl ? "بحث في المستند" : "Find in document";
                 horizontal-stretch: 1;
-                accepted => { root.jump(root.find(self.text)); root.revision += 1; }
+                accepted => { root.search(false); }
             }
+            if !root.rtl: Button { text: "Previous"; clicked => { root.search(true); } }
+            if !root.rtl: Button { text: "Next"; clicked => { root.search(false); } }
+            if !root.rtl: Button { text: "+"; clicked => { root.zoom = min(4, root.scale * 1.2); } }
+            if !root.rtl: Button { text: "Fit width"; clicked => { root.zoom = 0; } }
+            if !root.rtl: Button { text: "−"; clicked => { root.zoom = max(0.25, root.scale / 1.2); } }
+            if !root.rtl: Button { text: "Copy"; clicked => { root.copy(); } }
+            if !root.rtl: Button { text: root.dark ? "☀" : "☾"; clicked => { root.dark = !root.dark; } }
+            if !root.rtl: Button { text: "About"; clicked => { root.about(); } }
         }
+        if root.error-text != "": Text { text: root.error-text; color: root.dark ? #ffc5c5 : #9b1b1b; }
         area := Rectangle {
             vertical-stretch: 1;
             book := ListView {
                 x: root.rtl ? 0px : rail.width;
-                width: parent.width - rail.width;
+                width: max(0px, parent.width - rail.width);
                 height: parent.height;
                 for page[i] in root.pages: Rectangle {
-                    height: root.stride;
+                    height: root.page-height(i) * root.scale * 1px + 18px;
                     width: book.width;
                     clip: true;
                     sheet := Image {
                         x: max(0px, (parent.width - self.width) / 2) - pan.value * max(0px, self.width - parent.width);
-                        width: root.paper-width * root.scale * 1px;
-                        height: root.paper-height * root.scale * 1px;
-                        source: root.raster(i, root.scale);
+                        width: root.page-width(i) * root.scale * 1px;
+                        height: root.page-height(i) * root.scale * 1px;
+                        source: root.raster(i, root.scale * root.dpr, false, 2*i < root.versions.length ? root.versions[2*i] : 0);
                         image-fit: fill;
-                        for mark in root.highlights(i, root.revision): Rectangle {
+                        for mark in root.highlights(i, i < root.marks.length ? root.marks[i] : 0): Rectangle {
                             x: mark.x * root.scale * 1px;
                             y: mark.y * root.scale * 1px;
                             width: mark.w * root.scale * 1px;
@@ -65,23 +98,24 @@ export component DocumentViewer inherits Rectangle {
                             background: #438af766;
                         }
                         hit := TouchArea {
+                            private property <bool> dragging;
                             private property <length> down-x;
                             private property <length> down-y;
                             pointer-event(e) => {
-                                if e.kind == PointerEventKind.down {
+                                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                    self.dragging = true;
                                     self.down-x = self.mouse-x;
                                     self.down-y = self.mouse-y;
                                     root.select(i, self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale, true);
-                                    root.revision += 1;
                                 }
-                                if e.kind == PointerEventKind.up && abs(self.mouse-x - self.down-x) < 3px && abs(self.mouse-y - self.down-y) < 3px {
+                                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { self.dragging = false; }
+                                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && abs(self.mouse-x - self.down-x) < 3px && abs(self.mouse-y - self.down-y) < 3px {
                                     root.activate(i, self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale);
                                 }
                             }
                             moved => {
-                                if self.pressed {
+                                if self.pressed && self.dragging {
                                     root.select(i, self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale, false);
-                                    root.revision += 1;
                                 }
                             }
                         }
@@ -98,8 +132,8 @@ export component DocumentViewer inherits Rectangle {
                     thumb := Image {
                         x: 6px;
                         width: 96px;
-                        height: 96px * root.paper-height / max(root.paper-width, 1);
-                        source: root.raster(i, 96 / max(root.paper-width, 1));
+                        height: 96px * root.page-height(i) / root.page-width(i);
+                        source: root.raster(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0);
                     }
                     Text {
                         y: thumb.height;
@@ -109,11 +143,10 @@ export component DocumentViewer inherits Rectangle {
                         color: root.dark ? white : #24292e;
                         text: i + 1;
                     }
-                    TouchArea { clicked => { root.jump(i); } }
+                    TouchArea { clicked => { root.jump(i,0); } }
                 }
             }
         }
-        pan := Slider { minimum: 0; maximum: 1; visible: root.scale * root.paper-width * 1px > book.width; }
+        pan := Slider { minimum: 0; maximum: 1; value: root.rtl ? 1 : 0; visible: root.scale * root.paper-width * 1px > book.width; }
     }
 }
-

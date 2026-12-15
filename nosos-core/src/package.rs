@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use super::*;
 use std::{
     collections::BTreeMap,
@@ -98,12 +99,45 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
     )
     .map_err(|_| "invalid XML")?;
     for n in tree.descendants() {
-        if n.ancestors().nth(65).is_some()
-            || n.attributes().len() > 64
-            || n.attributes().any(|a| a.value().len() > 2048)
-        {
+        if n.ancestors().nth(65).is_some() || n.attributes().len() > 64 {
             return Err("XML limit");
         }
     }
     Ok(tree)
+}
+
+/// Bound the DOM without dropping the entire body. Close open elements at a token
+/// boundary, and keep the normal strict XML parser for the retained prefix.
+pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
+    use quick_xml::events::Event;
+    let mut reader = quick_xml::Reader::from_reader(data);
+    let mut stack: Vec<Vec<u8>> = vec![];
+    let mut count = 0;
+    loop {
+        let at = reader.buffer_position() as usize;
+        if count >= 96_000 {
+            let mut prefix = data[..at].to_vec();
+            for tag in stack.iter().rev() {
+                prefix.extend_from_slice(b"</");
+                prefix.extend_from_slice(tag);
+                prefix.push(b'>')
+            }
+            return Ok((prefix.into(), true));
+        }
+        match reader.read_event().map_err(|_| "invalid XML")? {
+            Event::DocType(_) => return Err("DTD disabled"),
+            Event::Start(e) => {
+                if stack.len() >= 64 {
+                    return Err("XML depth");
+                }
+                stack.push(e.name().as_ref().to_owned())
+            }
+            Event::End(_) => {
+                stack.pop();
+            }
+            Event::Eof => return Ok((data.into(), false)),
+            _ => (),
+        }
+        count += 1
+    }
 }

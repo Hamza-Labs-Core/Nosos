@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use nosos_core::*;
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -41,10 +42,7 @@ fn golden(name: &str, bytes: Vec<u8>) {
         .zip(old.as_raw())
         .filter(|(a, b)| a.abs_diff(**b) > 4)
         .count();
-    assert!(
-        changed * 1000 <= pix.data().len(),
-        "{changed} changed channels"
-    );
+    assert!(changed == 0, "{changed} changed channels");
 }
 #[test]
 fn english() {
@@ -107,10 +105,15 @@ fn forbidden() {
     for path in ["../escape", "a\\b", "/root", "C:/path"] {
         assert!(parse(&pack(&[("word/document.xml", &word("")), (path, "x")])).is_err())
     }
-    assert!(parse(&doc(&"<w:p>".repeat(150))).is_err());
+    assert!(parse(&doc(&format!(
+        "{}{}",
+        "<w:p>".repeat(150),
+        "</w:p>".repeat(150)
+    )))
+    .is_err());
     assert!(parse(&pack(&[(
         "content.xml",
-        "<!DOCTYPE x [<!ENTITY a 'b'>]><x>&a;</x>"
+        "<!DOCTYPE document-content [<!ENTITY a 'b'>]><document-content><body><text><p>&a;</p></text></body></document-content>"
     )]))
     .is_err());
 }
@@ -118,17 +121,23 @@ fn forbidden() {
 #[test]
 fn inheritance_review_and_links() {
     let xml = word(
-        r#"<w:p><w:pPr><w:pStyle w:val="leaf"/></w:pPr><w:hyperlink r:id="a"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:del><w:r><w:delText>old</w:delText></w:r></w:del><w:ins><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:p><w:r><w:drawing><a:blip r:link="b"/></w:drawing></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="leaf"/></w:pPr><w:hyperlink r:id="a"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:del><w:r><w:delText>old</w:delText></w:r></w:del><w:ins><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:p><w:r><w:drawing><a:blip r:link="b"/></w:drawing><w:drawing><a:blip r:embed="bad"/></w:drawing></w:r></w:p>"#,
     );
     let bytes = pack(&[
-        ("word/document.xml", &xml),
+        (
+            "word/document.xml",
+            &xml.replace(
+                "<w:sectPr>",
+                "<w:sectPr><w:footerReference w:type='default' r:id='f'/>",
+            ),
+        ),
         (
             "word/styles.xml",
             r#"<styles><style styleId="base"><rPr><b/></rPr></style><style styleId="leaf"><basedOn val="base"/><rPr><i/></rPr></style></styles>"#,
         ),
         (
             "word/_rels/document.xml.rels",
-            r#"<Relationships><Relationship Id="a" TargetMode="External" Target="https://example.org"/><Relationship Id="b" TargetMode="External" Target="media/image.png"/></Relationships>"#,
+            r#"<Relationships><Relationship Id="f" Target="footer1.xml"/><Relationship Id="bad" Target="media/image.png"/><Relationship Id="a" TargetMode="External" Target="https://example.org"/><Relationship Id="b" TargetMode="External" Target="media/image.png"/></Relationships>"#,
         ),
         ("word/media/image.png", "invalid"),
         (
@@ -152,6 +161,7 @@ fn inheritance_review_and_links() {
     assert_eq!(p.runs[2].format.change, Some(Change::Insertion));
     let pages = layout(&d).unwrap();
     let pg = &pages[0];
+    nosos_render::render(pg, 1.).unwrap();
     for s in ["review", "Footer", "note"] {
         assert!(pg.text.contains(s))
     }

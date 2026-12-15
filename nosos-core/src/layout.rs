@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use super::*;
 use nosos_text::{Font, Glyph, Line, Options, Span, Style};
 use std::ops::Range;
@@ -51,7 +52,7 @@ impl Page {
             .iter()
             .min_by(|a, b| distance(a.bounds).total_cmp(&distance(b.bounds)))
             .map_or(0, |l| {
-                l.start + l.line.hit(x - l.bounds.x) - l.line.range.start
+                l.start + l.line.hit(x - l.bounds.x).byte - l.line.range.start
             })
     }
     pub fn selection(&self, r: Range<usize>) -> Vec<Rect> {
@@ -76,7 +77,10 @@ impl Page {
         })
     }
 }
+#[derive(Clone)]
 struct Row<'a> {
+    page_break: bool,
+    final_line: bool,
     line: Line,
     para: &'a Paragraph,
     text: String,
@@ -86,41 +90,109 @@ struct Row<'a> {
 fn lines(p: &Paragraph, width: f32, rtl: Option<bool>) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
     let mut spans = vec![];
-    for r in &p.runs {
-        let start = text.len();
-        text.push_str(&r.text);
-        let f = &r.format;
-        spans.push(Span {
-            range: start..text.len(),
-            style: Style {
-                font: Font::resolve(&f.font, f.bold, f.italic),
-                size: f.size.unwrap_or(12.),
-                rtl: f.rtl,
-                object_width: r.picture.as_ref().map_or(0., |i| i.width.min(width)),
-            },
-        })
-    }
+    let mut runs = vec![];
     let f = &p.format;
+    let width = (width - f.indent[0] - f.indent[1]).max(1.);
+    let mut language = f.language;
+    for (idx, r) in p.runs.iter().enumerate() {
+        let format = &r.format;
+        language = language.or(format.language);
+        let offset = text.len();
+        if offset + r.text.len() > 131072 {
+            return Err("paragraph limit");
+        }
+        text.push_str(&r.text);
+        let mut prev = None;
+        for (pos, c) in r.text.char_indices() {
+            let script = if matches!(c,'\u{600}'..='\u{8ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}')
+            {
+                1
+            } else if !c.is_ascii() && !format.western_font.is_empty() {
+                2
+            } else {
+                0
+            };
+            if prev == Some(script) {
+                continue;
+            }
+            prev = Some(script);
+            let cs = script == 1;
+            let font = if cs && !format.cs_font.is_empty() {
+                &format.cs_font
+            } else if script == 2 || format.font.is_empty() {
+                &format.western_font
+            } else {
+                &format.font
+            };
+            let bold = if cs {
+                format.cs_bold.unwrap_or(format.bold)
+            } else {
+                format.bold
+            };
+            let italic = if cs {
+                format.cs_italic.unwrap_or(format.italic)
+            } else {
+                format.italic
+            };
+            let size = if cs {
+                format.cs_size.or(format.size)
+            } else {
+                format.size
+            };
+            if let Some(last) = spans.last_mut() {
+                let last: &mut Span = last;
+                last.range.end = offset + pos
+            }
+            spans.push(Span {
+                range: offset + pos..text.len(),
+                style: Style {
+                    font: Font::resolve(font, bold, italic),
+                    size: size.unwrap_or(12.),
+                    rtl: format.rtl,
+                    object_width: r.picture.as_ref().map_or(0., |i| i.width.min(width)),
+                },
+            });
+            runs.push(idx);
+            if spans.len() > 16384 {
+                return Err("paragraph limit");
+            }
+        }
+    }
     let options = Options {
         width,
         rtl: f.bidi.or(rtl),
         justify: matches!(&*f.align, "justify" | "both" | "distribute"),
         eastern_digits: f.eastern,
         hyphenate: f.hyphenate,
+        language,
+        limits: nosos_text::Limits {
+            bytes: 131072,
+            spans: 16384,
+            grapheme: 1024,
+        },
+        ..Default::default()
     };
     let mut out = vec![];
-    for line in nosos_text::layout(&text, &spans, options)? {
+    let mut page_break = false;
+    for mut line in nosos_text::layout(&text, &spans, options).map_err(|_| "paragraph limit")? {
+        for g in &mut line.glyphs {
+            g.span = g.span.and_then(|i| runs.get(i).copied())
+        }
         let mut h = 16.;
         for g in &line.glyphs {
-            let r = &p.runs[g.span];
+            let r = &p.runs[g.span.ok_or("missing span")?];
             h = f32::max(
                 h,
-                r.picture.as_ref().map_or(g.size * 1.65, |i| i.height + 4.),
+                r.picture
+                    .as_ref()
+                    .map_or(g.size * 1.65, |i| i.height * g.advance / i.width + 4.),
             )
         }
         let space = (width - line.width).max(0.);
         let dx = match &*f.align {
             "center" => space / 2.,
+            "right" if line.rtl => 0.,
+            "left" if line.rtl => space,
             "right" => space,
             "left" => 0.,
             "end" if !line.rtl => space,
@@ -128,13 +200,36 @@ fn lines(p: &Paragraph, width: f32, rtl: Option<bool>) -> Result<Vec<Row<'_>>> {
             _ if line.rtl => space,
             _ => 0.,
         };
+        let dx = dx
+            + if line.rtl { f.indent[1] } else { f.indent[0] }
+            + if out.is_empty() {
+                f.indent[2] * if line.rtl { -1. } else { 1. }
+            } else {
+                0.
+            };
+        if let Some(spacing) = f.spacing[2] {
+            h = if spacing < 0. {
+                h * (-spacing)
+            } else {
+                spacing.max(1.)
+            }
+        }
+        let ends = text[line.range.clone()].ends_with('\u{c}');
+        if ends {
+            line.range.end -= 1;
+            line.glyphs.retain(|g| g.byte < line.range.end);
+            line.carets.retain(|c| c.byte <= line.range.end)
+        }
         out.push(Row {
+            page_break,
+            final_line: line.range.end == text.len(),
             text: text[line.range.clone()].to_owned(),
             line,
             h,
             dx,
             para: p,
-        })
+        });
+        page_break = ends;
     }
     Ok(out)
 }
@@ -145,8 +240,11 @@ struct Pager<'a> {
     bottom: f32,
     left: f32,
     width: f32,
-    header: &'a [Paragraph],
-    footer: &'a [Paragraph],
+    doc: &'a Document,
+    first_page: usize,
+    top: f32,
+    running: std::collections::HashMap<(bool, usize), Vec<Row<'a>>>,
+    notes: std::collections::HashMap<String, Vec<&'a Paragraph>>,
     budget: usize,
 }
 impl Pager<'_> {
@@ -155,6 +253,8 @@ impl Pager<'_> {
     }
     fn draw(&mut self, row: Row<'_>, x: f32, y: f32) -> Result<()> {
         let Row {
+            page_break: _,
+            final_line,
             line,
             para,
             text,
@@ -170,11 +270,11 @@ impl Pager<'_> {
         let page = self.page();
         let start = page.text.len();
         page.text.push_str(&text);
-        if line.range.end == para.runs.iter().map(|r| r.text.len()).sum::<usize>() {
+        if final_line {
             page.text.push('\n')
         }
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {
-            let run = &para.runs[group[0].span];
+            let run = &para.runs[group[0].span.ok_or("missing span")?];
             let f = &run.format;
             let color = f.color.unwrap_or([30, 38, 48]);
             let w = group.iter().map(|g| g.advance).sum();
@@ -187,7 +287,7 @@ impl Pager<'_> {
             if let Some(img) = &run.picture {
                 page.items.push(Item::Image(
                     Rect {
-                        h: img.height,
+                        h: img.height * w / img.width,
                         ..rect
                     },
                     img.data.clone(),
@@ -239,28 +339,104 @@ impl Pager<'_> {
             lines: vec![],
             text: String::new(),
         });
-        self.y = s.margins[0];
-        for (set, mut pos) in [(self.header, 8.), (self.footer, self.bottom + 4.)] {
-            for p in set {
-                for row in lines(p, self.width, s.rtl)? {
-                    let h = row.h;
-                    self.draw(row, self.left, pos)?;
-                    pos += h
+        self.bottom = s.height - s.margins[2];
+        self.top = s.margins[0];
+        let page = self.pages.len();
+        let which = if s.first && page == self.first_page + 1 {
+            1
+        } else if s.even && page.is_multiple_of(2) {
+            2
+        } else {
+            0
+        };
+        for header in [true, false] {
+            let key = (header, which);
+            if !self.running.contains_key(&key) {
+                let refs = if header { &s.headers } else { &s.footers };
+                let default = if header {
+                    &self.doc.header
+                } else {
+                    &self.doc.footer
+                };
+                let set = refs[which]
+                    .as_ref()
+                    .and_then(|id| self.doc.running.get(id))
+                    .unwrap_or(default);
+                let mut rows = vec![];
+                let mut height = 0.;
+                for p in set {
+                    for row in lines(p, self.width, s.rtl)? {
+                        height += row.h;
+                        if height > s.height * 0.45 {
+                            return Err("running content limit");
+                        }
+                        rows.push(row);
+                    }
+                }
+                self.running.insert(key, rows);
+            }
+            let rows = self.running[&key].clone();
+            if rows.is_empty() {
+                continue;
+            }
+            let height = rows.iter().map(|r| r.h).sum::<f32>();
+            let mut pos = if header {
+                self.top = self.top.max(height + 12.);
+                8.
+            } else {
+                let start = s.height - height - 8.;
+                self.bottom = self.bottom.min(start - 4.);
+                start
+            };
+            for row in rows {
+                let h = row.h;
+                self.draw(row, self.left, pos)?;
+                pos += h
+            }
+        }
+        self.y = self.top;
+        Ok(())
+    }
+    fn reserve_notes(&mut self, row: &Row<'_>) -> Result<()> {
+        let mut content = vec![];
+        let mut height = 0.;
+        for g in &row.line.glyphs {
+            if let Some(id) = &row.para.runs[g.span.ok_or("missing span")?].format.note {
+                for note in self.notes.remove(&**id).unwrap_or_default() {
+                    for line in lines(note, self.width, self.section.rtl)? {
+                        height += line.h;
+                        if height > self.section.height * 0.6 {
+                            return Err("note limit");
+                        }
+                        content.push(line)
+                    }
                 }
             }
+        }
+        if content.is_empty() {
+            return Ok(());
+        }
+        self.room(height + row.h + 8.)?;
+        self.bottom -= height + 6.;
+        let mut y = self.bottom + 6.;
+        for note in content {
+            let h = note.h;
+            self.draw(note, self.left, y)?;
+            y += h
         }
         Ok(())
     }
     fn room(&mut self, h: f32) -> Result<()> {
-        if self.y + h > self.bottom && self.y > self.section.margins[0] {
+        if self.y + h > self.bottom && self.y > self.top {
             self.new_page()?
         }
         Ok(())
     }
     fn paragraph(&mut self, p: &Paragraph) -> Result<()> {
-        if p.format.page_break && self.y > self.section.margins[0] {
+        if p.format.page_break && self.y > self.top {
             self.new_page()?
         }
+        self.y += p.format.spacing[0].unwrap_or(0.);
         let rows = lines(p, self.width, self.section.rtl)?;
         let n = rows.len();
         if p.format.keep {
@@ -274,12 +450,13 @@ impl Pager<'_> {
                 h += rows.peek().map_or(0., |r| r.h)
             }
             self.room(h)?;
+            self.reserve_notes(&row)?;
             let y = self.y;
             self.y += row.h;
             self.draw(row, self.left, y)?;
             i += 1
         }
-        self.y += 6.;
+        self.y += p.format.spacing[1].unwrap_or(6.);
         if p.format.break_after {
             self.new_page()?
         }
@@ -288,9 +465,29 @@ impl Pager<'_> {
     fn table(&mut self, rows: &[Vec<Cell>]) -> Result<()> {
         for cells in rows {
             let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
+            let Some(first) = cells.first() else { continue };
+            let table = first
+                .table_width
+                .or_else(|| first.table_fraction.map(|x| x * self.width))
+                .unwrap_or(self.width)
+                .clamp(1., self.width);
+            let fixed = |c: &Cell| c.relative_width.map(|x| table * x).or(c.width);
+            let occupied = cells.iter().filter_map(fixed).sum::<f32>();
+            let auto = cells
+                .iter()
+                .filter(|c| fixed(c).is_none())
+                .map(|c| c.span)
+                .sum::<usize>()
+                .max(1);
             let natural = |c: &Cell| {
-                c.width
-                    .unwrap_or(self.width * c.span as f32 / columns as f32)
+                fixed(c)
+                    .unwrap_or_else(|| {
+                        if occupied < table {
+                            (table - occupied) * c.span as f32 / auto as f32
+                        } else {
+                            table * c.span as f32 / columns as f32
+                        }
+                    })
                     .max(1.)
             };
             let total = cells.iter().map(natural).sum::<f32>();
@@ -302,7 +499,7 @@ impl Pager<'_> {
             let mut pending = 0;
             let mut x = self.left;
             for c in cells {
-                let w = self.width * natural(c) / total;
+                let w = table * natural(c) / total;
                 let mut content = vec![];
                 for p in &c.paragraphs {
                     let rows = lines(p, (w - 10.).max(1.), self.section.rtl)?;
@@ -312,7 +509,16 @@ impl Pager<'_> {
                     }
                     content.extend(rows)
                 }
-                parts.push((x, w, c, content.into_iter().peekable()));
+                parts.push((
+                    if c.mirrored {
+                        self.left + self.width - (x - self.left) - w
+                    } else {
+                        x
+                    },
+                    w,
+                    c,
+                    content.into_iter().peekable(),
+                ));
                 x += w;
             }
             let mut first = true;
@@ -326,7 +532,18 @@ impl Pager<'_> {
                     .filter_map(|(_, _, _, it)| it.peek().map(|r| r.h))
                     .fold(16., f32::max)
                     + 6.;
+                if parts
+                    .iter_mut()
+                    .any(|p| p.3.peek().is_some_and(|r| r.page_break))
+                {
+                    self.new_page()?
+                }
                 self.room(h)?;
+                for part in &mut parts {
+                    if let Some(row) = part.3.peek() {
+                        self.reserve_notes(row)?
+                    }
+                }
                 let y = self.y;
                 for (x, w, c, it) in &mut parts {
                     let (x, w) = (*x, *w);
@@ -336,15 +553,14 @@ impl Pager<'_> {
                     if let Some(fill) = c.fill {
                         page.items.push(Item::Rect(Rect { x, y, w, h }, fill))
                     }
-                    if let Some(b) = c.border {
-                        for xx in [x, x + w] {
-                            page.items.push(Item::Line([xx, y], [xx, y + h], b))
-                        }
-                        if first && !c.continuation {
-                            page.items.push(Item::Line([x, y], [x + w, y], b))
-                        }
-                        if last && c.rows == 1 && !c.continuation {
-                            page.items.push(Item::Line([x, y + h], [x + w, y + h], b))
+                    for (i, enabled, a, b) in [
+                        (0, first && !c.continuation, [x, y], [x + w, y]),
+                        (1, true, [x + w, y], [x + w, y + h]),
+                        (2, last && !c.continues, [x, y + h], [x + w, y + h]),
+                        (3, true, [x, y], [x, y + h]),
+                    ] {
+                        if let Some(color) = c.sides[i].filter(|_| enabled) {
+                            page.items.push(Item::Line(a, b, color))
                         }
                     }
                     if let Some(r) = row {
@@ -363,38 +579,110 @@ impl Pager<'_> {
     }
 }
 pub fn layout(doc: &Document) -> Result<Vec<Page>> {
-    let s = &doc.section;
-    let [top, right, bottom, left] = s.margins;
-    let width = s.width - left - right;
-    if !(72.0..=2400.).contains(&s.width)
-        || !(72.0..=2400.).contains(&s.height)
-        || s.margins.iter().any(|m| !m.is_finite() || *m < 0.)
-        || width < 24.
-        || s.height - top - bottom < 32.
-    {
-        return Err("invalid page geometry");
+    let mut notes = std::collections::HashMap::<String, Vec<&Paragraph>>::new();
+    for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
+        let key = p
+            .format
+            .note
+            .as_deref()
+            .map_or_else(|| (i + 1).to_string(), str::to_owned);
+        notes.entry(key).or_default().push(p);
     }
     let mut pager = Pager {
         pages: vec![],
-        section: s,
-        y: top,
-        bottom: s.height - bottom,
-        left,
-        width,
-        header: &doc.header,
-        footer: &doc.footer,
+        section: &doc.section,
+        doc,
+        first_page: 0,
+        top: 0.,
+        y: 0.,
+        bottom: 0.,
+        left: 0.,
+        width: 0.,
+        running: Default::default(),
+        notes,
         budget: 0,
     };
-    pager.new_page()?;
-    for block in &doc.blocks {
-        match block {
-            Block::Paragraph(p) => pager.paragraph(p)?,
-            Block::Break => pager.new_page()?,
-            Block::Table(rows) => pager.table(rows)?,
+    let mut start = 0;
+    let result = (|| -> Result<()> {
+        for (end, s) in doc
+            .sections
+            .iter()
+            .map(|(i, s)| (*i, s))
+            .chain(std::iter::once((doc.blocks.len(), &doc.section)))
+        {
+            if start == end && !pager.pages.is_empty() {
+                continue;
+            }
+            let [top, right, bottom, left] = s.margins;
+            let width = s.width - left - right;
+            if !(72.0..=2400.).contains(&s.width)
+                || !(72.0..=2400.).contains(&s.height)
+                || s.margins.iter().any(|m| !m.is_finite() || *m < 0.)
+                || width < 24.
+                || s.height - top - bottom < 32.
+            {
+                return Err("invalid page geometry");
+            }
+            pager.section = s;
+            pager.width = width;
+            pager.left = left;
+            pager.first_page = pager.pages.len();
+            pager.running.clear();
+            pager.new_page()?;
+            for block in doc.blocks.get(start..end).ok_or("invalid section")? {
+                match block {
+                    Block::Paragraph(p) => pager.paragraph(p)?,
+                    Block::Break => pager.new_page()?,
+                    Block::Table(rows) => pager.table(rows)?,
+                }
+            }
+            start = end;
         }
-    }
-    for note in doc.footnotes.iter().chain(&doc.comments) {
-        pager.paragraph(note)?
+        for group in std::mem::take(&mut pager.notes).into_values() {
+            for note in group {
+                pager.paragraph(note)?
+            }
+        }
+        for note in &doc.comments {
+            pager.paragraph(note)?
+        }
+        Ok(())
+    })();
+    let truncated = match result {
+        Ok(()) => doc.truncated,
+        Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
+        Err(e) => return Err(e),
+    };
+    if truncated {
+        let f = Format {
+            bold: true,
+            color: Some([132, 42, 10]),
+            size: Some(11.),
+            ..Default::default()
+        };
+        let notice = Paragraph {
+            format: Format::default(),
+            runs: vec![Run {
+                format: f,
+                text: "Document truncated".into(),
+                picture: None,
+            }],
+        };
+        pager.budget = 0;
+        let page = pager.page();
+        let y = page.height - 24.;
+        page.items.push(Item::Rect(
+            Rect {
+                x: 0.,
+                y,
+                w: page.width,
+                h: 24.,
+            },
+            [255, 232, 196],
+        ));
+        for row in lines(&notice, 200., Some(false))? {
+            pager.draw(row, 8., y + 1.)?
+        }
     }
     Ok(pager.pages)
 }

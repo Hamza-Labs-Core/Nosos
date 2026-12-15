@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
 mod layout;
 mod package;
@@ -9,6 +10,18 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    pub cs_font: Arc<str>,
+    pub western_font: Arc<str>,
+    pub cs_size: Option<f32>,
+    pub cs_bold: Option<bool>,
+    pub cs_italic: Option<bool>,
+    pub bold_set: bool,
+    pub hidden: bool,
+    pub language: Option<&'static str>,
+    pub level: usize,
+    pub indent: [f32; 3],
+    pub spacing: [Option<f32>; 3],
+    pub note: Option<Arc<str>>,
     pub font: Arc<str>,
     pub size: Option<f32>,
     pub color: Option<Color>,
@@ -56,6 +69,13 @@ pub struct Paragraph {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Cell {
+    pub column: usize,
+    pub mirrored: bool,
+    pub sides: [Option<Color>; 4],
+    pub relative_width: Option<f32>,
+    pub table_width: Option<f32>,
+    pub table_fraction: Option<f32>,
+    pub continues: bool,
     pub paragraphs: Vec<Paragraph>,
     pub width: Option<f32>,
     pub span: usize,
@@ -66,12 +86,16 @@ pub struct Cell {
 }
 #[derive(Clone, Debug)]
 pub enum Block {
-    Paragraph(Paragraph),
+    Paragraph(Box<Paragraph>),
     Table(Vec<Vec<Cell>>),
     Break,
 }
 #[derive(Clone, Debug)]
 pub struct Section {
+    pub first: bool,
+    pub even: bool,
+    pub headers: [Option<String>; 3],
+    pub footers: [Option<String>; 3],
     pub width: f32,
     pub height: f32,
     pub margins: [f32; 4],
@@ -80,6 +104,10 @@ pub struct Section {
 impl Default for Section {
     fn default() -> Self {
         Self {
+            first: false,
+            even: false,
+            headers: Default::default(),
+            footers: Default::default(),
             width: 612.,
             height: 792.,
             margins: [54.; 4],
@@ -89,6 +117,10 @@ impl Default for Section {
 }
 #[derive(Debug, Default)]
 pub struct Document {
+    pub truncated: bool,
+    pub sections: Vec<(usize, Section)>,
+    pub running: std::collections::HashMap<String, Vec<Paragraph>>,
+    pub endnotes: Vec<Paragraph>,
     pub section: Section,
     pub blocks: Vec<Block>,
     pub header: Vec<Paragraph>,
@@ -96,4 +128,56 @@ pub struct Document {
     pub footnotes: Vec<Paragraph>,
     pub comments: Vec<Paragraph>,
     pub external: Vec<Arc<str>>,
+}
+
+/// Only explicit network and mail schemes are candidates for host approval.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkScheme {
+    Http,
+    Https,
+    Mailto,
+    Unc,
+    File,
+    JavaScript,
+    Other,
+    Relative,
+}
+pub fn classify_link(target: &str) -> LinkScheme {
+    let t = target.trim();
+    if t.starts_with(['\\', '/']) && t[1..].starts_with(['\\', '/']) {
+        return LinkScheme::Unc;
+    }
+    if t.chars().any(char::is_control) || t.contains('\\') {
+        return LinkScheme::Other;
+    }
+    let Some((scheme, tail)) = t.split_once(':') else {
+        return LinkScheme::Relative;
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" if tail.starts_with("//") => LinkScheme::Http,
+        "https" if tail.starts_with("//") => LinkScheme::Https,
+        "mailto" => LinkScheme::Mailto,
+        "javascript" => LinkScheme::JavaScript,
+        "file" => LinkScheme::File,
+        _ => LinkScheme::Other,
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn schemes() {
+        for (url, k) in [
+            ("HTTP://host", LinkScheme::Http),
+            ("https://example.org", LinkScheme::Https),
+            ("mailto:a@b", LinkScheme::Mailto),
+            ("file:///a", LinkScheme::File),
+            (" JaVaScript:x", LinkScheme::JavaScript),
+            (r"\\host\share", LinkScheme::Unc),
+            ("//host/path", LinkScheme::Unc),
+        ] {
+            assert_eq!(classify_link(url), k)
+        }
+    }
 }

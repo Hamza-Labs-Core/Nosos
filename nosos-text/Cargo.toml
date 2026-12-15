@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [package]
 license = "MPL-2.0"
 name="nosos-text"
@@ -12,3 +13,5 @@ unicode-linebreak="0.1"
 unicode-segmentation="1"
 unicode-joining-type="1"
 hyphenation={version="0.8",features=["embed_en-us"]}
+
+fontdb={version="0.24",default-features=false,features=["fs"]}

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use nosos_text::*;
 #[test]
 fn joining() {

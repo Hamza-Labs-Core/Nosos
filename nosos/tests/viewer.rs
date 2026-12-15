@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use nosos_slint::ViewerWindow;
 use slint::{
     platform::{
@@ -26,7 +27,7 @@ fn visible_pages_are_lazy() {
     viewer.set_pages(100);
     let requests = Rc::new(RefCell::new(vec![]));
     let seen = requests.clone();
-    viewer.on_raster(move |i, k| {
+    viewer.on_raster(move |i, k, _, _| {
         seen.borrow_mut().push((i, k));
         Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::new(2, 2))
     });

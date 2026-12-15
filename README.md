@@ -1,5 +1,7 @@
 # Nosos · نصوص
 
+[![Made with Slint](https://slint.dev/logo/MadeWithSlint-logo-light.svg)](https://slint.dev/)
+
 نصوص means “texts”. Nosos is the document tool in an Arabic-native office suite alongside Jadawel, Shara2e7 and Rosoom. The roadmap starts with a desktop attachment viewer for Bareed, continues with Bareed Mobile, then adds editing. This repository contains the read-only desktop implementation.
 
 ```sh
@@ -13,7 +15,7 @@ cargo run --release --locked -p nosos -- notes.odt
 | --- | --- |
 | nosos-text | Shared shaping, line layout and visual carets over immutable UTF-8 |
 | nosos-core | In-memory ZIP and XML readers, editable Rust data structures, pagination, display lists and hit testing |
-| nosos-render | tiny-skia outline rasterization, PNG and JPEG decoding, PNG output |
+| nosos-render | tiny-skia outline rasterization, PNG, JPEG, GIF and BMP decoding, PNG output |
 | nosos-slint | Embeddable Slint 1.19.1 component and Rust session |
 | nosos | Desktop file viewer with a winit software renderer |
 
@@ -21,9 +23,11 @@ The core has no GUI dependency. Call `nosos_core::parse(bytes)`, inspect `Docume
 
 ## Sharing the text engine
 
+Pin a tested revision or release tag. Replace the placeholder below with the full SHA of the revision used in your integration. Existing consumers should update their pins only after migrating the caret and span types.
+
 ```toml
 [dependencies]
-nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", branch = "main" }
+nosos-text = { git = "https://github.com/Hamza-Labs-Core/Nosos", rev = "<tested-full-commit-SHA>" }
 ```
 
 ```rust
@@ -40,12 +44,18 @@ let lines = layout(text, &spans, Options {
     width: 280.0, rtl: Some(true), justify: true,
     ..Default::default()
 })?;
-let byte = lines[0].hit(18.0);
-let boxes = lines[0].selection(0..byte);
-Ok::<(), &'static str>(())
+let caret = lines[0].hit(18.0);
+let boxes = lines[0].selection(0..caret.byte);
+Ok::<(), nosos_text::Error>(())
 ```
 
-Use one paragraph per call. Supply sorted, disjoint UTF-8 byte ranges. An empty span list uses the default style. `Options` controls available width, automatic or explicit base direction, justification, Eastern Arabic digits and English hyphenation. `Line::glyphs` is visual order. Each glyph retains its source byte and span index, face, size, baseline offsets and advance. `Font::face()` gives the matching outline face. `Line::carets` retains both visual positions when a logical offset is ambiguous. Store the visual stop as well as the byte to preserve affinity. Ligature interiors use evenly divided grapheme advances. `Line::selection` returns visual x ranges for a logical byte range. Generated tatweels and displayed digits preserve source offsets.
+Use one paragraph per call. Supply sorted, disjoint UTF-8 byte ranges. An empty span list uses the default style. `Options` controls available width, automatic or explicit base direction, justification, Eastern Arabic digits and English hyphenation. `Line::glyphs` is visual order. Each glyph retains its source byte and optional span index, face, size, baseline offsets and advance. `Font::face()` gives the matching outline face. `Line::carets` retains both visual positions when a logical offset is ambiguous. The result of Line::hit includes the byte, x coordinate and upstream or downstream affinity. Line::visual_step moves between visual stops. Glyph::span is None for unstyled text and gaps in the span list. Font::metrics and Line::metrics expose ascent, descent, baseline, line gap and underline dimensions.
+
+Use measure for one-line measurement and set Options::ellipsis to elide text. Options also supports max_lines, limits, language, OpenType features, letter_spacing, tab_width and kashida. Supply a static Feature slice for settings such as tnum, liga, kern and locl. Errors are typed and non-exhaustive. Default text limits are 32 KiB, 4,096 spans and 256 bytes per grapheme. The viewer uses a larger bounded profile.
+
+FontRegistry::register accepts trusted embedded fonts, weights and italic flags. Call load_system_fonts before resolve for system discovery. The process retains up to 32 extra faces and 64 MiB of registered bytes so display lists keep stable font identifiers. Built-in aliases work without a system scan. Never register fonts from attachments.
+
+Ligature interiors use evenly divided grapheme advances. `Line::selection` returns visual x ranges for a logical byte range. Generated tatweels and displayed digits preserve source offsets.
 
 Rustybuzz supplies OpenType shaping and direct cluster control. HarfRust also provides low-level shaping. Cosmic Text and Parley offer more integrated font and paragraph layout. Here, direct shaping lets us re-shape joining pairs for kashida while keeping the original logical buffer, explicit fallback order and deterministic font outlines. Unicode Bidi and Unicode Linebreak implement UAX #9 and #14. Soft hyphens and optional US English dictionary breaks are supported. Arabic justification inserts tatweel at eligible joins, avoids lam-alef and distributes remaining space between words. It is a heuristic, without font-specific alternates or calligraphic balancing.
 
@@ -53,11 +63,13 @@ Rustybuzz supplies OpenType shaping and direct cluster control. HarfRust also pr
 
 Import `DocumentViewer` from [viewer.slint](nosos-slint/ui/viewer.slint) in the host Slint tree. Bind the page count and size, then forward the component callbacks to `nosos_slint::Session` as shown by [window](nosos-slint/src/lib.rs). For a separate window, call `window(Session::open(bytes)?)` and register `on_link`. The CLI prints clicked targets. Bareed should decide which targets can open. No navigation or remote image request occurs inside the viewer.
 
-The Arabic toolbar has search, copy, zoom, fit and a dark workspace switch. The page rail and search jump to pages. Drag to select within a page. Search is exact, case-sensitive and wraps. Virtualized list delegates request page rasters and thumbnails on demand. A bounded 96 MiB cache holds up to 32 images. Highlights are separate overlays. Layout is eager and raster misses are synchronous, so complex pages can delay the UI. Paper stays white in dark mode.
+Run Session::open on a worker and move the result to the event loop. The standalone application uses a worker for parsing and a bounded background render queue for visible pages. Its LRU caches hold up to 96 MiB for pages and 12 MiB for thumbnails. The synchronous Session::raster adapter is available to hosts with their own rendering strategy. Use classify_link before allowing any URL and apply your host policy. No link opens automatically.
 
-The readers cover styled runs, headings, simple lists, paragraph and run direction, inline pictures, links, page settings, explicit breaks, headers, footers and tables. Pagination applies two-line widow/orphan and keep-next heuristics and splits tables at line boundaries. Word insertions and deletions are shown inline. Comments and footnotes are collected after the body.
+Use Ctrl+F for search, Previous or Next to move between matches and Ctrl+C to copy a selection. Matching folds case, Arabic diacritics, tatweel, common hamza forms and Eastern digits while preserving offsets into the original text. Page sizes follow section geometry. The RTL workspace pans from the right and keeps paper white in dark mode.
 
-Known limits include a single section geometry, approximate cell widths, merged rows and borders, simplified numbering and inherited styles, no floating layout, fields, charts, embedded objects or font embedding. Headers and footers are simplified and notes do not follow the reference page. ODF insertions and deletions are shown inline for basic change markers. Formatting revisions and complex numbering are incomplete. Only PNG/JPEG pictures are decoded. The viewer does not save edits or reproduce every Word or Writer pagination decision.
+Both readers handle styled runs, lists, inline pictures, page breaks, tables and simple revisions. PNG, JPEG, GIF and BMP images are decoded subject to budgets. Other formats and broken pictures show placeholders. Word headers and footers are selected by section and page type. Footnotes and endnotes reserve space on their reference page. Comments follow the body.
+
+Fidelity limits include flattened text boxes and nested tables, simplified table border styles, list indentation, multi-column and continuous sections, widow/orphan heuristics and very long notes. Floating objects, fields, charts and embedded fonts are unsupported. Selection stays within a page. Long documents can end with a visible truncation notice.
 
 | Arabic | English |
 | --- | --- |
@@ -67,7 +79,7 @@ Known limits include a single section geometry, approximate cell widths, merged 
 
 Packages are read in memory. Limits include 32 MiB input and total expanded bytes, 8 MiB per entry, 1,024 entries and 200× expansion. Ordinary single-disk ZIPs only. Unsafe paths, symlinks, DTDs, invalid UTF-8 XML, excessive nesting and style cycles fail. Each XML tree has a 100,000-node ceiling and a depth limit of 64. The parser never executes macros, fields, ActiveX or OLE and never resolves external references. External pictures get placeholders. URLs are untrusted data.
 
-The layout engine limits paragraph size to 32 KiB and 4,096 spans, limits aggregate layout work and stops at 512 pages. Rasterization limits the output to 16 million pixels and each decoded image to 4,096 pixels per dimension. Unsupported or malformed parts may be skipped or rejected. These checks are defense in depth. There is no process isolation or hard wall-clock timeout. Run untrusted document processing in an isolated worker with host resource limits before deploying to an email client.
+The viewer limits a paragraph to 128 KiB, 16,384 spans and 1,024 bytes per grapheme. It caps XML body scanning at 96,000 events, layout work at 350,000 units and output at 512 pages. Oversized bodies retain a bounded prefix. Rasterization limits the output to 16 million pixels and each decoded image to 4,096 pixels per dimension. Unsupported or malformed parts may be skipped or rejected. These checks are defense in depth. There is no process isolation or hard wall-clock timeout. Run untrusted document processing in an isolated worker with host resource limits before deploying to an email client.
 
 ## Verification
 
@@ -78,11 +90,10 @@ cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
 cargo +nightly fuzz run attachment
 ```
 
-Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered at two pixels per point. Dimensions must match and at most 0.1% of RGBA channels may differ by more than four levels. Set `UPDATE_GOLDENS=1` for a deliberate refresh and inspect both files before committing. The fuzz harness needs cargo-fuzz and nightly on a supported platform.
+Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered at two pixels per point. Dimensions must match. Every pixel is checked independently and no RGBA channel may differ by more than four levels. See [baseline reproductions](docs/reproductions.md). Set `UPDATE_GOLDENS=1` for a deliberate refresh and inspect both files before committing. The fuzz harness needs cargo-fuzz and nightly on a supported platform.
 
 ## License
 
-Nosos code is distributed under [MPL-2.0](LICENSE). The bundled fonts retain their own SIL Open Font Licenses in [nosos-text/fonts](nosos-text/fonts). Carlito and Caladea substitute for Calibri and Cambria. Liberation Sans and Serif substitute for Arial and Times New Roman. Noto Naskh Arabic provides Arabic shaping. Carlito, Caladea and Noto Naskh Arabic come from Google Fonts. Liberation comes from Debian's fonts-liberation2 2.1.5-1 package.
+Nosos code is distributed under [MPL-2.0](LICENSE). The bundled fonts retain their own SIL Open Font Licenses in [nosos-text/fonts](nosos-text/fonts). Carlito and Caladea substitute for Calibri and Cambria. Liberation Sans and Serif substitute for Arial and Times New Roman. Noto Naskh Arabic provides Arabic shaping. Noto Emoji, Noto Sans Symbols 2 and Liberation Mono cover common symbols, monochrome emoji and monospace text. **Hosts must ship all bundled OFL texts and copyright notices because the fonts are compiled into the binary.** Carlito, Caladea and Noto Naskh Arabic come from Google Fonts. Liberation comes from Debian's fonts-liberation2 2.1.5-1 package.
 
-Slint is used under its royalty-free license. The reusable nosos-slint component does not require a badge of its own. Applications embedding it must meet [Slint's license terms](https://slint.dev/pricing.html), including applicable attribution requirements.
-
+Slint is used under its royalty-free license. The standalone viewer includes the AboutSlint widget in its About dialog. The reusable nosos-slint component does not require a badge of its own. Applications embedding it must meet [Slint's license terms](https://slint.dev/pricing.html), including applicable attribution requirements.

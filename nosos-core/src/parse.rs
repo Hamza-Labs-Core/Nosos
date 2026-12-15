@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use super::*;
 use package::{unpack, xml, Parts};
 use std::collections::HashMap;
@@ -7,7 +8,7 @@ fn tag(n: Node<'_>) -> &str {
 }
 fn attr<'a>(n: Node<'a>, k: &str) -> &'a str {
     n.attributes()
-        .find(|a| a.name() == k)
+        .find(|a| a.name() == k && (a.value().len() <= 4096 || matches!(k, "href" | "Target")))
         .map_or("", |a| a.value())
 }
 fn child<'a>(n: Node<'a>, k: &str) -> Option<Node<'a>> {
@@ -53,17 +54,151 @@ fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
+fn number(n: usize, kind: &str) -> String {
+    let alphabet = match kind {
+        "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
+        "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+        _ => "",
+    };
+    if !alphabet.is_empty() && n > 0 {
+        let len = alphabet.chars().count();
+        let c = alphabet.chars().nth((n - 1) % len).unwrap();
+        let s = c.to_string().repeat(((n - 1) / len + 1).min(32));
+        return if kind == "upperLetter" {
+            s.to_uppercase()
+        } else {
+            s
+        };
+    }
+    if matches!(kind, "upperRoman" | "lowerRoman") && n <= 3999 {
+        let mut n = n;
+        let mut s = String::new();
+        for (v, c) in [
+            (1000, "M"),
+            (900, "CM"),
+            (500, "D"),
+            (400, "CD"),
+            (100, "C"),
+            (90, "XC"),
+            (50, "L"),
+            (40, "XL"),
+            (10, "X"),
+            (9, "IX"),
+            (5, "V"),
+            (4, "IV"),
+            (1, "I"),
+        ] {
+            while n >= v {
+                n -= v;
+                s.push_str(c)
+            }
+        }
+        return if kind == "lowerRoman" {
+            s.to_lowercase()
+        } else {
+            s
+        };
+    }
+    n.to_string()
+}
+fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
+    let s = attr(n, "w");
+    match attr(n, "type") {
+        "pct" => (
+            None,
+            s.strip_suffix('%')
+                .and_then(num)
+                .map(|v| v / 100.)
+                .or_else(|| num(s).map(|v| v / 5000.))
+                .map(|x| x.clamp(0.01, 1.)),
+        ),
+        "auto" | "nil" => (None, None),
+        _ => (num(s).filter(|v| *v > 0.).map(|x| x / 20.), None),
+    }
+}
 fn properties(n: Node<'_>, f: &mut Format) {
+    apply(n, f, false)
+}
+fn apply(n: Node<'_>, f: &mut Format, toggle: bool) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
-            "rPr" | "pPr" => properties(prop, f),
-            "b" | "bCs" => f.bold = on(v),
-            "i" | "iCs" => f.italic = on(v),
+            "rPr" if tag(n) == "pPr" => (),
+            "rPr" | "pPr" => apply(prop, f, toggle),
+            "b" => {
+                f.bold_set = true;
+                f.bold = if toggle { f.bold ^ on(v) } else { on(v) }
+            }
+            "bCs" => {
+                f.cs_bold = Some(if toggle {
+                    f.cs_bold.unwrap_or(false) ^ on(v)
+                } else {
+                    on(v)
+                })
+            }
+            "i" => f.italic = if toggle { f.italic ^ on(v) } else { on(v) },
+            "iCs" => {
+                f.cs_italic = Some(if toggle {
+                    f.cs_italic.unwrap_or(false) ^ on(v)
+                } else {
+                    on(v)
+                })
+            }
             "u" => f.underline = on(v),
-            "strike" => f.strike = on(v),
-            "sz" | "szCs" => f.size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
-            "rFonts" => f.font = attr(prop, "ascii").into(),
+            "strike" => f.strike = if toggle { f.strike ^ on(v) } else { on(v) },
+            "vanish" => f.hidden = if toggle { f.hidden ^ on(v) } else { on(v) },
+            "sz" => f.size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
+            "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
+            "lang" => {
+                let lang = if attr(prop, "bidi").is_empty() {
+                    v
+                } else {
+                    attr(prop, "bidi")
+                };
+                f.language = match lang.split('-').next() {
+                    Some("fa") => Some("fa"),
+                    Some("ur") => Some("ur"),
+                    Some("ar") => Some("ar"),
+                    _ => None,
+                }
+            }
+            "rFonts" => {
+                for (key, slot) in [
+                    ("ascii", &mut f.font),
+                    ("hAnsi", &mut f.western_font),
+                    ("cs", &mut f.cs_font),
+                ] {
+                    if !attr(prop, key).is_empty() {
+                        *slot = attr(prop, key).into()
+                    }
+                }
+            }
+            "ind" => {
+                for (k, i, sign) in [
+                    ("left", 0, 1.),
+                    ("start", 0, 1.),
+                    ("right", 1, 1.),
+                    ("end", 1, 1.),
+                    ("firstLine", 2, 1.),
+                    ("hanging", 2, -1.),
+                ] {
+                    if let Some(x) = num(attr(prop, k)) {
+                        f.indent[i] = sign * (x / 20.).clamp(-2000., 2000.)
+                    }
+                }
+            }
+            "spacing" => {
+                for (i, key) in ["before", "after", "line"].iter().enumerate() {
+                    if let Some(x) = num(attr(prop, key)) {
+                        f.spacing[i] =
+                            Some(if i == 2 && matches!(attr(prop, "lineRule"), "" | "auto") {
+                                -(x / 240.).clamp(0.1, 10.)
+                            } else {
+                                (x / 20.).clamp(0., 1000.)
+                            })
+                    }
+                }
+            }
             "color" => f.color = color(v),
             "highlight" => f.highlight = color(v),
             "bidi" => f.bidi = Some(on(v)),
@@ -71,7 +206,10 @@ fn properties(n: Node<'_>, f: &mut Format) {
             "jc" => f.align = v.into(),
             "keepNext" => f.keep = on(v),
             "pageBreakBefore" => f.page_break = on(v),
-            "numPr" => f.list = value(prop, "numId").into(),
+            "numPr" => {
+                f.list = value(prop, "numId").into();
+                f.level = value(prop, "ilvl").parse::<usize>().unwrap_or(0).min(8)
+            }
             "outlineLvl" => f.heading = v.parse::<u8>().unwrap_or(9).min(9) + 1,
             "text-properties" | "paragraph-properties" => {
                 for a in prop.attributes() {
@@ -85,7 +223,7 @@ fn properties(n: Node<'_>, f: &mut Format) {
                         "text-line-through-style" => f.strike = on(v),
                         "color" => f.color = color(v),
                         "background-color" => f.highlight = color(v),
-                        "writing-mode" => f.bidi = Some(v.starts_with("rl")),
+                        "writing-mode" if v != "page" => f.bidi = Some(v.starts_with("rl")),
                         "text-align" => f.align = v.into(),
                         "keep-with-next" => f.keep = v == "always",
                         "break-before" => f.page_break = v == "page",
@@ -104,11 +242,15 @@ fn properties(n: Node<'_>, f: &mut Format) {
 struct Reader<'a> {
     doc: Document,
     styles: HashMap<&'a str, Node<'a>>,
-    rels: HashMap<&'a str, (&'a str, bool)>,
+    rels: HashMap<String, (Arc<str>, bool)>,
     bullets: HashMap<&'a str, bool>,
-    definitions: HashMap<&'a str, bool>,
+
     revisions: HashMap<&'a str, Node<'a>>,
-    insertion: bool,
+    insertions: std::collections::HashSet<String>,
+    default_style: &'a str,
+    numbering: HashMap<&'a str, Node<'a>>,
+    abstracts: HashMap<&'a str, Node<'a>>,
+    counters: HashMap<String, [usize; 9]>,
     counts: HashMap<String, usize>,
     parts: Parts,
     word: bool,
@@ -130,7 +272,8 @@ impl<'a> Reader<'a> {
         while !id.is_empty() {
             let Some(&n) = self.styles.get(id) else { break };
             if stack.len() == 24 || stack.contains(&n) {
-                return Err("invalid style chain");
+                self.doc.truncated = true;
+                break;
             }
             stack.push(n);
             id = if self.word {
@@ -143,7 +286,7 @@ impl<'a> Reader<'a> {
             for _ in n.descendants() {
                 self.charge(1)?
             }
-            properties(n, f)
+            apply(n, f, self.word)
         }
         Ok(())
     }
@@ -158,10 +301,20 @@ impl<'a> Reader<'a> {
                 };
                 self.styles.insert(id, n);
                 if attr(n, "default") == "1" && attr(n, "type") == "paragraph" {
-                    properties(n, &mut self.default)
+                    self.default_style = id;
                 }
             }
-            "default-style" | "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
+            "default-style" if matches!(attr(n, "family"), "paragraph" | "text") => {
+                properties(n, &mut self.default)
+            }
+            "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
+            "evenAndOddHeaders" => section.even = on(attr(n, "val")),
+            "background-image" | "section-source" => {
+                let url = attr(n, "href");
+                if classify_link(url) != LinkScheme::Relative || url.starts_with("../") {
+                    self.doc.external.push(url.into())
+                }
+            }
             "changed-region" => {
                 self.revisions.insert(attr(n, "id"), n);
             }
@@ -172,27 +325,18 @@ impl<'a> Reader<'a> {
             "Relationship" => {
                 let target = attr(n, "Target");
                 let external = attr(n, "TargetMode").eq_ignore_ascii_case("External")
-                    || target.contains(':')
-                    || target.starts_with("//");
+                    || classify_link(target) != LinkScheme::Relative;
                 if external {
                     self.doc.external.push(target.into())
                 }
-                self.rels.insert(attr(n, "Id"), (target, external));
+                self.rels
+                    .insert(attr(n, "Id").into(), (target.into(), external));
             }
             "abstractNum" => {
-                let bullet = n
-                    .descendants()
-                    .find(|c| tag(*c) == "numFmt")
-                    .is_some_and(|m| attr(m, "val") == "bullet");
-                self.definitions.insert(attr(n, "abstractNumId"), bullet);
+                self.abstracts.insert(attr(n, "abstractNumId"), n);
             }
             "num" => {
-                let b = self
-                    .definitions
-                    .get(value(n, "abstractNumId"))
-                    .copied()
-                    .unwrap_or(false);
-                self.bullets.insert(attr(n, "numId"), b);
+                self.numbering.insert(attr(n, "numId"), n);
             }
             "list-style" => {
                 self.bullets.insert(
@@ -206,6 +350,9 @@ impl<'a> Reader<'a> {
                 }
             }
             "pgSz" | "page-layout-properties" | "pgMar" => {
+                if matches!(attr(n, "writing-mode"), "rl-tb" | "lr-tb") {
+                    section.rtl = Some(attr(n, "writing-mode") == "rl-tb")
+                }
                 let get = |w: &str, o: &str| {
                     if self.word {
                         num(attr(n, w)).map(|x| x / 20.)
@@ -224,7 +371,7 @@ impl<'a> Reader<'a> {
                 }
                 for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
                     if let Some(v) = get(k, &format!("margin-{k}")) {
-                        section.margins[i] = v
+                        section.margins[i] = v.abs()
                     }
                 }
             }
@@ -251,14 +398,24 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "change-start" => {
-                    self.insertion = self
+                    let id = attr(n, "change-id");
+                    if self
                         .revisions
-                        .get(attr(n, "change-id"))
-                        .is_some_and(|r| child(*r, "insertion").is_some());
+                        .get(id)
+                        .is_some_and(|r| child(*r, "insertion").is_some())
+                    {
+                        self.insertions.insert(id.to_owned());
+                    }
                     return Ok(());
                 }
                 "change-end" => {
-                    self.insertion = false;
+                    self.insertions.remove(attr(n, "change-id"));
+                    return Ok(());
+                }
+                "AlternateContent" => {
+                    if let Some(x) = child(n, "Choice").or_else(|| child(n, "Fallback")) {
+                        self.inline(x, &f, p)?
+                    }
                     return Ok(());
                 }
                 "change" => {
@@ -289,17 +446,22 @@ impl<'a> Reader<'a> {
                 } else {
                     '\n'
                 }),
-                "ins" => {
+                "ins" | "moveTo" => {
                     f.change = Some(Change::Insertion);
                     f.underline = true;
                     f.color = Some([0, 115, 78])
                 }
-                "del" => {
+                "del" | "moveFrom" => {
                     f.change = Some(Change::Deletion);
                     f.strike = true;
                     f.color = Some([180, 40, 40])
                 }
-                "commentReference" | "footnoteReference" => {
+                "commentReference" | "footnoteReference" | "endnoteReference" => {
+                    if tag(n) == "footnoteReference" {
+                        f.note = Some(attr(n, "id").into())
+                    } else if tag(n) == "endnoteReference" {
+                        f.note = Some(format!("end:{}", attr(n, "id")).into())
+                    }
                     text = format!("[{}]", attr(n, "id"));
                     f.size = Some(9.)
                 }
@@ -323,25 +485,33 @@ impl<'a> Reader<'a> {
                         text.push_str("[*]")
                     } else {
                         self.doc.footnotes.push(note);
+                        f.note = Some(self.doc.footnotes.len().to_string().into());
                         text = format!("[{}]", self.doc.footnotes.len())
                     }
                 }
                 "hyperlink" | "a" => {
                     let href = if self.word {
-                        self.rels.get(attr(n, "id")).map_or("", |r| r.0)
+                        self.rels
+                            .get(attr(n, "id"))
+                            .map(|r| r.0.clone())
+                            .unwrap_or_default()
                     } else {
-                        attr(n, "href")
+                        Arc::from(attr(n, "href"))
                     };
                     if !href.is_empty() {
-                        f.link = Some(href.into());
+                        f.link = Some(href.clone());
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
                         if !self.word {
-                            self.doc.external.push(href.into())
+                            self.doc.external.push(href)
                         }
                     }
                 }
                 "drawing" | "image" | "pict" => {
+                    if let Some(boxed) = n.descendants().find(|a| tag(*a) == "txbxContent") {
+                        self.inline(boxed, &f, p)?;
+                        return Ok(());
+                    }
                     let (target, external, w, h) = if self.word {
                         let Some(b) = n
                             .descendants()
@@ -354,26 +524,29 @@ impl<'a> Reader<'a> {
                             .map(|k| attr(b, k))
                             .find(|s| !s.is_empty())
                             .unwrap_or("");
-                        let (url, ext) = self.rels.get(id).copied().unwrap_or(("", true));
+                        let (url, ext) = self.rels.get(id).cloned().unwrap_or_default();
                         let size = n.descendants().find(|x| tag(*x) == "extent");
                         let dim = |k| size.and_then(|s| num(attr(s, k))).map(|x| x / 12700.);
                         (url, ext, dim("cx"), dim("cy"))
                     } else {
                         let url = attr(n, "href");
-                        let ext =
-                            url.contains(':') || url.starts_with('/') || url.starts_with("..");
+                        let ext = classify_link(url) != LinkScheme::Relative
+                            || url.starts_with('/')
+                            || url.starts_with("..");
                         if ext {
                             self.doc.external.push(url.into())
                         }
                         let parent = n.parent_element().unwrap_or(n);
                         (
-                            url,
+                            Arc::<str>::from(url),
                             ext,
                             length(attr(parent, "width")),
                             length(attr(parent, "height")),
                         )
                     };
-                    let path = if self.word && !target.starts_with('/') {
+                    let path = if external || target.len() > 512 {
+                        String::new()
+                    } else if self.word && !target.starts_with('/') {
                         format!("word/{target}")
                     } else {
                         target
@@ -386,20 +559,28 @@ impl<'a> Reader<'a> {
                     } else {
                         self.parts.get(&path).cloned()
                     };
+                    let (w, h) = (
+                        w.unwrap_or(72.).clamp(1., 100_000.),
+                        h.unwrap_or(48.).clamp(1., 100_000.),
+                    );
+                    let factor = (1024. / w.max(h)).min(1.);
                     picture = Some(Picture {
-                        source: target.into(),
+                        source: target,
                         data,
-                        width: w.unwrap_or(72.).clamp(4., 1024.),
-                        height: h.unwrap_or(48.).clamp(4., 1024.),
+                        width: w * factor,
+                        height: h * factor,
                     });
                     text.push('\u{fffc}')
                 }
                 _ => (),
             }
         }
+        if f.hidden {
+            return Ok(());
+        }
         if !text.is_empty() {
             self.charge(text.len())?;
-            if self.insertion && f.change.is_none() {
+            if !self.insertions.is_empty() && f.change.is_none() {
                 f.change = Some(Change::Insertion);
                 f.color = Some([0, 115, 78]);
                 f.underline = true;
@@ -416,12 +597,182 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
+    fn marker(&mut self, f: &Format, n: Node<'_>) -> Result<String> {
+        if !self.word {
+            let list = n.ancestors().find(|a| tag(*a) == "list");
+            let key = list.map_or_else(|| f.list.to_string(), |a| a.range().start.to_string());
+            let v = self.counts.entry(key).or_default();
+            if let Some(start) = n
+                .parent_element()
+                .and_then(|a| attr(a, "start-value").parse::<usize>().ok())
+            {
+                *v = start.saturating_sub(1)
+            }
+            *v = v.saturating_add(1);
+            return Ok(if self.bullets.get(&*f.list).copied().unwrap_or(true) {
+                "•  ".into()
+            } else {
+                format!("{v}.  ")
+            });
+        }
+        let i = f.level.min(8);
+        let num = self.numbering.get(&*f.list).copied();
+        let abstract_num = num.and_then(|a| self.abstracts.get(value(a, "abstractNumId")).copied());
+        for node in [num, abstract_num].into_iter().flatten() {
+            for _ in node.descendants() {
+                self.charge(1)?
+            }
+        }
+        let level = |j: usize| {
+            let matches = |v: Node<'a>| attr(v, "ilvl").parse::<usize>().unwrap_or(0) == j;
+            let over = num.and_then(|a| {
+                a.children()
+                    .find(|c| tag(*c) == "lvlOverride" && matches(*c))
+            });
+            let def =
+                abstract_num.and_then(|a| a.children().find(|c| tag(*c) == "lvl" && matches(*c)));
+            let custom = over.and_then(|a| child(a, "lvl"));
+            let field = |k: &str| {
+                custom
+                    .and_then(|a| child(a, k))
+                    .or_else(|| def.and_then(|a| child(a, k)))
+                    .map_or("", |a| attr(a, "val"))
+            };
+            let start = over
+                .and_then(|a| value(a, "startOverride").parse::<usize>().ok())
+                .or_else(|| field("start").parse().ok())
+                .unwrap_or(1)
+                .min(1_000_000);
+            (start, field("numFmt"), field("lvlText"))
+        };
+        let (start, kind, pattern) = level(i);
+        let counts = self.counters.entry(f.list.to_string()).or_default();
+        // Values are stored plus one so a zero start is distinguishable from unset.
+        counts[i] = if counts[i] == 0 {
+            start + 1
+        } else {
+            counts[i] + 1
+        };
+        counts[i + 1..].fill(0);
+        if kind == "none" {
+            return Ok(String::new());
+        }
+        if kind == "bullet" {
+            return Ok("•  ".into());
+        }
+        let mut label = if pattern.is_empty() {
+            format!("%{}.", i + 1)
+        } else {
+            pattern.to_string()
+        };
+        for (j, count) in counts.iter().enumerate().take(i + 1) {
+            let (base, fmt, _) = level(j);
+            label = label.replace(
+                &format!("%{}", j + 1),
+                &number(count.checked_sub(1).unwrap_or(base), fmt),
+            );
+            if label.len() > 4096 {
+                return Err("document work limit");
+            }
+        }
+        self.charge(label.len())?;
+        Ok(format!("{label}  "))
+    }
+    fn section(&mut self, n: Node<'_>) -> Section {
+        let old = std::mem::take(&mut self.doc.section);
+        self.doc.section.even = old.even;
+        self.metadata_section(n);
+        let mut section = std::mem::replace(&mut self.doc.section, old);
+        if let Some(m) = child(n, "pgMar") {
+            let side = if child(n, "rtlGutter").is_some_and(|v| on(attr(v, "val"))) {
+                1
+            } else {
+                3
+            };
+            section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
+        }
+        section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
+        for c in n
+            .children()
+            .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
+        {
+            let target = if tag(c) == "headerReference" {
+                &mut section.headers
+            } else {
+                &mut section.footers
+            };
+            let index = match attr(c, "type") {
+                "first" => 1,
+                "even" => 2,
+                _ => 0,
+            };
+            if let Some((path, false)) = self.rels.get(attr(c, "id")).filter(|r| r.0.len() <= 512) {
+                target[index] = Some(if path.starts_with('/') {
+                    path.trim_start_matches('/').into()
+                } else {
+                    format!("word/{path}")
+                });
+            }
+        }
+        if let Some((_, prior)) = self.doc.sections.last() {
+            for i in 0..3 {
+                if section.headers[i].is_none() {
+                    section.headers[i].clone_from(&prior.headers[i])
+                }
+                if section.footers[i].is_none() {
+                    section.footers[i].clone_from(&prior.footers[i])
+                }
+            }
+        }
+        section
+    }
+    fn metadata_section(&mut self, n: Node<'_>) {
+        self.doc.section.rtl = child(n, "bidi").map(|v| on(attr(v, "val")));
+        for c in n.children().filter(|x| matches!(tag(*x), "pgSz" | "pgMar")) {
+            let s = &mut self.doc.section;
+            if tag(c) == "pgSz" {
+                if let Some(x) = num(attr(c, "w")) {
+                    s.width = x / 20.
+                }
+                if let Some(x) = num(attr(c, "h")) {
+                    s.height = x / 20.
+                }
+            } else {
+                for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                    if let Some(x) = num(attr(c, k)) {
+                        s.margins[i] = x.abs() / 20.
+                    }
+                }
+            }
+        }
+    }
     fn paragraph(&mut self, n: Node<'_>) -> Result<Paragraph> {
         self.charge(64)?;
         let mut f = self.default.clone();
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
-        self.style(id, &mut f)?;
+        self.style(
+            if id.is_empty() {
+                self.default_style
+            } else {
+                id
+            },
+            &mut f,
+        )?;
+        if let Some(a) = n
+            .ancestors()
+            .find(|a| matches!(tag(*a), "del" | "ins" | "moveTo" | "moveFrom"))
+        {
+            if matches!(tag(a), "del" | "moveFrom") {
+                f.change = Some(Change::Deletion);
+                f.strike = true;
+                f.color = Some([180, 40, 40])
+            } else {
+                f.change = Some(Change::Insertion);
+                f.underline = true;
+                f.color = Some([0, 115, 78])
+            }
+        }
         if let Some(pr) = prop {
             properties(pr, &mut f)
         }
@@ -432,7 +783,9 @@ impl<'a> Reader<'a> {
         }
         if f.heading > 0 && f.heading <= 9 {
             f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);
-            f.bold = true;
+            if !f.bold_set {
+                f.bold = true;
+            }
             f.keep = true
         }
         if let Some(list) = n.ancestors().find(|x| tag(*x) == "list") {
@@ -446,13 +799,7 @@ impl<'a> Reader<'a> {
             runs: vec![],
         };
         if !f.list.is_empty() && &*f.list != "0" {
-            let count = self.counts.entry(f.list.to_string()).or_default();
-            *count += 1;
-            let text = if self.bullets.get(&*f.list).copied().unwrap_or(!self.word) {
-                "•  ".into()
-            } else {
-                format!("{count}.  ")
-            };
+            let text = self.marker(&f, n)?;
             p.runs.push(Run {
                 text,
                 format: f.clone(),
@@ -466,6 +813,24 @@ impl<'a> Reader<'a> {
     }
     fn table(&mut self, n: Node<'_>) -> Result<Block> {
         let mut rows: Vec<Vec<Cell>> = vec![];
+        let props = child(n, "tblPr");
+        let mirrored = props
+            .and_then(|v| child(v, "bidiVisual"))
+            .is_some_and(|v| on(attr(v, "val")));
+        let (table_width, table_fraction) = props
+            .and_then(|v| child(v, "tblW"))
+            .map_or((None, None), dimension);
+        let style = props
+            .and_then(|v| self.styles.get(value(v, "tblStyle")))
+            .and_then(|style| child(*style, "tblPr"));
+        let borders = [props, style].map(|pr| pr.and_then(|x| child(x, "tblBorders")));
+        let word_grid: Vec<_> = child(n, "tblGrid")
+            .into_iter()
+            .flat_map(|g| g.children())
+            .filter(|g| tag(*g) == "gridCol")
+            .map(|g| num(attr(g, "w")).unwrap_or(0.) / 20.)
+            .collect();
+        let mut inside: Vec<Vec<[Option<Color>; 2]>> = vec![];
         let grid: Vec<_> = n
             .children()
             .filter(|x| tag(*x) == "table-column")
@@ -485,12 +850,15 @@ impl<'a> Reader<'a> {
         }) {
             self.charge(128)?;
             let mut row = vec![];
-            let mut col = 0;
+            let mut col: usize = 0;
+            let mut covered = 0;
+            let mut inner = vec![];
             for c in tr
                 .children()
                 .filter(|x| matches!(tag(*x), "tc" | "table-cell" | "covered-table-cell"))
             {
-                if tag(c) == "covered-table-cell" {
+                if tag(c) == "covered-table-cell" && covered > 0 {
+                    covered -= 1;
                     continue;
                 }
                 let pr = child(c, "tcPr")
@@ -509,7 +877,13 @@ impl<'a> Reader<'a> {
                 .unwrap_or(1)
                 .clamp(1, 64);
                 self.charge(128)?;
+                covered = span - 1;
                 let mut cell = Cell {
+                    mirrored,
+                    column: col,
+                    table_width,
+                    table_fraction,
+                    continuation: tag(c) == "covered-table-cell",
                     span,
                     rows: attr(c, "number-rows-spanned")
                         .parse::<usize>()
@@ -517,41 +891,91 @@ impl<'a> Reader<'a> {
                         .clamp(1, 1024),
                     width: grid.get(col).copied().flatten(),
                     fill: color(attr(pr, "background-color")),
-                    border: Some([165, 176, 184]),
+                    border: None,
                     ..Default::default()
                 };
+                let grid_width = word_grid
+                    .get(col..col + span)
+                    .map(|s| s.iter().sum::<f32>())
+                    .filter(|v| *v > 0.);
                 if let Some(w) = child(pr, "tcW") {
-                    cell.width = num(attr(w, "w")).map(|v| v / 20.)
+                    let (fixed, pct) = dimension(w);
+                    cell.width = fixed.or(grid_width);
+                    cell.relative_width = pct
+                } else if self.word {
+                    cell.width = grid_width
                 }
                 if let Some(sh) = child(pr, "shd") {
                     cell.fill = color(attr(sh, "fill"))
                 }
-                if let Some(b) = child(pr, "tcBorders").and_then(|b| b.first_element_child()) {
-                    cell.border = if on(attr(b, "val")) {
-                        color(attr(b, "color")).or(cell.border)
-                    } else {
-                        None
-                    }
+                let border = |side: &str| -> Option<Option<Color>> {
+                    let edge = |node: Node<'_>| {
+                        if matches!(attr(node, "val"), "nil" | "none") {
+                            None
+                        } else {
+                            Some(color(attr(node, "color")).unwrap_or([0, 0, 0]))
+                        }
+                    };
+                    borders
+                        .iter()
+                        .flatten()
+                        .find_map(|b| child(*b, side).map(edge))
+                };
+                let odf = attr(pr, "border").split_whitespace().find_map(color);
+                cell.border = odf;
+                let local = child(pr, "tcBorders");
+                let local_color = |key: &str| {
+                    local.and_then(|v| child(v, key)).map(|v| {
+                        if matches!(attr(v, "val"), "nil" | "none") {
+                            None
+                        } else {
+                            Some(color(attr(v, "color")).unwrap_or([0, 0, 0]))
+                        }
+                    })
+                };
+                for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                    let side = match i {
+                        0 if !rows.is_empty() => "insideH",
+                        3 if col > 0 => "insideV",
+                        _ => k,
+                    };
+                    cell.sides[i] = local_color(k).or_else(|| border(side)).unwrap_or(odf);
                 }
-                let border = attr(pr, "border");
-                if border == "none" {
-                    cell.border = None
-                } else if let Some(v) = border.split_whitespace().find_map(color) {
-                    cell.border = Some(v)
-                }
+                inner.push([
+                    local_color("right")
+                        .or_else(|| border("insideV"))
+                        .unwrap_or(odf),
+                    local_color("bottom")
+                        .or_else(|| border("insideH"))
+                        .unwrap_or(odf),
+                ]);
                 if child(pr, "vMerge").is_some_and(|v| attr(v, "val") != "restart") {
                     cell.continuation = true;
                     for prev in rows.iter_mut().rev() {
                         self.charge(1)?;
-                        if let Some(root) = prev.get_mut(row.len()) {
+                        if let Some(root) = prev.iter_mut().find(|x| x.column == col) {
+                            root.continues = true;
                             if !root.continuation {
+                                if local_color("bottom").is_none() && root.sides[2].is_some() {
+                                    cell.sides[2] = root.sides[2];
+                                    if let Some(edges) = inner.last_mut() {
+                                        edges[1] = root.sides[2]
+                                    }
+                                }
                                 root.rows += 1;
                                 break;
                             }
                         }
                     }
                 }
-                for p in c.children().filter(|p| matches!(tag(*p), "p" | "h")) {
+                for p in c.descendants().filter(|p| {
+                    matches!(tag(*p), "p" | "h")
+                        && !p
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|a| *a != c)
+                            .any(|a| matches!(tag(a), "p" | "h"))
+                }) {
                     cell.paragraphs.push(self.paragraph(p)?)
                 }
                 row.push(cell);
@@ -561,7 +985,23 @@ impl<'a> Reader<'a> {
                 }
             }
             if !row.is_empty() {
+                inside.push(inner);
                 rows.push(row)
+            }
+        }
+        let len = rows.len();
+        for (i, row) in rows.iter_mut().enumerate() {
+            let cols = row.len();
+            for (j, cell) in row.iter_mut().enumerate() {
+                if j + 1 < cols {
+                    cell.sides[1] = inside[i][j][0]
+                }
+                if i + 1 < len {
+                    cell.sides[2] = inside[i][j][1]
+                }
+                if cell.rows > 1 {
+                    cell.continues = true
+                }
             }
         }
         Ok(Block::Table(rows))
@@ -575,7 +1015,7 @@ impl<'a> Reader<'a> {
                     for r in runs {
                         if r.text == "\u{c}" {
                             if !p.runs.is_empty() {
-                                self.doc.blocks.push(Block::Paragraph(p.clone()));
+                                self.doc.blocks.push(Block::Paragraph(Box::new(p.clone())));
                                 p.runs.clear()
                             }
                             self.doc.blocks.push(Block::Break)
@@ -584,7 +1024,11 @@ impl<'a> Reader<'a> {
                         }
                     }
                     if !p.runs.is_empty() || !matches!(self.doc.blocks.last(), Some(Block::Break)) {
-                        self.doc.blocks.push(Block::Paragraph(p))
+                        self.doc.blocks.push(Block::Paragraph(Box::new(p)))
+                    }
+                    if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
+                        let section = self.section(sec);
+                        self.doc.sections.push((self.doc.blocks.len(), section));
                     }
                 }
                 "tbl" | "table" => {
@@ -592,7 +1036,12 @@ impl<'a> Reader<'a> {
                     self.doc.blocks.push(t)
                 }
                 "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "ins"
-                | "del" => self.body(x)?,
+                | "del" | "moveFrom" | "moveTo" => self.body(x)?,
+                "AlternateContent" => {
+                    if let Some(branch) = child(x, "Choice").or_else(|| child(x, "Fallback")) {
+                        self.body(branch)?
+                    }
+                }
                 _ => (),
             }
         }
@@ -607,7 +1056,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     } else {
         "content.xml"
     };
-    let main = xml(parts.get(path).ok_or("missing document")?)?;
+    let (bounded, truncated) = package::bounded_xml(parts.get(path).ok_or("missing document")?)?;
+    let main = xml(&bounded)?;
     if tag(main.root_element()) != if word { "document" } else { "document-content" } {
         return Err("wrong root");
     }
@@ -617,23 +1067,41 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         parts: parts.clone(),
         ..Default::default()
     };
-    let mut extras = vec![];
+    reader.doc.truncated = truncated;
+    let primary = parts
+        .get("word/_rels/document.xml.rels")
+        .filter(|_| word)
+        .map(|data| xml(data))
+        .transpose()?;
+    if let Some(rels) = &primary {
+        for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
+            reader.metadata(n)
+        }
+    }
+    let mut extra_bytes = vec![];
     for name in [
         "word/styles.xml",
         "word/settings.xml",
         "word/numbering.xml",
-        "word/_rels/document.xml.rels",
         "styles.xml",
     ] {
         if word == name.starts_with("word/") {
             if let Some(data) = parts.get(name) {
-                extras.push(xml(data)?)
+                let (prefix, truncated) = package::bounded_xml(data)?;
+                reader.doc.truncated |= truncated;
+                extra_bytes.push(prefix)
             }
         }
     }
+    let extras = extra_bytes
+        .iter()
+        .map(|bytes| xml(bytes))
+        .collect::<Result<Vec<_>>>()?;
     for tree in extras.iter().chain(std::iter::once(&main)) {
         for n in tree.descendants().filter(|n| n.is_element()) {
-            reader.metadata(n)
+            if tag(n) != "Relationship" {
+                reader.metadata(n)
+            }
         }
     }
     if word {
@@ -641,35 +1109,92 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             if name.ends_with(".rels") && name != "word/_rels/document.xml.rels" {
                 let rels = xml(data)?;
                 for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
-                    if attr(n, "TargetMode").eq_ignore_ascii_case("External") {
+                    if attr(n, "TargetMode").eq_ignore_ascii_case("External")
+                        || classify_link(attr(n, "Target")) != LinkScheme::Relative
+                    {
                         reader.doc.external.push(attr(n, "Target").into());
                     }
                 }
             }
         }
     }
-    reader.body(body)?;
+    if let Err(e) = reader.body(body) {
+        if e == "document work limit" {
+            reader.doc.truncated = true
+        } else {
+            return Err(e);
+        }
+    }
+    if word {
+        if let Some(last) = child(body, "sectPr") {
+            reader.doc.section = reader.section(last)
+        } else {
+            reader.doc.section = Section {
+                even: reader.doc.section.even,
+                ..Default::default()
+            }
+        }
+    }
+    let refs: std::collections::HashSet<_> = reader
+        .doc
+        .sections
+        .iter()
+        .map(|(_, s)| s)
+        .chain(std::iter::once(&reader.doc.section))
+        .flat_map(|s| s.headers.iter().chain(&s.footers))
+        .flatten()
+        .cloned()
+        .collect();
     for (name, data) in &parts {
-        let head = name.starts_with("word/header");
-        let foot = name.starts_with("word/footer");
+        let running = refs.contains(name);
         let comments = name == "word/comments.xml";
         if word
             && name.ends_with(".xml")
-            && (head || foot || comments || name == "word/footnotes.xml")
+            && (running || comments || name == "word/footnotes.xml" || name == "word/endnotes.xml")
         {
-            let tree = xml(data)?;
+            reader.rels.clear();
+            reader.insertions.clear();
+            let (dir, base) = name.rsplit_once('/').unwrap_or(("", name));
+            if let Some(data) = parts.get(&format!("{dir}/_rels/{base}.rels")) {
+                let rels = xml(data)?;
+                for n in rels.descendants().filter(|x| tag(*x) == "Relationship") {
+                    let target = attr(n, "Target");
+                    let external = attr(n, "TargetMode").eq_ignore_ascii_case("External")
+                        || classify_link(target) != LinkScheme::Relative;
+                    reader
+                        .rels
+                        .insert(attr(n, "Id").into(), (target.into(), external));
+                }
+            }
+            let (prefix, truncated) = package::bounded_xml(data)?;
+            reader.doc.truncated |= truncated;
+            let tree = xml(&prefix)?;
             for n in tree.descendants().filter(|n| tag(*n) == "p") {
                 if n.ancestors()
                     .any(|a| matches!(attr(a, "type"), "separator" | "continuationSeparator"))
                 {
                     continue;
                 }
-                let mut p = reader.paragraph(n)?;
-                if comments || name == "word/footnotes.xml" {
+                let mut p = match reader.paragraph(n) {
+                    Ok(p) => p,
+                    Err("document work limit") => {
+                        reader.doc.truncated = true;
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                };
+                if !running {
                     let id = n
                         .ancestors()
-                        .find(|a| matches!(tag(*a), "comment" | "footnote"))
+                        .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
                         .map_or("", |a| attr(a, "id"));
+                    if !comments {
+                        p.format.note = Some(if name == "word/endnotes.xml" {
+                            format!("end:{id}").into()
+                        } else {
+                            id.into()
+                        });
+                    }
                     p.runs.insert(
                         0,
                         Run {
@@ -679,10 +1204,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                         },
                     );
                 }
-                if head {
-                    reader.doc.header.push(p)
-                } else if foot {
-                    reader.doc.footer.push(p)
+                if running {
+                    reader.doc.running.entry(name.clone()).or_default().push(p)
+                } else if name == "word/endnotes.xml" {
+                    reader.doc.endnotes.push(p)
                 } else if comments {
                     reader.doc.comments.push(p)
                 } else {

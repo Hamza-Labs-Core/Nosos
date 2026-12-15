@@ -1,11 +1,16 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Slint bridge. The embeddable component lives in ui/viewer.slint.
 use nosos_core::{Page, Rect, Result};
-use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
+
+use std::sync::{mpsc, Arc};
+use unicode_casefold::UnicodeCaseFold;
 
 slint::slint! {
     #[edition = "1.19"]
-    import { DocumentViewer, Highlight } from "ui/viewer.slint";
+    import { AboutSlint, Button } from "std-widgets.slint";
+    import { DocumentViewer, Highlight, SheetSize } from "ui/viewer.slint";
     export component ViewerWindow inherits Window {
         title: "نصوص  ·  Nosos";
         preferred-width: 990px;
@@ -19,16 +24,86 @@ slint::slint! {
         callback select <=> view.select;
         callback copy <=> view.copy;
         callback find <=> view.find;
+        callback refresh();
+        in property <[SheetSize]> sizes <=> view.sizes;
+        in property <[int]> versions <=> view.versions;
+        in property <[int]> marks <=> view.marks;
+        in property <string> status <=> view.status;
+        in property <float> match-y <=> view.match-y;
+        in property <string> error-text <=> view.error-text;
+        forward-focus: view;
         callback activate <=> view.activate;
         callback link(string);
-        view := DocumentViewer {}
+        view := DocumentViewer { about => { about-popup.show(); } }
+        about-popup := PopupWindow {
+            width: 360px; height: 210px;
+            x: (root.width - self.width)/2; y: (root.height - self.height)/2;
+            Rectangle { background: white;
+                VerticalLayout { padding: 12px;
+                    Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: black; }
+                    AboutSlint {}
+                    Button { text: "إغلاق"; clicked => { about-popup.close(); } }
+                }
+            }
+        }
     }
 }
-struct CacheEntry {
+type Pixels = SharedPixelBuffer<Rgba8Pixel>;
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Job {
     page: usize,
     scale: f32,
-    image: Image,
+    thumbnail: bool,
+}
+#[derive(Default)]
+struct Cache {
+    entries: VecDeque<(Job, Pixels)>,
     bytes: usize,
+}
+impl Cache {
+    fn get(&mut self, key: Job) -> Option<Pixels> {
+        let i = self.entries.iter().position(|e| e.0 == key)?;
+        let pair = self.entries.remove(i)?;
+        let result = pair.1.clone();
+        self.entries.push_back(pair);
+        Some(result)
+    }
+    fn insert(&mut self, key: Job, pixels: Pixels) {
+        let max = if key.thumbnail { 12 << 20 } else { 96 << 20 };
+        self.bytes += pixels.as_bytes().len();
+        self.entries.push_back((key, pixels));
+        while self.bytes > max || self.entries.len() > if key.thumbnail { 96 } else { 12 } {
+            if let Some((_, old)) = self.entries.pop_front() {
+                self.bytes -= old.as_bytes().len()
+            } else {
+                break;
+            }
+        }
+    }
+}
+fn raster(page: &Page, scale: f32) -> Result<Pixels> {
+    let map = nosos_render::render(page, scale)?;
+    Ok(Pixels::clone_from_slice(
+        map.data(),
+        map.width(),
+        map.height(),
+    ))
+}
+fn job(i: usize, p: &Page, scale: f32, thumbnail: bool) -> Job {
+    let k = if scale.is_finite() {
+        scale.clamp(0.01, 8.)
+    } else {
+        1.
+    };
+    let scale = ((k * 128.).round() / 128.)
+        .max(0.01)
+        .min((15_000_000. / (p.width * p.height)).sqrt())
+        .min(8000. / p.width.max(p.height));
+    Job {
+        page: i,
+        scale,
+        thumbnail,
+    }
 }
 #[derive(Default)]
 struct Selection {
@@ -36,58 +111,71 @@ struct Selection {
     anchor: usize,
     range: Range<usize>,
     query: String,
+    hits: Vec<(usize, Range<usize>)>,
+    current: usize,
+}
+fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::new();
+    let mut offsets = Vec::<(usize, usize)>::new();
+    for (i, c) in s.char_indices() {
+        let end = i + c.len_utf8();
+        let c = match c {
+            'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+            'ؤ' => 'و',
+            'ئ' => 'ي',
+            '\u{610}'..='\u{61a}'
+            | '\u{64b}'..='\u{65f}'
+            | '\u{670}'
+            | '\u{6d6}'..='\u{6ed}'
+            | 'ـ' => {
+                if let Some(pair) = offsets.last_mut() {
+                    pair.1 = end
+                }
+                continue;
+            }
+            '٠'..='٩' | '۰'..='۹' => char::from(b'0' + (c as u32 % 16) as u8),
+            _ => c,
+        };
+        for lower in std::iter::once(c).case_fold() {
+            out.push(lower);
+            offsets.resize(out.len(), (i, end))
+        }
+    }
+    (out, offsets)
 }
 pub struct Session {
-    pages: Vec<Page>,
-    cache: VecDeque<CacheEntry>,
+    pages: Arc<Vec<Page>>,
+    cache: [Cache; 2],
     selection: Selection,
-    clipboard: Option<arboard::Clipboard>,
-    pub external: Vec<std::sync::Arc<str>>,
+    pub external: Vec<Arc<str>>,
 }
 impl Session {
+    /// Parse and paginate on a worker. Move the result to the Slint event loop.
     pub fn open(bytes: &[u8]) -> Result<Self> {
         let doc = nosos_core::parse(bytes)?;
-        let pages = nosos_core::layout(&doc)?;
+        let pages = Arc::new(nosos_core::layout(&doc)?);
         Ok(Self {
             pages,
-            cache: VecDeque::new(),
+            cache: Default::default(),
             selection: Selection::default(),
-            clipboard: None,
             external: doc.external,
         })
     }
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }
+    /// Synchronous adapter for hosts managing their own rendering workers.
     pub fn raster(&mut self, i: usize, scale: f32) -> Result<Image> {
         let page = self.pages.get(i).ok_or("page index")?;
-        let scale = scale
-            .min((15_000_000. / (page.width * page.height)).sqrt())
-            .min(8000. / page.width.max(page.height))
-            .min(8.);
-        if let Some(c) = self.cache.iter().find(|c| c.page == i && c.scale == scale) {
-            return Ok(c.image.clone());
-        }
-        let map = nosos_render::render(page, scale)?;
-        let bytes = map.data().len();
-        while self.cache.iter().map(|c| c.bytes).sum::<usize>() + bytes > 96 << 20
-            || self.cache.len() >= 32
-        {
-            self.cache.pop_front();
-        }
-        let image =
-            Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                map.data(),
-                map.width(),
-                map.height(),
-            ));
-        self.cache.push_back(CacheEntry {
-            page: i,
-            scale,
-            image: image.clone(),
-            bytes,
-        });
-        Ok(image)
+        let key = job(i, page, scale, false);
+        let pixels = if let Some(hit) = self.cache[0].get(key) {
+            hit
+        } else {
+            let pixels = raster(page, key.scale)?;
+            self.cache[0].insert(key, pixels.clone());
+            pixels
+        };
+        Ok(Image::from_rgba8_premultiplied(pixels))
     }
     pub fn select(&mut self, i: usize, x: f32, y: f32, begin: bool) {
         let Some(page) = self.pages.get(i) else {
@@ -96,6 +184,7 @@ impl Session {
         let end = page.hit(x, y);
         let s = &mut self.selection;
         s.query.clear();
+        s.hits.clear();
         if begin || s.page != i {
             s.anchor = end;
             s.page = i
@@ -120,38 +209,61 @@ impl Session {
         if text.is_empty() {
             return Ok(());
         }
-        if self.clipboard.is_none() {
-            self.clipboard = Some(arboard::Clipboard::new().map_err(|_| "clipboard unavailable")?)
-        }
-        if let Some(c) = &mut self.clipboard {
-            c.set_text(text).map_err(|_| "clipboard write failed")?
-        }
-        Ok(())
+        thread_local! {static CLIP:RefCell<Option<arboard::Clipboard>>=const{RefCell::new(None)};}
+        CLIP.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = Some(arboard::Clipboard::new().map_err(|_| "clipboard unavailable")?)
+            }
+            slot.as_mut()
+                .ok_or("clipboard unavailable")?
+                .set_text(text)
+                .map_err(|_| "clipboard write failed")
+        })
     }
     pub fn find(&mut self, query: &str) -> Option<usize> {
+        self.search(query, false)
+    }
+    pub fn previous(&mut self, query: &str) -> Option<usize> {
+        self.search(query, true)
+    }
+    pub fn match_count(&self) -> usize {
+        self.selection.hits.len()
+    }
+    fn search(&mut self, query: &str, back: bool) -> Option<usize> {
         let s = &mut self.selection;
-        if query.is_empty() {
+        let needle = normalize(query).0;
+        if needle.is_empty() {
             *s = Selection::default();
             return None;
         }
-        let same = s.query == query;
-        let first = if same { s.page } else { 0 };
-        for j in 0..=self.pages.len() {
-            let i = (first + j) % self.pages.len();
-            let start = if j == 0 && same { s.range.end } else { 0 };
-            if let Some(pos) = self.pages[i].text[start..].find(query) {
-                let start = start + pos;
-                *s = Selection {
-                    page: i,
-                    anchor: start,
-                    range: start..start + query.len(),
-                    query: query.to_owned(),
-                };
-                return Some(i);
+        if needle != s.query {
+            *s = Selection {
+                query: needle,
+                ..Default::default()
+            };
+            for (page, p) in self.pages.iter().enumerate() {
+                let (text, map) = normalize(&p.text);
+                for (i, _) in text.match_indices(&s.query) {
+                    let r = map[i].0..map[i + s.query.len() - 1].1;
+                    s.hits.push((page, r))
+                }
             }
+            if back {
+                s.current = s.hits.len().saturating_sub(1)
+            }
+        } else if !s.hits.is_empty() {
+            s.current = (s.current + if back { s.hits.len() - 1 } else { 1 }) % s.hits.len()
         }
-        *s = Selection::default();
-        None
+        let (page, range) = s.hits.get(s.current)?;
+        s.page = *page;
+        s.anchor = range.start;
+        s.range = range.clone();
+        Some(*page)
+    }
+}
+fn invalidate(model: &VecModel<i32>, i: usize) {
+    if let Some(old) = model.row_data(i) {
+        model.set_row_data(i, old.wrapping_add(1))
     }
 }
 pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::PlatformError> {
@@ -159,16 +271,111 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
     win.set_pages(session.pages.len() as i32);
     win.set_paper_width(session.pages[0].width);
     win.set_paper_height(session.pages[0].height);
-    let session = Rc::new(RefCell::new(session));
-    let s = session.clone();
-    win.on_raster(move |i, k| {
-        s.borrow_mut().raster(i as usize, k).unwrap_or_else(|e| {
-            eprintln!("{e}");
-            Image::default()
+    let mut offset = 0.;
+    let sizes = session
+        .pages
+        .iter()
+        .map(|p| {
+            let size = SheetSize {
+                w: p.width,
+                h: p.height,
+                offset,
+            };
+            offset += p.height;
+            size
         })
+        .collect::<Vec<_>>();
+    win.set_paper_width(session.pages.iter().map(|p| p.width).fold(1., f32::max));
+    win.set_sizes(Rc::new(VecModel::from(sizes)).into());
+    let versions = Rc::new(VecModel::from(vec![0; session.pages.len() * 2]));
+    let marks = Rc::new(VecModel::from(vec![0; session.pages.len()]));
+    win.set_versions(versions.clone().into());
+    win.set_marks(marks.clone().into());
+    let pages = session.pages.clone();
+    let session = Rc::new(RefCell::new(session));
+    let (send, receive) = mpsc::sync_channel::<Job>(32);
+    let (ready, completed) = mpsc::sync_channel(1);
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        while let Ok(key) = receive.recv() {
+            let result = raster(&pages[key.page], key.scale);
+            if ready.send((key, result)).is_err()
+                || weak.upgrade_in_event_loop(|w| w.invoke_refresh()).is_err()
+            {
+                break;
+            }
+        }
+    });
+    let waiting = Rc::new(RefCell::new(vec![None; session.borrow().pages.len() * 2]));
+    let pending = waiting.clone();
+    let s = session.clone();
+    let weak = win.as_weak();
+    win.on_refresh(move || {
+        if let Ok((key, pixels)) = completed.try_recv() {
+            let index = key.page * 2 + key.thumbnail as usize;
+            pending.borrow_mut()[index] = None;
+            match pixels {
+                Ok(pixels) => s.borrow_mut().cache[key.thumbnail as usize].insert(key, pixels),
+                Err(e) => {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_error_text(e.into())
+                    }
+                    return;
+                }
+            }
+            invalidate(&versions, index);
+            // Retry visible requests deferred while the bounded queue was full.
+            let deferred: Vec<_> = pending
+                .borrow()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, k)| if *k == Some(-1.) { Some(i) } else { None })
+                .collect();
+            for i in deferred {
+                pending.borrow_mut()[i] = None;
+                invalidate(&versions, i)
+            }
+        }
     });
     let s = session.clone();
-    win.on_select(move |i, x, y, b| s.borrow_mut().select(i as usize, x, y, b));
+    win.on_raster(move |i, k, thumb, _| {
+        let mut state = s.borrow_mut();
+        let i = i as usize;
+        let Some(p) = state.pages.get(i) else {
+            return Image::default();
+        };
+        let key = job(i, p, k, thumb);
+        let cache = &mut state.cache[thumb as usize];
+        if let Some(hit) = cache.get(key) {
+            return Image::from_rgba8_premultiplied(hit);
+        }
+        let index = 2 * i + thumb as usize;
+        let mut pending = waiting.borrow_mut();
+        if pending[index].is_none() {
+            pending[index] = Some(if send.try_send(key).is_ok() {
+                key.scale
+            } else {
+                -1.
+            })
+        }
+        cache
+            .entries
+            .iter()
+            .rev()
+            .find(|e| e.0.page == i)
+            .map(|e| Image::from_rgba8_premultiplied(e.1.clone()))
+            .unwrap_or_default()
+    });
+    let s = session.clone();
+    let dirty = marks.clone();
+    win.on_select(move |i, x, y, b| {
+        let prev = s.borrow().selection.page;
+        s.borrow_mut().select(i as usize, x, y, b);
+        invalidate(&dirty, prev);
+        if prev != i as usize {
+            invalidate(&dirty, i as usize)
+        }
+    });
     let s = session.clone();
     win.on_copy(move || {
         if let Err(e) = s.borrow_mut().copy() {
@@ -176,7 +383,25 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
         }
     });
     let s = session.clone();
-    win.on_find(move |q| s.borrow_mut().find(&q).map_or(-1, |i| i as i32));
+    let weak = win.as_weak();
+    win.on_find(move |q, back| {
+        let prev = s.borrow().selection.page;
+        let found = s.borrow_mut().search(&q, back);
+        invalidate(&marks, prev);
+        if let Some(i) = found {
+            invalidate(&marks, i)
+        }
+        if let Some(win) = weak.upgrade() {
+            let state = s.borrow();
+            win.set_status(if let Some(i) = found {
+                win.set_match_y(state.highlights(i).first().map_or(0., |b| b.y));
+                format!("{} / {}", state.selection.current + 1, state.match_count()).into()
+            } else {
+                "0 / 0".into()
+            });
+        }
+        found.map_or(-1, |i| i as i32)
+    });
     let s = session.clone();
     win.on_highlights(move |i, _| {
         Rc::new(VecModel::from(
@@ -206,4 +431,39 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
         }
     });
     Ok(win)
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    #[test]
+    fn lru_promotes_hits_and_separates_previews() {
+        let pixels = Pixels::new(1, 1);
+        let mut stores = [Cache::default(), Cache::default()];
+        let key = |page| Job {
+            page,
+            scale: 1.,
+            thumbnail: false,
+        };
+        for i in 0..12 {
+            stores[0].insert(key(i), pixels.clone())
+        }
+        assert!(stores[0].get(key(0)).is_some());
+        stores[0].insert(key(12), pixels.clone());
+        stores[1].insert(
+            Job {
+                thumbnail: true,
+                ..key(0)
+            },
+            pixels,
+        );
+        assert!(stores[0].get(key(0)).is_some());
+        assert!(stores[0].get(key(1)).is_none());
+        assert_eq!(stores[1].entries.len(), 1)
+    }
+    #[test]
+    fn session_can_move_from_open_worker() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Session>();
+    }
 }

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [package]
 license = "MPL-2.0"
 name="nosos-core"
@@ -9,3 +10,5 @@ rust-version="1.95"
 nosos-text.workspace=true
 roxmltree="0.21"
 zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
+
+quick-xml="0.38"

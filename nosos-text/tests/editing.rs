@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use nosos_text::*;
 
 #[test]
@@ -12,7 +13,7 @@ fn logical_selection_survives_visual_reordering() {
     assert!(!line.selection(start..end).is_empty());
     assert!(line.selection(start..start).is_empty());
     for c in &line.carets {
-        assert!(text.is_char_boundary(line.hit(c.x)))
+        assert!(text.is_char_boundary(line.hit(c.x).byte))
     }
 }
 

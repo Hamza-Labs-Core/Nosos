@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
@@ -10,3 +11,8 @@ nosos-core.workspace=true
 nosos-render.workspace=true
 slint.workspace=true
 arboard={version="3",default-features=false}
+
+unicode-casefold="0.2"
+
+[dev-dependencies]
+zip={version="9.9",default-features=false}

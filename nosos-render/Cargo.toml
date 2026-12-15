@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 [package]
 license = "MPL-2.0"
 name="nosos-render"
@@ -9,6 +10,6 @@ rust-version="1.95"
 nosos-core.workspace=true
 nosos-text.workspace=true
 tiny-skia="0.12"
-image={version="0.25",default-features=false,features=["png","jpeg"]}
+image={version="0.25",default-features=false,features=["png","jpeg","gif","bmp"]}
 [dev-dependencies]
 zip={version="9.9",default-features=false}

@@ -1,4 +1,43 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Paragraph layout in caller units. Offsets are UTF-8 bytes in the original string.
+mod registry;
+pub use registry::{FontRegistry, Metrics};
+pub use rustybuzz::Feature;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    Limit,
+    InvalidSpan,
+    InvalidWidth,
+    Font,
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub bytes: usize,
+    pub spans: usize,
+    pub grapheme: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            bytes: 32768,
+            spans: 4096,
+            grapheme: 256,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Affinity {
+    Upstream,
+    #[default]
+    Downstream,
+}
 use hyphenation::{Hyphenator, Language, Load, Standard};
 pub use rustybuzz::ttf_parser;
 use rustybuzz::{Direction, Face, UnicodeBuffer};
@@ -38,6 +77,11 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
         }]);
         faces.push(f);
     }
+    for data in family!("LiberationMono") {
+        faces.push(Face::from_slice(data, 0).unwrap());
+    }
+    faces.push(Face::from_slice(include_bytes!("../fonts/NotoSansSymbols2.ttf"), 0).unwrap());
+    faces.push(Face::from_slice(include_bytes!("../fonts/NotoEmoji.ttf"), 0).unwrap());
     faces
 });
 impl Font {
@@ -47,24 +91,32 @@ impl Font {
             "arial" | "liberation sans" => 8,
             "times" | "times new roman" | "liberation serif" => 12,
             "noto naskh arabic" => 16,
+            "courier new" | "liberation mono" | "monospace" => 18,
             _ => 0,
         };
         Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
     }
     pub fn face(self) -> &'static ttf_parser::Face<'static> {
-        &FACES[self.0 as usize]
+        self.buzz()
     }
-    fn fallback(self, c: char) -> Self {
-        let ar = Self(16 + self.0 % 2);
-        if (('\u{600}'..='\u{8ff}').contains(&c) || self.face().glyph_index(c).is_none())
-            && ar.face().glyph_index(c).is_some()
-        {
-            ar
-        } else if self.face().glyph_index(c).is_some() {
-            self
-        } else {
-            Self(8 + self.0 % 2)
-        }
+    fn fallback(self, g: &str) -> Self {
+        let covers = |font: Self| {
+            g.chars().all(|c| {
+                c.is_control()
+                    || matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}')
+                    || font.face().glyph_index(c).is_some()
+            })
+        };
+        [
+            self,
+            Self(16 + self.0 % 2),
+            Self(8 + self.0 % 2),
+            Self(22),
+            Self(23),
+        ]
+        .into_iter()
+        .find(|&font| covers(font))
+        .unwrap_or(self)
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +143,14 @@ pub struct Span {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
+    pub kashida: bool,
+    pub language: Option<&'static str>,
+    pub features: &'static [Feature],
+    pub letter_spacing: f32,
+    pub tab_width: f32,
+    pub max_lines: usize,
+    pub ellipsis: bool,
+    pub limits: Limits,
     pub width: f32,
     pub rtl: Option<bool>,
     pub justify: bool,
@@ -101,6 +161,14 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             width: 500.,
+            kashida: true,
+            language: None,
+            features: &[],
+            letter_spacing: 0.,
+            tab_width: 36.,
+            max_lines: usize::MAX,
+            ellipsis: false,
+            limits: Limits::default(),
             rtl: None,
             justify: false,
             eastern_digits: false,
@@ -117,15 +185,18 @@ pub struct Glyph {
     pub x: f32,
     pub y: f32,
     pub advance: f32,
-    pub span: usize,
+    pub span: Option<usize>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Caret {
+    pub affinity: Affinity,
     pub x: f32,
     pub byte: usize,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Line {
+    pub metrics: Metrics,
+    pub truncated: bool,
     pub range: Range<usize>,
     pub width: f32,
     pub glyphs: Vec<Glyph>,
@@ -134,15 +205,41 @@ pub struct Line {
     pub kashidas: usize,
 }
 impl Line {
-    pub fn hit(&self, x: f32) -> usize {
-        self.carets
+    pub fn hit(&self, x: f32) -> Caret {
+        let i = self.carets.partition_point(|c| c.x <= x);
+        let left = i.checked_sub(1).and_then(|j| self.carets.get(j));
+        let right = self.carets.get(i);
+        match (left, right) {
+            (Some(a), Some(b)) if x - a.x > b.x - x => *b,
+            (Some(a), _) => *a,
+            (_, Some(b)) => *b,
+            _ => Caret {
+                x: 0.,
+                byte: self.range.start,
+                affinity: Affinity::Downstream,
+            },
+        }
+    }
+    pub fn visual_step(&self, from: Caret, right: bool) -> Option<Caret> {
+        let i = self
+            .carets
             .iter()
-            .min_by(|a, b| (a.x - x).abs().total_cmp(&(b.x - x).abs()))
-            .map_or(self.range.start, |c| c.byte)
+            .position(|c| c.byte == from.byte && c.affinity == from.affinity && c.x == from.x)?;
+        if right {
+            self.carets[i + 1..].iter().find(|c| c.x != from.x).copied()
+        } else {
+            self.carets[..i]
+                .iter()
+                .rev()
+                .find(|c| c.x != from.x)
+                .copied()
+        }
     }
     pub fn selection(&self, r: Range<usize>) -> Vec<Range<f32>> {
         self.carets
-            .windows(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .filter_map(|p| {
                 let [a, b] = [p[0], p[1]];
                 (a.x < b.x
@@ -151,14 +248,25 @@ impl Line {
                     && !r.is_empty())
                 .then_some(a.x..b.x)
             })
-            .collect()
+            .fold(Vec::<Range<f32>>::new(), |mut acc, item| {
+                if let Some(tail) = acc
+                    .last_mut()
+                    .filter(|prev| (prev.end - item.start).abs() < 0.01)
+                {
+                    tail.end = item.end
+                } else {
+                    acc.push(item)
+                }
+                acc
+            })
     }
 }
 #[derive(Clone, Copy)]
 struct Unit {
+    digit_base: u32,
     start: usize,
     end: usize,
-    span: usize,
+    span: Option<usize>,
     style: Style,
     level: Level,
     font: Font,
@@ -169,16 +277,35 @@ struct Paragraph<'a> {
     units: Vec<Unit>,
     rtl: bool,
 }
-fn digit(c: char, eastern: bool) -> char {
-    if eastern && c.is_ascii_digit() {
-        char::from_u32(0x660 + c as u32 - 48).unwrap_or(c)
+fn digit(c: char, base: u32) -> char {
+    if base != 0 && c.is_ascii_digit() {
+        char::from_u32(base + c as u32 - 48).unwrap_or(c)
     } else {
         c
     }
 }
 impl Paragraph<'_> {
     fn shape(&self, range: Range<usize>, stretch: &HashSet<usize>, hyphen: bool) -> Line {
-        let units = &self.units[range];
+        let mut resolved = self.units[range].to_vec();
+        // L1 resets separators and preceding whitespace, including the line suffix.
+        let base = if self.rtl { Level::rtl() } else { Level::ltr() };
+        let mut reset = true;
+        for v in resolved.iter_mut().rev() {
+            let g = &self.text[v.start..v.end];
+            if g.contains(['\n', '\r', '\t', '\u{c}']) {
+                reset = true
+            }
+            if reset
+                && g.chars().all(|c| {
+                    c.is_whitespace() || matches!(c,'\u{2066}'..='\u{2069}'|'\u{202a}'..='\u{202e}')
+                })
+            {
+                v.level = base
+            } else {
+                reset = false
+            }
+        }
+        let units = &resolved[..];
         let mut line = Line {
             rtl: self.rtl,
             kashidas: stretch.len(),
@@ -188,12 +315,18 @@ impl Paragraph<'_> {
             return line;
         };
         line.range = first.start..last.end;
+        let visible_end = first.start
+            + self.text[line.range.clone()]
+                .trim_end_matches([' ', '\n', '\r', '\u{c}'])
+                .len();
         let mut runs: Vec<Range<usize>> = vec![];
         for (i, u) in units.iter().enumerate() {
             if i > 0
                 && u.level == units[i - 1].level
                 && u.font == units[i - 1].font
-                && u.span == units[i - 1].span
+                && u.style.size == units[i - 1].style.size
+                && u.style.object_width == 0.
+                && units[i - 1].style.object_width == 0.
             {
                 runs.last_mut().unwrap().end += 1
             } else {
@@ -206,12 +339,17 @@ impl Paragraph<'_> {
             let u = part[0];
             let rtl = u.level.is_rtl();
             let mut buf = UnicodeBuffer::new();
+            buf.set_pre_context(&self.text[first.start..u.start]);
+
+            if let Some(lang) = self.options.language.and_then(|s| s.parse().ok()) {
+                buf.set_language(lang)
+            }
             for v in part {
                 for c in self.text[v.start..v.end].chars() {
                     let c = match c {
                         '\u{ad}' if hyphen && v.end == last.end => '-',
-                        '\t' => ' ',
-                        _ => digit(c, self.options.eastern_digits),
+                        '\t' | '\n' | '\r' | '\u{c}' => ' ',
+                        _ => digit(c, v.digit_base),
                     };
                     buf.add(c, v.start as u32);
                 }
@@ -222,24 +360,46 @@ impl Paragraph<'_> {
                     buf.add('-', v.start as u32)
                 }
             }
+            buf.set_post_context(&self.text[part[part.len() - 1].end..last.end]);
             buf.set_direction(if rtl {
                 Direction::RightToLeft
             } else {
                 Direction::LeftToRight
             });
             buf.guess_segment_properties();
-            let face = &FACES[u.font.0 as usize];
+            let face = u.font.buzz();
+            let metrics = u.font.metrics(u.style.size);
+            line.metrics.ascent = line.metrics.ascent.max(metrics.ascent);
+            line.metrics.baseline = line.metrics.ascent;
+            line.metrics.descent = line.metrics.descent.max(metrics.descent);
+            line.metrics.line_gap = line.metrics.line_gap.max(metrics.line_gap);
+            line.metrics.underline = line.metrics.underline.max(metrics.underline);
+            line.metrics.underline_thickness = line
+                .metrics
+                .underline_thickness
+                .max(metrics.underline_thickness);
             let scale = u.style.size / face.units_per_em() as f32;
-            let shaped = rustybuzz::shape(face, &[], buf);
+            let shaped = rustybuzz::shape(face, self.options.features, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
                 let byte = info.cluster as usize;
                 let i = part.partition_point(|v| v.start <= byte).saturating_sub(1);
-                let advance = if u.style.object_width > 0. {
+                let advance = if byte >= visible_end {
+                    0.
+                } else if self.text[byte..].starts_with('\t') {
+                    let tab = self.options.tab_width;
+                    tab - line.width.rem_euclid(tab)
+                } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
-                    pos.x_advance as f32 * scale
+                    (pos.x_advance as f32 * scale
+                        + if pos.x_advance != 0 {
+                            self.options.letter_spacing
+                        } else {
+                            0.
+                        })
+                    .max(0.)
                 };
                 advances[i] += advance;
                 clusters[i] = true;
@@ -251,7 +411,7 @@ impl Paragraph<'_> {
                     x: line.width + pos.x_offset as f32 * scale,
                     y: -(pos.y_offset as f32) * scale,
                     advance,
-                    span: u.span,
+                    span: part[i].span,
                 });
                 line.width += advance;
             }
@@ -272,59 +432,122 @@ impl Paragraph<'_> {
                 let v = part[i];
                 line.carets.push(Caret {
                     x,
+                    affinity: if rtl {
+                        Affinity::Upstream
+                    } else {
+                        Affinity::Downstream
+                    },
                     byte: if rtl { v.end } else { v.start },
                 });
                 x += advances[i];
                 line.carets.push(Caret {
                     x,
+                    affinity: if rtl {
+                        Affinity::Downstream
+                    } else {
+                        Affinity::Upstream
+                    },
                     byte: if rtl { v.start } else { v.end },
                 });
             }
         }
         line
     }
-    fn justify(&self, range: Range<usize>, line: &mut Line) {
-        let mut extra = self.options.width - line.width;
-        let mut stretch = HashSet::new();
-        for pair in self.units[range.clone()].windows(2) {
-            let a = pair[0];
-            let b = pair[1];
-            let c = self.text[a.start..a.end].chars().next().unwrap();
-            let d = self.text[b.start..b.end].chars().next().unwrap();
-            if a.span != b.span
-                || get_joining_type(c) != DualJoining
-                || !matches!(get_joining_type(d), DualJoining | RightJoining)
-                || c == 'ل' && "اأإآ".contains(d)
-            {
-                continue;
+    fn justify(&self, range: Range<usize>, line: &mut Line, hyphen: bool) {
+        let extra = self.options.width - line.width;
+        if extra <= 0. {
+            return;
+        }
+        let units = &self.units[range.clone()];
+        let source = |v: Unit| &self.text[v.start..v.end];
+        let letter = |v: Unit| source(v).chars().next().unwrap();
+        let mut candidates = vec![];
+        if self.options.kashida {
+            for word in units.split(|u| !letter(*u).is_alphabetic()) {
+                if word.len() < 2 {
+                    continue;
+                }
+                let base: String = word.iter().map(|u| letter(*u)).collect();
+                if base.contains("الله") || base.contains("لله") || base.contains('ﷲ') {
+                    continue;
+                }
+                let mut best = None;
+                for i in (0..word.len() - 1).rev() {
+                    let (a, b) = (word[i], word[i + 1]);
+                    let (c, d) = (letter(a), letter(b));
+                    if a.font != b.font
+                        || a.level != b.level
+                        || a.style.size != b.style.size
+                        || !('\u{600}'..='\u{6ff}').contains(&c)
+                        || !('\u{600}'..='\u{6ff}').contains(&d)
+                        || source(a).contains('\u{200c}')
+                        || source(b).contains('\u{200c}')
+                        || get_joining_type(c) != DualJoining
+                        || !matches!(get_joining_type(d), DualJoining | RightJoining)
+                        || c == 'ل' && "اأإآٱ".contains(d)
+                        || i == 1 && base.starts_with("ال")
+                    {
+                        continue;
+                    }
+                    let final_pair = i + 2 == word.len();
+                    let rank = if "سشصض".contains(c) {
+                        0
+                    } else if final_pair && "ةهحدذ".contains(d) {
+                        1
+                    } else if final_pair && "رزو".contains(d) {
+                        2
+                    } else if i > 0 && "كگل".contains(c) {
+                        3
+                    } else {
+                        4
+                    };
+                    if best.is_none_or(|(r, _)| rank < r) {
+                        best = Some((rank, a))
+                    }
+                }
+                if let Some((priority, a)) = best {
+                    candidates.push((priority, a))
+                }
             }
+        }
+        candidates.sort_by_key(|(priority, u)| (*priority, std::cmp::Reverse(u.start)));
+        let mut stretch = HashSet::new();
+        let mut remaining = extra * 0.75;
+        for (_, a) in candidates {
             let f = a.font.face();
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
             let width = w as f32 * a.style.size / f.units_per_em() as f32;
-            if width <= extra {
+            if width <= remaining {
                 stretch.insert(a.start);
-                extra -= width
+                remaining -= width
             }
         }
-        if !stretch.is_empty() {
-            let new = self.shape(range, &stretch, false);
+        // Re-shaping may change kerning. Back off progressively with bounded work.
+        while !stretch.is_empty() {
+            let new = self.shape(range.clone(), &stretch, hyphen);
             if new.width <= self.options.width + 0.01 {
-                *line = new
+                *line = new;
+                break;
+            }
+            let mut keys: Vec<_> = stretch.iter().copied().collect();
+            keys.sort_unstable();
+            for key in &keys[..keys.len().div_ceil(2)] {
+                stretch.remove(key);
             }
         }
         let spaces: Vec<_> = line
             .glyphs
             .iter()
-            .filter(|g| self.text[g.byte..].starts_with(' '))
+            .filter(|g| g.advance > 0. && self.text[g.byte..].starts_with(' '))
             .map(|g| g.x + g.advance)
             .collect();
         if !spaces.is_empty() && line.width < self.options.width {
             let step = (self.options.width - line.width) / spaces.len() as f32;
             for g in &mut line.glyphs {
                 g.x += step * spaces.partition_point(|x| *x <= g.x + 0.001) as f32;
-                if self.text[g.byte..].starts_with(' ') {
+                if g.advance > 0. && self.text[g.byte..].starts_with(' ') {
                     g.advance += step
                 }
             }
@@ -338,10 +561,19 @@ impl Paragraph<'_> {
 static ENGLISH: LazyLock<Option<Standard>> =
     LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
 /// Lay out one paragraph. Spans are sorted, non-overlapping and use source byte offsets.
-pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>, &'static str> {
-    if text.len() > 32768 || !options.width.is_finite() || options.width <= 0. || spans.len() > 4096
+pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>, Error> {
+    if text.len() > options.limits.bytes.min(262144)
+        || spans.len() > options.limits.spans.min(32768)
+        || options.max_lines == 0
     {
-        return Err("paragraph limit");
+        return Err(Error::Limit);
+    }
+    if !options.width.is_finite()
+        || options.width <= 0.
+        || !(1.0..=4096.).contains(&options.tab_width)
+        || !(-512.0..=512.).contains(&options.letter_spacing)
+    {
+        return Err(Error::InvalidWidth);
     }
     let mut prev = 0;
     for s in spans {
@@ -350,42 +582,69 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             || !(1.0..=512.).contains(&s.style.size)
             || !(0.0..=4096.).contains(&s.style.object_width)
         {
-            return Err("invalid span");
+            return Err(Error::InvalidSpan);
         }
         prev = s.range.end
     }
-    let bidi = BidiInfo::new(
-        text,
-        options
-            .rtl
-            .map(|r| if r { Level::rtl() } else { Level::ltr() }),
-    );
-    let rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
     let mut units = vec![];
+    let mut positions = vec![];
+    let mut display = String::new();
+    let mut isolated = false;
+    let mut arabic = options.rtl.unwrap_or(true);
     for (start, g) in text.grapheme_indices(true) {
-        if g.len() > 256 {
-            return Err("grapheme limit");
+        if g.len() > options.limits.grapheme.min(4096) {
+            return Err(Error::Limit);
         }
-        let span = spans.partition_point(|s| s.range.end <= start);
-        let style = spans
-            .get(span)
-            .filter(|s| s.range.contains(&start))
-            .map_or_else(Style::default, |s| s.style);
-        let c = digit(g.chars().next().unwrap(), options.eastern_digits);
-        let level = if style.rtl && !c.is_numeric() && !c.is_ascii_alphabetic() {
-            Level::rtl()
+        let index = spans.partition_point(|s| s.range.end <= start);
+        let matched = spans.get(index).filter(|s| s.range.contains(&start));
+        let style = matched.map_or_else(Style::default, |s| s.style);
+        if style.rtl != isolated {
+            display.push(if style.rtl { '\u{2067}' } else { '\u{2069}' });
+            isolated = style.rtl;
+        }
+        let first = g.chars().next().unwrap();
+        if first.is_alphabetic() {
+            arabic = matches!(unicode_bidi::bidi_class(first), unicode_bidi::BidiClass::AL)
+        }
+        let digit_base = if options.eastern_digits && arabic {
+            if options.language.is_some_and(|s| s.starts_with("fa")) {
+                0x6f0
+            } else {
+                0x660
+            }
         } else {
-            bidi.levels[start]
+            0
         };
+        let offset = display.len();
+        positions.push(offset);
+        display.extend(g.chars().map(|c| digit(c, digit_base)));
         units.push(Unit {
             start,
             end: start + g.len(),
-            span,
+            digit_base,
+            span: matched.map(|_| index),
             style,
-            level,
-            font: style.font.fallback(c),
+            level: Level::ltr(),
+            font: style.font.fallback(&display[offset..]),
         });
     }
+    if isolated {
+        display.push('\u{2069}')
+    }
+    let base = options.rtl.unwrap_or_else(|| {
+        unicode_bidi::BidiInfo::new(text, None)
+            .paragraphs
+            .first()
+            .is_some_and(|p| p.level.is_rtl())
+    });
+    let bidi = BidiInfo::new(
+        &display,
+        Some(if base { Level::rtl() } else { Level::ltr() }),
+    );
+    for (u, i) in units.iter_mut().zip(positions) {
+        u.level = bidi.levels[i]
+    }
+    let rtl = base;
     let p = Paragraph {
         text,
         options,
@@ -429,7 +688,10 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         let mut width = 0.;
         while end < units.len() {
             let u = units[end];
-            if end > start && width + widths[u.start] > options.width {
+            if end > start
+                && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
+                && width + widths[u.start] > options.width + 0.001
+            {
                 if best > start {
                     end = best
                 }
@@ -450,11 +712,63 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         let hyphen =
             end < units.len() && (b == 3 || text[last.start..last.end].ends_with('\u{ad}'));
         let mut line = p.shape(start..end, &empty, hyphen);
-        if options.justify && b != 2 && !hyphen {
-            p.justify(start..end, &mut line)
+        if end < units.len() && lines.len() + 1 == options.max_lines {
+            line.truncated = true;
+            if options.ellipsis {
+                let font = units[start].style.font.fallback("…");
+                let face = font.face();
+                if let Some(id) = face.glyph_index('…') {
+                    let size = units[start].style.size;
+                    let advance = face.glyph_hor_advance(id).unwrap_or_default() as f32 * size
+                        / face.units_per_em() as f32;
+                    let mut w = width;
+                    while end > start && w + advance > options.width {
+                        end -= 1;
+                        w -= widths[units[end].start]
+                    }
+                    line = p.shape(start..end, &empty, false);
+                    if end == start {
+                        line.range = units[start].start..units[start].start
+                    }
+                    let glyph = Glyph {
+                        font,
+                        size,
+                        id: id.0,
+                        byte: line.range.end,
+                        x: if rtl { 0. } else { line.width },
+                        y: 0.,
+                        advance,
+                        span: units[start].span,
+                    };
+                    if rtl {
+                        for g in &mut line.glyphs {
+                            g.x += advance
+                        }
+                        for c in &mut line.carets {
+                            c.x += advance
+                        }
+                        line.glyphs.insert(0, glyph)
+                    } else {
+                        line.glyphs.push(glyph)
+                    }
+                    line.width += advance;
+                    line.truncated = true;
+                }
+            }
+            lines.push(line);
+            break;
+        }
+        if options.justify && b != 2 {
+            p.justify(start..end, &mut line, hyphen)
         }
         lines.push(line);
         start = end;
     }
     Ok(lines)
+}
+
+/// Measure the first line, optionally eliding overflowing content.
+pub fn measure(text: &str, spans: &[Span], mut options: Options) -> Result<Line, Error> {
+    options.max_lines = 1;
+    Ok(layout(text, spans, options)?.remove(0))
 }

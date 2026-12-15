@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! CPU rasterizer for Nosos display lists.
 use nosos_core::{Color, Item, Page, Rect, Result};
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
@@ -110,10 +111,13 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
             Item::Rect(r, c) => fill(&mut map, *r, &paint(*c), t),
             Item::Image(r, Some(data)) => {
                 count += 1;
-                if count > 128 || decoded > 32_000_000 {
-                    return Err("image budget");
-                }
-                let image = decode(data)?;
+                let Some(image) = (count <= 128 && decoded < 32_000_000)
+                    .then(|| decode(data).ok())
+                    .flatten()
+                else {
+                    placeholder(&mut map, *r, t);
+                    continue;
+                };
                 decoded += image.width() as usize * image.height() as usize;
                 let transform = Transform::from_row(
                     scale * r.w / image.width() as f32,
@@ -136,18 +140,22 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
                 )
             }
             Item::Image(r, None) => {
-                fill(&mut map, *r, &paint([220, 224, 230]), t);
-                let mut path = PathBuilder::new();
-                path.move_to(r.x, r.y);
-                path.line_to(r.x + r.w, r.y + r.h);
-                path.move_to(r.x + r.w, r.y);
-                path.line_to(r.x, r.y + r.h);
-                if let Some(path) = path.finish() {
-                    map.stroke_path(&path, &paint([140, 150, 160]), &Stroke::default(), t, None)
-                }
+                placeholder(&mut map, *r, t);
             }
             Item::Link(..) => (),
         }
     }
     Ok(map)
+}
+
+fn placeholder(map: &mut Pixmap, r: Rect, t: Transform) {
+    fill(map, r, &paint([220, 224, 230]), t);
+    let mut path = PathBuilder::new();
+    path.move_to(r.x, r.y);
+    path.line_to(r.x + r.w, r.y + r.h);
+    path.move_to(r.x + r.w, r.y);
+    path.line_to(r.x, r.y + r.h);
+    if let Some(path) = path.finish() {
+        map.stroke_path(&path, &paint([140, 150, 160]), &Stroke::default(), t, None)
+    }
 }
