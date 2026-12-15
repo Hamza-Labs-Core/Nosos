@@ -711,4 +711,15 @@ left blank.
 | 10 | `b10_split_formatting_runs_read_like_one_run`, `b10_punctuation_beside_a_plain_run_stays_with_the_arabic`, renamed `b1_ltr_paragraph_rtl_run_space_follows_its_run` |
 
 The memory test prints its peak for each hostile package to the test log
-(`memory: ...`) and fails at 160 MiB.
+(`memory: ...`) and fails at 160 MiB. The first CI run of this round, on
+Linux, printed:
+
+~~~text
+memory: 64 attributes an element: peak 126.7 MB over a 31.5 MB package, parse Ok(true)
+memory: text of equals signs: peak 39.5 MB over a 31.5 MB package, parse Ok(true)
+memory: comment of angle brackets: peak 39.5 MB over a 31.5 MB package, parse Ok(true)
+memory: deep namespace scope: peak 59.6 MB over a 31.3 MB package, parse Ok(true)
+~~~
+
+The peak includes the 31.5 MB of unpacked parts. No figure from before the
+change was measured.

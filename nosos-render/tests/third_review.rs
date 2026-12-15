@@ -278,7 +278,8 @@ fn b6_plain_number_run_does_not_depend_on_other_runs() {
 /// word, or on the sign after a number, must not move anything.
 #[test]
 fn b10_split_formatting_runs_read_like_one_run() {
-    let cases: [(&[(&str, bool)], &[(&str, bool)], &str); 4] = [
+    type Runs = &'static [(&'static str, bool)];
+    let cases: [(Runs, Runs, &str); 4] = [
         (
             &[("مرحبا ", true), ("Wo", false), ("rd", false), (" عالم", true)],
             &[("مرحبا ", true), ("Word", false), (" عالم", true)],
@@ -652,7 +653,7 @@ fn h4_shared_header_follows_each_section_margin() {
     // 36 pt of room on the left and 144 on the right: the 72 pt outdent
     // stops at the page edge on the left and is whole on the right.
     assert!(
-        (first[0] - 0.).abs() < 0.01 && (first[1] - 540.).abs() < 0.01,
+        first[0].abs() < 0.01 && (first[1] - 540.).abs() < 0.01,
         "first section: {first:?}"
     );
     // Swapped: whole on the left, stopped at the page edge on the right.
