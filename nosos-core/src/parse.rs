@@ -117,9 +117,9 @@ fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
     }
 }
 fn properties(n: Node<'_>, f: &mut Format) {
-    apply(n, f, false)
+    apply(n, f, None)
 }
-fn apply(n: Node<'_>, f: &mut Format, toggle: bool) {
+fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
@@ -127,26 +127,19 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: bool) {
             "rPr" | "pPr" => apply(prop, f, toggle),
             "b" => {
                 f.bold_set = true;
-                f.bold = if toggle { f.bold ^ on(v) } else { on(v) }
+                f.bold = on(v) && !toggle.is_some_and(|base| base.bold)
             }
             "bCs" => {
-                f.cs_bold = Some(if toggle {
-                    f.cs_bold.unwrap_or(false) ^ on(v)
-                } else {
-                    on(v)
-                })
+                f.cs_bold = Some(on(v) && !toggle.is_some_and(|base| base.cs_bold.unwrap_or(false)))
             }
-            "i" => f.italic = if toggle { f.italic ^ on(v) } else { on(v) },
+            "i" => f.italic = on(v) && !toggle.is_some_and(|base| base.italic),
             "iCs" => {
-                f.cs_italic = Some(if toggle {
-                    f.cs_italic.unwrap_or(false) ^ on(v)
-                } else {
-                    on(v)
-                })
+                f.cs_italic =
+                    Some(on(v) && !toggle.is_some_and(|base| base.cs_italic.unwrap_or(false)))
             }
             "u" => f.underline = on(v),
-            "strike" => f.strike = if toggle { f.strike ^ on(v) } else { on(v) },
-            "vanish" => f.hidden = if toggle { f.hidden ^ on(v) } else { on(v) },
+            "strike" => f.strike = on(v) && !toggle.is_some_and(|base| base.strike),
+            "vanish" => f.hidden = on(v) && !toggle.is_some_and(|base| base.hidden),
             "sz" => f.size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
             "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
             "lang" => {
@@ -207,8 +200,12 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: bool) {
             "keepNext" => f.keep = on(v),
             "pageBreakBefore" => f.page_break = on(v),
             "numPr" => {
-                f.list = value(prop, "numId").into();
-                f.level = value(prop, "ilvl").parse::<usize>().unwrap_or(0).min(8)
+                if child(prop, "numId").is_some() {
+                    f.list = value(prop, "numId").into();
+                }
+                if let Ok(level) = value(prop, "ilvl").parse::<usize>() {
+                    f.level = level.min(8)
+                }
             }
             "outlineLvl" => f.heading = v.parse::<u8>().unwrap_or(9).min(9) + 1,
             "text-properties" | "paragraph-properties" => {
@@ -224,7 +221,14 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: bool) {
                         "color" => f.color = color(v),
                         "background-color" => f.highlight = color(v),
                         "writing-mode" if v != "page" => f.bidi = Some(v.starts_with("rl")),
-                        "text-align" => f.align = v.into(),
+                        "text-align" => {
+                            f.align = match v {
+                                "left" => "physical-left",
+                                "right" => "physical-right",
+                                _ => v,
+                            }
+                            .into()
+                        }
                         "keep-with-next" => f.keep = v == "always",
                         "break-before" => f.page_break = v == "page",
                         "break-after" => f.break_after = v == "page",
@@ -254,6 +258,7 @@ struct Reader<'a> {
     counts: HashMap<String, usize>,
     parts: Parts,
     word: bool,
+    directory: String,
     default: Format,
     work: usize,
 }
@@ -266,9 +271,10 @@ impl<'a> Reader<'a> {
             Ok(())
         }
     }
-    fn style(&mut self, id: &str, f: &mut Format) -> Result<()> {
+    fn style(&mut self, id: &str, f: &mut Format, toggle_layer: bool) -> Result<()> {
         let mut id = id;
         let mut stack = vec![];
+        let inherited = (self.word && toggle_layer).then(|| f.clone());
         while !id.is_empty() {
             let Some(&n) = self.styles.get(id) else { break };
             if stack.len() == 24 || stack.contains(&n) {
@@ -286,7 +292,7 @@ impl<'a> Reader<'a> {
             for _ in n.descendants() {
                 self.charge(1)?
             }
-            apply(n, f, self.word)
+            apply(n, f, inherited.as_ref())
         }
         Ok(())
     }
@@ -309,7 +315,10 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
-            "background-image" | "section-source" => {
+            "background-image" | "section-source" | "table-source" | "object"
+            | "floating-frame"
+                if !self.word =>
+            {
                 let url = attr(n, "href");
                 if classify_link(url) != LinkScheme::Relative || url.starts_with("../") {
                     self.doc.external.push(url.into())
@@ -350,8 +359,8 @@ impl<'a> Reader<'a> {
                 }
             }
             "pgSz" | "page-layout-properties" | "pgMar" => {
-                if matches!(attr(n, "writing-mode"), "rl-tb" | "lr-tb") {
-                    section.rtl = Some(attr(n, "writing-mode") == "rl-tb")
+                if matches!(attr(n, "writing-mode"), "rl-tb" | "lr-tb" | "rl" | "lr") {
+                    section.rtl = Some(attr(n, "writing-mode").starts_with("rl"))
                 }
                 let get = |w: &str, o: &str| {
                     if self.word {
@@ -378,6 +387,37 @@ impl<'a> Reader<'a> {
             _ => (),
         }
     }
+    fn branch<'b>(&mut self, n: Node<'b>) -> Option<Node<'b>> {
+        let choice = n
+            .children()
+            .filter(|x| tag(*x) == "Choice")
+            .find(|x| {
+                attr(*x, "Requires")
+                    .split_whitespace()
+                    .all(|s| matches!(s, "wps" | "wpg" | "w14" | "w15" | "a" | "v"))
+                    && x.descendants().any(|v| {
+                        matches!(tag(v), "blip" | "imagedata" | "tbl" | "br" | "tab")
+                            || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
+                    })
+            })
+            .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
+        self.doc.truncated |= choice.is_none();
+        choice
+    }
+    fn auxiliary<'b>(&mut self, n: Node<'b>, out: &mut Vec<Node<'b>>) {
+        for x in n.children().filter(|x| x.is_element()) {
+            match tag(x) {
+                "p" => out.push(x),
+                "AlternateContent" => {
+                    if let Some(v) = self.branch(x) {
+                        self.auxiliary(v, out)
+                    }
+                }
+                "object" | "control" | "oleObject" => (),
+                _ => self.auxiliary(x, out),
+            }
+        }
+    }
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(32)?;
         let mut f = base.clone();
@@ -393,7 +433,7 @@ impl<'a> Reader<'a> {
                 | "scripts" | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
                 "r" => {
                     if let Some(r) = child(n, "rPr") {
-                        self.style(value(r, "rStyle"), &mut f)?;
+                        self.style(value(r, "rStyle"), &mut f, true)?;
                         properties(r, &mut f)
                     }
                 }
@@ -413,7 +453,7 @@ impl<'a> Reader<'a> {
                     return Ok(());
                 }
                 "AlternateContent" => {
-                    if let Some(x) = child(n, "Choice").or_else(|| child(n, "Fallback")) {
+                    if let Some(x) = self.branch(n) {
                         self.inline(x, &f, p)?
                     }
                     return Ok(());
@@ -437,7 +477,7 @@ impl<'a> Reader<'a> {
                         f.color = Some([180, 40, 40])
                     }
                 }
-                "span" => self.style(attr(n, "style-name"), &mut f)?,
+                "span" => self.style(attr(n, "style-name"), &mut f, true)?,
                 "t" | "delText" => text = n.text().unwrap_or_default().into(),
                 "tab" => text.push('\t'),
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
@@ -508,8 +548,19 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "drawing" | "image" | "pict" => {
-                    if let Some(boxed) = n.descendants().find(|a| tag(*a) == "txbxContent") {
+                    let mut boxes = false;
+                    for boxed in n.descendants().filter(|a| {
+                        tag(*a) == "txbxContent"
+                            && !a
+                                .ancestors()
+                                .skip(1)
+                                .take_while(|v| *v != n)
+                                .any(|v| tag(v) == "txbxContent")
+                    }) {
+                        boxes = true;
                         self.inline(boxed, &f, p)?;
+                    }
+                    if boxes {
                         return Ok(());
                     }
                     let (target, external, w, h) = if self.word {
@@ -517,6 +568,7 @@ impl<'a> Reader<'a> {
                             .descendants()
                             .find(|x| matches!(tag(*x), "blip" | "imagedata"))
                         else {
+                            self.doc.truncated = true;
                             return Ok(());
                         };
                         let id = ["embed", "link", "id"]
@@ -547,7 +599,7 @@ impl<'a> Reader<'a> {
                     let path = if external || target.len() > 512 {
                         String::new()
                     } else if self.word && !target.starts_with('/') {
-                        format!("word/{target}")
+                        format!("{}{target}", self.directory)
                     } else {
                         target
                             .trim_start_matches('/')
@@ -564,7 +616,18 @@ impl<'a> Reader<'a> {
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
                     let factor = (1024. / w.max(h)).min(1.);
+                    let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
+                        ["positionH", "positionV"].map(|dir| {
+                            child(a, dir)
+                                .and_then(|v| child(v, "posOffset"))
+                                .and_then(|v| v.text())
+                                .and_then(num)
+                                .unwrap_or(0.)
+                                / 12700.
+                        })
+                    });
                     picture = Some(Picture {
+                        anchor,
                         source: target,
                         data,
                         width: w * factor,
@@ -710,7 +773,7 @@ impl<'a> Reader<'a> {
                 target[index] = Some(if path.starts_with('/') {
                     path.trim_start_matches('/').into()
                 } else {
-                    format!("word/{path}")
+                    format!("{}{path}", self.directory)
                 });
             }
         }
@@ -749,6 +812,14 @@ impl<'a> Reader<'a> {
     fn paragraph(&mut self, n: Node<'_>) -> Result<Paragraph> {
         self.charge(64)?;
         let mut f = self.default.clone();
+        let table = n
+            .ancestors()
+            .find(|v| tag(*v) == "tbl")
+            .and_then(|v| child(v, "tblPr"))
+            .map_or("", |v| value(v, "tblStyle"));
+        if !table.is_empty() {
+            self.style(table, &mut f, false)?
+        }
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
         self.style(
@@ -758,6 +829,7 @@ impl<'a> Reader<'a> {
                 id
             },
             &mut f,
+            !table.is_empty(),
         )?;
         if let Some(a) = n
             .ancestors()
@@ -834,13 +906,23 @@ impl<'a> Reader<'a> {
         let grid: Vec<_> = n
             .children()
             .filter(|x| tag(*x) == "table-column")
-            .map(|c| {
-                self.styles
+            .flat_map(|c| {
+                let width = self
+                    .styles
                     .get(attr(c, "style-name"))
                     .and_then(|s| child(*s, "table-column-properties"))
-                    .and_then(|p| length(attr(p, "column-width")))
+                    .and_then(|p| length(attr(p, "column-width")));
+                std::iter::repeat_n(
+                    width,
+                    attr(c, "number-columns-repeated")
+                        .parse::<usize>()
+                        .unwrap_or(1)
+                        .clamp(1, 64),
+                )
             })
+            .take(64)
             .collect();
+        let mut through = [0usize; 64];
         for tr in n.descendants().filter(|x| {
             matches!(tag(*x), "tr" | "table-row")
                 && x.ancestors()
@@ -999,9 +1081,13 @@ impl<'a> Reader<'a> {
                 if i + 1 < len {
                     cell.sides[2] = inside[i][j][1]
                 }
-                if cell.rows > 1 {
-                    cell.continues = true
+                if mirrored {
+                    cell.sides.swap(1, 3)
                 }
+                if cell.rows > 1 {
+                    through[cell.column] = i + cell.rows;
+                }
+                cell.continues |= through[cell.column] > i + 1;
             }
         }
         Ok(Block::Table(rows))
@@ -1038,7 +1124,7 @@ impl<'a> Reader<'a> {
                 "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "ins"
                 | "del" | "moveFrom" | "moveTo" => self.body(x)?,
                 "AlternateContent" => {
-                    if let Some(branch) = child(x, "Choice").or_else(|| child(x, "Fallback")) {
+                    if let Some(branch) = self.branch(x) {
                         self.body(branch)?
                     }
                 }
@@ -1048,14 +1134,83 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 }
+fn directory(path: &str) -> String {
+    path.rsplit_once('/')
+        .map_or_else(String::new, |(dir, _)| format!("{dir}/"))
+}
+fn part_rels(path: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((dir, name)) => format!("{dir}/_rels/{name}.rels"),
+        None => format!("_rels/{path}.rels"),
+    }
+}
+fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
+    fn record(s: &str, urls: &mut Vec<Arc<str>>) {
+        let Some((name, args)) = s.trim().split_once(char::is_whitespace) else {
+            return;
+        };
+        if !["INCLUDEPICTURE", "INCLUDETEXT", "HYPERLINK"]
+            .iter()
+            .any(|x| name.eq_ignore_ascii_case(x))
+        {
+            return;
+        }
+        let args = args.trim_start();
+        let target = if let Some(rest) = args.strip_prefix('"') {
+            rest.split('"').next().unwrap_or("")
+        } else {
+            args.split_whitespace().next().unwrap_or("")
+        };
+        if !target.is_empty() && !target.starts_with('#') && !target.starts_with("\\l") {
+            let path = if target.starts_with(r"\\\\") {
+                target.replace(r"\\", r"\")
+            } else {
+                target.to_owned()
+            };
+            urls.push(path.into())
+        }
+    }
+    let mut instruction = String::new();
+    for n in tree.descendants().filter(|n| n.is_element()) {
+        match tag(n) {
+            "fldSimple" => record(attr(n, "instr"), urls),
+            "instrText" => instruction.push_str(n.text().unwrap_or_default()),
+            "fldChar" | "p" if !instruction.is_empty() => {
+                record(&instruction, urls);
+                instruction.clear()
+            }
+            _ => (),
+        }
+    }
+    record(&instruction, urls)
+}
 pub fn parse(bytes: &[u8]) -> Result<Document> {
     let parts = unpack(bytes)?;
-    let word = parts.contains_key("word/document.xml");
-    let path = if word {
-        "word/document.xml"
-    } else {
-        "content.xml"
-    };
+    let root = parts.get("_rels/.rels").map(|data| xml(data)).transpose()?;
+    let target = root
+        .as_ref()
+        .and_then(|tree| {
+            tree.descendants().find(|n| {
+                tag(*n) == "Relationship"
+                    && attr(*n, "Type").ends_with("/officeDocument")
+                    && !attr(*n, "TargetMode").eq_ignore_ascii_case("External")
+                    && classify_link(attr(*n, "Target")) == LinkScheme::Relative
+            })
+        })
+        .map(|n| {
+            attr(n, "Target")
+                .trim_start_matches('/')
+                .trim_start_matches("./")
+        });
+    let path = target.unwrap_or_else(|| {
+        if parts.contains_key("word/document.xml") {
+            "word/document.xml"
+        } else {
+            "content.xml"
+        }
+    });
+    let word = path != "content.xml";
+    let primary_name = part_rels(path);
     let (bounded, truncated) = package::bounded_xml(parts.get(path).ok_or("missing document")?)?;
     let main = xml(&bounded)?;
     if tag(main.root_element()) != if word { "document" } else { "document-content" } {
@@ -1064,12 +1219,16 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     let body = child(main.root_element(), "body").ok_or("missing body")?;
     let mut reader = Reader {
         word,
+        directory: directory(path),
         parts: parts.clone(),
         ..Default::default()
     };
     reader.doc.truncated = truncated;
+    if word {
+        inventory_fields(&main, &mut reader.doc.external);
+    }
     let primary = parts
-        .get("word/_rels/document.xml.rels")
+        .get(&primary_name)
         .filter(|_| word)
         .map(|data| xml(data))
         .transpose()?;
@@ -1106,7 +1265,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     }
     if word {
         for (name, data) in &parts {
-            if name.ends_with(".rels") && name != "word/_rels/document.xml.rels" {
+            if name.ends_with(".rels") && name != &primary_name {
                 let rels = xml(data)?;
                 for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
                     if attr(n, "TargetMode").eq_ignore_ascii_case("External")
@@ -1154,8 +1313,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         {
             reader.rels.clear();
             reader.insertions.clear();
-            let (dir, base) = name.rsplit_once('/').unwrap_or(("", name));
-            if let Some(data) = parts.get(&format!("{dir}/_rels/{base}.rels")) {
+            reader.directory = directory(name);
+            if let Some(data) = parts.get(&part_rels(name)) {
                 let rels = xml(data)?;
                 for n in rels.descendants().filter(|x| tag(*x) == "Relationship") {
                     let target = attr(n, "Target");
@@ -1169,7 +1328,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             let (prefix, truncated) = package::bounded_xml(data)?;
             reader.doc.truncated |= truncated;
             let tree = xml(&prefix)?;
-            for n in tree.descendants().filter(|n| tag(*n) == "p") {
+            inventory_fields(&tree, &mut reader.doc.external);
+            let mut nodes = vec![];
+            reader.auxiliary(tree.root_element(), &mut nodes);
+            for n in nodes {
                 if n.ancestors()
                     .any(|a| matches!(attr(a, "type"), "separator" | "continuationSeparator"))
                 {
@@ -1223,7 +1385,14 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                     .ancestors()
                     .find(|a| matches!(tag(*a), "header" | "footer"))
                 {
-                    let p = reader.paragraph(n)?;
+                    let p = match reader.paragraph(n) {
+                        Ok(p) => p,
+                        Err("document work limit") => {
+                            reader.doc.truncated = true;
+                            break;
+                        }
+                        Err(e) => return Err(e),
+                    };
                     if tag(a) == "header" {
                         reader.doc.header.push(p)
                     } else {

@@ -53,7 +53,7 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
     let mut total = 0;
     for i in 0..count {
         let mut file = archive.by_index(i).map_err(|_| "invalid entry")?;
-        let name = file.name().map_err(|_| "invalid entry name")?.into_owned();
+        let mut name = file.name().map_err(|_| "invalid entry name")?.into_owned();
         if name.len() > 512
             || name.is_empty()
             || name.starts_with('/')
@@ -80,20 +80,26 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
         if data.len() as u64 != size {
             return Err("size mismatch");
         }
-        parts.insert(name, data.into());
+        if name
+            .get(name.len().saturating_sub(5)..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".rels"))
+        {
+            name.truncate(name.len() - 5);
+            name.push_str(".rels");
+        }
+        if parts.insert(name, data.into()).is_some() {
+            return Err("duplicate entry");
+        }
     }
     Ok(parts)
 }
 pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
     let s = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
-    if s.contains("<!DOCTYPE") {
-        return Err("DTD disabled");
-    }
     let tree = roxmltree::Document::parse_with_options(
         s,
         roxmltree::ParsingOptions {
             allow_dtd: false,
-            nodes_limit: 100_000,
+            nodes_limit: 300_000,
             ..Default::default()
         },
     )
@@ -112,32 +118,71 @@ pub fn bounded_xml(data: &[u8]) -> Result<(std::borrow::Cow<'_, [u8]>, bool)> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(data);
     let mut stack: Vec<Vec<u8>> = vec![];
-    let mut count = 0;
+    // Budget source bytes plus estimated DOM and attribute storage. Keep
+    // scanning after the cutoff to retain a trailing direct body/sectPr.
+    let mut work = 0usize;
+    let mut prefix = None;
+    let mut section = None;
+    let mut tail = None;
     loop {
         let at = reader.buffer_position() as usize;
-        if count >= 96_000 {
-            let mut prefix = data[..at].to_vec();
-            for tag in stack.iter().rev() {
-                prefix.extend_from_slice(b"</");
-                prefix.extend_from_slice(tag);
-                prefix.push(b'>')
-            }
-            return Ok((prefix.into(), true));
-        }
-        match reader.read_event().map_err(|_| "invalid XML")? {
+        let event = reader.read_event().map_err(|_| "invalid XML")?;
+        let end = reader.buffer_position() as usize;
+        work += end - at;
+        match &event {
             Event::DocType(_) => return Err("DTD disabled"),
-            Event::Start(e) => {
-                if stack.len() >= 64 {
-                    return Err("XML depth");
+            Event::Start(e) | Event::Empty(e) => {
+                let attrs = e.attributes().take(65).count();
+                if attrs > 64 || stack.len() >= 64 {
+                    return Err("XML limit");
                 }
-                stack.push(e.name().as_ref().to_owned())
+                work += 96 + attrs * 64;
+                if prefix.is_some()
+                    && stack.len() == 2
+                    && stack[1].rsplit(|b| *b == b':').next() == Some(b"body")
+                    && e.local_name().as_ref() == b"sectPr"
+                {
+                    section = Some((at, work));
+                }
+                if matches!(event, Event::Start(_)) {
+                    stack.push(e.name().as_ref().to_owned())
+                }
             }
             Event::End(_) => {
                 stack.pop();
             }
-            Event::Eof => return Ok((data.into(), false)),
-            _ => (),
+            Event::Eof => break,
+            _ => work += 96,
         }
-        count += 1
+        if stack.len() == 2 {
+            if let Some((start, cost)) = section.take() {
+                if work - cost + end - start <= 512 * 1024 {
+                    tail = Some(&data[start..end])
+                }
+            }
+        }
+        if prefix.is_none() && work > 24 * MB && !stack.is_empty() {
+            let mut bytes = data[..end].to_vec();
+            for tag in stack.iter().rev().take(stack.len().saturating_sub(2)) {
+                close(&mut bytes, tag)
+            }
+            prefix = Some((bytes, stack[..stack.len().min(2)].to_vec()));
+        }
+    }
+    fn close(data: &mut Vec<u8>, tag: &[u8]) {
+        data.extend_from_slice(b"</");
+        data.extend_from_slice(tag);
+        data.push(b'>')
+    }
+    if let Some((mut bytes, tags)) = prefix {
+        if let Some(section) = tail {
+            bytes.extend_from_slice(section)
+        }
+        for tag in tags.iter().rev() {
+            close(&mut bytes, tag)
+        }
+        Ok((bytes.into(), true))
+    } else {
+        Ok((data.into(), false))
     }
 }

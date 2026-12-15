@@ -865,7 +865,7 @@ fn overflow_notice() {
     let p = rendered(doc(
         &"<w:p><w:r><w:t>ok</w:t><w:br w:type='page'/></w:r></w:p>".repeat(514),
     ));
-    assert!(p.last().unwrap().text.contains("Document truncated"))
+    assert!(p.first().unwrap().text.contains("Document truncated"))
 }
 #[test]
 fn style_cycle() {
@@ -941,7 +941,7 @@ fn huge_xml_keeps_prefix() {
     }
     let pages = rendered(doc(&xml));
     assert!(pages[0].text.contains("opening"));
-    assert!(pages.last().unwrap().text.contains("Document truncated"));
+    assert!(pages.first().unwrap().text.contains("Document truncated"));
 }
 #[test]
 fn scripted_styles() {
@@ -949,7 +949,7 @@ fn scripted_styles() {
     let styles="<styles><style styleId='base'><rPr><b/></rPr></style><style styleId='Heading1'><basedOn val='base'/><rPr><b/></rPr></style></styles>";
     let data = pack(&[("word/document.xml", &xml), ("word/styles.xml", styles)]);
     let p = rendered(data.clone());
-    assert!(!first_para(&parse(&data).unwrap()).runs[0].format.bold);
+    assert!(first_para(&parse(&data).unwrap()).runs[0].format.bold);
     let glyphs = &p[0].lines[0].line.glyphs;
     assert!(glyphs.iter().any(|g| g.size == 10.) && glyphs.iter().any(|g| g.size == 17.))
 }
@@ -1025,7 +1025,7 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..101000)
+        (0..170000)
             .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );

@@ -51,6 +51,8 @@ pub enum Change {
 }
 #[derive(Clone, Debug)]
 pub struct Picture {
+    /// Floating drawing origin in page points. Excluded from text flow.
+    pub anchor: Option<[f32; 2]>,
     pub data: Option<Arc<[u8]>>,
     pub source: Arc<str>,
     pub width: f32,

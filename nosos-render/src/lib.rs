@@ -29,7 +29,17 @@ fn paint(c: Color) -> Paint<'static> {
     p.set_color_rgba8(c[0], c[1], c[2], 255);
     p
 }
-fn decode(data: &[u8]) -> Result<Pixmap> {
+#[cfg(test)]
+std::thread_local! {static ATTEMPTS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
+    let (w, h) = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .map_err(|_| "image format")?
+        .into_dimensions()
+        .map_err(|_| "image dimensions")?;
+    *remaining = remaining
+        .checked_sub(u64::from(w) * u64::from(h))
+        .ok_or("image budget")?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "image format")?;
@@ -38,6 +48,8 @@ fn decode(data: &[u8]) -> Result<Pixmap> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(48 << 20);
     reader.limits(limits);
+    #[cfg(test)]
+    ATTEMPTS.with(|a| a.set(a.get() + 1));
     let img = reader
         .decode()
         .map_err(|_| "invalid or oversized image")?
@@ -62,7 +74,8 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
     let mut map = Pixmap::new(w, h).ok_or("invalid page")?;
     map.fill(tiny_skia::Color::WHITE);
     let t = Transform::from_scale(scale, scale);
-    let mut decoded = 0;
+    let mut remaining = 32_000_000u64;
+    let mut images = std::collections::HashMap::new();
     let mut count = 0;
     for item in &page.items {
         match item {
@@ -111,14 +124,18 @@ pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
             Item::Rect(r, c) => fill(&mut map, *r, &paint(*c), t),
             Item::Image(r, Some(data)) => {
                 count += 1;
-                let Some(image) = (count <= 128 && decoded < 32_000_000)
-                    .then(|| decode(data).ok())
-                    .flatten()
-                else {
+                let image = if count <= 128 {
+                    images
+                        .entry(data.as_ptr())
+                        .or_insert_with(|| decode(data, &mut remaining).ok())
+                        .as_ref()
+                } else {
+                    None
+                };
+                let Some(image) = image else {
                     placeholder(&mut map, *r, t);
                     continue;
                 };
-                decoded += image.width() as usize * image.height() as usize;
                 let transform = Transform::from_row(
                     scale * r.w / image.width() as f32,
                     0.,
@@ -158,4 +175,36 @@ fn placeholder(map: &mut Pixmap, r: Rect, t: Transform) {
     if let Some(path) = path.finish() {
         map.stroke_path(&path, &paint([140, 150, 160]), &Stroke::default(), t, None)
     }
+}
+
+#[test]
+fn damaged_blob_once() {
+    let mut page = nosos_core::layout(&nosos_core::Document::default())
+        .unwrap()
+        .remove(0);
+    let mut png = Pixmap::new(64, 64).unwrap().encode_png().unwrap();
+    png.truncate(48);
+    let blob: std::sync::Arc<[u8]> = png.into();
+    for _ in 0..128 {
+        page.items.push(Item::Image(
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: 2.,
+                h: 2.,
+            },
+            Some(blob.clone()),
+        ))
+    }
+    render(&page, 0.1).unwrap();
+    assert_eq!(ATTEMPTS.with(|a| a.get()), 1);
+}
+
+#[test]
+fn charge_failed_decode() {
+    let mut png = Pixmap::new(64, 64).unwrap().encode_png().unwrap();
+    png.truncate(48);
+    let mut budget = 4096;
+    assert!(decode(&png, &mut budget).is_err());
+    assert_eq!(budget, 0);
 }

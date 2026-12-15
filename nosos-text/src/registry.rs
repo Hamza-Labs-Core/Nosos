@@ -69,8 +69,17 @@ impl FontRegistry {
             ..Default::default()
         };
         if let Some(id) = self.system.query(&query) {
+            let Some(info) = self.system.face(id) else {
+                return Font::resolve(name, weight >= 600, italic);
+            };
             if let Some(Ok(font)) = self.system.with_face_data(id, |data, index| {
-                self.register(name, weight, italic, data, index)
+                self.register(
+                    info.families.first().map_or(name, |v| &v.0),
+                    info.weight.0,
+                    info.style != fontdb::Style::Normal,
+                    data,
+                    index,
+                )
             }) {
                 return font;
             }
@@ -88,6 +97,16 @@ pub struct Metrics {
     pub underline_thickness: f32,
 }
 impl Font {
+    pub(super) fn bold(self) -> bool {
+        if self.0 < 24 {
+            return self.0 % 2 == 1;
+        }
+        REGISTERED
+            .lock()
+            .ok()
+            .and_then(|r| r.get((self.0 - 24) as usize).map(|v| v.1 >= 600))
+            .unwrap_or(false)
+    }
     pub(super) fn buzz(self) -> &'static Face<'static> {
         if self.0 < 24 {
             &FACES[self.0 as usize]
@@ -110,4 +129,15 @@ impl Font {
             underline_thickness: u.map_or(size * 0.05, |m| m.thickness as f32 * s),
         }
     }
+}
+
+#[test]
+fn same_face() {
+    let mut db = FontRegistry::default();
+    db.system
+        .load_font_data(include_bytes!("../fonts/Carlito-Regular.ttf").to_vec());
+    assert_eq!(
+        db.resolve("Carlito", 410, false),
+        db.resolve("Carlito", 420, false)
+    )
 }

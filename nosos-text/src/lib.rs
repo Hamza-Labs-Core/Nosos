@@ -107,10 +107,11 @@ impl Font {
                     || font.face().glyph_index(c).is_some()
             })
         };
+        let weight = self.bold() as u8;
         [
             self,
-            Self(16 + self.0 % 2),
-            Self(8 + self.0 % 2),
+            Self(16 + weight),
+            Self(8 + weight),
             Self(22),
             Self(23),
         ]
@@ -151,6 +152,7 @@ pub struct Options {
     pub max_lines: usize,
     pub ellipsis: bool,
     pub limits: Limits,
+    pub first_line_indent: f32,
     pub width: f32,
     pub rtl: Option<bool>,
     pub justify: bool,
@@ -160,6 +162,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            first_line_indent: 0.,
             width: 500.,
             kashida: true,
             language: None,
@@ -339,7 +342,13 @@ impl Paragraph<'_> {
             let u = part[0];
             let rtl = u.level.is_rtl();
             let mut buf = UnicodeBuffer::new();
-            buf.set_pre_context(&self.text[first.start..u.start]);
+            let context = &self.text[units[runs[index].start.saturating_sub(5)].start..u.start];
+            #[cfg(test)]
+            assert!(
+                context.graphemes(true).take(6).count() <= 5,
+                "unbounded pre-context"
+            );
+            buf.set_pre_context(context);
 
             if let Some(lang) = self.options.language.and_then(|s| s.parse().ok()) {
                 buf.set_language(lang)
@@ -360,7 +369,14 @@ impl Paragraph<'_> {
                     buf.add('-', v.start as u32)
                 }
             }
-            buf.set_post_context(&self.text[part[part.len() - 1].end..last.end]);
+            let context = &self.text
+                [part[part.len() - 1].end..units[(runs[index].end + 4).min(units.len() - 1)].end];
+            #[cfg(test)]
+            assert!(
+                context.graphemes(true).take(6).count() <= 5,
+                "unbounded post-context"
+            );
+            buf.set_post_context(context);
             buf.set_direction(if rtl {
                 Direction::RightToLeft
             } else {
@@ -453,8 +469,8 @@ impl Paragraph<'_> {
         }
         line
     }
-    fn justify(&self, range: Range<usize>, line: &mut Line, hyphen: bool) {
-        let extra = self.options.width - line.width;
+    fn justify(&self, range: Range<usize>, line: &mut Line, hyphen: bool, available: f32) {
+        let extra = available - line.width;
         if extra <= 0. {
             return;
         }
@@ -462,13 +478,23 @@ impl Paragraph<'_> {
         let source = |v: Unit| &self.text[v.start..v.end];
         let letter = |v: Unit| source(v).chars().next().unwrap();
         let mut candidates = vec![];
-        if self.options.kashida {
+        if self.options.kashida
+            && !self.options.language.is_some_and(|lang| {
+                lang.split(['-', '_'])
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("ur"))
+            })
+        {
             for word in units.split(|u| !letter(*u).is_alphabetic()) {
                 if word.len() < 2 {
                     continue;
                 }
                 let base: String = word.iter().map(|u| letter(*u)).collect();
-                if base.contains("الله") || base.contains("لله") || base.contains('ﷲ') {
+                if base.contains("الله")
+                    || base.contains("لله")
+                    || base.contains("للہ")
+                    || base.contains('ﷲ')
+                {
                     continue;
                 }
                 let mut best = None;
@@ -484,7 +510,7 @@ impl Paragraph<'_> {
                         || source(b).contains('\u{200c}')
                         || get_joining_type(c) != DualJoining
                         || !matches!(get_joining_type(d), DualJoining | RightJoining)
-                        || c == 'ل' && "اأإآٱ".contains(d)
+                        || c == 'ل' && "اأإآٱٲٳ".contains(d)
                         || i == 1 && base.starts_with("ال")
                     {
                         continue;
@@ -496,7 +522,7 @@ impl Paragraph<'_> {
                         1
                     } else if final_pair && "رزو".contains(d) {
                         2
-                    } else if i > 0 && "كگل".contains(c) {
+                    } else if i > 0 && "كکگل".contains(c) {
                         3
                     } else {
                         4
@@ -527,7 +553,7 @@ impl Paragraph<'_> {
         // Re-shaping may change kerning. Back off progressively with bounded work.
         while !stretch.is_empty() {
             let new = self.shape(range.clone(), &stretch, hyphen);
-            if new.width <= self.options.width + 0.01 {
+            if new.width <= available + 0.01 {
                 *line = new;
                 break;
             }
@@ -543,8 +569,8 @@ impl Paragraph<'_> {
             .filter(|g| g.advance > 0. && self.text[g.byte..].starts_with(' '))
             .map(|g| g.x + g.advance)
             .collect();
-        if !spaces.is_empty() && line.width < self.options.width {
-            let step = (self.options.width - line.width) / spaces.len() as f32;
+        if !spaces.is_empty() && line.width < available {
+            let step = (available - line.width) / spaces.len() as f32;
             for g in &mut line.glyphs {
                 g.x += step * spaces.partition_point(|x| *x <= g.x + 0.001) as f32;
                 if g.advance > 0. && self.text[g.byte..].starts_with(' ') {
@@ -554,7 +580,7 @@ impl Paragraph<'_> {
             for c in &mut line.carets {
                 c.x += step * spaces.partition_point(|x| *x <= c.x + 0.001) as f32
             }
-            line.width = self.options.width;
+            line.width = available;
         }
     }
 }
@@ -589,7 +615,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let mut units = vec![];
     let mut positions = vec![];
     let mut display = String::new();
-    let mut isolated = false;
+    let mut embedded = false;
     let mut arabic = options.rtl.unwrap_or(true);
     for (start, g) in text.grapheme_indices(true) {
         if g.len() > options.limits.grapheme.min(4096) {
@@ -598,9 +624,11 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         let index = spans.partition_point(|s| s.range.end <= start);
         let matched = spans.get(index).filter(|s| s.range.contains(&start));
         let style = matched.map_or_else(Style::default, |s| s.style);
-        if style.rtl != isolated {
-            display.push(if style.rtl { '\u{2067}' } else { '\u{2069}' });
-            isolated = style.rtl;
+        // An embedding, unlike an isolate, participates in surrounding neutral resolution.
+        let embed = style.rtl && !g.contains(['\n', '\r', '\u{2029}']);
+        if embed != embedded {
+            display.push(if embed { '\u{202b}' } else { '\u{202c}' });
+            embedded = embed;
         }
         let first = g.chars().next().unwrap();
         if first.is_alphabetic() {
@@ -628,8 +656,8 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             font: style.font.fallback(&display[offset..]),
         });
     }
-    if isolated {
-        display.push('\u{2069}')
+    if embedded {
+        display.push('\u{202c}')
     }
     let base = options.rtl.unwrap_or_else(|| {
         unicode_bidi::BidiInfo::new(text, None)
@@ -653,8 +681,10 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     };
     let units = &p.units;
     let empty = HashSet::new();
-    let full = p.shape(0..units.len(), &empty, false);
+    let mut full = p.shape(0..units.len(), &empty, false);
     if units.is_empty() {
+        let style = spans.first().map_or_else(Style::default, |s| s.style);
+        full.metrics = style.font.metrics(style.size);
         return Ok(vec![full]);
     }
     let mut widths = vec![0.; text.len() + 1];
@@ -683,6 +713,11 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let mut lines = vec![];
     let mut start = 0;
     while start < units.len() {
+        let available = if start == 0 {
+            (options.width - options.first_line_indent.max(0.)).max(1.)
+        } else {
+            options.width
+        };
         let mut end = start;
         let mut best = start;
         let mut width = 0.;
@@ -690,7 +725,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             let u = units[end];
             if end > start
                 && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
-                && width + widths[u.start] > options.width + 0.001
+                && width + widths[u.start] > available + 0.001
             {
                 if best > start {
                     end = best
@@ -703,7 +738,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             if b == 2 {
                 break;
             }
-            if b == 1 || b == 3 && width + u.style.size * 0.4 <= options.width {
+            if b == 1 || b == 3 && width + u.style.size * 0.4 <= available {
                 best = end
             }
         }
@@ -721,8 +756,15 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
                     let size = units[start].style.size;
                     let advance = face.glyph_hor_advance(id).unwrap_or_default() as f32 * size
                         / face.units_per_em() as f32;
-                    let mut w = width;
-                    while end > start && w + advance > options.width {
+                    while end > start
+                        && text[units[end - 1].start..units[end - 1].end]
+                            .trim()
+                            .is_empty()
+                    {
+                        end -= 1;
+                    }
+                    let mut w = p.shape(start..end, &empty, false).width;
+                    while end > start && w + advance > available {
                         end -= 1;
                         w -= widths[units[end].start]
                     }
@@ -759,7 +801,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             break;
         }
         if options.justify && b != 2 {
-            p.justify(start..end, &mut line, hyphen)
+            p.justify(start..end, &mut line, hyphen, available)
         }
         lines.push(line);
         start = end;
@@ -771,4 +813,25 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
 pub fn measure(text: &str, spans: &[Span], mut options: Options) -> Result<Line, Error> {
     options.max_lines = 1;
     Ok(layout(text, spans, options)?.remove(0))
+}
+
+#[test]
+fn short_context() {
+    layout(&"aس".repeat(500), &[], Options::default()).unwrap();
+}
+#[test]
+fn registered_weight() {
+    let db = FontRegistry::default();
+    for i in 0..2 {
+        let font = db
+            .register(
+                &format!("Test{i}"),
+                400,
+                false,
+                include_bytes!("../fonts/Carlito-Regular.ttf"),
+                0,
+            )
+            .unwrap();
+        assert_eq!(font.fallback("س"), Font(16))
+    }
 }

@@ -4,7 +4,7 @@ use nosos_core::{Page, Rect, Result};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use unicode_casefold::UnicodeCaseFold;
 
 slint::slint! {
@@ -55,6 +55,41 @@ struct Job {
     scale: f32,
     thumbnail: bool,
 }
+// One desired job per page and kind. New viewport requests take priority.
+#[derive(Default)]
+struct Requests {
+    desired: std::collections::HashMap<(usize, bool), Job>,
+    queue: VecDeque<Job>,
+    error: Option<&'static str>,
+}
+impl Requests {
+    fn request(&mut self, key: Job) {
+        let slot = (key.page, key.thumbnail);
+        if self.desired.insert(slot, key) == Some(key) {
+            return;
+        }
+        self.queue.retain(|j| (j.page, j.thumbnail) != slot);
+        self.queue.push_back(key);
+    }
+    fn pop(&mut self) -> Option<Job> {
+        self.queue.pop_back()
+    }
+    fn complete(&mut self, key: Job, error: Option<&'static str>) -> bool {
+        let slot = (key.page, key.thumbnail);
+        if self.desired.get(&slot) != Some(&key) {
+            return false;
+        }
+        self.desired.remove(&slot);
+        self.error = error;
+        true
+    }
+    fn cancel(&mut self, key: Job) {
+        let slot = (key.page, key.thumbnail);
+        if self.desired.remove(&slot).is_some() {
+            self.queue.retain(|j| (j.page, j.thumbnail) != slot)
+        }
+    }
+}
 #[derive(Default)]
 struct Cache {
     entries: VecDeque<(Job, Pixels)>,
@@ -72,7 +107,9 @@ impl Cache {
         let max = if key.thumbnail { 12 << 20 } else { 96 << 20 };
         self.bytes += pixels.as_bytes().len();
         self.entries.push_back((key, pixels));
-        while self.bytes > max || self.entries.len() > if key.thumbnail { 96 } else { 12 } {
+        while self.entries.len() > 1
+            && (self.bytes > max || self.entries.len() > if key.thumbnail { 96 } else { 12 })
+        {
             if let Some((_, old)) = self.entries.pop_front() {
                 self.bytes -= old.as_bytes().len()
             } else {
@@ -122,7 +159,9 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
         let c = match c {
             'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
             'ؤ' => 'و',
-            'ئ' => 'ي',
+            'ئ' | 'ى' | 'ی' => 'ي',
+            'ة' => 'ه',
+            'ک' => 'ك',
             '\u{610}'..='\u{61a}'
             | '\u{64b}'..='\u{65f}'
             | '\u{670}'
@@ -144,6 +183,7 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
     (out, offsets)
 }
 pub struct Session {
+    pub truncated: bool,
     pages: Arc<Vec<Page>>,
     cache: [Cache; 2],
     selection: Selection,
@@ -155,6 +195,7 @@ impl Session {
         let doc = nosos_core::parse(bytes)?;
         let pages = Arc::new(nosos_core::layout(&doc)?);
         Ok(Self {
+            truncated: doc.truncated || pages.iter().any(|p| p.truncated),
             pages,
             cache: Default::default(),
             selection: Selection::default(),
@@ -181,7 +222,7 @@ impl Session {
         let Some(page) = self.pages.get(i) else {
             return;
         };
-        let end = page.hit(x, y);
+        let end = page.hit(x, y).byte;
         let s = &mut self.selection;
         s.query.clear();
         s.hits.clear();
@@ -245,7 +286,12 @@ impl Session {
                 let (text, map) = normalize(&p.text);
                 for (i, _) in text.match_indices(&s.query) {
                     let r = map[i].0..map[i + s.query.len() - 1].1;
-                    s.hits.push((page, r))
+                    if s.hits
+                        .last()
+                        .is_none_or(|(i, range)| *i != page || *range != r)
+                    {
+                        s.hits.push((page, r))
+                    }
                 }
             }
             if back {
@@ -293,47 +339,40 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
     win.set_marks(marks.clone().into());
     let pages = session.pages.clone();
     let session = Rc::new(RefCell::new(session));
-    let (send, receive) = mpsc::sync_channel::<Job>(32);
+    let (send, receive) = mpsc::sync_channel::<()>(1);
+    let requests = Arc::new(Mutex::new(Requests::default()));
+    let jobs = requests.clone();
     let (ready, completed) = mpsc::sync_channel(1);
     let weak = win.as_weak();
     std::thread::spawn(move || {
-        while let Ok(key) = receive.recv() {
-            let result = raster(&pages[key.page], key.scale);
-            if ready.send((key, result)).is_err()
-                || weak.upgrade_in_event_loop(|w| w.invoke_refresh()).is_err()
-            {
-                break;
-            }
-        }
-    });
-    let waiting = Rc::new(RefCell::new(vec![None; session.borrow().pages.len() * 2]));
-    let pending = waiting.clone();
-    let s = session.clone();
-    let weak = win.as_weak();
-    win.on_refresh(move || {
-        if let Ok((key, pixels)) = completed.try_recv() {
-            let index = key.page * 2 + key.thumbnail as usize;
-            pending.borrow_mut()[index] = None;
-            match pixels {
-                Ok(pixels) => s.borrow_mut().cache[key.thumbnail as usize].insert(key, pixels),
-                Err(e) => {
-                    if let Some(w) = weak.upgrade() {
-                        w.set_error_text(e.into())
-                    }
+        while receive.recv().is_ok() {
+            loop {
+                let key = jobs.lock().unwrap().pop();
+                let Some(key) = key else { break };
+                let result = raster(&pages[key.page], key.scale);
+                if ready.send((key, result)).is_err()
+                    || weak.upgrade_in_event_loop(|w| w.invoke_refresh()).is_err()
+                {
                     return;
                 }
             }
-            invalidate(&versions, index);
-            // Retry visible requests deferred while the bounded queue was full.
-            let deferred: Vec<_> = pending
-                .borrow()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, k)| if *k == Some(-1.) { Some(i) } else { None })
-                .collect();
-            for i in deferred {
-                pending.borrow_mut()[i] = None;
-                invalidate(&versions, i)
+        }
+    });
+    let pending = requests.clone();
+    let s = session.clone();
+    let weak = win.as_weak();
+    win.on_refresh(move || {
+        if let Ok((key, result)) = completed.try_recv() {
+            let error = result.as_ref().err().copied();
+            if !pending.lock().unwrap().complete(key, error) {
+                return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_error_text(error.unwrap_or_default().into())
+            }
+            if let Ok(pixels) = result {
+                s.borrow_mut().cache[key.thumbnail as usize].insert(key, pixels);
+                invalidate(&versions, key.page * 2 + key.thumbnail as usize)
             }
         }
     });
@@ -347,17 +386,11 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
         let key = job(i, p, k, thumb);
         let cache = &mut state.cache[thumb as usize];
         if let Some(hit) = cache.get(key) {
+            requests.lock().unwrap().cancel(key);
             return Image::from_rgba8_premultiplied(hit);
         }
-        let index = 2 * i + thumb as usize;
-        let mut pending = waiting.borrow_mut();
-        if pending[index].is_none() {
-            pending[index] = Some(if send.try_send(key).is_ok() {
-                key.scale
-            } else {
-                -1.
-            })
-        }
+        requests.lock().unwrap().request(key);
+        let _ = send.try_send(());
         cache
             .entries
             .iter()
@@ -466,4 +499,43 @@ mod cache_tests {
         fn assert_send<T: Send>() {}
         assert_send::<Session>();
     }
+}
+
+#[test]
+fn oversized_preview() {
+    let k = Job {
+        page: 0,
+        scale: 1.,
+        thumbnail: true,
+    };
+    let mut cache = Cache::default();
+    cache.insert(k, Pixels::new(2000, 2000));
+    assert!(cache.get(k).is_some());
+}
+#[test]
+fn fold_variants() {
+    assert_eq!(normalize("ىةیک").0, "يهيك")
+}
+
+#[test]
+fn pending_zoom_and_scroll() {
+    let mut q = Requests::default();
+    let old = Job {
+        page: 0,
+        scale: 1.,
+        thumbnail: false,
+    };
+    q.request(old);
+    let new = Job { scale: 2., ..old };
+    q.request(new);
+    let latest = Job { page: 2, ..new };
+    q.request(latest);
+    assert_eq!(q.pop(), Some(latest));
+    assert_eq!(q.pop(), Some(new));
+    assert!(q.pop().is_none());
+    assert!(!q.complete(old, Some("stale")));
+    assert!(q.complete(new, Some("failed")));
+    assert_eq!(q.error, Some("failed"));
+    assert!(q.complete(latest, None));
+    assert_eq!(q.error, None);
 }
