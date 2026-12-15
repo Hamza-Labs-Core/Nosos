@@ -1142,8 +1142,8 @@ fn warning_holds_when_two_visible_rasters_exceed_the_cache() {
     let spans = extents(&s);
     let key = |page: usize| job(page, &s.pages[page], 1., false);
     let (first, second) = (key(0), key(1));
-    // 49 MB each, against a cache of 96 MB.
-    let large = || Pixels::new(3500, 3500);
+    // 52 MB each, against a cache of 96 MiB (101 MB).
+    let large = || Pixels::new(3600, 3600);
     s.cache[0].insert(first, large(), true);
     s.hand_out(first);
     s.cache[0].insert(second, large(), false);
