@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Third review reproductions. Each test asserts the CORRECT behaviour and was
-// recorded failing before its fix (see docs/rereview.md).
+// recorded failing before its fix (see docs/rereview.md). The tests added for
+// the review of that work (b6, b7, b10, r1, h4, u5, e8, e9) were written
+// without a local run; the CI run is their record.
 use nosos_core::*;
 use nosos_text::{Font, Glyph, Options, Span, Style};
 use std::io::{Cursor, Write};
@@ -61,7 +63,15 @@ fn visual(text: &str, line: &nosos_text::Line) -> String {
         .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         .collect()
 }
+/// Runs as a DOCX gives them: every run has a direction of its own.
 fn lay(parts: &[(&str, bool)], rtl: Option<bool>) -> String {
+    lay_with(parts, rtl, true)
+}
+/// Runs from a source without run directions, such as ODF.
+fn lay_undirected(parts: &[(&str, bool)], rtl: Option<bool>) -> String {
+    lay_with(parts, rtl, false)
+}
+fn lay_with(parts: &[(&str, bool)], rtl: Option<bool>, directed_runs: bool) -> String {
     let mut text = String::new();
     let mut spans = vec![];
     for (t, rtl) in parts {
@@ -78,6 +88,7 @@ fn lay(parts: &[(&str, bool)], rtl: Option<bool>) -> String {
     let options = Options {
         rtl,
         width: 5000.,
+        directed_runs,
         ..Default::default()
     };
     visual(
@@ -134,6 +145,10 @@ fn images(p: &Page) -> Vec<Rect> {
         })
         .collect()
 }
+/// Render with the report of what was left out.
+fn whole(page: &Page, scale: f32) -> nosos_render::Rendered {
+    nosos_render::render_checked(page, scale, &std::sync::atomic::AtomicBool::new(false)).unwrap()
+}
 fn png(w: u32, h: u32) -> Vec<u8> {
     let mut map = tiny_skia::Pixmap::new(w, h).unwrap();
     map.fill(tiny_skia::Color::from_rgba8(200, 30, 30, 255));
@@ -144,10 +159,16 @@ fn png(w: u32, h: u32) -> Vec<u8> {
 
 /// Word writes digits and Latin words without `w:rtl`, while the Arabic around
 /// them carries it. The clause must read from the right.
+///
+/// The expected strings here and in the tests below are compatibility
+/// expectations. They follow the run model of ECMA-376 Part 1, 17.3.2.30
+/// (`w:rtl`): the characters of a run take the direction of the run. They were
+/// worked out by hand from that rule and UAX #9. No reference render from Word
+/// has been captured for them.
 #[test]
 fn b1_rtl_paragraph_split_plain_runs_keep_clause_order() {
     // Visual order, left to right. A plain run of Latin text or digits is a
-    // left-to-right unit, as in Word, so the percent sign stays on its right.
+    // left-to-right unit, so the percent sign stays on its right.
     let cases: [(&[(&str, bool)], &str); 6] = [
         (
             &[("السعر ", true), ("100", false), (" ريال", true)],
@@ -203,15 +224,176 @@ fn b1_rtl_paragraph_split_plain_runs_keep_clause_order() {
         ),
         "ةديدج Word 2016 ةخسن"
     );
-    // Without any directed run the plain algorithm applies, as for ODF.
+    // A source without run directions follows the plain algorithm, however
+    // its text is split into spans.
     assert_eq!(plain("نسبة 50% فقط", true), "طقف %50 ةبسن");
+    for mark in [false, true] {
+        assert_eq!(
+            lay_undirected(
+                &[("نسبة ", mark), ("50%", false), (" فقط", mark)],
+                Some(true)
+            ),
+            "طقف %50 ةبسن"
+        );
+    }
+}
+
+/// A run is a left-to-right unit because of its own text and its own
+/// direction. What the runs around it hold, and whether any of them is marked
+/// right-to-left, does not change it.
+#[test]
+fn b6_plain_number_run_does_not_depend_on_other_runs() {
+    // The case from the review: the Arabic after the number is in a plain run.
     assert_eq!(
         lay(
-            &[("نسبة ", false), ("50%", false), (" فقط", false)],
+            &[("نسبة ", true), ("50%", false), ("فقط", false)],
             Some(true)
         ),
+        "طقف50% ةبسن"
+    );
+    // The same number run between every mix of marked and plain neighbours.
+    for (before, after) in [(true, true), (true, false), (false, true), (false, false)] {
+        assert_eq!(
+            lay(
+                &[("نسبة ", before), ("50%", false), (" فقط", after)],
+                Some(true)
+            ),
+            "طقف 50% ةبسن",
+            "before marked: {before}, after marked: {after}"
+        );
+    }
+    // A plain run that holds Arabic letters is not a left-to-right unit,
+    // whatever stands beside it.
+    assert_eq!(
+        lay(&[("نسبة 50% فقط", false)], Some(true)),
+        plain("نسبة 50% فقط", true)
+    );
+    assert_eq!(
+        lay(&[("نسبة 50% ", false), ("فقط", true)], Some(true)),
         "طقف %50 ةبسن"
     );
+}
+
+/// Formatting splits a run without changing what it says: bold on half a
+/// word, or on the sign after a number, must not move anything.
+#[test]
+fn b10_split_formatting_runs_read_like_one_run() {
+    let cases: [(&[(&str, bool)], &[(&str, bool)], &str); 4] = [
+        (
+            &[("مرحبا ", true), ("Wo", false), ("rd", false), (" عالم", true)],
+            &[("مرحبا ", true), ("Word", false), (" عالم", true)],
+            "ملاع Word ابحرم",
+        ),
+        (
+            &[("نسبة ", true), ("50", false), ("%", false), (" فقط", true)],
+            &[("نسبة ", true), ("50%", false), (" فقط", true)],
+            "طقف 50% ةبسن",
+        ),
+        (
+            &[("السعر ", true), ("$", false), ("100", false), (" فقط", true)],
+            &[("السعر ", true), ("$100", false), (" فقط", true)],
+            "طقف $100 رعسلا",
+        ),
+        (
+            &[
+                ("بتاريخ ", true),
+                ("14", false),
+                ("/", false),
+                ("12", false),
+                ("/", false),
+                ("2026", false),
+                (" تم", true),
+            ],
+            &[("بتاريخ ", true), ("14/12/2026", false), (" تم", true)],
+            "مت 14/12/2026 خيراتب",
+        ),
+    ];
+    let mut bad = vec![];
+    for (split, whole, want) in cases {
+        let (split, whole) = (lay(split, Some(true)), lay(whole, Some(true)));
+        if split != want || whole != want {
+            bad.push(format!("split {split:?}, whole {whole:?}, want {want:?}"))
+        }
+    }
+    assert!(bad.is_empty(), "runs moved:\n{}", bad.join("\n"));
+}
+
+/// Punctuation and brackets next to a left-to-right run, in the Arabic runs
+/// around it.
+#[test]
+fn b10_punctuation_beside_a_plain_run_stays_with_the_arabic() {
+    for (parts, want) in [
+        (
+            [("السعر ", true), ("100", false), ("، ثم", true)],
+            "مث ،100 رعسلا",
+        ),
+        (
+            [("انظر (", true), ("Word", false), (") هنا", true)],
+            "انه )Word( رظنا",
+        ),
+        (
+            [("النسبة: ", true), ("50%", false), (".", true)],
+            ".50% :ةبسنلا",
+        ),
+    ] {
+        assert_eq!(lay(&parts, Some(true)), want, "{parts:?}");
+    }
+    // Brackets typed inside the left-to-right run belong to it and are not mirrored.
+    assert_eq!(
+        lay(
+            &[("انظر ", true), ("(Word)", false), (" هنا", true)],
+            Some(true)
+        ),
+        "انه (Word) رظنا"
+    );
+}
+
+/// An override typed into one run must not reverse the runs after it. The
+/// second run is a different run even though it is formatted alike, so a
+/// document cannot hide reversed text behind a run boundary.
+#[test]
+fn b7_typed_override_ends_with_its_run() {
+    assert_eq!(
+        lay(&[("a\u{202e}bc", false), ("def", false)], Some(false)),
+        "acbdef"
+    );
+    assert_eq!(
+        lay_undirected(&[("a\u{202e}bc", false), ("def", false)], Some(false)),
+        "acbdef"
+    );
+    // The same through an embedding and an isolate, and in a right-to-left paragraph.
+    assert_eq!(
+        lay(&[("a\u{202b}bc", false), ("def", false)], Some(false)),
+        "abcdef"
+    );
+    assert_eq!(
+        lay(&[("x \u{2067}12 34", false), (" yz", false)], Some(false)),
+        "x 34 12 yz"
+    );
+    assert_eq!(
+        lay(&[("ab\u{202d}", true), ("جد", true)], Some(true)),
+        lay(&[("ab", true), ("جد", true)], Some(true))
+    );
+    // Spans of one source run are one run: a mark typed in it lasts until the
+    // run ends, as it does when the run is a single span.
+    let text = "a\u{202e}bc def";
+    let one = |from: usize, to: usize, run: u32| Span {
+        range: from..to,
+        style: Style {
+            run,
+            ..Default::default()
+        },
+    };
+    let options = Options {
+        rtl: Some(false),
+        width: 5000.,
+        ..Default::default()
+    };
+    let shown = |spans: &[Span]| visual(text, &nosos_text::layout(text, spans, options).unwrap()[0]);
+    assert_eq!(shown(&[one(0, text.len(), 0)]), "afed cb");
+    assert_eq!(shown(&[one(0, 6, 7), one(6, text.len(), 7)]), "afed cb");
+    assert_eq!(shown(&[one(0, 6, 7), one(6, text.len(), 8)]), "acb def");
+    assert_eq!(shown(&[one(0, 6, 0), one(6, text.len(), 0)]), "acb def");
 }
 
 /// The other reviewer's shapes: numbers inside `w:rtl` runs, and Latin between
@@ -299,11 +481,13 @@ fn b1_literal_bidi_controls_do_not_escape_their_run() {
     );
 }
 
-/// Decision on the open question. Word resolves a space by the direction of
-/// its own run, so a trailing space in a `w:rtl` run sits at the left end of
-/// that run. Plain UAX #9 without the run property would give "يبرع English".
+/// Decision on the open question, as a compatibility expectation: by
+/// ECMA-376 Part 1, 17.3.2.30 a space takes the direction of its own run, so
+/// a trailing space in a `w:rtl` run sits at the left end of that run. Plain
+/// UAX #9 without the run property would give "يبرع English". No reference
+/// render from Word has been captured.
 #[test]
-fn b1_ltr_paragraph_rtl_run_space_follows_word() {
+fn b1_ltr_paragraph_rtl_run_space_follows_its_run() {
     assert_eq!(
         lay(&[("عربي ", true), ("English", false)], Some(false)),
         " يبرعEnglish"
@@ -427,6 +611,64 @@ fn h2_reflow_for_every_section_width_is_charged() {
     assert!(took < LIMIT, "200 section widths took {took:?}");
 }
 
+/// A header shared by sections whose margins differ is flowed for each set
+/// of margins: how far an outdent may reach depends on the room beside the
+/// column, not only on the column width.
+#[test]
+fn h4_shared_header_follows_each_section_margin() {
+    let header = format!(
+        r#"<w:hdr {NS}><w:p><w:pPr><w:bidi w:val="0"/><w:ind w:left="-1440"/></w:pPr><w:r><w:t>LTRHEAD</w:t></w:r></w:p><w:p><w:pPr><w:bidi/><w:ind w:left="-1440"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>ترويسة</w:t></w:r></w:p></w:hdr>"#
+    );
+    // The same column width, 432 pt, with the wide margin on opposite sides.
+    let sect = |left: u32, right: u32| {
+        format!(
+            r#"<w:headerReference w:type="default" r:id="h"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:left="{left}" w:right="{right}" w:top="1440" w:bottom="1440"/>"#
+        )
+    };
+    let body = format!(
+        r#"<w:p><w:pPr><w:sectPr>{}</w:sectPr></w:pPr><w:r><w:t>x0</w:t></w:r></w:p><w:p><w:r><w:t>x1</w:t></w:r></w:p>"#,
+        sect(720, 2880)
+    );
+    let bytes = pack(&[
+        ("word/document.xml", &word_sect(&body, &sect(2880, 720))),
+        ("word/_rels/document.xml.rels", RELS),
+        ("word/header1.xml", &header),
+    ]);
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    assert!(pages.len() >= 2 && pages[1].text.contains("x1"));
+    let line = |page: &Page, needle: &str| {
+        page.lines
+            .iter()
+            .find(|l| page.text[l.start..l.start + l.line.range.len()].contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing from {:?}", page.text))
+            .bounds
+    };
+    // [left edge of the outdented line, right edge of the right-to-left line]
+    let edges = |page: &Page| {
+        let (ltr, rtl) = (line(page, "LTRHEAD"), line(page, "ترويسة"));
+        [ltr.x, rtl.x + rtl.w]
+    };
+    let (first, second) = (edges(&pages[0]), edges(&pages[1]));
+    // 36 pt of room on the left and 144 on the right: the 72 pt outdent
+    // stops at the page edge on the left and is whole on the right.
+    assert!(
+        (first[0] - 0.).abs() < 0.01 && (first[1] - 540.).abs() < 0.01,
+        "first section: {first:?}"
+    );
+    // Swapped: whole on the left, stopped at the page edge on the right.
+    assert!(
+        (second[0] - 72.).abs() < 0.01 && (second[1] - 612.).abs() < 0.01,
+        "second section reused the first one's header: {second:?}"
+    );
+    for l in pages.iter().flat_map(|p| &p.lines) {
+        assert!(
+            l.bounds.x >= -0.01 && l.bounds.x + l.bounds.w <= 612.01,
+            "line outside the page: {:?}",
+            l.bounds
+        );
+    }
+}
+
 // ---------- 3. Floats and images ----------
 
 fn anchors(n: usize, offset: i64) -> String {
@@ -507,6 +749,11 @@ fn f3_repeated_anchored_image_is_bounded_by_area() {
     let px = map.pixel(300, 400).unwrap();
     assert!(px.red() > 150 && px.green() < 80, "picture not drawn");
     assert!(took < LIMIT, "picture page took {took:?}");
+    // What layout let through, the renderer draws in full at every zoom.
+    for scale in [0.25, 1., 2.] {
+        let r = whole(&pages[0], scale);
+        assert!(!r.partial, "layout's own picture page cut at scale {scale}");
+    }
 }
 
 /// A display list built by a host gets the same protection as one from layout.
@@ -524,10 +771,9 @@ fn f3_render_bounds_repeated_blits() {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let t = Instant::now();
-    let map = nosos_render::render(&page, 2.).unwrap();
+    let r = whole(&page, 2.);
     let took = t.elapsed();
-    let px = map.pixel(10, 10).unwrap();
-    assert!(px.red() > 150 && px.green() < 80, "picture not drawn");
+    assert!(r.partial, "124 dropped blits were not reported");
     assert!(took < LIMIT, "128 full-page blits took {took:?}");
 }
 
@@ -561,6 +807,126 @@ fn f3_render_can_be_cancelled() {
     );
     stop.store(false, std::sync::atomic::Ordering::Relaxed);
     assert!(nosos_render::render_with(&page, 1., &stop).is_ok());
+}
+
+/// Content the renderer leaves out is reported, at every scale, and an
+/// ordinary page is never reported.
+#[test]
+fn r1_omitted_content_is_reported_at_every_scale() {
+    let scales = [0.12, 0.5, 1., 2.];
+    let page = layout(&parse(&doc("<w:p><w:r><w:t>plain text</w:t></w:r></w:p>")).unwrap())
+        .unwrap()
+        .remove(0);
+    for scale in scales {
+        assert!(!whole(&page, scale).partial, "plain page at {scale}");
+    }
+    // Glyphs: far more ink than a page is allowed.
+    let font = Font::resolve("", false, false);
+    let id = font.face().glyph_index('W').unwrap().0;
+    let mut dense = layout(&Document::default()).unwrap().remove(0);
+    dense.items.push(Item::Glyphs {
+        origin: [100., 300.],
+        glyphs: (0..300_000)
+            .map(|_| Glyph {
+                font,
+                size: 144.,
+                id,
+                byte: 0,
+                x: 0.,
+                y: 0.,
+                advance: 0.,
+                span: None,
+            })
+            .collect(),
+        color: [0, 0, 0],
+    });
+    // Pictures: six page areas where four are allowed, and exactly four.
+    let blob: std::sync::Arc<[u8]> = png(64, 64).into();
+    let sheet = |copies: usize| {
+        let mut page = layout(&Document::default()).unwrap().remove(0);
+        let full = Rect {
+            x: 0.,
+            y: 0.,
+            w: page.width,
+            h: page.height,
+        };
+        for _ in 0..copies {
+            page.items.push(Item::Image(full, Some(blob.clone())))
+        }
+        page
+    };
+    // Rules: more full-page fills than a page is allowed, at a thumbnail too.
+    let mut ruled = layout(&Document::default()).unwrap().remove(0);
+    for _ in 0..400 {
+        ruled.items.push(Item::Rect(
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: ruled.width,
+                h: ruled.height,
+            },
+            [240, 240, 240],
+        ))
+    }
+    let mut bad = vec![];
+    for scale in scales {
+        for (name, page, partial) in [
+            ("glyphs", &dense, true),
+            ("six pictures", &sheet(6), true),
+            ("four pictures", &sheet(4), false),
+            ("fills", &ruled, true),
+        ] {
+            let t = Instant::now();
+            let got = whole(page, scale).partial;
+            if got != partial || t.elapsed() > LIMIT {
+                bad.push(format!(
+                    "{name} at scale {scale}: partial {got}, want {partial}, took {:?}",
+                    t.elapsed()
+                ))
+            }
+        }
+    }
+    assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
+    // The plain entry points still draw the same page.
+    assert!(nosos_render::render(&dense, 1.).is_ok());
+}
+
+/// A picture that does not fit is marked and skipped on its own. The pictures
+/// after it are still drawn from what is left of the allowance.
+#[test]
+fn r1_one_oversized_picture_does_not_blank_the_rest() {
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    let full = Rect {
+        x: 0.,
+        y: 0.,
+        w: page.width,
+        h: page.height,
+    };
+    let blob: std::sync::Arc<[u8]> = png(64, 64).into();
+    for _ in 0..5 {
+        page.items.push(Item::Image(full, Some(blob.clone())))
+    }
+    let small = Rect {
+        x: 10.,
+        y: 10.,
+        w: 50.,
+        h: 50.,
+    };
+    page.items.push(Item::Image(small, Some(blob)));
+    let r = whole(&page, 1.);
+    assert!(r.partial, "the fifth page-sized picture was not reported");
+    // The fifth copy is a placeholder over the four drawn before it.
+    let px = r.pixmap.pixel(300, 100).unwrap();
+    assert!(
+        px.red() > 200 && px.green() > 200 && px.blue() > 200 && px.red() < 250,
+        "no placeholder where the picture was left out: {px:?}"
+    );
+    // The small picture after it is drawn.
+    let px = r.pixmap.pixel(30, 30).unwrap();
+    assert!(
+        px.red() > 150 && px.green() < 80,
+        "a later picture was dropped with the oversized one: {px:?}"
+    );
 }
 
 // ---------- 4. Glyph-dense pages ----------
@@ -644,6 +1010,15 @@ fn d4_tiny_text_pages_have_a_glyph_cap() {
     let drawn = t.elapsed();
     assert!(laid < LIMIT, "layout took {laid:?}");
     assert!(drawn < LIMIT, "render took {drawn:?}");
+    // The fullest page layout produces is drawn whole, as a thumbnail too.
+    let full = pages.iter().max_by_key(|p| glyphs(p)).unwrap();
+    for scale in [0.12, 0.5, 1., 2.] {
+        assert!(
+            !whole(full, scale).partial,
+            "{} glyphs cut at scale {scale}",
+            glyphs(full)
+        );
+    }
 }
 
 /// Glyphs that cannot touch the pixmap cost nothing, and one outline serves
@@ -847,6 +1222,70 @@ fn e6_odf_references_are_inventoried() {
     );
 }
 
+/// Every ODF hyperlink is listed: on text, on a drawing, and in content that
+/// is never laid out, such as a table of contents. One entry for each target.
+#[test]
+fn e8_odf_links_are_listed_wherever_they_are() {
+    let content = r##"<office:body><office:text><text:table-of-content><text:index-body><text:p><text:a xlink:href="https://example.test/toc">entry</text:a></text:p></text:index-body></text:table-of-content><text:p><draw:a xlink:href="https://example.test/drawn"><draw:frame><draw:image xlink:href="Pictures/inside.png"/></draw:frame></draw:a><text:a xlink:href="https://example.test/text">one</text:a> and <text:a xlink:href="https://example.test/text">two</text:a><text:a xlink:href="#top">inside</text:a></text:p></office:text></office:body>"##;
+    let d = parse(&odt("", content)).unwrap();
+    let mut got: Vec<_> = d.external.iter().map(|s| s.to_string()).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "https://example.test/drawn",
+            "https://example.test/text",
+            "https://example.test/toc",
+        ]
+    );
+    // The link on the text still works where it is drawn.
+    let pages = layout(&d).unwrap();
+    assert!(pages[0]
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::Link(_, url) if &**url == "https://example.test/text")));
+}
+
+/// The value of a switch is not an address unless the switch names a file.
+#[test]
+fn e9_switch_values_are_not_addresses() {
+    // A date picture with backslashes, alone and inside another field.
+    assert!(externals(&complex(r#" DATE \@ "dd\MM\yyyy" "#)).is_empty());
+    let nested = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> QUOTE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> DATE \@ "dd\MM\yyyy" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_eq!(externals(nested), [""; 0]);
+    // A format switch on a field that does fetch: only the address is listed.
+    assert_eq!(
+        externals(&complex(
+            r#" INCLUDEPICTURE "https://example.test/p.png" \* "a\b" \# "0\x" "#
+        )),
+        ["https://example.test/p.png"]
+    );
+    // A switch whose value is a file is still listed.
+    assert_eq!(
+        externals(&complex(
+            r#" INCLUDETEXT "https://example.test/t.docx" \t "\\\\example.test\\xsl\\t.xsl" "#
+        )),
+        [
+            "https://example.test/t.docx",
+            r"\\example.test\xsl\t.xsl"
+        ]
+    );
+    // A plain argument that looks like a path is still listed.
+    let nested = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> QUOTE "\\\\example.test\\share\\a.png" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_eq!(externals(nested), [r"\\example.test\share\a.png"]);
+}
+
+/// A simple field inside the instruction of a complex field supplies an
+/// argument of the outer field, as a nested complex field does.
+#[test]
+fn e9_simple_field_result_inside_an_instruction_is_read() {
+    let body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> INCLUDEPICTURE </w:instrText></w:r><w:fldSimple w:instr=" MERGEFIELD Photo "><w:r><w:t>https://example.test/merged.png</w:t></w:r></w:fldSimple><w:r><w:instrText> \d </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_eq!(externals(body), ["https://example.test/merged.png"]);
+    // The same field in the result of the outer one is shown text, not an address.
+    let body = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> QUOTE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:fldSimple w:instr=" MERGEFIELD Photo "><w:r><w:t>https://example.test/shown.png</w:t></w:r></w:fldSimple><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert!(externals(body).is_empty());
+}
+
 // ---------- Medium ----------
 
 #[test]
@@ -940,6 +1379,93 @@ fn m_urdu_is_recognised_in_every_spelling() {
         "هذه فقرة عربية طويلة تستخدم الكشيدة عند ضبط السطور في المستند ".repeat(6)
     );
     assert!(kashidas(&doc(&xml)).1 > 0);
+}
+
+/// The language is resolved for each run. An Urdu run inside an Arabic
+/// default is not stretched, and the Arabic beside it still is.
+#[test]
+fn u5_run_language_overrides_the_paragraph_default() {
+    let urdu = "یہ ایک مثال ہے کہ اردو متن میں کشیدہ نہیں ہونا چاہیے اور یہ لمبا جملہ ہے تاکہ سطر مکمل ہو سکے اور دوسری سطر پر جائے ".repeat(6);
+    let arabic = "هذه فقرة عربية طويلة تستخدم الكشيدة عند ضبط السطور في المستند ".repeat(10);
+    let run = |lang: &str, text: &str| {
+        format!(
+            r#"<w:r><w:rPr>{lang}<w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
+        )
+    };
+    // Kashidas on the lines that hold only the first run, and only the second.
+    let stretched = |default: &str, first: &str, second: &str| {
+        let styles = format!(
+            r#"<w:styles {NS}><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="en-US" w:bidi="{default}"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+        );
+        let body = format!(
+            r#"<w:p><w:pPr><w:bidi/><w:jc w:val="both"/></w:pPr>{}{}</w:p>"#,
+            run(first, &arabic),
+            run(second, &urdu)
+        );
+        let pages = layout(
+            &parse(&pack(&[
+                ("word/document.xml", &word_sect(&body, SECT)),
+                ("word/styles.xml", &styles),
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut count = [0, 0];
+        let mut lines = [0, 0];
+        for l in pages.iter().flat_map(|p| &p.lines) {
+            let r = &l.line.range;
+            let which = if r.end <= arabic.len() {
+                0
+            } else if r.start >= arabic.len() {
+                1
+            } else {
+                continue;
+            };
+            count[which] += l.line.kashidas;
+            lines[which] += 1
+        }
+        assert!(lines[0] > 2 && lines[1] > 2, "{lines:?} lines");
+        count
+    };
+    let ur = r#"<w:lang w:bidi="ur-PK"/>"#;
+    let ar = r#"<w:lang w:bidi="ar-SA"/>"#;
+    // An Arabic default with an explicit Urdu run.
+    let [a, u] = stretched("ar-SA", "", ur);
+    assert!(a > 0 && u == 0, "Arabic default: Arabic {a}, Urdu {u}");
+    // An Urdu default with an explicit Arabic run.
+    let [a, u] = stretched("ur-PK", ar, "");
+    assert!(a > 0 && u == 0, "Urdu default: Arabic {a}, Urdu {u}");
+    // Both runs marked.
+    let [a, u] = stretched("en-US", ar, ur);
+    assert!(a > 0 && u == 0, "both marked: Arabic {a}, Urdu {u}");
+
+    // The same in the text crate: the span's language wins over the paragraph's.
+    let kashidas = |text: &str, span: Option<&'static str>, paragraph: Option<&'static str>| {
+        let spans = [Span {
+            range: 0..text.len(),
+            style: Style {
+                rtl: true,
+                language: span,
+                ..Default::default()
+            },
+        }];
+        let options = Options {
+            rtl: Some(true),
+            justify: true,
+            width: 400.,
+            language: paragraph,
+            ..Default::default()
+        };
+        nosos_text::layout(text, &spans, options)
+            .unwrap()
+            .iter()
+            .map(|l| l.kashidas)
+            .sum::<usize>()
+    };
+    assert_eq!(kashidas(&urdu, Some("ur-PK"), Some("ar")), 0);
+    assert_eq!(kashidas(&urdu, None, Some("ur")), 0);
+    assert!(kashidas(&arabic, Some("ar"), Some("ur")) > 0);
+    assert!(kashidas(&arabic, None, Some("ar")) > 0);
 }
 
 // ---------- Low ----------

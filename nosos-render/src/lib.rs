@@ -30,6 +30,8 @@ fn paint(c: Color) -> Paint<'static> {
     p.set_color_rgba8(c[0], c[1], c[2], 255);
     p
 }
+/// The error of a picture that is sound but over a limit of the renderer.
+const OVER: &str = "image budget";
 #[cfg(test)]
 std::thread_local! {static ATTEMPTS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
 fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
@@ -40,7 +42,10 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .map_err(|_| "image dimensions")?;
     *remaining = remaining
         .checked_sub(u64::from(w) * u64::from(h))
-        .ok_or("image budget")?;
+        .ok_or(OVER)?;
+    if w > 4096 || h > 4096 {
+        return Err(OVER);
+    }
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "image format")?;
@@ -71,10 +76,11 @@ struct Budget {
     /// Glyphs, by covered pixel plus a fixed cost each.
     glyphs: u64,
 }
+/// Take `cost` from the allowance if it is there. An item that does not fit
+/// is left out on its own: the allowance stays for the smaller ones after it.
 fn spend(budget: &mut u64, cost: f32) -> bool {
     let cost = cost.max(0.) as u64;
     if *budget < cost {
-        *budget = 0;
         return false;
     }
     *budget -= cost;
@@ -119,6 +125,8 @@ struct Canvas {
     width: f32,
     height: f32,
     budget: Budget,
+    /// Something on the page was left out to stay within the allowance.
+    partial: bool,
 }
 impl Canvas {
     fn fill(&mut self, r: Rect, c: Color) {
@@ -129,6 +137,7 @@ impl Canvas {
             &mut self.budget.shapes,
             r.w * r.h * self.scale * self.scale + 64.,
         ) {
+            self.partial = true;
             return;
         }
         if let Some(rect) = tiny_skia::Rect::from_xywh(r.x, r.y, r.w, r.h) {
@@ -142,6 +151,7 @@ impl Canvas {
         };
         let length = (b[0] - a[0]).hypot(b[1] - a[1]) * self.scale;
         if !spend(&mut self.budget.shapes, length * 4. + 64.) {
+            self.partial = true;
             return;
         }
         let mut path = PathBuilder::new();
@@ -163,16 +173,42 @@ impl Canvas {
         self.line([r.x + r.w, r.y], [r.x, r.y + r.h], c, 1.);
     }
 }
-/// Render a page. See [`render_with`] to abandon a page that is no longer wanted.
+/// A rendered page, and whether all of it could be drawn.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct Rendered {
+    pub pixmap: Pixmap,
+    /// Part of the page was left out to keep the work for one page bounded.
+    /// The allowance grows with the pixel size, so the same page can be whole
+    /// at one zoom and partial at another. A host must tell the reader; see
+    /// [`PARTIAL_NOTICE`].
+    pub partial: bool,
+}
+/// What to tell the reader about a partial page, in English and Arabic.
+pub const PARTIAL_NOTICE: [&str; 2] = [
+    "Part of this page couldn't be shown",
+    "تعذّر عرض جزء من هذه الصفحة",
+];
+/// Render a page. See [`render_checked`] to learn whether anything was left
+/// out, and to abandon a page that is no longer wanted.
 pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
     render_with(page, scale, &AtomicBool::new(false))
 }
 /// Render a page until `cancel` is set, then return `Err("cancelled")`.
 ///
-/// The work for one page is bounded whatever the display list holds. Items
-/// outside the page are skipped, and each kind of item stops being drawn once
-/// its allowance for the page is spent.
+/// This drops the report of [`render_checked`]. Use that function where a
+/// reader looks at the result.
 pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixmap> {
+    render_checked(page, scale, cancel).map(|r| r.pixmap)
+}
+/// Render a page until `cancel` is set, then return `Err("cancelled")`.
+///
+/// The work for one page is bounded whatever the display list holds. Items
+/// outside the page are skipped. An item that does not fit the allowance left
+/// for its kind is left out, a picture with a placeholder in its place, and
+/// the result says so in [`Rendered::partial`]. A page that layout produced
+/// within its own limits fits at every scale.
+pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
     if w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 || !(0.01..=8.).contains(&scale) {
@@ -188,16 +224,19 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
         height: page.height,
         budget: Budget {
             shapes: pixels * 8 + 2_000_000,
-            bitmaps: pixels * 3,
-            glyphs: pixels * 16 + 4_000_000,
+            // Layout allows four page areas of pictures on a page.
+            bitmaps: pixels * 4 + pixels / 8 + 4096,
+            // Layout allows 32,000 glyphs on a page, at 256 each before
+            // their area, so a page it produced fits at a thumbnail scale.
+            glyphs: pixels * 16 + 12_000_000,
         },
+        partial: false,
     };
     let stopped = || cancel.load(Ordering::Relaxed);
     let mut remaining = 32_000_000u64;
     let mut images = std::collections::HashMap::new();
     // One outline for every repeat of a glyph, with its bounds in font units.
     let mut outlines = std::collections::HashMap::new();
-    let mut count = 0;
     let mut drawn = 0usize;
     for item in &page.items {
         if stopped() {
@@ -214,9 +253,6 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
                     drawn += 1;
                     if drawn.is_multiple_of(512) && stopped() {
                         return Err("cancelled");
-                    }
-                    if canvas.budget.glyphs == 0 {
-                        break;
                     }
                     let face = g.font.face();
                     let key = (std::ptr::from_ref(face) as usize, g.id);
@@ -240,7 +276,8 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
                     }
                     let cost = (right - left + 1.) * (bottom - top + 1.) + 256.;
                     if !spend(&mut canvas.budget.glyphs, cost) {
-                        break;
+                        canvas.partial = true;
+                        continue;
                     }
                     let transform = Transform::from_row(k, 0., 0., -k, x, y);
                     canvas
@@ -255,25 +292,32 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
                 let Some(visible) = clip(*r, page.width, page.height) else {
                     continue;
                 };
-                count += 1;
-                let image = if count <= 128 {
+                // At most 128 different pictures are decoded for one page.
+                // Every further use of one of them is free.
+                let key = data.as_ptr();
+                if images.len() < 128 || images.contains_key(&key) {
                     images
-                        .entry(data.as_ptr())
-                        .or_insert_with(|| decode(data, &mut remaining).ok())
-                        .as_ref()
-                } else {
-                    None
+                        .entry(key)
+                        .or_insert_with(|| decode(data, &mut remaining).map_err(|e| e == OVER));
+                }
+                let image = match images.get(&key) {
+                    Some(Ok(image)) => image,
+                    other => {
+                        // A damaged picture is the document's own fault. One
+                        // over a limit is content this renderer left out.
+                        canvas.partial |= !matches!(other, Some(Err(false)));
+                        canvas.placeholder(*r);
+                        continue;
+                    }
                 };
-                let Some(image) = image else {
-                    canvas.placeholder(*r);
-                    continue;
-                };
-                // Past the allowance a bitmap is left out. A placeholder
-                // would hide the copies already drawn beneath it.
+                // Past the allowance this bitmap is left out and marked. The
+                // allowance stays for the bitmaps after it.
                 if !spend(
                     &mut canvas.budget.bitmaps,
                     visible.w * visible.h * scale * scale,
                 ) {
+                    canvas.partial = true;
+                    canvas.placeholder(*r);
                     continue;
                 }
                 let transform = Transform::from_row(
@@ -300,7 +344,10 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
             Item::Link(..) => (),
         }
     }
-    Ok(canvas.map)
+    Ok(Rendered {
+        pixmap: canvas.map,
+        partial: canvas.partial,
+    })
 }
 
 #[test]

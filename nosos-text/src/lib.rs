@@ -126,6 +126,12 @@ pub struct Style {
     pub size: f32,
     pub rtl: bool,
     pub object_width: f32,
+    /// Language of this span. `None` takes [`Options::language`].
+    pub language: Option<&'static str>,
+    /// Source run this span belongs to, or 0 when every span is its own run.
+    /// A run split into several spans, for instance by script, gives them
+    /// one non-zero id. Directional marks typed into a run end with it.
+    pub run: u32,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -134,6 +140,8 @@ impl Default for Style {
             size: 12.,
             rtl: false,
             object_width: 0.,
+            language: None,
+            run: 0,
         }
     }
 }
@@ -158,6 +166,12 @@ pub struct Options {
     pub justify: bool,
     pub eastern_digits: bool,
     pub hyphenate: bool,
+    /// The source records a direction for every run, as DOCX does with
+    /// `w:rtl`. A run without it that holds no right-to-left letter is then
+    /// a left-to-right unit inside a right-to-left paragraph. Leave it off
+    /// for sources without run directions (ODF, plain strings), which follow
+    /// the plain bidirectional algorithm.
+    pub directed_runs: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -176,6 +190,7 @@ impl Default for Options {
             justify: false,
             eastern_digits: false,
             hyphenate: false,
+            directed_runs: false,
         }
     }
 }
@@ -279,10 +294,19 @@ struct Paragraph<'a> {
     options: Options,
     units: Vec<Unit>,
     rtl: bool,
-    /// Shaping plans by font, direction and script. Words and the spaces
-    /// between them are separate runs when their fonts differ, so a long
-    /// paragraph has tens of thousands of runs and a handful of plans.
-    plans: std::cell::RefCell<std::collections::HashMap<(u8, bool, rustybuzz::Script), ShapePlan>>,
+    /// Shaping plans by font, direction, script and language. Words and the
+    /// spaces between them are separate runs when their fonts differ, so a
+    /// long paragraph has tens of thousands of runs and a handful of plans.
+    plans: std::cell::RefCell<std::collections::HashMap<PlanKey, ShapePlan>>,
+}
+type PlanKey = (u8, bool, rustybuzz::Script, Option<&'static str>);
+/// Urdu is set in Nastaliq, which is never stretched with a kashida.
+fn urdu(language: Option<&str>) -> bool {
+    language.is_some_and(|lang| {
+        lang.split(['-', '_'])
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("ur"))
+    })
 }
 fn digit(c: char, base: u32) -> char {
     if base != 0 && c.is_ascii_digit() {
@@ -292,6 +316,10 @@ fn digit(c: char, base: u32) -> char {
     }
 }
 impl Paragraph<'_> {
+    /// The language of one unit: its own span's, else the paragraph's.
+    fn language(&self, u: &Unit) -> Option<&'static str> {
+        u.style.language.or(self.options.language)
+    }
     fn shape(&self, range: Range<usize>, stretch: &HashSet<usize>, hyphen: bool) -> Line {
         let mut resolved = self.units[range].to_vec();
         // L1 resets separators and preceding whitespace, including the line suffix.
@@ -332,6 +360,7 @@ impl Paragraph<'_> {
                 && u.level == units[i - 1].level
                 && u.font == units[i - 1].font
                 && u.style.size == units[i - 1].style.size
+                && self.language(u) == self.language(&units[i - 1])
                 && u.style.object_width == 0.
                 && units[i - 1].style.object_width == 0.
             {
@@ -354,7 +383,8 @@ impl Paragraph<'_> {
             );
             buf.set_pre_context(context);
 
-            if let Some(lang) = self.options.language.and_then(|s| s.parse().ok()) {
+            let language = self.language(&u);
+            if let Some(lang) = language.and_then(|s| s.parse().ok()) {
                 buf.set_language(lang)
             }
             for v in part {
@@ -392,7 +422,7 @@ impl Paragraph<'_> {
             let scale = u.style.size / face.units_per_em() as f32;
             let mut plans = self.plans.borrow_mut();
             let plan = plans
-                .entry((u.font.0, rtl, buf.script()))
+                .entry((u.font.0, rtl, buf.script(), language))
                 .or_insert_with(|| {
                     ShapePlan::new(
                         face,
@@ -485,15 +515,12 @@ impl Paragraph<'_> {
         let source = |v: Unit| &self.text[v.start..v.end];
         let letter = |v: Unit| source(v).chars().next().unwrap();
         let mut candidates = vec![];
-        if self.options.kashida
-            && !self.options.language.is_some_and(|lang| {
-                lang.split(['-', '_'])
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case("ur"))
-            })
-        {
+        if self.options.kashida {
             for word in units.split(|u| !letter(*u).is_alphabetic()) {
-                if word.len() < 2 {
+                // The language is resolved for each word, so an Urdu run in
+                // an Arabic paragraph is left alone and the Arabic around it
+                // is still stretched.
+                if word.len() < 2 || word.iter().any(|u| urdu(self.language(u))) {
                     continue;
                 }
                 let base: String = word.iter().map(|u| letter(*u)).collect();
@@ -599,42 +626,101 @@ fn grow(line: &mut Metrics, font: Metrics) {
     line.underline = line.underline.max(font.underline);
     line.underline_thickness = line.underline_thickness.max(font.underline_thickness);
 }
-/// Byte ranges of left-to-right runs inside a right-to-left paragraph.
+/// Byte ranges of left-to-right units inside a right-to-left paragraph whose
+/// source records a direction for every run.
 ///
 /// Word resolves spaces and punctuation by the direction of their own run. A
-/// run without the right-to-left property that holds only Latin text or
-/// numbers is therefore a left-to-right unit, so "50%" keeps its sign on the
-/// right. Text with no directed run at all (ODF, plain strings) and runs that
-/// hold right-to-left letters follow the plain bidirectional algorithm.
+/// run without the right-to-left property that holds no right-to-left letter
+/// is therefore a left-to-right unit, so "50%" keeps its sign on the right.
+/// Each run is judged on its own text: what the runs beside it hold does not
+/// change it. Units join across the plain runs of spaces or punctuation
+/// between them, and a number takes the signs written directly against it
+/// ("50" then "%" in a second run) as it would inside one run.
 fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
-    use unicode_bidi::BidiClass::*;
-    let mut plain: Vec<Range<usize>> = vec![];
-    let mut push = |r: Range<usize>| match plain.last_mut() {
-        Some(last) if last.end == r.start => last.end = r.end,
-        _ if r.is_empty() => (),
-        _ => plain.push(r),
-    };
+    use unicode_bidi::{bidi_class, BidiClass::*};
+    // Runs in text order, with the text outside every span as plain runs.
+    // Spans of one source run are one piece.
+    let mut pieces: Vec<(Range<usize>, bool, u32)> = vec![];
     let mut pos = 0;
     for s in spans {
-        push(pos..s.range.start);
-        if !s.style.rtl {
-            push(s.range.clone())
+        if pos < s.range.start {
+            pieces.push((pos..s.range.start, false, 0))
         }
-        pos = s.range.end
+        pos = s.range.end;
+        let (rtl, run) = (s.style.rtl, s.style.run);
+        let joined = pieces.last_mut().is_some_and(|last| {
+            let same = run != 0 && last.2 == run && last.1 == rtl;
+            if same {
+                last.0.end = pos
+            }
+            same
+        });
+        if !joined && !s.range.is_empty() {
+            pieces.push((s.range.clone(), rtl, run))
+        }
     }
-    push(pos..text.len());
-    plain.retain(|r| {
-        let mut strong = false;
+    if pos < text.len() {
+        pieces.push((pos..text.len(), false, 0))
+    }
+    let mut out: Vec<Range<usize>> = vec![];
+    let mut open: Option<Range<usize>> = None;
+    for (r, rtl, _) in &pieces {
+        // 0: right-to-left or holding a right-to-left letter or a paragraph
+        // separator, 1: spaces and punctuation only, 2: left-to-right.
+        let mut kind = if *rtl { 0 } else { 1 };
         for c in text[r.clone()].chars() {
-            match unicode_bidi::bidi_class(c) {
-                R | AL | B => return false,
-                L | EN => strong = true,
+            if kind == 0 {
+                break;
+            }
+            match bidi_class(c) {
+                R | AL | B => kind = 0,
+                L | EN => kind = 2,
                 _ => (),
             }
         }
-        strong
-    });
-    plain
+        match kind {
+            2 => {
+                if let Some(unit) = &mut open {
+                    unit.end = r.end
+                } else {
+                    open = Some(r.clone())
+                }
+            }
+            // Joins the unit only if a left-to-right run follows.
+            1 => (),
+            _ => out.extend(open.take()),
+        }
+    }
+    out.extend(open);
+    // A sign written against a number belongs to it whichever plain run holds it.
+    let plain = |at: usize| {
+        let i = pieces.partition_point(|p| p.0.end <= at);
+        pieces.get(i).is_some_and(|p| !p.1 && p.0.contains(&at))
+    };
+    let number = |c: Option<char>| c.is_some_and(|c| bidi_class(c) == EN);
+    for i in 0..out.len() {
+        let floor = if i > 0 { out[i - 1].end } else { 0 };
+        let ceiling = out.get(i + 1).map_or(text.len(), |next| next.start);
+        let unit = &mut out[i];
+        if number(text[unit.clone()].chars().next_back()) {
+            while let Some(c) = text[unit.end..].chars().next() {
+                if bidi_class(c) != ET || !plain(unit.end) || unit.end >= ceiling {
+                    break;
+                }
+                unit.end += c.len_utf8()
+            }
+        }
+        if number(text[unit.clone()].chars().next()) {
+            while let Some(c) = text[..unit.start].chars().next_back() {
+                let at = unit.start - c.len_utf8();
+                if bidi_class(c) != ET || !plain(at) || at < floor {
+                    break;
+                }
+                unit.start = at
+            }
+        }
+    }
+    out
 }
 static ENGLISH: LazyLock<Option<Standard>> =
     LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
@@ -670,7 +756,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             .first()
             .is_some_and(|p| p.level.is_rtl())
     });
-    let ltr = if base && spans.iter().any(|s| s.style.rtl) {
+    let ltr = if base && options.directed_runs {
         ltr_runs(text, spans)
     } else {
         vec![]
@@ -689,6 +775,8 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         }
     };
     let mut arabic = options.rtl.unwrap_or(true);
+    // The span and source run of the previous grapheme.
+    let mut run: Option<(Option<usize>, u32)> = None;
     for (start, g) in text.grapheme_indices(true) {
         if g.len() > options.limits.grapheme.min(4096) {
             return Err(Error::Limit);
@@ -696,6 +784,15 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         let index = spans.partition_point(|s| s.range.end <= start);
         let matched = spans.get(index).filter(|s| s.range.contains(&start));
         let style = matched.map_or_else(Style::default, |s| s.style);
+        // Explicit marks typed into a run end with it. An override left open
+        // in one run would otherwise reverse the runs after it.
+        let here = (matched.map(|_| index), style.run);
+        if run.is_some_and(|prev| {
+            prev.0 != here.0 && (here.1 == 0 || prev.1 != here.1 || prev.0.and(here.0).is_none())
+        }) {
+            close(&mut display, &mut literal)
+        }
+        run = Some(here);
         while ltr.peek().is_some_and(|r| r.end <= start) {
             ltr.next();
         }
@@ -716,7 +813,6 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
                 .then_some('\u{202a}')
         };
         if embed != embedded {
-            // Explicit marks typed into a run end with it.
             close(&mut display, &mut literal);
             if embedded.is_some() {
                 display.push('\u{202c}')
@@ -729,7 +825,11 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             arabic = matches!(unicode_bidi::bidi_class(first), unicode_bidi::BidiClass::AL)
         }
         let digit_base = if options.eastern_digits && arabic {
-            if options.language.is_some_and(|s| s.starts_with("fa")) {
+            if style
+                .language
+                .or(options.language)
+                .is_some_and(|s| s.starts_with("fa"))
+            {
                 0x6f0
             } else {
                 0x660

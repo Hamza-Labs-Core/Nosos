@@ -17,6 +17,12 @@ export component DocumentViewer inherits Rectangle {
     in property <float> match-y;
     callback about();
     pure callback raster(int, float, bool, int) -> image;
+    // Whether the page at this scale was drawn with part of it left out. The
+    // last argument is the page version, so the answer follows each render.
+    pure callback partial(int, float, int) -> bool;
+    // The visible part of the page list changed: top and height in logical
+    // pixels, and the scale. The host stops drawing pages scrolled past.
+    callback scrolled(float, float, float);
     pure function page-width(i: int) -> float { return max(1, i < sizes.length ? sizes[i].w : paper-width); }
     pure function page-height(i: int) -> float { return max(1, i < sizes.length ? sizes[i].h : paper-height); }
     private property <float> dpr: 1px / 1phx;
@@ -28,6 +34,12 @@ export component DocumentViewer inherits Rectangle {
     callback activate(int, float, float);
     private property <float> scale: zoom > 0 ? zoom : max(0.1, floor((book.width / 1px - 36) * 64 / max(1, paper-width)) / 64);
     private property <length> stride: paper-height * scale * 1px + 18px;
+    private property <float> view-top: -book.content-y / 1px;
+    private property <float> view-height: book.visible-height / 1px;
+    function report() { root.scrolled(root.view-top, root.view-height, root.scale); }
+    changed view-top => { root.report(); }
+    changed view-height => { root.report(); }
+    changed scale => { root.report(); }
     background: dark ? #202328 : #e8ebef;
     function jump(page: int, y: float) {
         if page >= 0 {
@@ -118,6 +130,24 @@ export component DocumentViewer inherits Rectangle {
                                     root.select(i, self.mouse-x / 1px / root.scale, self.mouse-y / 1px / root.scale, false);
                                 }
                             }
+                        }
+                    }
+                    if root.partial(i, root.scale * root.dpr, 2*i < root.versions.length ? root.versions[2*i] : 0): Rectangle {
+                        x: max(0px, (parent.width - self.width) / 2);
+                        y: 0px;
+                        width: min(parent.width, sheet.width);
+                        height: 26px;
+                        background: #fff1c2;
+                        border-width: 1px;
+                        border-color: #b98900;
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            color: #4a3500;
+                            text: root.rtl ? "تعذّر عرض جزء من هذه الصفحة" : "Part of this page couldn't be shown";
                         }
                     }
                 }

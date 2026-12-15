@@ -343,9 +343,10 @@ impl<'a> Reader<'a> {
     }
     fn metadata(&mut self, n: Node<'a>) {
         // Any ODF element can point outside the package: pictures, objects,
-        // plugins, applets, scripts, fill images, linked sections. Text
-        // hyperlinks are listed where they are read.
-        if !self.word && tag(n) != "a" {
+        // plugins, applets, scripts, fill images, linked sections, and
+        // hyperlinks on text or on a drawing. They are listed here, from the
+        // whole tree, whether or not the element is ever laid out.
+        if !self.word {
             let url = attr(n, "href");
             if !url.is_empty() && outside(url) {
                 self.doc.external.push(url.into())
@@ -585,12 +586,9 @@ impl<'a> Reader<'a> {
                         Arc::from(attr(n, "href"))
                     };
                     if !href.is_empty() {
-                        f.link = Some(href.clone());
+                        f.link = Some(href);
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
-                        if !self.word {
-                            self.doc.external.push(href)
-                        }
                     }
                 }
                 "drawing" | "image" | "pict" => {
@@ -1271,7 +1269,10 @@ fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {
             Token::Switch(k) => value_of = (valued.contains(k) || "*#@".contains(k)).then_some(k),
             Token::Text(text) => {
                 let listed = match value_of.take() {
-                    Some(k) => files.contains(k) || url_like(&text),
+                    // The value of a switch is fetched only when the switch
+                    // names a file. A date picture such as "dd\MM" is not
+                    // an address, whatever it looks like.
+                    Some(k) => files.contains(k),
                     None => {
                         position += 1;
                         Some(position - 1) == address && !text.starts_with('#') || url_like(&text)
@@ -1284,6 +1285,15 @@ fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {
         }
     }
 }
+/// Add the result of an inner field to the instruction of the outer one, as
+/// one quoted argument.
+fn argument(outer: &mut String, result: &str) {
+    if !result.trim().is_empty() {
+        outer.push_str(" \"");
+        outer.push_str(&result.replace('\\', "\\\\").replace('"', "\\\""));
+        outer.push_str("\" ");
+    }
+}
 fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
     // Complex fields nest and may span paragraphs. Each open field collects
     // its instruction and, after the separator, its cached result.
@@ -1292,7 +1302,20 @@ fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
     let mut loose = String::new();
     for n in tree.descendants().filter(|n| n.is_element()) {
         match tag(n) {
-            "fldSimple" => record_field(attr(n, "instr"), !open.is_empty(), urls),
+            "fldSimple" => {
+                record_field(attr(n, "instr"), !open.is_empty(), urls);
+                // Inside the instruction of a complex field, the result of a
+                // simple field is an argument of the outer one.
+                if let Some((outer, None)) = open.last_mut() {
+                    let mut result = String::new();
+                    for t in n.descendants().filter(|t| tag(*t) == "t") {
+                        if result.len() < 4096 {
+                            result.push_str(t.text().unwrap_or_default())
+                        }
+                    }
+                    argument(outer, &result)
+                }
+            }
             "instrText" => {
                 let text = n.text().unwrap_or_default();
                 match open.last_mut() {
@@ -1323,11 +1346,7 @@ fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
                     record_field(&instruction, !open.is_empty(), urls);
                     // The result of an inner field is an argument of the outer one.
                     if let (Some((outer, None)), Some(result)) = (open.last_mut(), result) {
-                        if !result.trim().is_empty() {
-                            outer.push_str(" \"");
-                            outer.push_str(&result.replace('\\', "\\\\").replace('"', "\\\""));
-                            outer.push_str("\" ");
-                        }
+                        argument(outer, &result)
                     }
                 }
                 _ => (),
@@ -1342,7 +1361,15 @@ fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
 }
 pub fn parse(bytes: &[u8]) -> Result<Document> {
     let parts = unpack(bytes)?;
-    let root = parts.get("_rels/.rels").map(|data| xml(data)).transpose()?;
+    let mut allowance = package::PART;
+    let root_bytes = parts
+        .get("_rels/.rels")
+        .map(|data| package::bounded_xml(data, &mut allowance))
+        .transpose()?;
+    let root = root_bytes
+        .as_ref()
+        .map(|(bytes, _)| xml(bytes))
+        .transpose()?;
     let target = root
         .as_ref()
         .and_then(|tree| {
@@ -1367,7 +1394,12 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     });
     let word = path != "content.xml";
     let primary_name = part_rels(path);
-    let (bounded, truncated) = package::bounded_xml(parts.get(path).ok_or("missing document")?)?;
+    // The main part, the style parts and the main relationships are parsed
+    // trees held together until the end, so they share one memory budget.
+    let mut budget = package::MAIN;
+    let (bounded, truncated) =
+        package::bounded_xml(parts.get(path).ok_or("missing document")?, &mut budget)?;
+    budget += package::SHARED - package::MAIN;
     let main = xml(&bounded)?;
     if tag(main.root_element()) != if word { "document" } else { "document-content" } {
         return Err("wrong root");
@@ -1380,13 +1412,21 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         ..Default::default()
     };
     reader.doc.truncated = truncated;
+    reader.doc.directed_runs = word;
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
-    let primary = parts
+    let primary_bytes = parts
         .get(&primary_name)
         .filter(|_| word)
-        .map(|data| xml(data))
+        .map(|data| package::bounded_xml(data, &mut budget))
+        .transpose()?;
+    let primary = primary_bytes
+        .as_ref()
+        .map(|(bytes, truncated)| {
+            reader.doc.truncated |= truncated;
+            xml(bytes)
+        })
         .transpose()?;
     if let Some(rels) = &primary {
         for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
@@ -1402,7 +1442,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     ] {
         if word == name.starts_with("word/") {
             if let Some(data) = parts.get(name) {
-                let (prefix, truncated) = package::bounded_xml(data)?;
+                let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
             }
@@ -1422,7 +1462,11 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     if word {
         for (name, data) in &parts {
             if name.ends_with(".rels") && name != &primary_name {
-                let rels = xml(data)?;
+                // Parts read one at a time each get the allowance of one part.
+                let mut allowance = package::PART;
+                let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
+                reader.doc.truncated |= truncated;
+                let rels = xml(&bytes)?;
                 for n in rels.descendants().filter(|n| tag(*n) == "Relationship") {
                     if attr(n, "TargetMode").eq_ignore_ascii_case("External")
                         || classify_link(attr(n, "Target")) != LinkScheme::Relative
@@ -1471,7 +1515,10 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             reader.insertions.clear();
             reader.directory = directory(name);
             if let Some(data) = parts.get(&part_rels(name)) {
-                let rels = xml(data)?;
+                let mut allowance = package::PART;
+                let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
+                reader.doc.truncated |= truncated;
+                let rels = xml(&bytes)?;
                 for n in rels.descendants().filter(|x| tag(*x) == "Relationship") {
                     let target = attr(n, "Target");
                     let external = attr(n, "TargetMode").eq_ignore_ascii_case("External")
@@ -1481,7 +1528,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                         .insert(attr(n, "Id").into(), (target.into(), external));
                 }
             }
-            let (prefix, truncated) = package::bounded_xml(data)?;
+            let mut allowance = package::PART;
+            let (prefix, truncated) = package::bounded_xml(data, &mut allowance)?;
             reader.doc.truncated |= truncated;
             let tree = xml(&prefix)?;
             inventory_fields(&tree, &mut reader.doc.external);
@@ -1564,5 +1612,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             r.format.highlight = Some([255, 246, 187])
         }
     }
+    // One entry for each target, in the order first met.
+    let mut seen = std::collections::HashSet::new();
+    reader.doc.external.retain(|url| seen.insert(url.clone()));
     Ok(reader.doc)
 }

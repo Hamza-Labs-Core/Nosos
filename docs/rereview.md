@@ -616,3 +616,99 @@ default bold toggled off by a paragraph style
 
 Before and after pictures are in `docs/review3`.
 
+# Review of the third-review fixes (PR #1)
+
+Two reviews of `a66b5b0` asked for ten changes. They are made here. By the
+owner's order nothing was built or run on the development machine for this
+round: the code and the tests were written as source, and the CI run of the
+pull request is the only record of the tests. No failing-before output and no
+screenshots were captured, and the memory figure below is printed by the CI
+run, not measured locally.
+
+## Changes
+
+1. **Partial renders are reported.** `nosos_render::render_checked` returns
+   `Rendered { pixmap, partial }`. An item that does not fit the allowance for
+   its kind is left out on its own and the allowance stays for the items after
+   it. A picture that is left out gets a placeholder. The picture allowance is
+   now a little over four page areas, the limit layout applies, and the glyph
+   allowance covers the 32,000 glyphs layout puts on a page at any scale, so a
+   page that passed layout is not cut. The viewer shows "Part of this page
+   couldn't be shown" / "تعذّر عرض جزء من هذه الصفحة" on a partial page.
+   `render` and `render_with` keep their signatures and drop the report.
+2. **One memory budget for the XML parts.** The main part has 48 MiB and
+   shares 64 MiB with the style, settings, numbering and relationship parts
+   that stay parsed beside it. A part read on its own has 16 MiB.
+   Relationship parts are bounded as well. The estimate now counts what the
+   strict parser reserves: an attribute record for every `=`, a node record
+   for every `<` in a comment, and the namespace scope an element copies when
+   it declares a namespace. The cut is made in front of the token that does
+   not fit, because one text or comment can be a whole part.
+3. **Scrolling cancels stale renders.** The viewer reports the visible part
+   of the page list. Queued full-size requests outside it are dropped and the
+   page on the worker is abandoned, except one page on each side.
+4. **The shared header cache key holds the margin room on each side.**
+5. **The language is resolved for each run.** `Style::language` carries it,
+   shaping runs are split by it, and a word in an Urdu run is not a kashida
+   candidate whatever the paragraph default is.
+6. **A plain run is judged on its own text.** `ltr_runs` splits at run
+   boundaries and drops only the runs that hold right-to-left letters. The
+   rule is switched on by `Options::directed_runs`, which the DOCX reader sets
+   and the ODF reader does not, in place of "some run is right-to-left".
+7. **Typed directional marks end with their run.**
+8. **Every ODF hyperlink is listed,** rendered or not, and `external` holds
+   each target once.
+9. **Field inventory.** The value of a switch is listed only when the switch
+   names a file. The result of a `fldSimple` inside the instruction of a
+   complex field is an argument of the outer field.
+10. **The bidi tests are compatibility expectations.** Their comments say so:
+    they follow ECMA-376 Part 1, 17.3.2.30 and UAX #9, and no reference render
+    from Word has been captured. Coverage is extended to adjacent punctuation,
+    brackets, percent and currency signs, and runs split by formatting.
+
+Two decisions beyond the letter of the list:
+
+- A number takes the signs written directly against it when they are in
+  another plain run ("50" then "%"). Without this, making the sign bold would
+  move it to the other side of the number.
+- Spans of one source run are one run for item 7. The reader splits a run
+  into spans by script, and a mark typed in a run must last to the end of
+  that run, not to the first change of script. `Style::run` carries the run.
+
+## API
+
+Additions only. Code that builds these structs with every field written out
+needs the new fields; code that uses `..Default::default()` is unaffected.
+
+- `nosos_text::Style::language: Option<&'static str>` and `Style::run: u32`.
+- `nosos_text::Options::directed_runs: bool`, default `false`.
+- `nosos_core::Document::directed_runs: bool`, set by `parse`.
+- `nosos_render::render_checked`, `nosos_render::Rendered`,
+  `nosos_render::PARTIAL_NOTICE`.
+- `nosos_slint::Session::partial(page, scale)`.
+- `DocumentViewer` and `ViewerWindow` gain the callbacks `partial` and
+  `scrolled`.
+
+Behaviour that hosts can see: `Document::external` no longer repeats a
+target; a direct caller of `nosos_text::layout` gets the plain bidirectional
+algorithm in a right-to-left paragraph unless it sets `directed_runs`; a
+picture over the render allowance is now a placeholder where it used to be
+left blank.
+
+## Tests
+
+| Item | Tests |
+| --- | --- |
+| 1 | `r1_omitted_content_is_reported_at_every_scale`, `r1_one_oversized_picture_does_not_blank_the_rest`, `f3_render_bounds_repeated_blits`, `f3_repeated_anchored_image_is_bounded_by_area`, `d4_tiny_text_pages_have_a_glyph_cap`, `partial_render_reaches_the_session`, `partial_notice_is_in_the_viewer` |
+| 2 | `parts_share_one_memory_budget` (`nosos-core/tests/memory.rs`) |
+| 3 | `scrolling_drops_renders_outside_the_view`, `visible_pages_follow_the_scroll_position` |
+| 4 | `h4_shared_header_follows_each_section_margin` |
+| 5 | `u5_run_language_overrides_the_paragraph_default` |
+| 6 | `b6_plain_number_run_does_not_depend_on_other_runs`, `b1_rtl_paragraph_split_plain_runs_keep_clause_order` |
+| 7 | `b7_typed_override_ends_with_its_run` |
+| 8 | `e8_odf_links_are_listed_wherever_they_are` |
+| 9 | `e9_switch_values_are_not_addresses`, `e9_simple_field_result_inside_an_instruction_is_read` |
+| 10 | `b10_split_formatting_runs_read_like_one_run`, `b10_punctuation_beside_a_plain_run_stays_with_the_arabic`, renamed `b1_ltr_paragraph_rtl_run_space_follows_its_run` |
+
+The memory test prints its peak for each hostile package to the test log
+(`memory: ...`) and fails at 160 MiB.

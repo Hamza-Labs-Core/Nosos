@@ -130,6 +130,10 @@ pub struct Document {
     pub footnotes: Vec<Paragraph>,
     pub comments: Vec<Paragraph>,
     pub external: Vec<Arc<str>>,
+    /// The source records a direction for every run (DOCX `w:rtl`). A run
+    /// without it that holds only Latin text or numbers then stays a
+    /// left-to-right unit inside a right-to-left paragraph. False for ODF.
+    pub directed_runs: bool,
 }
 
 /// Only explicit network and mail schemes are candidates for host approval.

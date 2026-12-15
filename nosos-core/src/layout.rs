@@ -124,13 +124,15 @@ fn min_row(p: &Paragraph) -> f32 {
     }
 }
 /// `bleed` is the room outside the column that an outdent may use on the
-/// physical left and right, so text never leaves the page.
+/// physical left and right, so text never leaves the page. `directed` says
+/// that the source records a direction for every run.
 fn lines(
     p: &Paragraph,
     width: f32,
     rtl: Option<bool>,
     bleed: [f32; 2],
     max_lines: usize,
+    directed: bool,
 ) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
     let mut spans = vec![];
@@ -153,13 +155,11 @@ fn lines(
     }
     let width = (width - start - end).max(min);
     let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
-    let mut language = f.language;
     for (idx, r) in p.runs.iter().enumerate() {
         if r.picture.as_ref().is_some_and(|i| i.anchor.is_some()) {
             continue;
         }
         let format = &r.format;
-        language = language.or(format.language);
         let offset = text.len();
         if offset + r.text.len() > 131072 {
             return Err("paragraph limit");
@@ -213,6 +213,10 @@ fn lines(
                     size: size.unwrap_or(12.),
                     rtl: format.rtl,
                     object_width: r.picture.as_ref().map_or(0., |i| i.width.min(width)),
+                    // Each run keeps its own language. The paragraph's is
+                    // only the default for runs without one.
+                    language: format.language,
+                    run: idx as u32 + 1,
                 },
             });
             runs.push(idx);
@@ -236,7 +240,8 @@ fn lines(
         justify: matches!(&*f.align, "justify" | "both" | "distribute"),
         eastern_digits: f.eastern,
         hyphenate: f.hyphenate,
-        language,
+        language: f.language,
+        directed_runs: directed,
         limits: nosos_text::Limits {
             bytes: 131072,
             spans: 16384,
@@ -305,9 +310,10 @@ fn lines(
     }
     Ok(out)
 }
-/// A flowed header or footer: its paragraphs, the column, the direction and
-/// the height it may take. Sections that agree on all of these share it.
-type Running = (usize, usize, u32, u32, Option<bool>);
+/// A flowed header or footer: its paragraphs, the column, the direction, the
+/// height it may take and the margin room on each side, which decides how far
+/// an outdent may reach. Sections that agree on all of these share it.
+type Running = (usize, usize, u32, u32, Option<bool>, [u32; 2]);
 struct Pager<'a> {
     pages: Vec<Page>,
     section: &'a Section,
@@ -343,7 +349,14 @@ impl<'a> Pager<'a> {
         // Every row costs at least ten units to place, so the rest of the
         // budget bounds the rows worth shaping.
         let max = max_lines.min(BUDGET.saturating_sub(self.budget) / 10 + 1);
-        match lines(p, width, self.section.rtl, bleed, max) {
+        match lines(
+            p,
+            width,
+            self.section.rtl,
+            bleed,
+            max,
+            self.doc.directed_runs,
+        ) {
             Err("paragraph limit") => {
                 self.clipped = true;
                 Ok(vec![])
@@ -597,12 +610,14 @@ impl<'a> Pager<'a> {
             let limit = (s.height * 0.45).min(limit);
             // The flowed rows depend only on these, not on the section, so
             // sections that repeat a header do not shape it again.
+            let bleed = self.bleed();
             let key: Running = (
                 set.as_ptr() as usize,
                 set.len(),
                 self.width.to_bits(),
                 limit.to_bits(),
                 s.rtl,
+                [bleed[0].to_bits(), bleed[1].to_bits()],
             );
             if !self.running.contains_key(&key) {
                 let mut rows = vec![];
@@ -611,7 +626,7 @@ impl<'a> Pager<'a> {
                 'running: for p in set {
                     // Shape no more rows than the remaining height can show.
                     let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                    for row in self.flow(p, self.width, self.bleed(), fit)? {
+                    for row in self.flow(p, self.width, bleed, fit)? {
                         height += row.h;
                         glyphs += row.line.glyphs.len();
                         if height > limit || glyphs > PAGE_GLYPHS / 4 {
@@ -986,7 +1001,7 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
             },
             [255, 232, 196],
         ));
-        for row in lines(&notice, 400., Some(false), [0.; 2], usize::MAX)? {
+        for row in lines(&notice, 400., Some(false), [0.; 2], usize::MAX, false)? {
             pager.draw(row, 8., y + 1.)?
         }
         pager.pages.reverse();
