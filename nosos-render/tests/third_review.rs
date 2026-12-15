@@ -757,7 +757,7 @@ fn f3_floats_are_capped_on_a_page() {
     assert!(pages[0].truncated, "dropped floats not reported");
     assert!(pages[0].text.contains("body"));
     let t = Instant::now();
-    whole(&pages[0], 2.).pixmap;
+    whole(&pages[0], 2.);
     let took = t.elapsed();
     assert!(took < LIMIT, "placeholder page took {took:?}");
 }
@@ -875,7 +875,7 @@ fn f3_render_bounds_placeholders() {
         page.items.push(Item::Image(huge, None))
     }
     let t = Instant::now();
-    whole(&page, 2.).pixmap;
+    whole(&page, 2.);
     let took = t.elapsed();
     assert!(took < LIMIT, "20000 placeholders took {took:?}");
 }
@@ -1156,7 +1156,7 @@ fn d4_single_page_of_huge_glyphs_is_bounded() {
     let most = pages.iter().map(glyphs).max().unwrap();
     assert!(most <= 40_000, "{most} glyphs on one page");
     let t = Instant::now();
-    whole(&pages[0], 1.).pixmap;
+    whole(&pages[0], 1.);
     let drawn = t.elapsed();
     assert!(laid < LIMIT, "layout took {laid:?}");
     assert!(drawn < LIMIT, "render took {drawn:?}");
@@ -1179,7 +1179,7 @@ fn d4_tiny_text_pages_have_a_glyph_cap() {
     let most = pages.iter().map(glyphs).max().unwrap();
     assert!(most <= 40_000, "{most} glyphs on one page");
     let t = Instant::now();
-    whole(&pages[0], 1.).pixmap;
+    whole(&pages[0], 1.);
     let drawn = t.elapsed();
     assert!(laid < LIMIT, "layout took {laid:?}");
     assert!(drawn < LIMIT, "render took {drawn:?}");
@@ -1240,7 +1240,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         color: [0, 0, 0],
     });
     let t = Instant::now();
-    whole(&page, 1.).pixmap;
+    whole(&page, 1.);
     let took = t.elapsed();
     assert!(took < LIMIT, "300000 stacked glyphs took {took:?}");
 }

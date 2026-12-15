@@ -134,7 +134,7 @@ impl Requests {
         let dropped = self
             .desired
             .values()
-            .filter(|j| !wanted(*j))
+            .filter(|j| !wanted(j))
             .map(|j| j.page)
             .collect();
         self.queue.retain(wanted);
