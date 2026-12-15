@@ -44,9 +44,8 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     if w > 4096 || h > 4096 {
         return Err(OVER);
     }
-    *remaining = remaining
-        .checked_sub(u64::from(w) * u64::from(h))
-        .ok_or(OVER)?;
+    let pixels = u64::from(w) * u64::from(h);
+    *remaining = remaining.checked_sub(pixels).ok_or(OVER)?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "image format")?;
@@ -57,15 +56,19 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     reader.limits(limits);
     #[cfg(test)]
     ATTEMPTS.with(|a| a.set(a.get() + 1));
-    // A sound picture that needs more memory than the decoder may take is
-    // content this renderer left out, not a damaged file.
-    let img = reader
-        .decode()
-        .map_err(|e| match e {
-            image::ImageError::Limits(_) => OVER,
-            _ => "invalid image",
-        })?
-        .into_rgba8();
+    let img = match reader.decode() {
+        Ok(img) => img.into_rgba8(),
+        // A sound picture that needs more memory than the decoder may take
+        // is content this renderer left out, not a damaged file. It was
+        // turned away before any of it was decoded, so it gives back what it
+        // was charged. A damaged picture stays charged: the decoder worked
+        // on it until it failed.
+        Err(image::ImageError::Limits(_)) => {
+            *remaining += pixels;
+            return Err(OVER);
+        }
+        Err(_) => return Err("invalid image"),
+    };
     let mut map = Pixmap::new(img.width(), img.height()).ok_or("empty image")?;
     for (pixel, v) in map.pixels_mut().iter_mut().zip(img.pixels()) {
         *pixel = tiny_skia::ColorU8::from_rgba(v[0], v[1], v[2], v[3]).premultiply()
@@ -190,10 +193,12 @@ pub struct Rendered {
     /// [`PARTIAL_NOTICE`].
     pub partial: bool,
 }
-/// What to tell the reader about a partial page, in English and Arabic.
+/// What to tell the reader while a partial page is in view, in English and
+/// Arabic. It does not name the page: a host that shows it beside one page
+/// can say which.
 pub const PARTIAL_NOTICE: [&str; 2] = [
-    "Part of this page couldn't be shown",
-    "تعذّر عرض جزء من هذه الصفحة",
+    "Part of a page in view couldn't be shown",
+    "تعذّر عرض جزء من صفحة معروضة",
 ];
 /// Render a page, without the report of what was left out.
 #[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]
@@ -413,4 +418,16 @@ fn oversized_picture_is_not_charged() {
     let mut budget = 32_000_000;
     assert_eq!(decode(&png, &mut budget).err(), Some(OVER));
     assert_eq!(budget, 32_000_000);
+}
+
+#[test]
+fn picture_over_the_decoder_limit_is_refunded() {
+    // Sound, 4096 pixels a side, and more than the decoder may allocate.
+    let mut png = Cursor::new(vec![]);
+    image::DynamicImage::ImageRgba8(image::RgbaImage::new(4096, 4096))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut budget = 32_000_000;
+    assert_eq!(decode(png.get_ref(), &mut budget).err(), Some(OVER));
+    assert_eq!(budget, 32_000_000, "a picture never decoded was charged");
 }

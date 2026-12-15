@@ -808,3 +808,67 @@ Not changed: ODF text is still one run for each text node.
 | 9 | `f3_render_can_be_cancelled`, `r1_omitted_content_is_reported_at_every_scale` (the deprecated entry points still work) |
 | 10 | `language_tags`, `partial_page_warning_follows_what_is_on_screen` |
 | 11 | `f3_render_bounds_repeated_blits`, `partial_page_warning_follows_what_is_on_screen` |
+
+# Third review of PR #1 (round 6)
+
+Two reviews of `5a95858` asked for nine changes. Nothing was built or run on
+the development machine; the CI run of the pull request is the test record.
+
+## Changes
+
+1. **The warning follows what is on screen.** `Session` records, for each
+   page and each small page, whether the raster last handed to the view has
+   part of the page left out: a cache hit, a stand-in at another scale, or
+   nothing. The warning reads that record, so it outlives the cache entry of
+   a page the view still shows.
+2. **The warning has a place of its own.** The bar's area above the pages is
+   always there and is only filled when there is something to say, so the
+   pages do not move. The view reports the real viewport of the page list,
+   and the gap under a page is no longer part of the page.
+3. **The cancellation test proves the cancel and the re-render.** The render
+   worker has a hidden probe (`Probe`, `Step`, `window_probed`) that records
+   each request, start, abandonment and completion and can keep the worker
+   waiting on one page. It does nothing unless a test asks.
+4. **A picture the decoder turns away for its size is refunded.** A damaged
+   picture stays charged.
+5. **The mark on a small page has a label,** "Page 3 is incomplete" /
+   "الصفحة 3 غير مكتملة", for assistive technology and as a tip under the
+   pointer.
+6. **The bar says "Part of a page in view couldn't be shown"** /
+   "تعذّر عرض جزء من صفحة معروضة". `PARTIAL_NOTICE` is the same text.
+7. **Locale precedence.** The first of `LC_ALL`, `LC_MESSAGES` and `LANG`
+   that is set decides alone. `C` and `POSIX` give English. With no locale
+   the Windows desktop language decides, and elsewhere the interface is
+   English.
+8. **The window test looks at the frame.** It checks the bounds of the bar,
+   the pixels of its text, the side of the rail and its mark in both
+   layouts, the rows where pages begin before and after the warning changes,
+   and the height of the bar in a narrow window.
+9. **`render` and `render_with` stay, deprecated.** They were in the crate
+   before this pull request and the applications that pin it call them.
+
+## API
+
+- `nosos_render::PARTIAL_NOTICE` has new wording.
+- `Session::displayed_partial(page, thumbnail)` lost its scale argument: it
+  answers for the raster last handed out, whatever its scale.
+- `ViewerWindow` and `DocumentViewer` gain the function `incomplete-text`.
+- Hidden, for tests: `nosos_slint::Probe`, `Step`, `window_probed`.
+- The application no longer defaults to Arabic without a locale. Off
+  Windows it is English unless `--lang=ar` or the locale says Arabic.
+
+## Tests
+
+| Item | Tests |
+| --- | --- |
+| 1 | `warning_outlives_the_cache_entry`, `warning_holds_when_two_visible_rasters_exceed_the_cache`, `warning_follows_the_raster_on_screen`, `warning_is_due_while_a_partial_page_is_in_view` |
+| 2 | `partial_page_warning_follows_what_is_on_screen` (pages stay put, both scroll directions), `visible_pages_follow_the_scroll_position` |
+| 3 | `partial_page_warning_follows_what_is_on_screen` (started, abandoned, requested again, started again, completed at 1.5), `probe_is_inert_by_default` |
+| 4 | `r6_picture_over_the_decoder_limit_is_refunded`, `picture_over_the_decoder_limit_is_refunded`, `charge_failed_decode` |
+| 5, 6 | `partial_page_warning_follows_what_is_on_screen`, `partial_notice_is_in_the_viewer` |
+| 7 | `language_precedence`, `language_tags` |
+| 8 | `partial_page_warning_follows_what_is_on_screen` |
+
+Not covered: the pixels of the Arabic text are not checked, because the
+fonts of a CI runner are not known to hold Arabic. The tip under the pointer
+is not exercised.

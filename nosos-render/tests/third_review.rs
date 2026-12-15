@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Third review reproductions. Each test asserts the CORRECT behaviour and was
 // recorded failing before its fix (see docs/rereview.md). The tests added for
-// the reviews of that work (b6, b7, b10, r1, r5, h4, u5, e8, e9) were written
+// the reviews of that work (b6, b7, b10, r1, r5, r6, h4, u5, e8, e9) were written
 // without a local run; the CI run is their record.
 use nosos_core::*;
 use nosos_text::{Font, Glyph, Options, Span, Style};
@@ -1099,6 +1099,38 @@ fn r5_picture_too_large_to_decode_leaves_the_allowance_alone() {
     assert!(
         px.red() > 150 && px.green() < 80,
         "the picture after an oversized one was not drawn: {px:?}"
+    );
+}
+
+/// A sound picture the decoder turns away for its size gives back what it
+/// was charged, so the pictures after it are still decoded.
+#[test]
+fn r6_picture_over_the_decoder_limit_is_refunded() {
+    let bytes = encoded(image::DynamicImage::ImageRgba8(image::RgbaImage::new(
+        4096, 4096,
+    )));
+    // Two separate pictures of 16.8 million pixels against an allowance of 32 million.
+    let (first, second): (std::sync::Arc<[u8]>, std::sync::Arc<[u8]>) =
+        (bytes.to_vec().into(), bytes.to_vec().into());
+    let sound: std::sync::Arc<[u8]> = png(2000, 2000).into();
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    let slot = |y: f32| Rect {
+        x: 100.,
+        y,
+        w: 200.,
+        h: 100.,
+    };
+    page.items.push(Item::Image(slot(100.), Some(first)));
+    page.items.push(Item::Image(slot(250.), Some(second)));
+    page.items.push(Item::Image(slot(400.), Some(sound)));
+    let r = whole(&page, 1.);
+    assert!(r.partial);
+    assert!(marked(r.pixmap.pixel(150, 110).unwrap()));
+    assert!(marked(r.pixmap.pixel(150, 260).unwrap()));
+    let px = r.pixmap.pixel(150, 410).unwrap();
+    assert!(
+        px.red() > 150 && px.green() < 80,
+        "pictures that were never decoded used up the allowance: {px:?}"
     );
 }
 

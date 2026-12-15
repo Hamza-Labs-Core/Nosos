@@ -31,18 +31,27 @@ fn desktop() -> Option<bool> {
 fn desktop() -> Option<bool> {
     None
 }
-/// The interface is Arabic unless the user asked for, or works in, another
-/// language: `--lang`, then the locale variables, then the desktop.
-fn interface_is_arabic(choice: Option<&str>) -> bool {
-    choice
-        .and_then(arabic)
-        .or_else(|| {
-            ["LC_ALL", "LC_MESSAGES", "LANG"]
-                .iter()
-                .find_map(|name| std::env::var(name).ok().and_then(|tag| arabic(&tag)))
-        })
-        .or_else(desktop)
-        .unwrap_or(true)
+/// The language of the interface, from the first of these that says:
+///
+/// 1. `--lang`, when it names a language.
+/// 2. The locale of messages. As POSIX has it, that is the first of
+///    `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, and that
+///    one alone: `LC_ALL=C` is not overruled by `LANG=ar`. The neutral
+///    locales `C` and `POSIX` ask for no language and give English.
+/// 3. The language of the desktop, where the system tells (Windows).
+/// 4. English.
+fn choose(flag: Option<&str>, locale: [Option<&str>; 3], desktop: Option<bool>) -> bool {
+    if let Some(choice) = flag.and_then(arabic) {
+        return choice;
+    }
+    match locale.into_iter().flatten().find(|value| !value.is_empty()) {
+        Some(tag) => arabic(tag).unwrap_or(false),
+        None => desktop.unwrap_or(false),
+    }
+}
+fn interface_is_arabic(flag: Option<&str>) -> bool {
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).ok());
+    choose(flag, [0, 1, 2].map(|i| locale[i].as_deref()), desktop())
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut path = None;
@@ -88,7 +97,28 @@ fn language_tags() {
     assert_eq!(arabic("C.UTF-8"), None);
     assert_eq!(arabic("POSIX"), None);
     assert_eq!(arabic(""), None);
-    // A choice on the command line wins over the environment.
-    assert!(interface_is_arabic(Some("ar")));
-    assert!(!interface_is_arabic(Some("en")));
+}
+
+#[test]
+fn language_precedence() {
+    const NONE: [Option<&str>; 3] = [None; 3];
+    // The command line wins, unless it names no language.
+    assert!(choose(Some("ar"), [Some("en_US.UTF-8"), None, None], Some(false)));
+    assert!(!choose(Some("en"), [Some("ar_EG"), None, Some("ar")], Some(true)));
+    assert!(choose(Some("C"), [None, None, Some("ar_SA.UTF-8")], None));
+    // The first locale variable that is set decides alone.
+    assert!(!choose(None, [Some("C"), None, Some("ar")], None));
+    assert!(!choose(None, [Some("C"), Some("ar"), Some("ar")], Some(true)));
+    assert!(!choose(None, [Some("en_GB"), Some("ar"), Some("ar")], None));
+    assert!(choose(None, [Some("ar_EG.UTF-8"), Some("en"), Some("en")], None));
+    assert!(choose(None, [None, Some("ar_SA"), Some("en_US")], None));
+    assert!(!choose(None, [None, Some("POSIX"), Some("ar")], None));
+    assert!(choose(None, [None, None, Some("ar")], Some(false)));
+    // A variable set to nothing is not set.
+    assert!(choose(None, [Some(""), Some(""), Some("ar")], None));
+    assert!(!choose(None, [Some(""), None, Some("C.UTF-8")], Some(true)));
+    // With no locale the desktop decides, and without one it is English.
+    assert!(choose(None, NONE, Some(true)));
+    assert!(!choose(None, NONE, Some(false)));
+    assert!(!choose(None, NONE, None));
 }

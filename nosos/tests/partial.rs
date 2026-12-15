@@ -2,7 +2,7 @@
 // The warning for a page shown with part of it left out, through the window
 // the application opens and the software renderer. There is one test here:
 // a process has one Slint platform.
-use nosos_slint::{Session, PARTIAL_NOTICE};
+use nosos_slint::{Probe, Session, Step, ViewerWindow, PARTIAL_NOTICE};
 use slint::{
     platform::{
         self,
@@ -13,14 +13,20 @@ use slint::{
 };
 use std::{
     rc::Rc,
-    sync::{mpsc, Mutex},
+    sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant},
 };
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 720;
+/// A width at which the warning does not fit one line.
+const NARROW: u32 = 200;
 /// The page rail, with a margin. It lies on the right in the Arabic layout.
-const RAIL: u32 = 140;
+const RAIL: usize = 140;
+/// A column through the middle of the pages, clear of their text.
+const COLUMN: usize = 420;
+/// The gap the view leaves under every page.
+const GAP: usize = 18;
 
 type Task = Box<dyn FnOnce() + Send>;
 /// What other threads ask the event loop to run. The test runs it by hand.
@@ -56,11 +62,28 @@ impl platform::Platform for Headless {
         self.start.elapsed()
     }
 }
+type Rgb = (u8, u8, u8);
+const AMBER: Rgb = (0xff, 0xf1, 0xc2);
+const WHITE: Rgb = (0xff, 0xff, 0xff);
+/// The warning bar in a frame: the left, top, right and bottom of its fill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bar {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+impl Bar {
+    fn height(&self) -> usize {
+        self.bottom - self.top + 1
+    }
+}
 /// The event loop of the test: queued calls, timers and change handlers, a frame.
 struct Stage {
     window: Rc<MinimalSoftwareWindow>,
     tasks: mpsc::Receiver<Task>,
     frame: SharedPixelBuffer<Rgb8Pixel>,
+    width: usize,
 }
 impl Stage {
     fn turn(&mut self) {
@@ -68,17 +91,17 @@ impl Stage {
             task()
         }
         platform::update_timers_and_animations();
-        let frame = &mut self.frame;
+        let (frame, width) = (&mut self.frame, self.width);
         let _drawn = self.window.draw_if_needed(|renderer| {
-            renderer.render(frame.make_mut_slice(), WIDTH as usize);
+            renderer.render(frame.make_mut_slice(), width);
         });
     }
-    /// Run until `done`, then a little longer so the frame shows the result.
-    fn until(&mut self, what: &str, done: impl Fn() -> bool) {
+    /// Run until `done` says so of the stage.
+    fn wait_for(&mut self, what: &str, done: impl Fn(&Stage) -> bool) {
         let start = Instant::now();
         loop {
             self.turn();
-            if done() {
+            if done(self) {
                 break;
             }
             assert!(
@@ -89,28 +112,87 @@ impl Stage {
         }
         self.settle()
     }
+    /// Run until `done`, then a little longer so the frame shows the result.
+    fn until(&mut self, what: &str, done: impl Fn() -> bool) {
+        self.wait_for(what, |_| done())
+    }
     fn settle(&mut self) {
         for _ in 0..20 {
             self.turn();
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    /// Whether the warning bar is drawn above the pages. The rail is left
-    /// out: the small page there carries a mark of the same colour.
-    fn bar(&self, rtl: bool) -> bool {
-        let columns = if rtl {
-            0..(WIDTH - RAIL) as usize
-        } else {
-            RAIL as usize..WIDTH as usize
-        };
-        self.frame
-            .as_slice()
-            .chunks(WIDTH as usize)
-            .any(|row| {
-                row[columns.clone()]
-                    .iter()
-                    .any(|p| (p.r, p.g, p.b) == (0xff, 0xf1, 0xc2))
-            })
+    fn resize(&mut self, win: &ViewerWindow, width: u32, height: u32) {
+        self.frame = SharedPixelBuffer::new(width, height);
+        self.width = width as usize;
+        win.window().set_size(PhysicalSize::new(width, height));
+        win.window().request_redraw();
+        self.settle()
+    }
+    fn rows(&self) -> impl Iterator<Item = &[Rgb8Pixel]> {
+        self.frame.as_slice().chunks(self.width)
+    }
+    fn pixel(&self, x: usize, y: usize) -> Rgb {
+        let p = self.frame.as_slice()[y * self.width + x];
+        (p.r, p.g, p.b)
+    }
+    /// The warning bar, if it is drawn. A row belongs to it when a quarter
+    /// of the row has its fill: the mark on a small page is far narrower.
+    fn bar(&self) -> Option<Bar> {
+        let mut bar: Option<Bar> = None;
+        for (y, row) in self.rows().enumerate() {
+            let fill: Vec<usize> = (0..row.len())
+                .filter(|&x| (row[x].r, row[x].g, row[x].b) == AMBER)
+                .collect();
+            if fill.len() * 4 > row.len() {
+                let (left, right) = (fill[0], fill[fill.len() - 1]);
+                bar = Some(match bar {
+                    None => Bar {
+                        left,
+                        top: y,
+                        right,
+                        bottom: y,
+                    },
+                    Some(b) => Bar {
+                        left: b.left.min(left),
+                        right: b.right.max(right),
+                        bottom: y,
+                        ..b
+                    },
+                })
+            }
+        }
+        bar
+    }
+    /// Pixels of the text inside the bar: darker than its fill and its border.
+    fn ink(&self, bar: Bar) -> usize {
+        (bar.top..=bar.bottom)
+            .flat_map(|y| (bar.left..=bar.right).map(move |x| (x, y)))
+            .filter(|&(x, y)| self.pixel(x, y).0 < 160)
+            .count()
+    }
+    /// The marks on the small pages: how many pixels of the fill lie under
+    /// the bar, and the columns they span.
+    fn marks(&self, bar: Bar) -> (usize, usize, usize) {
+        let (mut count, mut left, mut right) = (0, usize::MAX, 0);
+        for (y, row) in self.rows().enumerate().skip(bar.bottom + 3) {
+            for x in 0..row.len() {
+                if self.pixel(x, y) == AMBER {
+                    count += 1;
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+        }
+        (count, left, right)
+    }
+    /// The rows of a column under the bar where a page begins: white under
+    /// something else. The toolbar above the bar has white of its own.
+    fn page_tops(&self, bar: Bar) -> Vec<usize> {
+        let height = self.frame.as_slice().len() / self.width;
+        (bar.bottom + 1..height)
+            .filter(|&y| self.pixel(COLUMN, y) == WHITE && self.pixel(COLUMN, y - 1) != WHITE)
+            .collect()
     }
 }
 
@@ -226,6 +308,14 @@ fn wheel(window: &slint::Window, delta_y: f32) {
     });
 }
 
+/// The index of the first matching step at or after `from`.
+fn step(log: &[(Step, usize, f32, bool)], from: usize, what: Step, scale: f32) -> Option<usize> {
+    (from..log.len()).find(|&i| {
+        let (kind, page, drawn, thumbnail) = log[i];
+        kind == what && page == 0 && !thumbnail && (drawn - scale).abs() < 0.01
+    })
+}
+
 #[test]
 fn partial_page_warning_follows_what_is_on_screen() {
     let (sender, tasks) = mpsc::channel();
@@ -238,7 +328,8 @@ fn partial_page_warning_follows_what_is_on_screen() {
     .unwrap();
     let session = Session::open(&document()).unwrap();
     assert!(session.pages().len() >= 4, "{} pages", session.pages().len());
-    let win = nosos_slint::window(session).unwrap();
+    let probe = Arc::new(Probe::recording());
+    let win = nosos_slint::window_probed(session, probe.clone()).unwrap();
     win.show().unwrap();
     win.window().set_size(PhysicalSize::new(WIDTH, HEIGHT));
     win.window().request_redraw();
@@ -246,56 +337,170 @@ fn partial_page_warning_follows_what_is_on_screen() {
         window: surface,
         tasks,
         frame: SharedPixelBuffer::new(WIDTH, HEIGHT),
+        width: WIDTH as usize,
     };
     let warned = || win.get_partial_notice();
+    let width = WIDTH as usize;
 
-    // The first page is in view and its picture is left out.
+    // ---- The warning appears with the page, as a bar above the pages.
     assert!(!warned(), "a warning before anything was drawn");
+    assert_eq!(stage.bar(), None);
     stage.until("the warning for the first page", warned);
-    assert!(stage.bar(true), "the warning is set but not drawn");
-
-    // The warning is in the language of the interface.
+    stage.wait_for("the bar to be drawn", |s| s.bar().is_some());
+    let arabic = stage.bar().unwrap();
+    assert!(
+        arabic.left <= 16 && arabic.right >= width - 17,
+        "the bar does not span the view: {arabic:?}"
+    );
+    assert!(
+        (14..=60).contains(&arabic.height()) && arabic.top < 160,
+        "the bar is not one line under the toolbar: {arabic:?}"
+    );
+    // The first page starts under the bar, and its small page is marked in
+    // the rail, which is on the right in the Arabic layout.
+    stage.wait_for("the first page under the bar", |s| {
+        !s.page_tops(arabic).is_empty()
+    });
+    let book = stage.page_tops(arabic)[0];
+    assert!(book - arabic.bottom < 24, "a gap between the bar and the pages");
+    stage.wait_for("the mark on the small page", |s| s.marks(arabic).0 >= 60);
+    let (_, left, right) = stage.marks(arabic);
+    assert!(
+        left > width - RAIL && right < width,
+        "the mark is not in the rail on the right: {left}..{right}"
+    );
     assert_eq!(win.get_partial_text().as_str(), PARTIAL_NOTICE[1]);
+    assert_eq!(win.invoke_incomplete_text(0).as_str(), "الصفحة 1 غير مكتملة");
+
+    // ---- In English: the words are drawn, and the rail and its mark move left.
     win.set_rtl(false);
     stage.settle();
     assert_eq!(win.get_partial_text().as_str(), PARTIAL_NOTICE[0]);
-    assert!(warned() && stage.bar(false), "no warning in English");
+    assert_eq!(win.invoke_incomplete_text(2).as_str(), "Page 3 is incomplete");
+    assert!(warned(), "no warning in English");
+    let english = stage.bar().expect("no bar in English");
+    assert_eq!((english.top, english.left, english.right), (arabic.top, arabic.left, arabic.right));
+    let ink = stage.ink(english);
+    assert!(ink >= 40, "the bar has no text: {ink} dark pixels in {english:?}");
+    stage.wait_for("the mark on the left", |s| s.marks(english).0 >= 60);
+    let (_, left, right) = stage.marks(english);
+    assert!(right < RAIL, "the mark is not in the rail on the left: {left}..{right}");
     win.set_rtl(true);
     stage.settle();
-    assert!(warned() && stage.bar(true), "no warning back in Arabic");
+    assert_eq!(stage.bar(), Some(arabic), "the bar changed after a round trip");
 
-    // It stays while the page is in view, however far the page is scrolled
-    // inside the view, and goes once the page is out of view.
-    wheel(win.window(), -200.);
-    stage.settle();
-    assert!(
-        warned() && stage.bar(true),
-        "the warning scrolled away with the top of the page"
-    );
-    wheel(win.window(), -100_000.);
+    // ---- The pages do not move when the warning comes and goes. Scroll
+    // until the second page begins under the first, then just far enough
+    // that the first page leaves the view.
+    let mut tops = vec![];
+    for _ in 0..80 {
+        wheel(win.window(), -40.);
+        for _ in 0..3 {
+            stage.settle();
+            tops = stage.page_tops(arabic);
+            if tops.len() >= 2 {
+                break;
+            }
+        }
+        if tops.len() >= 2 {
+            break;
+        }
+    }
+    assert_eq!(tops.len(), 2, "the second page never came into view: {tops:?}");
+    assert_eq!(tops[0], book, "the pages moved while the first one scrolled");
+    assert!(warned() && stage.bar() == Some(arabic), "the warning scrolled away");
+    let second = tops[1];
+    // The first page ends a gap above the second. Six rows more and it is out.
+    let past = second - GAP - book + 6;
+    wheel(win.window(), -(past as f32));
     stage.until("the warning to go with the page", || !warned());
-    assert!(!stage.bar(true), "the warning is drawn over whole pages");
-    wheel(win.window(), 100_000.);
+    stage.wait_for("the bar to go", |s| s.bar().is_none());
+    assert_eq!(
+        stage.page_tops(arabic),
+        [second - past],
+        "the pages moved when the warning went"
+    );
+    assert_eq!(second - past, book + GAP - 6);
+    // Back up by the same amount: the page and the warning return in place.
+    wheel(win.window(), past as f32);
     stage.until("the warning to come back with the page", warned);
-    assert!(stage.bar(true));
+    stage.wait_for("the bar to come back", |s| s.bar() == Some(arabic));
+    assert_eq!(
+        stage.page_tops(arabic),
+        [book, second],
+        "the pages moved when the warning came back"
+    );
 
-    // A new zoom shows the old raster until the page is drawn again. The
-    // warning belongs to the raster on screen, so it must not drop meanwhile.
+    // ---- Far away and back.
+    wheel(win.window(), -100_000.);
+    stage.until("the warning to go at the end", || !warned());
+    stage.wait_for("the bar to go at the end", |s| s.bar().is_none());
+    wheel(win.window(), 100_000.);
+    stage.until("the warning at the top again", warned);
+    stage.wait_for("the bar at the top again", |s| s.bar() == Some(arabic));
+
+    // ---- A new zoom shows the old raster until the page is drawn again.
+    // The warning belongs to the raster on screen and must not drop meanwhile.
     win.set_zoom(0.5);
     stage.turn();
     assert!(warned(), "the warning dropped while the old raster was shown");
-    stage.settle();
-    assert!(warned() && stage.bar(true));
+    stage.until("the page to be drawn at the new zoom", || {
+        step(&probe.log(), 0, Step::Completed, 0.5).is_some()
+    });
+    assert!(warned() && stage.bar() == Some(arabic));
 
-    // Zoom, scroll away before the page is drawn, and come back: the render
-    // that was dropped is asked for again and the page is not left blank.
+    // ---- A render that is given up is asked for again and finished. The
+    // worker is kept waiting on the first page, so nothing here is a race.
+    probe.hold(Some(0));
+    let before = probe.log().len();
     win.set_zoom(1.5);
-    stage.turn();
+    stage.until("the worker to take the page at the new zoom", || {
+        step(&probe.log(), before, Step::Started, 1.5).is_some()
+    });
+    let started = step(&probe.log(), before, Step::Started, 1.5).unwrap();
+    // Scrolled out of view while it is on the worker: it is abandoned.
     wheel(win.window(), -100_000.);
-    stage.until("the warning to go at the new zoom", || !warned());
+    stage.until("the worker to give the page up", || {
+        step(&probe.log(), started, Step::Abandoned, 1.5).is_some()
+    });
+    let log = probe.log();
+    let abandoned = step(&log, started, Step::Abandoned, 1.5).unwrap();
+    assert_eq!(
+        step(&log, before, Step::Completed, 1.5),
+        None,
+        "the page was finished, not given up: {log:?}"
+    );
+    // Back in view: it is asked for again, taken again and finished.
     wheel(win.window(), 100_000.);
-    stage.until("the warning for the page that came back", warned);
-    assert!(stage.bar(true));
+    stage.until("the page to be asked for again", || {
+        step(&probe.log(), started + 1, Step::Requested, 1.5).is_some()
+    });
+    probe.hold(None);
+    stage.until("the page to be drawn at the new zoom", || {
+        step(&probe.log(), abandoned, Step::Completed, 1.5).is_some()
+    });
+    let log = probe.log();
+    let again = step(&log, abandoned, Step::Started, 1.5).expect("not taken again");
+    let completed = step(&log, abandoned, Step::Completed, 1.5).unwrap();
+    assert!(again < completed, "finished without being taken again: {log:?}");
     assert_eq!(win.get_error_text().as_str(), "");
+    stage.until("the warning for the page that came back", warned);
+
+    // ---- A narrow window: the warning wraps and is not cut.
+    win.set_rtl(false);
+    stage.settle();
+    stage.resize(&win, NARROW, HEIGHT);
+    stage.wait_for("the bar in the narrow window", |s| s.bar().is_some());
+    let narrow = stage.bar().unwrap();
+    assert!(
+        narrow.right < NARROW as usize && narrow.right - narrow.left > NARROW as usize / 2,
+        "the bar does not fit the narrow window: {narrow:?}"
+    );
+    assert!(
+        narrow.height() >= english.height() + 8,
+        "the warning did not wrap: {narrow:?} against {english:?}"
+    );
+    assert!(stage.ink(narrow) >= 40, "the wrapped warning has no text");
+    assert!(warned());
     win.hide().unwrap();
 }

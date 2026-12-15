@@ -21,8 +21,13 @@ export component DocumentViewer inherits Rectangle {
     // sets this from the rasters it handed out; the warning then stays above
     // the pages for as long as one of them is in view.
     in property <bool> partial-notice;
-    // The warning, in the language of the interface.
-    out property <string> partial-text: root.rtl ? "تعذّر عرض جزء من هذه الصفحة" : "Part of this page couldn't be shown";
+    // The warning, in the language of the interface. It speaks of a page in
+    // view, not of one page: the small pages in the rail say which.
+    out property <string> partial-text: root.rtl ? "تعذّر عرض جزء من صفحة معروضة" : "Part of a page in view couldn't be shown";
+    // What the mark on a small page says, for a page counted from zero.
+    public pure function incomplete-text(page: int) -> string {
+        return root.rtl ? "الصفحة " + (page + 1) + " غير مكتملة" : "Page " + (page + 1) + " is incomplete";
+    }
     // Whether the raster shown for a page (page, scale, thumbnail) has part
     // of the page left out. The last argument is the page version, so the
     // answer follows each render.
@@ -45,9 +50,9 @@ export component DocumentViewer inherits Rectangle {
     private property <float> scale: zoom > 0 ? zoom : max(0.1, floor((book.width / 1px - 36) * 64 / max(1, paper-width)) / 64);
     private property <length> stride: paper-height * scale * 1px + root.gap;
     private property <float> view-top: -book.content-y / 1px;
-    // The warning takes its height from the list. The two are reported
-    // together, so showing the warning does not change what counts as in view.
-    private property <float> view-height: pane.height / 1px;
+    // The part of the page list on screen. The warning has a place of its
+    // own above the list, so it does not change this when it comes and goes.
+    private property <float> view-height: book.visible-height / 1px;
     function report() { root.scrolled(root.view-top, root.view-height, root.scale, root.gap / 1px); }
     changed view-top => { root.report(); }
     changed view-height => { root.report(); }
@@ -98,18 +103,22 @@ export component DocumentViewer inherits Rectangle {
             if !root.rtl: Button { text: "About"; clicked => { root.about(); } }
         }
         if root.error-text != "": Text { text: root.error-text; color: root.dark ? #ffc5c5 : #9b1b1b; }
-        pane := VerticalLayout {
+        VerticalLayout {
             spacing: 0px;
             vertical-stretch: 1;
-            // Above the pages, where it does not scroll away or cover them.
-            if root.partial-notice: Rectangle {
+            // The place of the warning, above the pages. It is kept when
+            // there is nothing to say, so the pages do not move when the
+            // warning comes and goes. Its height is that of the text, which
+            // wraps when the window is narrow.
+            Rectangle {
                 vertical-stretch: 0;
-                background: #fff1c2;
+                background: root.partial-notice ? #fff1c2 : transparent;
                 border-width: 1px;
-                border-color: #b98900;
+                border-color: root.partial-notice ? #b98900 : transparent;
                 HorizontalLayout {
                     padding: 6px;
                     Text {
+                        visible: root.partial-notice;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         wrap: word-wrap;
@@ -187,6 +196,7 @@ export component DocumentViewer inherits Rectangle {
                         color: root.dark ? white : #24292e;
                         text: i + 1;
                     }
+                    tap := TouchArea { clicked => { root.jump(i,0); } }
                     // The small page is drawn with part of it left out.
                     if root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0): Rectangle {
                         x: 6px;
@@ -197,6 +207,8 @@ export component DocumentViewer inherits Rectangle {
                         background: #fff1c2;
                         border-width: 1px;
                         border-color: #b98900;
+                        accessible-role: text;
+                        accessible-label: root.incomplete-text(i);
                         Text {
                             width: parent.width;
                             height: parent.height;
@@ -204,9 +216,29 @@ export component DocumentViewer inherits Rectangle {
                             vertical-alignment: center;
                             color: #4a3500;
                             text: "!";
+                            accessible-role: none;
                         }
                     }
-                    TouchArea { clicked => { root.jump(i,0); } }
+                    // The same in words, while the pointer is on the small page.
+                    if tap.has-hover && root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0): Rectangle {
+                        x: 4px;
+                        y: 18px;
+                        width: 104px;
+                        height: self.preferred-height;
+                        border-radius: 3px;
+                        background: #2b2f36;
+                        VerticalLayout {
+                            padding: 4px;
+                            Text {
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
+                                font-size: 11px;
+                                color: white;
+                                text: root.incomplete-text(i);
+                                accessible-role: none;
+                            }
+                        }
+                    }
                 }
             }
         }
