@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Third review reproductions. Each test asserts the CORRECT behaviour and was
 // recorded failing before its fix (see docs/rereview.md). The tests added for
-// the review of that work (b6, b7, b10, r1, h4, u5, e8, e9) were written
+// the reviews of that work (b6, b7, b10, r1, r5, h4, u5, e8, e9) were written
 // without a local run; the CI run is their record.
 use nosos_core::*;
 use nosos_text::{Font, Glyph, Options, Span, Style};
@@ -397,6 +397,71 @@ fn b7_typed_override_ends_with_its_run() {
     assert_eq!(shown(&[one(0, 6, 0), one(6, text.len(), 0)]), "acb def");
 }
 
+/// The text children of one `w:r` are one run. A DOCX run that holds several
+/// of them must read exactly like the same run with one child.
+#[test]
+fn b7_text_children_of_one_run_are_one_run() {
+    let shown = |body: &str, text: &str| {
+        let pages = layout(&parse(&doc(body)).unwrap()).unwrap();
+        visual(text, &pages[0].lines[0].line)
+    };
+    // An override typed into a run lasts to the end of that run.
+    let text = "a\u{202e}bcdef";
+    let one = shown("<w:p><w:r><w:t>a&#x202E;bcdef</w:t></w:r></w:p>", text);
+    let children = shown(
+        "<w:p><w:r><w:t>a&#x202E;bc</w:t><w:t>def</w:t></w:r></w:p>",
+        text,
+    );
+    let runs = shown(
+        "<w:p><w:r><w:t>a&#x202E;bc</w:t></w:r><w:r><w:t>def</w:t></w:r></w:p>",
+        text,
+    );
+    assert_eq!(one, "afedcb");
+    assert_eq!(children, one, "the override ended between two text children");
+    assert_eq!(runs, "acbdef", "the override leaked into the next run");
+
+    // A plain run is judged as a whole: its brackets and its sign belong to it.
+    let rtl = |t: &str| {
+        format!(r#"<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve">{t}</w:t></w:r>"#)
+    };
+    for (before, single, split, after, text, want) in [
+        (
+            "انظر ",
+            "<w:t>(Word)</w:t>",
+            "<w:t>(</w:t><w:t>Word</w:t><w:t>)</w:t>",
+            " هنا",
+            "انظر (Word) هنا",
+            "انه (Word) رظنا",
+        ),
+        (
+            "نسبة ",
+            "<w:t>50%</w:t>",
+            "<w:t>50</w:t><w:t>%</w:t>",
+            " فقط",
+            "نسبة 50% فقط",
+            "طقف 50% ةبسن",
+        ),
+    ] {
+        let body = |inner: &str| {
+            format!(
+                "<w:p><w:pPr><w:bidi/></w:pPr>{}<w:r>{inner}</w:r>{}</w:p>",
+                rtl(before),
+                rtl(after)
+            )
+        };
+        assert_eq!(shown(&body(single), text), want, "one text child");
+        assert_eq!(shown(&body(split), text), want, "several text children");
+    }
+    // The same pieces as runs of their own are judged one by one: the
+    // brackets then go with the Arabic around them.
+    let body = format!(
+        "<w:p><w:pPr><w:bidi/></w:pPr>{}<w:r><w:t>(</w:t></w:r><w:r><w:t>Word</w:t></w:r><w:r><w:t>)</w:t></w:r>{}</w:p>",
+        rtl("انظر "),
+        rtl(" هنا")
+    );
+    assert_eq!(shown(&body, "انظر (Word) هنا"), "انه )Word( رظنا");
+}
+
 /// The other reviewer's shapes: numbers inside `w:rtl` runs, and Latin between
 /// plain spaces. These were already right and must stay right.
 #[test]
@@ -692,7 +757,7 @@ fn f3_floats_are_capped_on_a_page() {
     assert!(pages[0].truncated, "dropped floats not reported");
     assert!(pages[0].text.contains("body"));
     let t = Instant::now();
-    nosos_render::render(&pages[0], 2.).unwrap();
+    whole(&pages[0], 2.).pixmap;
     let took = t.elapsed();
     assert!(took < LIMIT, "placeholder page took {took:?}");
 }
@@ -745,7 +810,7 @@ fn f3_repeated_anchored_image_is_bounded_by_area() {
     );
     assert!(pages[0].truncated, "dropped pictures not reported");
     let t = Instant::now();
-    let map = nosos_render::render(&pages[0], 1.).unwrap();
+    let map = whole(&pages[0], 1.).pixmap;
     let took = t.elapsed();
     let px = map.pixel(300, 400).unwrap();
     assert!(px.red() > 150 && px.green() < 80, "picture not drawn");
@@ -768,7 +833,18 @@ fn f3_render_bounds_repeated_blits() {
         h: page.height,
     };
     let blob: std::sync::Arc<[u8]> = png(3000, 3000).into();
-    for _ in 0..128 {
+    // Four page areas of pictures are allowed, and all four are drawn.
+    for _ in 0..4 {
+        page.items.push(Item::Image(full, Some(blob.clone())))
+    }
+    let r = whole(&page, 2.);
+    assert!(!r.partial, "four full-page blits were cut");
+    let px = r.pixmap.pixel(600, 200).unwrap();
+    assert!(
+        px.red() > 150 && px.green() < 80,
+        "the drawn copies are not visible: {px:?}"
+    );
+    for _ in 4..128 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let t = Instant::now();
@@ -776,6 +852,14 @@ fn f3_render_bounds_repeated_blits() {
     let took = t.elapsed();
     assert!(r.partial, "124 dropped blits were not reported");
     assert!(took < LIMIT, "128 full-page blits took {took:?}");
+    // The copies left out lie over the four that were drawn, and each is
+    // marked where it would be. The reader sees the mark, away from its
+    // diagonals, and not the picture under it.
+    let px = r.pixmap.pixel(600, 200).unwrap();
+    assert!(
+        px.red() > 200 && px.red() < 250 && px.green() > 200 && px.blue() > 200,
+        "the pictures left out are not marked over the drawn ones: {px:?}"
+    );
 }
 
 #[test]
@@ -791,7 +875,7 @@ fn f3_render_bounds_placeholders() {
         page.items.push(Item::Image(huge, None))
     }
     let t = Instant::now();
-    nosos_render::render(&page, 2.).unwrap();
+    whole(&page, 2.).pixmap;
     let took = t.elapsed();
     assert!(took < LIMIT, "20000 placeholders took {took:?}");
 }
@@ -803,11 +887,16 @@ fn f3_render_can_be_cancelled() {
         .remove(0);
     let stop = std::sync::atomic::AtomicBool::new(true);
     assert_eq!(
-        nosos_render::render_with(&page, 1., &stop).err(),
+        nosos_render::render_checked(&page, 1., &stop).err(),
         Some("cancelled")
     );
     stop.store(false, std::sync::atomic::Ordering::Relaxed);
-    assert!(nosos_render::render_with(&page, 1., &stop).is_ok());
+    assert!(nosos_render::render_checked(&page, 1., &stop).is_ok());
+    // The older entry point stops the same way.
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    #[allow(deprecated)]
+    let old = nosos_render::render_with(&page, 1., &stop);
+    assert_eq!(old.err(), Some("cancelled"));
 }
 
 /// Content the renderer leaves out is reported, at every scale, and an
@@ -889,7 +978,9 @@ fn r1_omitted_content_is_reported_at_every_scale() {
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
     // The plain entry points still draw the same page.
-    assert!(nosos_render::render(&dense, 1.).is_ok());
+    #[allow(deprecated)]
+    let plain = nosos_render::render(&dense, 1.);
+    assert!(plain.is_ok());
 }
 
 /// A picture that does not fit is marked and skipped on its own. The pictures
@@ -927,6 +1018,87 @@ fn r1_one_oversized_picture_does_not_blank_the_rest() {
     assert!(
         px.red() > 150 && px.green() < 80,
         "a later picture was dropped with the oversized one: {px:?}"
+    );
+}
+
+fn encoded(image: image::DynamicImage) -> std::sync::Arc<[u8]> {
+    let mut out = Cursor::new(vec![]);
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner().into()
+}
+/// The colour of a placeholder away from its diagonals.
+fn marked(px: tiny_skia::PremultipliedColorU8) -> bool {
+    px.red() > 200 && px.red() < 250 && px.green() > 200 && px.blue() > 200
+}
+
+/// A sound picture that needs more memory than the decoder may take is
+/// content left out, and the page says so. A damaged picture is not.
+#[test]
+fn r5_sound_picture_over_the_decoder_limit_is_reported() {
+    let deep = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::new(2600, 2600);
+    let slot = Rect {
+        x: 100.,
+        y: 100.,
+        w: 200.,
+        h: 100.,
+    };
+    for (name, blob) in [
+        (
+            "4096 by 4096 RGBA",
+            encoded(image::DynamicImage::ImageRgba8(image::RgbaImage::new(
+                4096, 4096,
+            ))),
+        ),
+        (
+            "2600 by 2600 RGBA with 16 bits a channel",
+            encoded(image::DynamicImage::ImageRgba16(deep)),
+        ),
+    ] {
+        assert!(blob.len() < 4 << 20, "{name}: fixture of {} bytes", blob.len());
+        let mut page = layout(&Document::default()).unwrap().remove(0);
+        page.items.push(Item::Image(slot, Some(blob)));
+        for scale in [0.25, 1.] {
+            let r = whole(&page, scale);
+            assert!(r.partial, "{name} was dropped without a report at {scale}");
+        }
+        let px = whole(&page, 1.).pixmap.pixel(150, 110).unwrap();
+        assert!(marked(px), "{name}: no placeholder: {px:?}");
+    }
+    // A damaged file is the document's own fault and is not reported.
+    let mut broken = png(64, 64);
+    broken.truncate(48);
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    page.items.push(Item::Image(slot, Some(broken.into())));
+    let r = whole(&page, 1.);
+    assert!(!r.partial, "a damaged picture was reported as left out");
+    assert!(marked(r.pixmap.pixel(150, 110).unwrap()));
+}
+
+/// A picture too large to decode takes nothing from the allowance of the
+/// pictures after it.
+#[test]
+fn r5_picture_too_large_to_decode_leaves_the_allowance_alone() {
+    let huge = encoded(image::DynamicImage::ImageLuma8(image::GrayImage::new(
+        5000, 6000,
+    )));
+    let sound: std::sync::Arc<[u8]> = png(2000, 2000).into();
+    let mut page = layout(&Document::default()).unwrap().remove(0);
+    let slot = |y: f32| Rect {
+        x: 100.,
+        y,
+        w: 200.,
+        h: 100.,
+    };
+    page.items.push(Item::Image(slot(100.), Some(huge)));
+    page.items.push(Item::Image(slot(300.), Some(sound)));
+    let r = whole(&page, 1.);
+    assert!(r.partial, "the oversized picture was not reported");
+    let px = r.pixmap.pixel(150, 110).unwrap();
+    assert!(marked(px), "no placeholder for the oversized picture: {px:?}");
+    let px = r.pixmap.pixel(150, 310).unwrap();
+    assert!(
+        px.red() > 150 && px.green() < 80,
+        "the picture after an oversized one was not drawn: {px:?}"
     );
 }
 
@@ -984,7 +1156,7 @@ fn d4_single_page_of_huge_glyphs_is_bounded() {
     let most = pages.iter().map(glyphs).max().unwrap();
     assert!(most <= 40_000, "{most} glyphs on one page");
     let t = Instant::now();
-    nosos_render::render(&pages[0], 1.).unwrap();
+    whole(&pages[0], 1.).pixmap;
     let drawn = t.elapsed();
     assert!(laid < LIMIT, "layout took {laid:?}");
     assert!(drawn < LIMIT, "render took {drawn:?}");
@@ -1007,7 +1179,7 @@ fn d4_tiny_text_pages_have_a_glyph_cap() {
     let most = pages.iter().map(glyphs).max().unwrap();
     assert!(most <= 40_000, "{most} glyphs on one page");
     let t = Instant::now();
-    nosos_render::render(&pages[0], 1.).unwrap();
+    whole(&pages[0], 1.).pixmap;
     let drawn = t.elapsed();
     assert!(laid < LIMIT, "layout took {laid:?}");
     assert!(drawn < LIMIT, "render took {drawn:?}");
@@ -1050,7 +1222,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         color: [0, 0, 0],
     });
     let t = Instant::now();
-    let map = nosos_render::render(&page, 1.).unwrap();
+    let map = whole(&page, 1.).pixmap;
     let took = t.elapsed();
     assert!(
         map.pixels().iter().any(|p| p.red() < 100),
@@ -1068,7 +1240,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         color: [0, 0, 0],
     });
     let t = Instant::now();
-    nosos_render::render(&page, 1.).unwrap();
+    whole(&page, 1.).pixmap;
     let took = t.elapsed();
     assert!(took < LIMIT, "300000 stacked glyphs took {took:?}");
 }
@@ -1274,6 +1446,24 @@ fn e9_switch_values_are_not_addresses() {
     // A plain argument that looks like a path is still listed.
     let nested = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> QUOTE "\\\\example.test\\share\\a.png" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     assert_eq!(externals(nested), [r"\\example.test\share\a.png"]);
+}
+
+/// The connection string of a DATABASE field names its source, as the data
+/// file switch does. The query is not an address.
+#[test]
+fn e9_database_connection_string_is_listed() {
+    assert_eq!(
+        externals(&complex(
+            r#" DATABASE \c "Provider=Microsoft.ACE.OLEDB.12.0;Data Source=\\\\example.test\\share\\x.mdb" \s "SELECT * FROM t" "#
+        )),
+        [r"Provider=Microsoft.ACE.OLEDB.12.0;Data Source=\\example.test\share\x.mdb"]
+    );
+    assert_eq!(
+        externals(&complex(
+            r#" DATABASE \d "\\\\example.test\\data\\db.mdb" \c "DSN=Sales" \s "SELECT a\b FROM t" "#
+        )),
+        [r"\\example.test\data\db.mdb", "DSN=Sales"]
+    );
 }
 
 /// A simple field inside the instruction of a complex field supplies an

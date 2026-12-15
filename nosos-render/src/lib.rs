@@ -40,12 +40,13 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .map_err(|_| "image format")?
         .into_dimensions()
         .map_err(|_| "image dimensions")?;
-    *remaining = remaining
-        .checked_sub(u64::from(w) * u64::from(h))
-        .ok_or(OVER)?;
+    // A picture that is never decoded takes nothing from the pictures after it.
     if w > 4096 || h > 4096 {
         return Err(OVER);
     }
+    *remaining = remaining
+        .checked_sub(u64::from(w) * u64::from(h))
+        .ok_or(OVER)?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(|_| "image format")?;
@@ -56,9 +57,14 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     reader.limits(limits);
     #[cfg(test)]
     ATTEMPTS.with(|a| a.set(a.get() + 1));
+    // A sound picture that needs more memory than the decoder may take is
+    // content this renderer left out, not a damaged file.
     let img = reader
         .decode()
-        .map_err(|_| "invalid or oversized image")?
+        .map_err(|e| match e {
+            image::ImageError::Limits(_) => OVER,
+            _ => "invalid image",
+        })?
         .into_rgba8();
     let mut map = Pixmap::new(img.width(), img.height()).ok_or("empty image")?;
     for (pixel, v) in map.pixels_mut().iter_mut().zip(img.pixels()) {
@@ -189,15 +195,14 @@ pub const PARTIAL_NOTICE: [&str; 2] = [
     "Part of this page couldn't be shown",
     "تعذّر عرض جزء من هذه الصفحة",
 ];
-/// Render a page. See [`render_checked`] to learn whether anything was left
-/// out, and to abandon a page that is no longer wanted.
+/// Render a page, without the report of what was left out.
+#[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]
 pub fn render(page: &Page, scale: f32) -> Result<Pixmap> {
-    render_with(page, scale, &AtomicBool::new(false))
+    render_checked(page, scale, &AtomicBool::new(false)).map(|r| r.pixmap)
 }
-/// Render a page until `cancel` is set, then return `Err("cancelled")`.
-///
-/// This drops the report of [`render_checked`]. Use that function where a
-/// reader looks at the result.
+/// Render a page until `cancel` is set, then return `Err("cancelled")`,
+/// without the report of what was left out.
+#[deprecated(note = "use `render_checked`, which says whether part of the page was left out")]
 pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixmap> {
     render_checked(page, scale, cancel).map(|r| r.pixmap)
 }
@@ -207,7 +212,10 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
 /// outside the page are skipped. An item that does not fit the allowance left
 /// for its kind is left out, a picture with a placeholder in its place, and
 /// the result says so in [`Rendered::partial`]. A page that layout produced
-/// within its own limits fits at every scale.
+/// within its own limits fits at every scale, unless it holds a picture this
+/// renderer does not decode: one over 4,096 pixels a side, or one that needs
+/// more than 48 MiB to decode. Such a picture is a placeholder and the page
+/// is partial.
 pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
@@ -369,8 +377,9 @@ fn damaged_blob_once() {
             Some(blob.clone()),
         ))
     }
-    render(&page, 0.1).unwrap();
+    let r = render_checked(&page, 0.1, &AtomicBool::new(false)).unwrap();
     assert_eq!(ATTEMPTS.with(|a| a.get()), 1);
+    assert!(!r.partial, "a damaged picture is not content left out");
 }
 
 #[test]
@@ -380,4 +389,28 @@ fn charge_failed_decode() {
     let mut budget = 4096;
     assert!(decode(&png, &mut budget).is_err());
     assert_eq!(budget, 0);
+}
+
+#[test]
+fn oversized_picture_is_not_charged() {
+    // Only the header is read: 5000 by 6000 pixels are never decoded.
+    let mut png = Pixmap::new(8, 8).unwrap().encode_png().unwrap();
+    png[16..20].copy_from_slice(&5000u32.to_be_bytes());
+    png[20..24].copy_from_slice(&6000u32.to_be_bytes());
+    // The header chunk carries a checksum of its type and its data.
+    let mut crc = !0u32;
+    for byte in &png[12..29] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            }
+        }
+    }
+    png[29..33].copy_from_slice(&(!crc).to_be_bytes());
+    let mut budget = 32_000_000;
+    assert_eq!(decode(&png, &mut budget).err(), Some(OVER));
+    assert_eq!(budget, 32_000_000);
 }

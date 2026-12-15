@@ -723,3 +723,88 @@ memory: deep namespace scope: peak 59.6 MB over a 31.3 MB package, parse Ok(true
 
 The peak includes the 31.5 MB of unpacked parts. No figure from before the
 change was measured.
+
+# Second review of PR #1 (round 5)
+
+Two reviews of `518132a` asked for eleven changes. As in the round before,
+nothing was built or run on the development machine: the CI run of the pull
+request is the only record of the tests, and the viewer was not opened.
+
+## Changes
+
+1. **A sound picture over the decoder limit is reported.** A picture that
+   needs more than 48 MiB to decode used to be treated as damaged. It is now
+   a placeholder on a partial page.
+2. **A picture too large to decode costs nothing.** The size check comes
+   before the decode allowance is charged, so a 5000 by 6000 picture no
+   longer blocks the pictures after it.
+3. **One total for every parsed part alive at a time.** The package
+   relationships are read and dropped before the main part. The notes, the
+   comments, the headers and the other relationship parts are read one at a
+   time from what the held parts left of the 64 MiB plus an 8 MiB reserve
+   inside it, never more than 16 MiB. The held parts (body, styles, settings,
+   numbering, main relationships) have 56 MiB between them.
+4. **The connection string of a DATABASE field is listed** (`\c`), as the
+   data file (`\d`) is.
+5. **The warning is part of the viewer, not of the page.** It is a bar above
+   the page list, shown while a page in view is drawn with part of it left
+   out. It does not scroll, covers nothing, and wraps instead of eliding.
+6. **The warning belongs to the raster on screen.** Each cached raster keeps
+   its own flag. While a page is drawn at a new zoom the old raster stands
+   in, and the warning is that raster's. A small page in the rail that is
+   partial carries a mark.
+7. **A `w:r` is one run whatever it holds.** `Format::run` numbers the source
+   run, and neighbouring `Run`s with the same number are one run for the
+   text layout: a typed override lasts to the end of the `w:r`, and a plain
+   run is judged as a whole.
+8. **Scrolling cannot leave a visible page blank.** The view passes its page
+   gap to the host, so it is defined once. Every page whose render is dropped
+   is marked changed: if the list still shows it, it asks to be drawn again.
+9. **`render` and `render_with` are deprecated** in favour of
+   `render_checked`. Their signatures are unchanged.
+10. **`ViewerWindow` has `rtl`.** The application sets it from `--lang`, the
+    locale variables, or the desktop language on Windows, and stays Arabic
+    when none of them says otherwise. `zoom` is exposed as well.
+11. **Tests.** `f3_render_bounds_repeated_blits` asserts that four copies are
+    drawn and visible, and that the copies left out are marked over them.
+    `nosos/tests/partial.rs` drives the real window through the software
+    renderer: the warning appears, is drawn, has the text of each language,
+    stays while the page is scrolled inside the view, goes when the page is
+    out of view, comes back, holds through a zoom change, and survives
+    scrolling away from a page whose render was dropped.
+
+## API
+
+- `nosos_core::Format::run: u32` (new field; zero by default).
+- `nosos_render::render` and `render_with` are deprecated. A build that
+  denies warnings must move to `render_checked` or allow the lint.
+- `nosos_slint::Session::displayed_partial(page, scale, thumbnail)` and the
+  re-export `nosos_slint::PARTIAL_NOTICE`.
+- `ViewerWindow` gains `rtl`, `zoom`, `partial-notice` and `partial-text`.
+  `DocumentViewer` gains `partial-notice` and `partial-text`.
+- Changed since the round before, and not yet in any release: the viewer
+  callback `partial` takes `(page, scale, thumbnail, version)` and `scrolled`
+  takes `(top, height, scale, gap)`.
+
+Behaviour that hosts can see: a DATABASE connection string is in
+`Document::external`; a sound picture that cannot be decoded makes its page
+partial; a body and styles that fill their share leave 8 MiB, not 16 MiB,
+for each of the notes, comments and header parts.
+
+Not changed: ODF text is still one run for each text node.
+
+## Tests
+
+| Item | Tests |
+| --- | --- |
+| 1 | `r5_sound_picture_over_the_decoder_limit_is_reported` |
+| 2 | `r5_picture_too_large_to_decode_leaves_the_allowance_alone`, `oversized_picture_is_not_charged` |
+| 3 | `parts_share_one_memory_budget`, case "with package relationships and notes" |
+| 4 | `e9_database_connection_string_is_listed` |
+| 5 | `partial_page_warning_follows_what_is_on_screen`, `warning_is_due_while_a_partial_page_is_in_view` |
+| 6 | `warning_follows_the_raster_on_screen`, `partial_page_warning_follows_what_is_on_screen` |
+| 7 | `b7_text_children_of_one_run_are_one_run` |
+| 8 | `scrolling_drops_renders_outside_the_view`, `visible_pages_follow_the_scroll_position` |
+| 9 | `f3_render_can_be_cancelled`, `r1_omitted_content_is_reported_at_every_scale` (the deprecated entry points still work) |
+| 10 | `language_tags`, `partial_page_warning_follows_what_is_on_screen` |
+| 11 | `f3_render_bounds_repeated_blits`, `partial_page_warning_follows_what_is_on_screen` |

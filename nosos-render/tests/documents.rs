@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+// These tests draw through the plain entry point, which is kept for hosts
+// that do not show the result to a reader.
+#![allow(deprecated)]
 use nosos_core::*;
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, ZipWriter};

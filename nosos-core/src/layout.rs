@@ -155,11 +155,18 @@ fn lines(
     }
     let width = (width - start - end).max(min);
     let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
+    // The source number of the last run, and the run number given to its spans.
+    let mut source = (0u32, 0u32);
     for (idx, r) in p.runs.iter().enumerate() {
         if r.picture.as_ref().is_some_and(|i| i.anchor.is_some()) {
             continue;
         }
         let format = &r.format;
+        // Neighbours that came from one source run stay one run for the text
+        // layout. A run without a source number stands on its own.
+        if format.run == 0 || format.run != source.0 {
+            source = (format.run, source.1 + 1)
+        }
         let offset = text.len();
         if offset + r.text.len() > 131072 {
             return Err("paragraph limit");
@@ -216,7 +223,7 @@ fn lines(
                     // Each run keeps its own language. The paragraph's is
                     // only the default for runs without one.
                     language: format.language,
-                    run: idx as u32 + 1,
+                    run: source.1,
                 },
             });
             runs.push(idx);

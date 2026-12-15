@@ -42,6 +42,11 @@ pub struct Format {
     pub list: Arc<str>,
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
+    /// The run of the source this text came from, numbered from one, when
+    /// one source run became several [`Run`]s: a DOCX `w:r` with several
+    /// text children. Neighbouring runs with the same number are laid out as
+    /// one run. Zero when unknown: the [`Run`] then stands on its own.
+    pub run: u32,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

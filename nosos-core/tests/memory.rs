@@ -53,28 +53,34 @@ const PART: usize = 8 * MB - 128 * 1024;
 fn repeat(unit: &str, bytes: usize) -> String {
     unit.repeat(bytes / unit.len())
 }
-/// A package whose four XML parts are all in memory at once, each filled with `filler`.
-fn package(filler: &str) -> Vec<u8> {
+/// The four parts held in memory together until the end of the parse.
+const HELD: [&str; 4] = [
+    "word/document.xml",
+    "word/styles.xml",
+    "word/numbering.xml",
+    "word/settings.xml",
+];
+/// The package relationships and the notes beside the body and the styles:
+/// before they were charged to the same total, each had an allowance of its own.
+const BESIDE: [&str; 4] = [
+    "_rels/.rels",
+    "word/document.xml",
+    "word/styles.xml",
+    "word/footnotes.xml",
+];
+/// A package of four XML parts, each filled with `filler`.
+fn package(names: [&str; 4], filler: &str) -> Vec<u8> {
     let ns = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
-    for (name, open, close) in [
-        (
-            "word/document.xml",
-            format!("<w:document {ns}><w:body>"),
-            "</w:body></w:document>",
-        ),
-        ("word/styles.xml", format!("<w:styles {ns}>"), "</w:styles>"),
-        (
-            "word/numbering.xml",
-            format!("<w:numbering {ns}>"),
-            "</w:numbering>",
-        ),
-        (
-            "word/settings.xml",
-            format!("<w:settings {ns}>"),
-            "</w:settings>",
-        ),
-    ] {
+    for name in names {
+        let (open, close) = match name {
+            "word/document.xml" => (
+                format!("<w:document {ns}><w:body>"),
+                "</w:body></w:document>",
+            ),
+            "_rels/.rels" => (format!("<Relationships {ns}>"), "</Relationships>"),
+            _ => (format!("<w:part {ns}>"), "</w:part>"),
+        };
         zip.start_file(
             name,
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
@@ -113,13 +119,18 @@ fn parts_share_one_memory_budget() {
 
     let mut report = String::new();
     let mut worst = 0;
-    for (name, filler) in [
-        ("64 attributes an element", repeat(&element, PART)),
-        ("text of equals signs", equals),
-        ("comment of angle brackets", comment),
-        ("deep namespace scope", scope),
+    for (name, parts, filler) in [
+        ("64 attributes an element", HELD, repeat(&element, PART)),
+        (
+            "64 attributes an element, with package relationships and notes",
+            BESIDE,
+            repeat(&element, PART),
+        ),
+        ("text of equals signs", HELD, equals),
+        ("comment of angle brackets", HELD, comment),
+        ("deep namespace scope", HELD, scope),
     ] {
-        let bytes = package(&filler);
+        let bytes = package(parts, &filler);
         assert!(bytes.len() > 31 * MB && bytes.len() <= 32 * MB, "{name}");
         drop(filler);
         let before = LIVE.load(Relaxed);

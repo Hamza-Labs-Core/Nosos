@@ -289,6 +289,8 @@ struct Reader<'a> {
     directory: String,
     default: Format,
     work: usize,
+    /// The number of the last `w:r` read.
+    run: u32,
 }
 impl<'a> Reader<'a> {
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -478,6 +480,10 @@ impl<'a> Reader<'a> {
                 "pPr" | "rPr" | "instrText" | "object" | "oleObject" | "control" | "script"
                 | "scripts" | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
                 "r" => {
+                    // Everything inside one `w:r` is one run, however many
+                    // text children it has.
+                    self.run += 1;
+                    f.run = self.run;
                     if let Some(r) = child(n, "rPr") {
                         self.style(value(r, "rStyle"), &mut f, true)?;
                         properties(r, &mut f)
@@ -1258,7 +1264,8 @@ fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {
         "RD" => (Some(0), "", ""),
         "LINK" => (Some(1), "f", ""),
         "DDE" | "DDEAUTO" => (Some(1), "", ""),
-        "DATABASE" => (None, "bcdflst", "d"),
+        // The connection string names the source as the data file does.
+        "DATABASE" => (None, "bcdflst", "cd"),
         _ if nested => (None, "", ""),
         _ => return,
     };
@@ -1359,47 +1366,53 @@ fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
         record_field(&instruction, !open.is_empty(), urls)
     }
 }
-pub fn parse(bytes: &[u8]) -> Result<Document> {
-    let parts = unpack(bytes)?;
+/// The main part named by the package relationships, if they name one. The
+/// relationships are read and dropped here, before anything else is parsed.
+fn main_part(parts: &Parts) -> Result<Option<String>> {
     let mut allowance = package::PART;
-    let root_bytes = parts
-        .get("_rels/.rels")
-        .map(|data| package::bounded_xml(data, &mut allowance))
-        .transpose()?;
-    let root = root_bytes
-        .as_ref()
-        .map(|(bytes, _)| xml(bytes))
-        .transpose()?;
-    let target = root
-        .as_ref()
-        .and_then(|tree| {
-            tree.descendants().find(|n| {
-                tag(*n) == "Relationship"
-                    && attr(*n, "Type").ends_with("/officeDocument")
-                    && !attr(*n, "TargetMode").eq_ignore_ascii_case("External")
-                    && classify_link(attr(*n, "Target")) == LinkScheme::Relative
-            })
+    let Some(data) = parts.get("_rels/.rels") else {
+        return Ok(None);
+    };
+    let (bytes, _) = package::bounded_xml(data, &mut allowance)?;
+    let tree = xml(&bytes)?;
+    let target = tree
+        .descendants()
+        .find(|n| {
+            tag(*n) == "Relationship"
+                && attr(*n, "Type").ends_with("/officeDocument")
+                && !attr(*n, "TargetMode").eq_ignore_ascii_case("External")
+                && classify_link(attr(*n, "Target")) == LinkScheme::Relative
         })
         .map(|n| {
             attr(n, "Target")
                 .trim_start_matches('/')
                 .trim_start_matches("./")
+                .to_owned()
         });
+    Ok(target)
+}
+pub fn parse(bytes: &[u8]) -> Result<Document> {
+    let parts = unpack(bytes)?;
+    let target = main_part(&parts)?;
     let path = target.unwrap_or_else(|| {
         if parts.contains_key("word/document.xml") {
-            "word/document.xml"
+            "word/document.xml".to_owned()
         } else {
-            "content.xml"
+            "content.xml".to_owned()
         }
     });
+    let path = path.as_str();
     let word = path != "content.xml";
     let primary_name = part_rels(path);
-    // The main part, the style parts and the main relationships are parsed
-    // trees held together until the end, so they share one memory budget.
+    // Every parsed tree alive at one time is charged to one total. The main
+    // part, the style parts and the main relationships are held until the
+    // end. The notes, the comments, the headers and the other relationship
+    // parts are read one at a time beside them, from what the held parts
+    // left and a reserve kept back for them.
     let mut budget = package::MAIN;
     let (bounded, truncated) =
         package::bounded_xml(parts.get(path).ok_or("missing document")?, &mut budget)?;
-    budget += package::SHARED - package::MAIN;
+    budget += package::SHARED - package::RESERVE - package::MAIN;
     let main = xml(&bounded)?;
     if tag(main.root_element()) != if word { "document" } else { "document-content" } {
         return Err("wrong root");
@@ -1452,6 +1465,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         .iter()
         .map(|bytes| xml(bytes))
         .collect::<Result<Vec<_>>>()?;
+    // What one part read beside the held ones may take.
+    let spare = (budget + package::RESERVE).min(package::PART);
     for tree in extras.iter().chain(std::iter::once(&main)) {
         for n in tree.descendants().filter(|n| n.is_element()) {
             if tag(n) != "Relationship" {
@@ -1462,8 +1477,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     if word {
         for (name, data) in &parts {
             if name.ends_with(".rels") && name != &primary_name {
-                // Parts read one at a time each get the allowance of one part.
-                let mut allowance = package::PART;
+                let mut allowance = spare;
                 let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
                 reader.doc.truncated |= truncated;
                 let rels = xml(&bytes)?;
@@ -1515,7 +1529,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             reader.insertions.clear();
             reader.directory = directory(name);
             if let Some(data) = parts.get(&part_rels(name)) {
-                let mut allowance = package::PART;
+                let mut allowance = spare;
                 let (bytes, truncated) = package::bounded_xml(data, &mut allowance)?;
                 reader.doc.truncated |= truncated;
                 let rels = xml(&bytes)?;
@@ -1528,7 +1542,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
                         .insert(attr(n, "Id").into(), (target.into(), external));
                 }
             }
-            let mut allowance = package::PART;
+            // The relationships of this part were dropped above.
+            let mut allowance = spare;
             let (prefix, truncated) = package::bounded_xml(data, &mut allowance)?;
             reader.doc.truncated |= truncated;
             let tree = xml(&prefix)?;

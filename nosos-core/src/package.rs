@@ -114,14 +114,18 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
     Ok(tree)
 }
 
-/// Estimated memory for a part that is parsed, read and dropped on its own:
-/// a header, the notes, the comments, a relationship part.
+/// The most estimated memory for a part that is parsed, read and dropped on
+/// its own: a header, the notes, the comments, a relationship part.
 pub const PART: usize = 16 * MB;
 /// Estimated memory for the main document part.
 pub const MAIN: usize = 48 * MB;
-/// Estimated memory for the main part together with the parts that stay
-/// parsed beside it: styles, settings, numbering and its relationships.
+/// Estimated memory for every parsed part alive at one time: the main part,
+/// the parts that stay parsed beside it (styles, settings, numbering and its
+/// relationships), and the one part being read on its own.
 pub const SHARED: usize = 64 * MB;
+/// The share of [`SHARED`] kept back for the part being read on its own, so
+/// that a large body and large styles cannot leave nothing for the notes.
+pub const RESERVE: usize = 8 * MB;
 
 /// Bound the DOM without dropping the entire body. Close open elements at a token
 /// boundary, and keep the normal strict XML parser for the retained prefix.

@@ -20,6 +20,12 @@ slint::slint! {
         in property <float> paper-width <=> view.paper-width;
         in property <float> paper-height <=> view.paper-height;
         in-out property <bool> dark <=> view.dark;
+        // The interface is Arabic and laid out from the right, or English.
+        in-out property <bool> rtl <=> view.rtl;
+        // Pixels per point. Zero fits the page to the width of the window.
+        in-out property <float> zoom <=> view.zoom;
+        in property <bool> partial-notice <=> view.partial-notice;
+        out property <string> partial-text: view.partial-text;
         pure callback raster <=> view.raster;
         pure callback partial <=> view.partial;
         callback scrolled <=> view.scrolled;
@@ -45,12 +51,13 @@ slint::slint! {
                 VerticalLayout { padding: 12px;
                     Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: black; }
                     AboutSlint {}
-                    Button { text: "إغلاق"; clicked => { about-popup.close(); } }
+                    Button { text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
                 }
             }
         }
     }
 }
+pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Job {
@@ -117,9 +124,19 @@ impl Requests {
     /// on screen are not kept waiting behind them. The pages next to the
     /// visible ones are kept: a short scroll finds them ready. A dropped page
     /// is asked for again when it comes back into view.
-    fn view(&mut self, visible: Range<usize>) {
+    ///
+    /// Returns the pages dropped. The caller marks them changed, so that a
+    /// page the list still shows, whatever was worked out here, asks again
+    /// and is never left blank.
+    fn view(&mut self, visible: Range<usize>) -> Vec<usize> {
         let keep = visible.start.saturating_sub(NEAR)..visible.end.saturating_add(NEAR);
         let wanted = |j: &Job| j.thumbnail || keep.contains(&j.page);
+        let dropped = self
+            .desired
+            .values()
+            .filter(|j| !wanted(*j))
+            .map(|j| j.page)
+            .collect();
         self.queue.retain(wanted);
         self.desired.retain(|_, j| wanted(j));
         if let Some((job, stop)) = &self.running {
@@ -127,27 +144,34 @@ impl Requests {
                 stop.store(true, Ordering::Relaxed)
             }
         }
+        dropped
     }
 }
 /// Pages kept on each side of the visible ones.
 const NEAR: usize = 1;
-/// Gap under every page in the view, in logical pixels. See ui/viewer.slint.
-const GAP: f32 = 18.;
 /// The pages that touch the part of the view from `top` to `bottom`, in
-/// logical pixels. `pages` holds the offset and height of each page in points.
-fn visible_pages(pages: &[(f32, f32)], top: f32, bottom: f32, scale: f32) -> Range<usize> {
-    let start = |i: usize| pages[i].0 * scale + GAP * i as f32;
+/// logical pixels. `pages` holds the offset and height of each page in
+/// points, and `gap` is the space the view leaves under every page.
+fn visible_pages(
+    pages: &[(f32, f32)],
+    top: f32,
+    bottom: f32,
+    scale: f32,
+    gap: f32,
+) -> Range<usize> {
+    let start = |i: usize| pages[i].0 * scale + gap * i as f32;
     let first = (0..pages.len())
-        .find(|&i| start(i) + pages[i].1 * scale + GAP > top)
+        .find(|&i| start(i) + pages[i].1 * scale + gap > top)
         .unwrap_or(pages.len());
     let end = (first..pages.len())
         .find(|&i| start(i) >= bottom)
         .unwrap_or(pages.len());
     first..end
 }
+/// Finished rasters, each with whether part of its page was left out.
 #[derive(Default)]
 struct Cache {
-    entries: VecDeque<(Job, Pixels)>,
+    entries: VecDeque<(Job, Pixels, bool)>,
     bytes: usize,
 }
 impl Cache {
@@ -158,14 +182,22 @@ impl Cache {
         self.entries.push_back(pair);
         Some(result)
     }
-    fn insert(&mut self, key: Job, pixels: Pixels) {
+    /// The raster the view shows for a request: the one asked for, or, until
+    /// that is drawn, the newest one of the same page at another scale.
+    fn shown(&self, key: Job) -> Option<&(Job, Pixels, bool)> {
+        self.entries
+            .iter()
+            .find(|e| e.0 == key)
+            .or_else(|| self.entries.iter().rev().find(|e| e.0.page == key.page))
+    }
+    fn insert(&mut self, key: Job, pixels: Pixels, partial: bool) {
         let max = if key.thumbnail { 12 << 20 } else { 96 << 20 };
         self.bytes += pixels.as_bytes().len();
-        self.entries.push_back((key, pixels));
+        self.entries.push_back((key, pixels, partial));
         while self.entries.len() > 1
             && (self.bytes > max || self.entries.len() > if key.thumbnail { 96 } else { 12 })
         {
-            if let Some((_, old)) = self.entries.pop_front() {
+            if let Some((_, old, _)) = self.entries.pop_front() {
                 self.bytes -= old.as_bytes().len()
             } else {
                 break;
@@ -275,7 +307,7 @@ impl Session {
             hit
         } else {
             let (pixels, partial) = raster(page, key.scale)?;
-            self.cache[0].insert(key, pixels.clone());
+            self.cache[0].insert(key, pixels.clone(), partial);
             self.note(key, partial);
             pixels
         };
@@ -290,6 +322,18 @@ impl Session {
         self.pages.get(i).is_some_and(|page| {
             let key = job(i, page, scale, false);
             self.partial.contains(&(key.page, key.scale.to_bits()))
+        })
+    }
+    /// Whether the raster the viewer shows for this page has part of the
+    /// page left out. While a page is being drawn at a new scale the viewer
+    /// shows its raster from the old one, and this is the answer for that
+    /// raster. `thumbnail` asks about the small page in the rail.
+    pub fn displayed_partial(&self, i: usize, scale: f32, thumbnail: bool) -> bool {
+        self.pages.get(i).is_some_and(|page| {
+            let key = job(i, page, scale, thumbnail);
+            self.cache[thumbnail as usize]
+                .shown(key)
+                .is_some_and(|e| e.2)
         })
     }
     fn note(&mut self, key: Job, partial: bool) {
@@ -392,6 +436,19 @@ impl Session {
         Some(*page)
     }
 }
+/// Whether the warning is due: a page in view is shown with part of it left
+/// out. `view` is the top, the height, the scale and the page gap the list
+/// last reported, and `dpr` the device pixels in one logical pixel.
+fn noticed(state: &Session, spans: &[(f32, f32)], view: Option<[f32; 4]>, dpr: f32) -> bool {
+    match view {
+        Some([top, height, scale, gap]) if height > 0. => {
+            visible_pages(spans, top, top + height, scale, gap)
+                .any(|i| state.displayed_partial(i, scale * dpr, false))
+        }
+        // Until the list has reported itself, every page drawn so far counts.
+        _ => state.cache[0].entries.iter().any(|e| e.2),
+    }
+}
 fn invalidate(model: &VecModel<i32>, i: usize) {
     if let Some(old) = model.row_data(i) {
         model.set_row_data(i, old.wrapping_add(1))
@@ -448,32 +505,9 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
             }
         }
     });
-    let pending = requests.clone();
-    let s = session.clone();
-    let weak = win.as_weak();
-    win.on_refresh(move || {
-        if let Ok((key, result)) = completed.try_recv() {
-            let error = result.as_ref().err().copied();
-            if !pending.lock().unwrap().complete(key, error) {
-                return;
-            }
-            if let Some(w) = weak.upgrade() {
-                w.set_error_text(error.unwrap_or_default().into())
-            }
-            if let Ok((pixels, partial)) = result {
-                let mut state = s.borrow_mut();
-                state.note(key, partial);
-                state.cache[key.thumbnail as usize].insert(key, pixels);
-                drop(state);
-                invalidate(&versions, key.page * 2 + key.thumbnail as usize)
-            }
-        }
-    });
-    let s = session.clone();
-    win.on_partial(move |i, k, _| s.borrow().partial(i.max(0) as usize, k));
     // The offset and height of every page, in points.
     let mut below = 0.;
-    let spans: Vec<(f32, f32)> = session
+    let spans: Rc<[(f32, f32)]> = session
         .borrow()
         .pages
         .iter()
@@ -482,11 +516,67 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
             (below - p.height, p.height)
         })
         .collect();
+    // What the list last said about itself: top, height, scale and page gap.
+    let viewport = Rc::new(std::cell::Cell::new(None::<[f32; 4]>));
+    let pending = requests.clone();
+    let s = session.clone();
+    let weak = win.as_weak();
+    let (changed, seen, extents) = (versions.clone(), viewport.clone(), spans.clone());
+    win.on_refresh(move || {
+        if let Ok((key, result)) = completed.try_recv() {
+            let error = result.as_ref().err().copied();
+            if !pending.lock().unwrap().complete(key, error) {
+                return;
+            }
+            let window = weak.upgrade();
+            if let Some(w) = &window {
+                w.set_error_text(error.unwrap_or_default().into())
+            }
+            if let Ok((pixels, partial)) = result {
+                let mut state = s.borrow_mut();
+                state.note(key, partial);
+                state.cache[key.thumbnail as usize].insert(key, pixels, partial);
+                drop(state);
+                invalidate(&changed, key.page * 2 + key.thumbnail as usize);
+                if let Some(w) = &window {
+                    let due = noticed(
+                        &s.borrow(),
+                        &extents,
+                        seen.get(),
+                        w.window().scale_factor(),
+                    );
+                    w.set_partial_notice(due)
+                }
+            }
+        }
+    });
+    let s = session.clone();
+    win.on_partial(move |i, k, thumb, _| {
+        s.borrow().displayed_partial(i.max(0) as usize, k, thumb)
+    });
     let scrolling = requests.clone();
-    win.on_scrolled(move |top, height, scale| {
-        if scale > 0. && top.is_finite() && height.is_finite() {
-            let visible = visible_pages(&spans, top, top + height, scale);
-            scrolling.lock().unwrap().view(visible)
+    let s = session.clone();
+    let weak = win.as_weak();
+    win.on_scrolled(move |top, height, scale, gap| {
+        if !(scale > 0. && top.is_finite() && height.is_finite() && gap.is_finite()) {
+            return;
+        }
+        viewport.set(Some([top, height, scale, gap]));
+        let visible = visible_pages(&spans, top, top + height, scale, gap);
+        let dropped = scrolling.lock().unwrap().view(visible);
+        // The geometry above repeats what the list does. Should the two ever
+        // differ, a page the list still shows asks to be drawn again here.
+        for page in dropped {
+            invalidate(&versions, page * 2)
+        }
+        if let Some(w) = weak.upgrade() {
+            let due = noticed(
+                &s.borrow(),
+                &spans,
+                viewport.get(),
+                w.window().scale_factor(),
+            );
+            w.set_partial_notice(due)
         }
     });
     let s = session.clone();
@@ -504,11 +594,9 @@ pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::Plat
         }
         requests.lock().unwrap().request(key);
         let _ = send.try_send(());
+        // Until the page is drawn at this scale, its last raster stands in.
         cache
-            .entries
-            .iter()
-            .rev()
-            .find(|e| e.0.page == i)
+            .shown(key)
             .map(|e| Image::from_rgba8_premultiplied(e.1.clone()))
             .unwrap_or_default()
     });
@@ -592,16 +680,17 @@ mod cache_tests {
             thumbnail: false,
         };
         for i in 0..12 {
-            stores[0].insert(key(i), pixels.clone())
+            stores[0].insert(key(i), pixels.clone(), false)
         }
         assert!(stores[0].get(key(0)).is_some());
-        stores[0].insert(key(12), pixels.clone());
+        stores[0].insert(key(12), pixels.clone(), false);
         stores[1].insert(
             Job {
                 thumbnail: true,
                 ..key(0)
             },
             pixels,
+            false,
         );
         assert!(stores[0].get(key(0)).is_some());
         assert!(stores[0].get(key(1)).is_none());
@@ -622,7 +711,7 @@ fn oversized_preview() {
         thumbnail: true,
     };
     let mut cache = Cache::default();
-    cache.insert(k, Pixels::new(2000, 2000));
+    cache.insert(k, Pixels::new(2000, 2000), false);
     assert!(cache.get(k).is_some());
 }
 #[test]
@@ -695,13 +784,26 @@ fn scrolling_drops_renders_outside_the_view() {
     // The newest request is on the worker when the reader jumps far ahead.
     let (running, stop) = q.start().unwrap();
     assert_eq!(running, job(5));
-    q.view(20..22);
+    let mut dropped = q.view(20..22);
+    dropped.sort_unstable();
+    assert_eq!(dropped, [0, 1, 2, 3, 4, 5], "the pages to mark changed");
     assert!(stop.load(Ordering::Relaxed), "the stale page kept the worker");
     // Only the thumbnail is left: every full-size page was scrolled past.
     assert_eq!(q.pop(), Some(thumb));
     assert_eq!(q.pop(), None);
     assert!(!q.complete(running, None), "a stale result was accepted");
     assert!(q.complete(thumb, None));
+    // A dropped page that comes back into view is asked for and drawn again,
+    // the one that was on the worker included.
+    q.request(job(5));
+    q.request(job(4));
+    assert_eq!(q.view(4..6), [0usize; 0]);
+    let (again, stop) = q.start().unwrap();
+    assert_eq!(again, job(4));
+    assert!(!stop.load(Ordering::Relaxed));
+    assert!(q.complete(again, None), "the page that came back was refused");
+    assert_eq!(q.pop(), Some(job(5)));
+    assert!(q.complete(job(5), None));
 
     // The pages next to the visible ones are kept for a short scroll.
     let mut q = Requests::default();
@@ -735,13 +837,93 @@ fn scrolling_drops_renders_outside_the_view() {
 fn visible_pages_follow_the_scroll_position() {
     // Three pages of 100 points at scale 2: each takes 200 px and an 18 px gap.
     let pages = [(0., 100.), (100., 100.), (200., 100.)];
-    assert_eq!(visible_pages(&pages, 0., 150., 2.), 0..1);
-    assert_eq!(visible_pages(&pages, 0., 219., 2.), 0..2);
-    assert_eq!(visible_pages(&pages, 217., 300., 2.), 0..2);
-    assert_eq!(visible_pages(&pages, 218., 300., 2.), 1..2);
-    assert_eq!(visible_pages(&pages, 300., 900., 2.), 1..3);
-    assert_eq!(visible_pages(&pages, 5000., 6000., 2.), 3..3);
-    assert_eq!(visible_pages(&[], 0., 100., 1.), 0..0);
+    assert_eq!(visible_pages(&pages, 0., 150., 2., 18.), 0..1);
+    assert_eq!(visible_pages(&pages, 0., 219., 2., 18.), 0..2);
+    assert_eq!(visible_pages(&pages, 217., 300., 2., 18.), 0..2);
+    assert_eq!(visible_pages(&pages, 218., 300., 2., 18.), 1..2);
+    assert_eq!(visible_pages(&pages, 300., 900., 2., 18.), 1..3);
+    assert_eq!(visible_pages(&pages, 5000., 6000., 2., 18.), 3..3);
+    assert_eq!(visible_pages(&[], 0., 100., 1., 18.), 0..0);
+    // The gap is the one the list reports.
+    assert_eq!(visible_pages(&pages, 205., 300., 2., 4.), 1..2);
+}
+
+#[cfg(test)]
+fn blank_session(pages: usize) -> Session {
+    let page = || {
+        nosos_core::layout(&nosos_core::Document::default())
+            .unwrap()
+            .remove(0)
+    };
+    Session {
+        truncated: false,
+        pages: Arc::new((0..pages).map(|_| page()).collect()),
+        cache: Default::default(),
+        selection: Selection::default(),
+        external: vec![],
+        partial: Default::default(),
+    }
+}
+
+/// While a page is drawn at a new scale the view shows its old raster. The
+/// warning is the one of the raster on screen, thumbnails included.
+#[test]
+fn warning_follows_the_raster_on_screen() {
+    let mut s = blank_session(3);
+    let key = |page, scale, thumbnail| job(page, &s.pages[page], scale, thumbnail);
+    let (old, new, small) = (key(0, 1., false), key(0, 2., false), key(0, 0.157, true));
+    let sound = key(1, 1., false);
+    assert!(!s.displayed_partial(0, 1., false), "nothing is shown yet");
+    s.cache[0].insert(old, Pixels::new(1, 1), true);
+    s.cache[0].insert(sound, Pixels::new(1, 1), false);
+    assert!(s.displayed_partial(0, 1., false));
+    assert!(
+        s.displayed_partial(0, 2., false),
+        "the old raster stands in at the new zoom, and it is partial"
+    );
+    assert!(!s.displayed_partial(1, 2., false));
+    assert!(!s.displayed_partial(2, 1., false));
+    assert!(!s.displayed_partial(9, 1., false));
+    // The raster at the new scale is whole: the warning goes with the old one.
+    s.cache[0].insert(new, Pixels::new(1, 1), false);
+    assert!(!s.displayed_partial(0, 2., false));
+    assert!(s.displayed_partial(0, 1., false));
+    // A thumbnail has its own answer.
+    assert!(!s.displayed_partial(0, 0.157, true));
+    s.cache[1].insert(small, Pixels::new(1, 1), true);
+    assert!(s.displayed_partial(0, 0.157, true));
+    assert!(!s.displayed_partial(1, 0.157, true));
+}
+
+/// The warning is due while a partial page is in view, and only then.
+#[test]
+fn warning_is_due_while_a_partial_page_is_in_view() {
+    let mut s = blank_session(3);
+    let mut below = 0.;
+    let spans: Vec<(f32, f32)> = s
+        .pages
+        .iter()
+        .map(|p| {
+            below += p.height;
+            (below - p.height, p.height)
+        })
+        .collect();
+    let height = s.pages[0].height;
+    assert!(!noticed(&s, &spans, None, 1.));
+    let key = job(0, &s.pages[0], 1., false);
+    s.cache[0].insert(key, Pixels::new(1, 1), true);
+    // Before the list reports itself, any partial raster counts.
+    assert!(noticed(&s, &spans, None, 1.));
+    assert!(noticed(&s, &spans, Some([0., 0., 1., 18.]), 1.));
+    // The first page is in view, then scrolled out, then back.
+    assert!(noticed(&s, &spans, Some([0., 500., 1., 18.]), 1.));
+    assert!(noticed(&s, &spans, Some([height - 10., 500., 1., 18.]), 1.));
+    assert!(!noticed(&s, &spans, Some([height + 18., 500., 1., 18.]), 1.));
+    assert!(!noticed(&s, &spans, Some([2. * height, 500., 1., 18.]), 1.));
+    assert!(noticed(&s, &spans, Some([10., 500., 1., 18.]), 1.));
+    // At another zoom the old raster is still the one shown.
+    assert!(noticed(&s, &spans, Some([0., 500., 0.5, 18.]), 1.));
+    assert!(noticed(&s, &spans, Some([0., 500., 1., 18.]), 2.));
 }
 
 #[test]
@@ -771,8 +953,10 @@ fn partial_render_reaches_the_session() {
         partial: Default::default(),
     };
     assert!(!s.partial(0, 1.));
+    assert!(!s.displayed_partial(0, 1., false));
     s.raster(0, 1.).unwrap();
     assert!(s.partial(0, 1.), "the omission never reached the host");
+    assert!(s.displayed_partial(0, 1., false));
     assert!(!s.partial(0, 2.), "another zoom has its own answer");
     assert!(!s.partial(7, 1.));
 }
