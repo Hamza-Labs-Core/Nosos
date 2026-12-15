@@ -917,7 +917,7 @@ fn scrolling_drops_renders_outside_the_view() {
     };
     q.request(thumb);
     for page in 0..6 {
-        q.request(job(page))
+        q.request(job(page));
     }
     // The newest request is on the worker when the reader jumps far ahead.
     let (running, stop) = q.start().unwrap();
@@ -946,7 +946,7 @@ fn scrolling_drops_renders_outside_the_view() {
     // The pages next to the visible ones are kept for a short scroll.
     let mut q = Requests::default();
     for page in [3, 18, 19, 20, 21, 22, 23, 30] {
-        q.request(job(page))
+        q.request(job(page));
     }
     q.view(20..22);
     let mut kept = vec![];
