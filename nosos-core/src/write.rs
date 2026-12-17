@@ -235,8 +235,12 @@ fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
         "<w:sectPr><w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
-    if s.rtl == Some(true) {
-        out.push_str("<w:bidi/>");
+    if let Some(rtl) = s.rtl {
+        out.push_str(if rtl {
+            "<w:bidi/>"
+        } else {
+            "<w:bidi w:val=\"0\"/>"
+        });
     }
     out.push_str("</w:sectPr>");
 }
