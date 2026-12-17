@@ -191,10 +191,11 @@ pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
-    let is_revision = |c: Option<Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
+    let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
     if doc.has_revisions
         || doc.any_paragraph(|p| {
-            is_revision(p.format.change) || p.runs.iter().any(|r| is_revision(r.format.change))
+            is_revision(p.format.change.as_ref())
+                || p.runs.iter().any(|r| is_revision(r.format.change.as_ref()))
         })
     {
         return Err(REVISION_SAVE_ERROR);
