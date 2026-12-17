@@ -37,6 +37,12 @@ slint::slint! {
         in-out property <string> destination <=> view.destination;
         callback command <=> view.command;
         callback hit <=> view.hit;
+        callback input-edited <=> view.input-edited;
+        callback select-offsets <=> view.select-offsets;
+        public function sync-input(value: string, anchor: int, caret: int) {
+            view.sync-input(value, anchor, caret);
+        }
+        public function flush-composition() -> bool { return view.flush-composition(); }
         pure callback thumbnail <=> view.thumbnail;
         public function dispatch(name: string, value: string) { view.dispatch(name, value); }
         public function focus-editor() { view.focus-editor(); }
@@ -137,6 +143,26 @@ impl EditorController {
         });
         let c = shared.clone();
         let weak = ui.as_weak();
+        ui.on_input_edited(move |text, caret| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor
+                    .transact(|e| e.input_edited(text.as_str(), caret))
+                    .err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_select_offsets(move |anchor, caret| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor.select_offsets(anchor, caret).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
         ui.on_hit(move |x, y, extend| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
@@ -157,7 +183,13 @@ impl EditorController {
         });
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
-            if let Some(ui) = weak.upgrade().filter(|ui| ui.get_state().dirty) {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.invoke_flush_composition() {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
+                if !ui.get_state().dirty {
+                    return CloseRequestResponse::HideWindow;
+                }
                 ui.set_dialog("close".into());
                 CloseRequestResponse::KeepWindowShown
             } else {
@@ -438,7 +470,72 @@ impl EditorController {
         Ok(())
     }
 
+    // The native field mirrors just the focused paragraph. A selection that
+    // crosses paragraphs is clipped for the IME, but committed as one full edit.
+    fn input_anchor(&self, len: usize) -> usize {
+        let range = self.cursor.range;
+        match range.anchor.block.cmp(&range.focus.block) {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Greater => len,
+            std::cmp::Ordering::Equal => range.anchor.offset,
+        }
+    }
+
+    fn select_offsets(&mut self, anchor: i32, caret: i32) -> Result<()> {
+        let text = self.text()?;
+        let block = self.cursor.range.focus.block;
+        let position = |offset: i32| {
+            let byte = (offset.max(0) as usize).clamp(self.marker_len(block), text.len());
+            DocPos::new(block, text.floor_char_boundary(byte))
+        };
+        self.cursor.range = DocRange::new(position(anchor), position(caret));
+        self.cursor.visual = None;
+        self.typing = None;
+        Ok(())
+    }
+
+    fn input_edited(&mut self, value: &str, caret: i32) -> Result<()> {
+        let old = self.text()?;
+        let range = self.cursor.range;
+        let focus = range.focus;
+        let anchor = self.input_anchor(old.len());
+        let lo = anchor.min(focus.offset);
+        let hi = anchor.max(focus.offset);
+        let caret = usize::try_from(caret).map_err(|_| "invalid input position")?;
+        let prefix = value.get(..caret).ok_or("invalid input position")?;
+        let suffix = &value[caret..];
+        if prefix.starts_with(&old[..lo]) && suffix == &old[hi..] {
+            return self.replace_input(range, &prefix[lo..], false);
+        }
+        // Some input methods reconvert preceding text by requesting their own
+        // replacement range. Preserve all runs outside that UTF-8 range.
+        let left = old
+            .strip_suffix(suffix)
+            .ok_or("invalid input replacement")?;
+        let start = left
+            .chars()
+            .zip(prefix.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        if start < self.marker_len(focus.block) || range.anchor.block != focus.block {
+            return Err("invalid input replacement");
+        }
+        self.replace_input(
+            DocRange::new(
+                DocPos::new(focus.block, start),
+                DocPos::new(focus.block, left.len()),
+            ),
+            &prefix[start..],
+            false,
+        )
+    }
+
     fn replace(&mut self, range: DocRange, value: &str) -> Result<()> {
+        self.replace_input(range, value, true)
+    }
+
+    fn replace_input(&mut self, range: DocRange, value: &str, coalesce: bool) -> Result<()> {
         let (start, end) = range.ordered();
         if start.block < end.block
             && self.edit.document().blocks[start.block..end.block]
@@ -477,7 +574,7 @@ impl EditorController {
             self.edit.delete_range(range)?
         } else if range.is_collapsed() && !value.contains(['\r', '\n']) {
             self.edit
-                .insert_text(start, value, self.typing.as_ref(), true)?
+                .insert_text(start, value, self.typing.as_ref(), coalesce)?
         } else {
             self.edit
                 .replace_selection(range, value, self.typing.as_ref())?
@@ -689,6 +786,12 @@ impl EditorController {
                     self.typing = None;
                 }
             }
+            "commit" => self.replace_input(range, arg, false)?,
+            "paragraph-text" => {
+                let end = DocPos::new(pos.block, self.text()?.len());
+                let start = DocPos::new(pos.block, self.marker_len(pos.block));
+                self.replace_input(DocRange::new(start, end), arg, false)?;
+            }
             "text" => {
                 if !arg.is_empty()
                     && !arg
@@ -842,6 +945,14 @@ impl EditorController {
             );
         let result = self.update(ui, &mut state);
         ui.set_state(state);
+        if let Ok(text) = self.text() {
+            let anchor = self.input_anchor(text.len());
+            ui.invoke_sync_input(
+                text.into(),
+                anchor as i32,
+                self.cursor.range.focus.offset as i32,
+            );
+        }
         let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
             Some("Incomplete layout · تراجع عن آخر تعديل")
         } else if self.partial {

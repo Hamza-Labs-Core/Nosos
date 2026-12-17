@@ -20,5 +20,7 @@ unicode-casefold="0.2"
 test-probe=[]
 
 [dev-dependencies]
+# Send real Slint composition events through the headless backend.
+i-slint-core={version="=1.19.1",default-features=false}
 i-slint-backend-testing="=1.19.1"
 zip={version="9.9",default-features=false}

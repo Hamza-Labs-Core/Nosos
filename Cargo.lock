@@ -2671,6 +2671,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "i-slint-backend-testing",
+ "i-slint-core",
  "nosos-core",
  "nosos-render",
  "slint",

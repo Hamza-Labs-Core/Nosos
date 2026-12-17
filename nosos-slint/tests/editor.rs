@@ -276,3 +276,109 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
     send("text", "replacement");
     assert_eq!(editor.borrow().session().full_text(), "replacement");
 }
+
+#[test]
+fn native_composition_commits_once_and_flushes_before_commands() {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let input = |preedit: &str, commit: &str| {
+        let mut event = InternalKeyEvent {
+            event_type: if commit.is_empty() {
+                KeyEventType::UpdateComposition
+            } else {
+                KeyEventType::CommitComposition
+            },
+            preedit_text: preedit.into(),
+            ..Default::default()
+        };
+        event.key_event.text = commit.into();
+        ui.window().dispatch_event(WindowEvent::internal(event));
+    };
+    let text = || editor.borrow().session().full_text();
+    key(&ui, "ab");
+    key(&ui, Key::LeftArrow);
+    input("k", "");
+    input("ka", "");
+    assert_eq!(text(), "ab");
+    input("", "か");
+    assert_eq!(text(), "aかb");
+    shortcut(&ui, "z");
+    assert_eq!(text(), "ab");
+    input("漢", "");
+    shortcut(&ui, "s");
+    assert_eq!(ui.get_dialog(), "save");
+    assert_eq!(text(), "a漢b");
+    ui.invoke_dispatch("cancel".into(), "".into());
+    input("字", "");
+    shortcut(&ui, "z");
+    assert_eq!(text(), "a漢b");
+    shortcut(&ui, "y");
+    assert_eq!(text(), "a漢字b");
+    input("ع", "");
+    shortcut(&ui, "a");
+    assert_eq!(text(), "a漢字عb");
+    input("ب", "");
+    input("", "بِ");
+    assert_eq!(text(), "بِ");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let find = |label: &str, role| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .find(|e| e.accessible_role() == Some(role))
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let input = find("نص المستند", AccessibleRole::TextInput);
+    input.set_accessible_value("aبc");
+    assert_eq!(input.accessible_value().unwrap(), "aبc");
+    input.set_accessible_selection_offsets(3, 1);
+    key(&ui, "X");
+    assert_eq!(editor.borrow().session().full_text(), "aXc");
+    shortcut(&ui, "z");
+    key(&ui, "Y");
+    assert_eq!(input.accessible_value().unwrap(), "aYc");
+    for label in [
+        "غامق",
+        "مائل",
+        "تسطير",
+        "يتوسطه خط",
+        "محاذاة إلى البداية",
+        "توسيط",
+        "محاذاة إلى النهاية",
+        "ضبط النص",
+        "قائمة نقطية",
+        "قائمة مرقمة",
+        "من اليمين إلى اليسار",
+        "من اليسار إلى اليمين",
+        "نوع الخط",
+        "حجم الخط",
+        "تباعد الأسطر",
+    ] {
+        find(label, AccessibleRole::Button);
+    }
+    ui.invoke_dispatch("language".into(), "".into());
+    find("Document text", AccessibleRole::TextInput);
+    find("Bold", AccessibleRole::Button);
+    let style = find("Paragraph style", AccessibleRole::Button);
+    assert_eq!(style.accessible_value().unwrap(), "Body text");
+    style.invoke_accessible_default_action();
+    find("Heading 1", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(ui.get_state().heading, 1);
+    ui.hide().unwrap();
+}
