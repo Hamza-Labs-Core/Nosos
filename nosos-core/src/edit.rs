@@ -574,10 +574,10 @@ impl EditSession {
         let mut staged = Self::from_document((*self.doc).clone());
         let breaks = text.matches('\n').count();
         let (raw_start, raw_end) = range.ordered();
-        let pos = if breaks == 0 && raw_start.block == raw_end.block {
-            // Splice directly against the original paragraph's grapheme boundaries so
-            // deleting between regional indicators or combining marks never merges them
-            // and shifts the insertion point.
+        let pos = if raw_start.block == raw_end.block {
+            // Splice directly against the original paragraph's grapheme boundaries for both
+            // single-line and multiline replacements so deleting between regional indicators
+            // or combining marks never merges them and shifts the insertion or split point.
             let start = staged.clamp_pos(raw_start)?;
             let end = staged.clamp_pos(raw_end)?;
             let removed = end.offset.saturating_sub(start.offset);
@@ -585,45 +585,145 @@ impl EditSession {
                 Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
                 _ => return Err("position is not inside a paragraph"),
             };
-            if para_bytes
-                .saturating_sub(removed)
-                .saturating_add(text.len())
-                > MAX_PARAGRAPH_BYTES
-            {
-                return Err("paragraph text exceeds 128 KiB layout limit");
-            }
-            if document_text_bytes(&staged.doc)
-                .saturating_sub(removed)
-                .saturating_add(text.len())
-                > MAX_DOC_BYTES
-            {
-                return Err("document text exceeds size limit");
-            }
-            if removed > 0 || !text.is_empty() {
-                let Block::Paragraph(ref mut para) = staged.doc_mut().blocks[start.block] else {
-                    return Err("position is not inside a paragraph");
+            if breaks == 0 {
+                if para_bytes
+                    .saturating_sub(removed)
+                    .saturating_add(text.len())
+                    > MAX_PARAGRAPH_BYTES
+                {
+                    return Err("paragraph text exceeds 128 KiB layout limit");
+                }
+                if document_text_bytes(&staged.doc)
+                    .saturating_sub(removed)
+                    .saturating_add(text.len())
+                    > MAX_DOC_BYTES
+                {
+                    return Err("document text exceeds size limit");
+                }
+                if removed > 0 || !text.is_empty() {
+                    let Block::Paragraph(ref mut para) = staged.doc_mut().blocks[start.block]
+                    else {
+                        return Err("position is not inside a paragraph");
+                    };
+                    let (mut left, mid_right) = split_runs_at(para, start.offset);
+                    let (_, right) = split_runs_at(para, end.offset);
+                    if !text.is_empty() {
+                        let mut fmt = format
+                            .cloned()
+                            .or_else(|| {
+                                (removed > 0)
+                                    .then(|| mid_right.first().map(|r| r.format.clone()))
+                                    .flatten()
+                            })
+                            .or_else(|| left.last().map(|r| r.format.clone()))
+                            .or_else(|| mid_right.first().map(|r| r.format.clone()))
+                            .or_else(|| right.first().map(|r| r.format.clone()))
+                            .unwrap_or_else(|| para.format.clone());
+                        fmt.generated_marker = false;
+                        left.push(Run {
+                            text: text.clone(),
+                            format: fmt,
+                            picture: None,
+                        });
+                    }
+                    left.extend(right);
+                    para.runs = coalesce_runs(left);
+                    staged.revision = staged.alloc_revision();
+                }
+                DocPos::new(start.block, start.offset + text.len())
+            } else {
+                if staged.block_count().saturating_add(breaks) > MAX_BLOCKS {
+                    return Err("document block limit exceeded");
+                }
+                if document_text_bytes(&staged.doc)
+                    .saturating_sub(removed)
+                    .saturating_add(text.len() - breaks)
+                    > MAX_DOC_BYTES
+                {
+                    return Err("document text exceeds size limit");
+                }
+                let mut parts = text.split('\n');
+                let first = parts.next().unwrap_or_default();
+                let last = parts.next_back().unwrap_or_default();
+                let tail_bytes = para_bytes.saturating_sub(end.offset);
+                if start.offset.saturating_add(first.len()) > MAX_PARAGRAPH_BYTES
+                    || last.len().saturating_add(tail_bytes) > MAX_PARAGRAPH_BYTES
+                {
+                    return Err("paragraph text exceeds 128 KiB layout limit");
+                }
+                let (para_fmt, first_runs, mid_right, tail_runs) = {
+                    let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
+                        return Err("position is not inside a paragraph");
+                    };
+                    let (left, mid_right) = split_runs_at(para, start.offset);
+                    let (_, right) = split_runs_at(para, end.offset);
+                    (para.format.clone(), left, mid_right, right)
                 };
-                let (mut left, mid_right) = split_runs_at(para, start.offset);
-                let (_, right) = split_runs_at(para, end.offset);
-                if !text.is_empty() {
-                    let mut fmt = format
-                        .cloned()
-                        .or_else(|| left.last().map(|r| r.format.clone()))
-                        .or_else(|| mid_right.first().map(|r| r.format.clone()))
-                        .or_else(|| right.first().map(|r| r.format.clone()))
-                        .unwrap_or_else(|| para.format.clone());
-                    fmt.generated_marker = false;
-                    left.push(Run {
-                        text: text.clone(),
-                        format: fmt,
+                let mut run_fmt = format
+                    .cloned()
+                    .or_else(|| {
+                        (removed > 0)
+                            .then(|| mid_right.first().map(|r| r.format.clone()))
+                            .flatten()
+                    })
+                    .or_else(|| first_runs.last().map(|r| r.format.clone()))
+                    .or_else(|| mid_right.first().map(|r| r.format.clone()))
+                    .or_else(|| tail_runs.first().map(|r| r.format.clone()))
+                    .unwrap_or_else(|| para_fmt.clone());
+                run_fmt.generated_marker = false;
+
+                let mut head_runs = first_runs;
+                if !first.is_empty() {
+                    head_runs.push(Run {
+                        text: first.to_string(),
+                        format: run_fmt.clone(),
                         picture: None,
                     });
                 }
-                left.extend(right);
-                para.runs = coalesce_runs(left);
+                let mut new_blocks: Vec<Block> = Vec::with_capacity(breaks + 1);
+                new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                    format: para_fmt.clone(),
+                    runs: coalesce_runs(head_runs),
+                })));
+                for part in parts {
+                    if part.len() > MAX_PARAGRAPH_BYTES {
+                        return Err("paragraph text exceeds 128 KiB layout limit");
+                    }
+                    let runs = if part.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![Run {
+                            text: part.to_string(),
+                            format: run_fmt.clone(),
+                            picture: None,
+                        }]
+                    };
+                    new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                        format: para_fmt.clone(),
+                        runs,
+                    })));
+                }
+                let mut end_runs = Vec::new();
+                if !last.is_empty() {
+                    end_runs.push(Run {
+                        text: last.to_string(),
+                        format: run_fmt,
+                        picture: None,
+                    });
+                }
+                end_runs.extend(tail_runs);
+                new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                    format: para_fmt,
+                    runs: coalesce_runs(end_runs),
+                })));
+                staged
+                    .doc_mut()
+                    .blocks
+                    .splice(start.block..=start.block, new_blocks);
+                rebase_sections_insert(&mut staged.doc_mut().sections, start.block + 1, breaks);
                 staged.revision = staged.alloc_revision();
+                DocPos::new(start.block + breaks, last.len())
             }
-            DocPos::new(start.block, start.offset + text.len())
         } else {
             let mut pos = staged.delete_range(range)?;
             if breaks == 0 {
@@ -1342,7 +1442,10 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
         } else if cursor >= offset {
             right.push(run.clone());
         } else {
-            let split_at = nosos_text::clamp_grapheme_boundary(&run.text, offset - cursor);
+            // `offset` is already validated against paragraph-wide grapheme boundaries.
+            // Do not re-run grapheme clamping on the isolated run substring (which could
+            // mis-pair regional indicators split across adjacent runs).
+            let split_at = run.text.floor_char_boundary(offset - cursor);
             if split_at > 0 {
                 left.push(Run {
                     text: run.text[..split_at].to_string(),

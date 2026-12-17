@@ -548,7 +548,12 @@ impl EditorController {
         for run in &para.runs {
             let next = cursor + run.text.len();
             if next > start && cursor < end {
-                if run.picture.is_some() || run.format.link.is_some() {
+                if run.picture.is_some()
+                    || run.format.link.is_some()
+                    || run.format.note.is_some()
+                    || run.format.change.is_some()
+                    || run.format.generated_marker
+                {
                     return Ok(false);
                 }
                 if let Some(prev) = first_fmt {
@@ -560,6 +565,17 @@ impl EditorController {
                         || prev.highlight != run.format.highlight
                         || prev.size != run.format.size
                         || prev.font != run.format.font
+                        || prev.cs_font != run.format.cs_font
+                        || prev.western_font != run.format.western_font
+                        || prev.cs_size != run.format.cs_size
+                        || prev.cs_bold != run.format.cs_bold
+                        || prev.cs_italic != run.format.cs_italic
+                        || prev.bold_set != run.format.bold_set
+                        || prev.hidden != run.format.hidden
+                        || prev.language != run.format.language
+                        || prev.rtl != run.format.rtl
+                        || prev.bidi != run.format.bidi
+                        || prev.eastern != run.format.eastern
                     {
                         return Ok(false);
                     }
@@ -1547,5 +1563,87 @@ mod tests {
         let mut e3 = EditorController::new(s3, None).unwrap();
         e3.transact(|e| e.replace_paragraph_text("🇦y🇧")).unwrap();
         assert_eq!(e3.edit.full_text(), "🇦y🇧");
+
+        // 4. P1 (r4): Accessible SetValue("AXCYE") on [plain A, bold BCD, plain E] preserves bold on XCY.
+        let mut doc4 = EditSession::new_blank(false).document().clone();
+        doc4.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "BCD".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "E".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e4 = EditorController::new(EditSession::from_document(doc4), None).unwrap();
+        e4.transact(|e| e.replace_paragraph_text("AXCYE")).unwrap();
+        assert_eq!(e4.edit.full_text(), "AXCYE");
+        let Block::Paragraph(ref p4) = e4.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p4.runs.len(), 3);
+        assert!(!p4.runs[0].format.bold && p4.runs[0].text == "A");
+        assert!(p4.runs[1].format.bold && p4.runs[1].text == "XCY");
+        assert!(!p4.runs[2].format.bold && p4.runs[2].text == "E");
+
+        // 5. P2 (r4): Multiline replacement of "x" in "🇦x🇧" with "y\nz" produces "🇦y\nz🇧".
+        let mut s5 = EditSession::new_blank(false);
+        s5.insert_text(DocPos::default(), "🇦x🇧", None, false)
+            .unwrap();
+        let next5 = s5
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 4), DocPos::new(0, 5)),
+                "y\nz",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s5.paragraph_text(0).unwrap(), "🇦y");
+        assert_eq!(s5.paragraph_text(1).unwrap(), "z🇧");
+        assert_eq!(next5, DocPos::new(1, 1));
+
+        // 6. P2 (r4): Separate runs ["🇦", "🇧🇨"] replacing final "🇨" with "X" yields "🇦🇧X".
+        let mut doc6 = EditSession::new_blank(false).document().clone();
+        doc6.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "🇦".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "🇧🇨".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+            ],
+        }));
+        let mut s6 = EditSession::from_document(doc6);
+        let next6 = s6
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 8), DocPos::new(0, 12)),
+                "X",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s6.paragraph_text(0).unwrap(), "🇦🇧X");
+        assert_eq!(next6, DocPos::new(0, 9));
     }
 }
