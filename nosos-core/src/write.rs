@@ -241,10 +241,12 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
 
 fn reserve_imported_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) {
     let list = p.format.list.as_ref();
-    if !list.is_empty() && list.bytes().all(|b| b.is_ascii_digit()) && list != "0" {
-        if !num_defs.iter().any(|(id, _)| id == list) {
-            num_defs.push((list.to_string(), infer_list_abstract_kind(p)));
-        }
+    if !list.is_empty()
+        && list.bytes().all(|b| b.is_ascii_digit())
+        && list != "0"
+        && !num_defs.iter().any(|(id, _)| id == list)
+    {
+        num_defs.push((list.to_string(), infer_list_abstract_kind(p)));
     }
 }
 
@@ -1648,7 +1650,7 @@ mod tests {
 
         // 9. Undo history accounting includes Section header/footer heap strings (both doc.section & doc.sections).
         let mut hdoc = Document::default();
-        hdoc.blocks.push(Block::Paragraph(Box::new(Paragraph::default())));
+        hdoc.blocks.push(Block::Paragraph(Box::default()));
         hdoc.section.headers[0] = Some("H".repeat(9 * 1024 * 1024));
         let mut sec2 = crate::Section::default();
         sec2.footers[0] = Some("F".repeat(9 * 1024 * 1024));
@@ -1667,8 +1669,10 @@ mod tests {
         // 10. Multi-section direction during insert_table and insert_page_break uses the target section.
         let mut ms_doc = Document::default();
         ms_doc.section.rtl = Some(false); // section 2 (trailing): LTR
-        let mut s1 = crate::Section::default();
-        s1.rtl = Some(true); // section 1: RTL
+        let s1 = crate::Section {
+            rtl: Some(true), // section 1: RTL
+            ..Default::default()
+        };
         ms_doc.sections.push((1, s1));
         ms_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
             format: Format {

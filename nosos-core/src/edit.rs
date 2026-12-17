@@ -1032,10 +1032,8 @@ fn approx_para_bytes(p: &Paragraph) -> usize {
 
 fn approx_section_bytes(s: &Section) -> usize {
     let mut total = std::mem::size_of::<Section>();
-    for opt in s.headers.iter().chain(s.footers.iter()) {
-        if let Some(ref text) = opt {
-            total = total.saturating_add(text.len());
-        }
+    for text in s.headers.iter().chain(s.footers.iter()).flatten() {
+        total = total.saturating_add(text.len());
     }
     total
 }
