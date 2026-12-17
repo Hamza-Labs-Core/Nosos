@@ -1337,8 +1337,12 @@ mod tests {
         // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
         let chunk = "\t".repeat(100_000);
-        for _ in 0..3 {
-            big.insert_text(DocPos::new(0, 0), &chunk, None, false).unwrap();
+        let mut pos = DocPos::new(0, 0);
+        for i in 0..3 {
+            pos = big.insert_text(pos, &chunk, None, false).unwrap();
+            if i < 2 {
+                pos = big.split_paragraph(pos).unwrap();
+            }
         }
         assert!(
             write_docx(big.document()).is_err(),
