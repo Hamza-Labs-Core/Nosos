@@ -209,9 +209,11 @@ pub struct EditSession {
 impl EditSession {
     /// Create a fresh blank document (A4 default) with one empty paragraph.
     pub fn new_blank(rtl: bool) -> Self {
-        let mut p_fmt = Format::default();
-        p_fmt.bidi = Some(rtl);
-        p_fmt.rtl = rtl;
+        let p_fmt = Format {
+            bidi: Some(rtl),
+            rtl,
+            ..Format::default()
+        };
         let p = Paragraph {
             format: p_fmt,
             runs: Vec::new(),
@@ -240,7 +242,7 @@ impl EditSession {
     /// Wrap an already-parsed [`Document`] in an editing session.
     pub fn from_document(mut doc: Document) -> Self {
         if doc.blocks.is_empty() && !doc.truncated {
-            doc.blocks.push(Block::Paragraph(Box::new(Paragraph::default())));
+            doc.blocks.push(Block::Paragraph(Box::default()));
         }
         Self {
             doc,
@@ -544,8 +546,15 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_block = None;
 
-        for b_idx in start.block..=end.block {
-            let Block::Paragraph(ref mut para) = self.doc.blocks[b_idx] else {
+        for (b_idx, block) in self
+            .doc
+            .blocks
+            .iter_mut()
+            .enumerate()
+            .take(end.block + 1)
+            .skip(start.block)
+        {
+            let Block::Paragraph(ref mut para) = block else {
                 continue;
             };
             let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
@@ -595,8 +604,8 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_block = None;
 
-        for b_idx in lo..=hi {
-            if let Block::Paragraph(ref mut para) = self.doc.blocks[b_idx] {
+        for block in &mut self.doc.blocks[lo..=hi] {
+            if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
                 if let Some(rtl) = patch.rtl {
                     for run in &mut para.runs {
@@ -621,9 +630,11 @@ impl EditSession {
         self.last_typing_block = None;
 
         let rtl = self.doc.section.rtl.unwrap_or(false);
-        let mut p_fmt = Format::default();
-        p_fmt.bidi = Some(rtl);
-        p_fmt.rtl = rtl;
+        let p_fmt = Format {
+            bidi: Some(rtl),
+            rtl,
+            ..Format::default()
+        };
         let insert_at = after_block + 1;
         self.doc.blocks.insert(insert_at, Block::Break);
         self.doc.blocks.insert(
@@ -656,9 +667,11 @@ impl EditSession {
         for _ in 0..rows {
             let mut row = Vec::with_capacity(cols);
             for c in 0..cols {
-                let mut pf = Format::default();
-                pf.bidi = Some(rtl);
-                pf.rtl = rtl;
+                let pf = Format {
+                    bidi: Some(rtl),
+                    rtl,
+                    ..Format::default()
+                };
                 row.push(Cell {
                     column: c,
                     mirrored: rtl,
@@ -902,9 +915,11 @@ mod tests {
 
     #[test]
     fn truncated_document_rejects_all_mutations() {
-        let mut doc = Document::default();
-        doc.truncated = true;
-        doc.blocks.push(Block::Paragraph(Box::new(Paragraph::default())));
+        let doc = Document {
+            truncated: true,
+            blocks: vec![Block::Paragraph(Box::default())],
+            ..Document::default()
+        };
         let mut s = EditSession::from_document(doc);
         assert!(s.insert_text(DocPos::new(0, 0), "x", None, false).is_err());
         assert!(s.split_paragraph(DocPos::new(0, 0)).is_err());
