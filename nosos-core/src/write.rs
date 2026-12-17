@@ -1530,35 +1530,38 @@ mod tests {
 
         // Authored bullet BEFORE an imported decimal list with numId=1 must not steal numId=1.
         let mut col_doc = Document::default();
-        col_doc.blocks.push(Block::Paragraph(Paragraph {
-            format: crate::ParaFormat {
+        col_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format {
                 list: "bullet".into(),
                 ..Default::default()
             },
             runs: vec![crate::Run {
                 text: "Authored bullet".into(),
-                ..Default::default()
+                format: Format::default(),
+                picture: None,
             }],
-        }));
-        col_doc.blocks.push(Block::Paragraph(Paragraph {
-            format: crate::ParaFormat {
+        })));
+        col_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format {
                 list: "1".into(),
                 ..Default::default()
             },
             runs: vec![
                 crate::Run {
                     text: "1. ".into(),
-                    format: crate::Format {
+                    format: Format {
                         generated_marker: true,
                         ..Default::default()
                     },
+                    picture: None,
                 },
                 crate::Run {
                     text: "Imported decimal".into(),
-                    ..Default::default()
+                    format: Format::default(),
+                    picture: None,
                 },
             ],
-        }));
+        })));
         let col_reopened = crate::parse(&write_docx(&col_doc).unwrap()).unwrap();
         if let Block::Paragraph(ref p0) = col_reopened.blocks[0] {
             assert_ne!(p0.format.list.as_ref(), "1");
@@ -1645,7 +1648,7 @@ mod tests {
 
         // 9. Undo history accounting includes Section header/footer heap strings (both doc.section & doc.sections).
         let mut hdoc = Document::default();
-        hdoc.blocks.push(Block::Paragraph(Paragraph::default()));
+        hdoc.blocks.push(Block::Paragraph(Box::new(Paragraph::default())));
         hdoc.section.headers[0] = Some("H".repeat(9 * 1024 * 1024));
         let mut sec2 = crate::Section::default();
         sec2.footers[0] = Some("F".repeat(9 * 1024 * 1024));
@@ -1667,26 +1670,28 @@ mod tests {
         let mut s1 = crate::Section::default();
         s1.rtl = Some(true); // section 1: RTL
         ms_doc.sections.push((1, s1));
-        ms_doc.blocks.push(Block::Paragraph(Paragraph {
-            format: crate::ParaFormat {
+        ms_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format {
                 bidi: Some(true),
                 ..Default::default()
             },
             runs: vec![crate::Run {
                 text: "قسم أول".into(),
-                ..Default::default()
+                format: Format::default(),
+                picture: None,
             }],
-        }));
-        ms_doc.blocks.push(Block::Paragraph(Paragraph {
-            format: crate::ParaFormat {
+        })));
+        ms_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format {
                 bidi: Some(false),
                 ..Default::default()
             },
             runs: vec![crate::Run {
                 text: "Section 2".into(),
-                ..Default::default()
+                format: Format::default(),
+                picture: None,
             }],
-        }));
+        })));
         let mut ms = EditSession::from_document(ms_doc);
         let tbl_idx = ms.insert_table(1, 1, 2).unwrap();
         if let Block::Table(ref rows) = ms.document().blocks[tbl_idx] {
