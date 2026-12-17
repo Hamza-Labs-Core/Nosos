@@ -61,6 +61,7 @@ slint::slint! {
         }
     }
 }
+pub use nosos_core;
 pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -310,16 +311,36 @@ impl Session {
     /// Parse and paginate on a worker. Move the result to the Slint event loop.
     pub fn open(bytes: &[u8]) -> Result<Self> {
         let doc = nosos_core::parse(bytes)?;
-        let pages = Arc::new(nosos_core::layout(&doc)?);
+        Self::from_document(&doc)
+    }
+    /// Paginate an already-parsed or freshly edited [`nosos_core::Document`].
+    pub fn from_document(doc: &nosos_core::Document) -> Result<Self> {
+        let pages = Arc::new(nosos_core::layout(doc)?);
         Ok(Self {
             truncated: doc.truncated || pages.iter().any(|p| p.truncated),
             pages,
             cache: Default::default(),
             selection: Selection::default(),
-            external: doc.external,
+            external: doc.external.clone(),
             partial: Default::default(),
             shown: Default::default(),
         })
+    }
+    /// Paginate the live document of a [`nosos_core::edit::EditSession`].
+    pub fn from_edit_session(edit: &nosos_core::edit::EditSession) -> Result<Self> {
+        Self::from_document(edit.document())
+    }
+    /// Re-paginate after an edit, invalidating stale rasters, selection, and partial flags.
+    pub fn reload_document(&mut self, doc: &nosos_core::Document) -> Result<()> {
+        let pages = Arc::new(nosos_core::layout(doc)?);
+        self.truncated = doc.truncated || pages.iter().any(|p| p.truncated);
+        self.pages = pages;
+        self.cache = Default::default();
+        self.selection = Selection::default();
+        self.external = doc.external.clone();
+        self.partial.clear();
+        self.shown.clear();
+        Ok(())
     }
     pub fn pages(&self) -> &[Page] {
         &self.pages
