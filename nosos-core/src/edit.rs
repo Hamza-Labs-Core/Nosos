@@ -724,17 +724,37 @@ impl EditSession {
                 })
                 .or_else(|| first_runs.last().map(|r| r.format.clone()))
                 .or_else(|| mid_right.first().map(|r| r.format.clone()))
-                .or_else(|| tail_runs.first().map(|r| r.format.clone()))
+                .or_else(|| {
+                    (start.block == end.block)
+                        .then(|| tail_runs.first().map(|r| r.format.clone()))
+                        .flatten()
+                })
                 .unwrap_or_else(|| head_fmt.clone());
             head_run_fmt.generated_marker = false;
 
-            let mut tail_run_fmt = format
-                .cloned()
-                .or_else(|| tail_runs.first().map(|r| r.format.clone()))
-                .unwrap_or_else(|| next_para_fmt.clone());
+            let mut tail_run_fmt = match format {
+                Some(f) => {
+                    let mut fmt = f.clone();
+                    // Never propagate an inherited hyperlink from a pending typing format
+                    // across a paragraph break into a new paragraph.
+                    fmt.link = None;
+                    fmt
+                }
+                None => tail_runs
+                    .first()
+                    .map(|r| r.format.clone())
+                    .unwrap_or_else(|| next_para_fmt.clone()),
+            };
             tail_run_fmt.generated_marker = false;
 
-            let mut mid_run_fmt = format.cloned().unwrap_or_else(|| next_para_fmt.clone());
+            let mut mid_run_fmt = match format {
+                Some(f) => {
+                    let mut fmt = f.clone();
+                    fmt.link = None;
+                    fmt
+                }
+                None => next_para_fmt.clone(),
+            };
             mid_run_fmt.generated_marker = false;
 
             let mut head_runs = first_runs;

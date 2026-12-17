@@ -1758,5 +1758,51 @@ mod tests {
             p10_new.runs.iter().all(|r| r.format.link.is_none()),
             "inserting \\nX between linked A and plain B must not propagate A's link"
         );
+
+        // 10. P2 (r6): Pending italic format cloned from linked A keeps italic without propagating link across \n.
+        let mut s11 = EditSession::from_document(doc10.clone());
+        let pending_italic = Format {
+            italic: true,
+            link: Some("https://example.com".into()),
+            ..Default::default()
+        };
+        s11.replace_selection(
+            DocRange::collapsed(DocPos::new(0, 1)),
+            "\nX",
+            Some(&pending_italic),
+        )
+        .unwrap();
+        let Block::Paragraph(ref p11_new) = s11.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert!(p11_new.runs[0].format.italic && p11_new.runs[0].format.link.is_none());
+
+        // 11. P2 (r6): Replacing (0,0)..(1,0) with "X\n" from empty para 0 to linked para 1 keeps X unlinked.
+        let mut doc12 = EditSession::new_blank(false).document().clone();
+        doc12.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![nosos_core::Run {
+                text: "B".into(),
+                format: Format {
+                    link: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                picture: None,
+            }],
+        })));
+        let mut s12 = EditSession::from_document(doc12);
+        s12.replace_selection(
+            DocRange::new(DocPos::new(0, 0), DocPos::new(1, 0)),
+            "X\n",
+            None,
+        )
+        .unwrap();
+        let Block::Paragraph(ref p12_head) = s12.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            p12_head.runs.iter().all(|r| r.format.link.is_none()),
+            "X in preceding empty paragraph must not inherit hyperlink backward from para 1"
+        );
     }
 }
