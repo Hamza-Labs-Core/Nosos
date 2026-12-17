@@ -2,12 +2,12 @@
 use nosos_slint::nosos_core::{
     self,
     edit::EditSession,
-    write::{export_text, save_docx_atomic, ExportFormat},
+    write::{export_text_with_options, save_docx_atomic, write_bytes_atomic, ExportFormat},
 };
 use slint::ComponentHandle;
 use std::{
     ffi::OsString,
-    fs::{self, File},
+    fs::File,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -73,23 +73,30 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
 
 fn run_cli_new(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     let mut rtl = false;
+    let mut force = false;
     let mut out: Option<PathBuf> = None;
     for arg in args {
         match arg.to_str() {
             Some("--rtl") => rtl = true,
             Some("--ltr") => rtl = false,
+            Some("--force") => force = true,
+            Some(s) if s.starts_with('-') => {
+                return Err("usage: nosos new [--rtl|--ltr] [--force] <output.docx>".into());
+            }
             _ if out.is_none() => out = Some(PathBuf::from(arg)),
-            _ => return Err("usage: nosos new [--rtl|--ltr] <output.docx>".into()),
+            _ => return Err("usage: nosos new [--rtl|--ltr] [--force] <output.docx>".into()),
         }
     }
-    let out = out.ok_or("usage: nosos new [--rtl|--ltr] <output.docx>")?;
+    let out = out.ok_or("usage: nosos new [--rtl|--ltr] [--force] <output.docx>")?;
     let session = EditSession::new_blank(rtl);
-    save_docx_atomic(session.document(), &out, None).map_err(|e| e.to_string())?;
+    save_docx_atomic(session.document(), &out, None, force).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     let mut format = ExportFormat::Markdown;
+    let mut force = false;
+    let mut allow_partial = false;
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -108,15 +115,23 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
                     format = parse_export_format(val)?;
                 }
             }
+            Some("--force") => force = true,
+            Some("--allow-partial") => allow_partial = true,
             Some("-o") | Some("--output") => {
                 i += 1;
                 let val = args.get(i).ok_or("missing value for -o/--output")?;
                 output = Some(PathBuf::from(val));
             }
+            Some(s) if s.starts_with('-') => {
+                return Err(
+                    "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]"
+                        .into(),
+                );
+            }
             _ if input.is_none() => input = Some(PathBuf::from(&args[i])),
             _ => {
                 return Err(
-                    "usage: nosos export [--format=md|html|txt] <input.docx|input.odt> [-o <out>]"
+                    "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]"
                         .into(),
                 )
             }
@@ -124,13 +139,14 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
         i += 1;
     }
     let input = input.ok_or(
-        "usage: nosos export [--format=md|html|txt] <input.docx|input.odt> [-o <out>]",
+        "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]",
     )?;
     let bytes = read_bounded(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
-    let exported = export_text(&doc, format).map_err(|e| e.to_string())?;
+    let exported = export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
     if let Some(out) = output {
-        fs::write(out, exported)?;
+        write_bytes_atomic(exported.as_bytes(), &out, Some(&input), force)
+            .map_err(|e| e.to_string())?;
     } else {
         print!("{exported}");
     }
@@ -225,10 +241,23 @@ fn language_precedence() {
 #[test]
 fn cli_new_and_export_roundtrip() {
     let dir = std::env::temp_dir().join(format!("nosos-cli-test-{}", std::process::id()));
-    let _ = fs::create_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
     let docx = dir.join("arabic.docx");
     let html = dir.join("arabic.html");
+    let _ = std::fs::remove_file(&docx);
+    let _ = std::fs::remove_file(&html);
     run_cli_new(&[OsString::from("--rtl"), docx.as_os_str().to_os_string()]).unwrap();
+    // Refuses to overwrite existing file without --force.
+    assert!(run_cli_new(&[OsString::from("--rtl"), docx.as_os_str().to_os_string()]).is_err());
+    // Refuses to clobber input file even with --force.
+    assert!(run_cli_export(&[
+        OsString::from("--format=html"),
+        OsString::from("--force"),
+        docx.as_os_str().to_os_string(),
+        OsString::from("-o"),
+        docx.as_os_str().to_os_string(),
+    ])
+    .is_err());
     run_cli_export(&[
         OsString::from("--format=html"),
         docx.as_os_str().to_os_string(),
@@ -236,9 +265,9 @@ fn cli_new_and_export_roundtrip() {
         html.as_os_str().to_os_string(),
     ])
     .unwrap();
-    let html_str = fs::read_to_string(&html).unwrap();
+    let html_str = std::fs::read_to_string(&html).unwrap();
     assert!(html_str.contains("dir=\"rtl\""));
-    let _ = fs::remove_file(&docx);
-    let _ = fs::remove_file(&html);
-    let _ = fs::remove_dir(&dir);
+    let _ = std::fs::remove_file(&docx);
+    let _ = std::fs::remove_file(&html);
+    let _ = std::fs::remove_dir(&dir);
 }

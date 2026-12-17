@@ -49,6 +49,9 @@ pub struct Format {
     /// text children. Neighbouring runs with the same number are laid out as
     /// one run. Zero when unknown: the [`Run`] then stands on its own.
     pub run: u32,
+    /// `true` when this run was synthesized by the parser for a list marker (e.g. `• ` / `1. `)
+    /// rather than authored body text; skipped during `.docx` serialization when `w:numPr` is emitted.
+    pub generated_marker: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

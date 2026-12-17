@@ -6,10 +6,17 @@ use std::sync::Arc;
 
 /// Maximum undo/redo snapshots retained per session.
 pub const MAX_UNDO_STEPS: usize = 128;
+/// Maximum cumulative memory retained across undo + redo history (16 MiB).
+pub const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum total top-level blocks allowed in an edited document.
 pub const MAX_BLOCKS: usize = 100_000;
+/// Maximum UTF-8 bytes permitted in a single paragraph (matches `layout.rs` 128 KiB cap).
+pub const MAX_PARAGRAPH_BYTES: usize = 128 * 1024;
+/// Maximum aggregate text bytes allowed across an edited document (4 MiB, safely under the 8 MiB
+/// XML part cap in `package.rs`).
+pub const MAX_DOC_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum bytes accepted in a single `insert_text` call.
-pub const MAX_INSERT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_INSERT_BYTES: usize = MAX_PARAGRAPH_BYTES;
 /// Maximum rows in a newly inserted table.
 pub const MAX_TABLE_ROWS: usize = 200;
 /// Maximum columns in a newly inserted table.
@@ -193,6 +200,7 @@ impl ParaFormatPatch {
 struct UndoEntry {
     doc: Document,
     revision: u64,
+    approx_bytes: usize,
 }
 
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
@@ -200,10 +208,12 @@ struct UndoEntry {
 pub struct EditSession {
     doc: Document,
     revision: u64,
+    next_revision: u64,
     saved_revision: u64,
     undo_stack: VecDeque<UndoEntry>,
     redo_stack: VecDeque<UndoEntry>,
-    last_typing_block: Option<usize>,
+    history_bytes: usize,
+    last_typing_pos: Option<DocPos>,
 }
 
 impl EditSession {
@@ -247,10 +257,12 @@ impl EditSession {
         Self {
             doc,
             revision: 0,
+            next_revision: 1,
             saved_revision: 0,
             undo_stack: VecDeque::new(),
             redo_stack: VecDeque::new(),
-            last_typing_block: None,
+            history_bytes: 0,
+            last_typing_pos: None,
         }
     }
 
@@ -276,7 +288,7 @@ impl EditSession {
 
     pub fn mark_saved(&mut self) {
         self.saved_revision = self.revision;
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -296,17 +308,19 @@ impl EditSession {
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
+        self.history_bytes = self.history_bytes.saturating_sub(prev.approx_bytes);
+        let cur_bytes = approx_document_bytes(&self.doc);
         let current = UndoEntry {
             doc: self.doc.clone(),
             revision: self.revision,
+            approx_bytes: cur_bytes,
         };
-        if self.redo_stack.len() >= MAX_UNDO_STEPS {
-            self.redo_stack.pop_front();
-        }
+        self.history_bytes = self.history_bytes.saturating_add(cur_bytes);
         self.redo_stack.push_back(current);
         self.doc = prev.doc;
         self.revision = prev.revision;
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
+        self.trim_history();
         true
     }
 
@@ -315,30 +329,69 @@ impl EditSession {
         let Some(next) = self.redo_stack.pop_back() else {
             return false;
         };
+        self.history_bytes = self.history_bytes.saturating_sub(next.approx_bytes);
+        let cur_bytes = approx_document_bytes(&self.doc);
         let current = UndoEntry {
             doc: self.doc.clone(),
             revision: self.revision,
+            approx_bytes: cur_bytes,
         };
-        if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.pop_front();
-        }
+        self.history_bytes = self.history_bytes.saturating_add(cur_bytes);
         self.undo_stack.push_back(current);
         self.doc = next.doc;
         self.revision = next.revision;
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
+        self.trim_history();
         true
     }
 
-    fn push_undo_checkpoint(&mut self) {
-        if self.undo_stack.len() >= MAX_UNDO_STEPS {
-            self.undo_stack.pop_front();
+    fn alloc_revision(&mut self) -> u64 {
+        let rev = self.next_revision;
+        self.next_revision = self.next_revision.saturating_add(1);
+        rev
+    }
+
+    fn clear_redo(&mut self) {
+        for evicted in self.redo_stack.drain(..) {
+            self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
         }
-        self.undo_stack.push_back(UndoEntry {
-            doc: self.doc.clone(),
-            revision: self.revision,
-        });
-        self.redo_stack.clear();
-        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn trim_history(&mut self) {
+        while self.undo_stack.len() > MAX_UNDO_STEPS {
+            if let Some(evicted) = self.undo_stack.pop_front() {
+                self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+        while self.redo_stack.len() > MAX_UNDO_STEPS {
+            if let Some(evicted) = self.redo_stack.pop_front() {
+                self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+        while self.history_bytes > MAX_HISTORY_BYTES {
+            if let Some(evicted) = self.redo_stack.pop_front() {
+                self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+            } else if let Some(evicted) = self.undo_stack.pop_front() {
+                self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn push_undo_checkpoint(&mut self) {
+        self.clear_redo();
+        let bytes = approx_document_bytes(&self.doc);
+        if bytes <= MAX_HISTORY_BYTES {
+            self.history_bytes = self.history_bytes.saturating_add(bytes);
+            self.undo_stack.push_back(UndoEntry {
+                doc: self.doc.clone(),
+                revision: self.revision,
+                approx_bytes: bytes,
+            });
+            self.trim_history();
+        }
+        self.revision = self.alloc_revision();
     }
 
     /// Return the flat UTF-8 text of paragraph `block`, or `None` if `block` is not a paragraph.
@@ -406,25 +459,39 @@ impl EditSession {
             return self.clamp_pos(pos);
         }
         let clamped = self.clamp_pos(pos)?;
-        let should_checkpoint =
-            !(coalesce_typing && self.last_typing_block == Some(clamped.block) && !self.undo_stack.is_empty());
+        let current_para_bytes = match self.doc.blocks.get(clamped.block) {
+            Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
+            _ => return Err("position is not inside a paragraph"),
+        };
+        if current_para_bytes.saturating_add(text.len()) > MAX_PARAGRAPH_BYTES {
+            return Err("paragraph text exceeds 128 KiB layout limit");
+        }
+        if document_text_bytes(&self.doc).saturating_add(text.len()) > MAX_DOC_BYTES {
+            return Err("document text exceeds size limit");
+        }
+        let single_grapheme = nosos_text::is_single_grapheme(text);
+        let should_checkpoint = !(coalesce_typing
+            && single_grapheme
+            && self.last_typing_pos == Some(clamped)
+            && !self.undo_stack.is_empty());
         if should_checkpoint {
             self.push_undo_checkpoint();
         } else {
-            self.redo_stack.clear();
-            self.revision = self.revision.wrapping_add(1);
+            self.clear_redo();
+            self.revision = self.alloc_revision();
         }
 
         let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
-        self.last_typing_block = if coalesce_typing {
-            Some(clamped.block)
+        let next_pos = DocPos::new(clamped.block, end_offset);
+        self.last_typing_pos = if coalesce_typing && single_grapheme {
+            Some(next_pos)
         } else {
             None
         };
-        Ok(DocPos::new(clamped.block, end_offset))
+        Ok(next_pos)
     }
 
     /// Delete all text and intermediate blocks spanned by `range`, returning the collapsed caret.
@@ -436,8 +503,18 @@ impl EditSession {
         if start == end {
             return Ok(start);
         }
+        if start.block != end.block {
+            let end_para_len = match self.doc.blocks.get(end.block) {
+                Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
+                _ => return Err("end position is not inside a paragraph"),
+            };
+            let merged_len = start.offset.saturating_add(end_para_len.saturating_sub(end.offset));
+            if merged_len > MAX_PARAGRAPH_BYTES {
+                return Err("merged paragraph exceeds 128 KiB layout limit");
+            }
+        }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         if start.block == end.block {
             let Block::Paragraph(ref mut para) = self.doc.blocks[start.block] else {
@@ -463,7 +540,10 @@ impl EditSession {
             left.extend(tail_runs);
             p_start.runs = coalesce_runs(left);
         }
-        self.doc.blocks.drain((start.block + 1)..=end.block);
+        let remove_start = start.block + 1;
+        let remove_count = end.block - start.block;
+        self.doc.blocks.drain(remove_start..=end.block);
+        rebase_sections_remove(&mut self.doc.sections, remove_start, remove_count);
         Ok(start)
     }
 
@@ -475,7 +555,7 @@ impl EditSession {
         }
         let clamped = self.clamp_pos(pos)?;
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         let new_para = {
             let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
@@ -499,6 +579,7 @@ impl EditSession {
         self.doc
             .blocks
             .insert(next_block, Block::Paragraph(Box::new(new_para)));
+        rebase_sections_insert(&mut self.doc.sections, next_block, 1);
         Ok(DocPos::new(next_block, 0))
     }
 
@@ -509,22 +590,30 @@ impl EditSession {
             return Err("no previous block to merge with");
         }
         match (&self.doc.blocks[block - 1], &self.doc.blocks[block]) {
-            (Block::Paragraph(_), Block::Paragraph(_)) => {}
+            (Block::Paragraph(prev), Block::Paragraph(cur)) => {
+                if paragraph_text_bytes(prev).saturating_add(paragraph_text_bytes(cur))
+                    > MAX_PARAGRAPH_BYTES
+                {
+                    return Err("merged paragraph exceeds 128 KiB layout limit");
+                }
+            }
             (Block::Break, Block::Paragraph(_)) => {
                 // Backspace right after a page break deletes the page break.
                 self.push_undo_checkpoint();
-                self.last_typing_block = None;
+                self.last_typing_pos = None;
                 self.doc.blocks.remove(block - 1);
+                rebase_sections_remove(&mut self.doc.sections, block - 1, 1);
                 return Ok(DocPos::new(block - 1, 0));
             }
             _ => return Err("adjacent block is not mergeable"),
         }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         let Block::Paragraph(removed) = self.doc.blocks.remove(block) else {
             return Err("target block is not a paragraph");
         };
+        rebase_sections_remove(&mut self.doc.sections, block, 1);
         let Block::Paragraph(ref mut prev) = self.doc.blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
@@ -544,7 +633,7 @@ impl EditSession {
             return Ok(());
         }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         for (b_idx, block) in self
             .doc
@@ -601,8 +690,14 @@ impl EditSession {
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
+        if !self.doc.blocks[lo..=hi]
+            .iter()
+            .any(|b| matches!(b, Block::Paragraph(_)))
+        {
+            return Ok(());
+        }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         for block in &mut self.doc.blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
@@ -627,7 +722,7 @@ impl EditSession {
             return Err("document block limit exceeded");
         }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         let rtl = self.doc.section.rtl.unwrap_or(false);
         let p_fmt = Format {
@@ -644,6 +739,7 @@ impl EditSession {
                 runs: Vec::new(),
             })),
         );
+        rebase_sections_insert(&mut self.doc.sections, insert_at, 2);
         Ok(insert_at + 1)
     }
 
@@ -660,7 +756,7 @@ impl EditSession {
             return Err("document block limit exceeded");
         }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         let rtl = self.doc.section.rtl.unwrap_or(false);
         let mut table_rows = Vec::with_capacity(rows);
@@ -689,24 +785,35 @@ impl EditSession {
         }
         let idx = after_block + 1;
         self.doc.blocks.insert(idx, Block::Table(table_rows));
+        rebase_sections_insert(&mut self.doc.sections, idx, 1);
         Ok(idx)
     }
 
     /// Replace the text of cell `(row, col)` inside table block `block`.
     pub fn set_cell_text(&mut self, block: usize, row: usize, col: usize, text: &str) -> Result<()> {
         self.ensure_editable()?;
-        if text.len() > MAX_INSERT_BYTES {
-            return Err("cell text exceeds size limit");
+        if text.len() > MAX_PARAGRAPH_BYTES {
+            return Err("cell text exceeds 128 KiB layout limit");
         }
-        let valid = matches!(
-            self.doc.blocks.get(block),
-            Some(Block::Table(rows)) if rows.get(row).and_then(|r| r.get(col)).is_some()
-        );
-        if !valid {
-            return Err("table cell out of bounds");
+        let old_cell_bytes = match self.doc.blocks.get(block) {
+            Some(Block::Table(rows)) => match rows.get(row).and_then(|r| r.get(col)) {
+                Some(cell) => cell
+                    .paragraphs
+                    .iter()
+                    .map(paragraph_text_bytes)
+                    .fold(0usize, usize::saturating_add),
+                None => return Err("table cell out of bounds"),
+            },
+            _ => return Err("table cell out of bounds"),
+        };
+        let next_doc_bytes = document_text_bytes(&self.doc)
+            .saturating_sub(old_cell_bytes)
+            .saturating_add(text.len());
+        if next_doc_bytes > MAX_DOC_BYTES {
+            return Err("document text exceeds size limit");
         }
         self.push_undo_checkpoint();
-        self.last_typing_block = None;
+        self.last_typing_pos = None;
 
         if let Some(Block::Table(rows)) = self.doc.blocks.get_mut(block) {
             let cell = &mut rows[row][col];
@@ -737,12 +844,69 @@ impl EditSession {
             return Err("position is not inside a paragraph");
         };
         let flat: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-        let mut off = pos.offset.min(flat.len());
-        while off > 0 && !flat.is_char_boundary(off) {
-            off -= 1;
-        }
+        let off = nosos_text::clamp_grapheme_boundary(&flat, pos.offset);
         Ok(DocPos::new(pos.block, off))
     }
+}
+
+fn paragraph_text_bytes(p: &Paragraph) -> usize {
+    p.runs
+        .iter()
+        .map(|r| r.text.len())
+        .fold(0usize, usize::saturating_add)
+}
+
+fn document_text_bytes(doc: &Document) -> usize {
+    doc.blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => paragraph_text_bytes(p),
+            Block::Table(rows) => rows
+                .iter()
+                .flat_map(|r| r.iter())
+                .flat_map(|c| c.paragraphs.iter())
+                .map(paragraph_text_bytes)
+                .fold(0usize, usize::saturating_add),
+            Block::Break => 0,
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+fn approx_document_bytes(doc: &Document) -> usize {
+    let text = document_text_bytes(doc);
+    let structural = doc
+        .blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => 128usize.saturating_add(p.runs.len().saturating_mul(128)),
+            Block::Table(rows) => rows
+                .iter()
+                .map(|r| r.len().saturating_mul(256))
+                .fold(64usize, usize::saturating_add),
+            Block::Break => 32,
+        })
+        .fold(1024usize, usize::saturating_add);
+    text.saturating_add(structural)
+}
+
+fn rebase_sections_insert(sections: &mut [(usize, Section)], insert_at: usize, count: usize) {
+    for (end, _) in sections.iter_mut() {
+        if *end >= insert_at {
+            *end = end.saturating_add(count);
+        }
+    }
+}
+
+fn rebase_sections_remove(sections: &mut Vec<(usize, Section)>, remove_start: usize, count: usize) {
+    let remove_end = remove_start.saturating_add(count);
+    for (end, _) in sections.iter_mut() {
+        if *end >= remove_end {
+            *end -= count;
+        } else if *end > remove_start {
+            *end = remove_start;
+        }
+    }
+    sections.retain(|(end, _)| *end > 0);
 }
 
 fn insert_into_paragraph(
@@ -786,10 +950,7 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
         } else if cursor >= offset {
             right.push(run.clone());
         } else {
-            let mut split_at = offset - cursor;
-            while split_at > 0 && !run.text.is_char_boundary(split_at) {
-                split_at -= 1;
-            }
+            let split_at = nosos_text::clamp_grapheme_boundary(&run.text, offset - cursor);
             if split_at > 0 {
                 left.push(Run {
                     text: run.text[..split_at].to_string(),
@@ -812,7 +973,10 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
 
 fn formats_match(a: &Format, b: &Format) -> bool {
     a.bold == b.bold
+        && a.cs_bold == b.cs_bold
+        && a.bold_set == b.bold_set
         && a.italic == b.italic
+        && a.cs_italic == b.cs_italic
         && a.underline == b.underline
         && a.strike == b.strike
         && a.rtl == b.rtl
@@ -828,6 +992,9 @@ fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change == b.change
         && a.hidden == b.hidden
         && a.language == b.language
+        && a.note == b.note
+        && a.run == b.run
+        && a.generated_marker == b.generated_marker
 }
 
 fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

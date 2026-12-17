@@ -922,9 +922,11 @@ impl<'a> Reader<'a> {
         };
         if !f.list.is_empty() && &*f.list != "0" {
             let text = self.marker(&f, n)?;
+            let mut marker_fmt = f.clone();
+            marker_fmt.generated_marker = true;
             p.runs.push(Run {
                 text,
-                format: f.clone(),
+                format: marker_fmt,
                 picture: None,
             })
         }

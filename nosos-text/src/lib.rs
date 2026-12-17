@@ -43,6 +43,29 @@ pub use rustybuzz::ttf_parser;
 use rustybuzz::{Direction, Face, ShapePlan, UnicodeBuffer};
 use std::{collections::HashSet, ops::Range, sync::LazyLock};
 use unicode_bidi::{BidiInfo, Level};
+
+/// Clamp `byte_offset` to the nearest valid extended Unicode grapheme cluster boundary at or
+/// before `byte_offset` (matching the grapheme segmentation used during paragraph shaping).
+pub fn clamp_grapheme_boundary(text: &str, byte_offset: usize) -> usize {
+    let target = byte_offset.min(text.len());
+    if target == text.len() {
+        return target;
+    }
+    let mut last = 0usize;
+    for (idx, _) in text.grapheme_indices(true) {
+        if idx > target {
+            break;
+        }
+        last = idx;
+    }
+    last
+}
+
+/// Return `true` iff `text` consists of exactly one extended Unicode grapheme cluster.
+pub fn is_single_grapheme(text: &str) -> bool {
+    let mut iter = text.graphemes(true);
+    iter.next().is_some() && iter.next().is_none()
+}
 use unicode_joining_type::{get_joining_type, JoiningType::*};
 use unicode_segmentation::UnicodeSegmentation;
 

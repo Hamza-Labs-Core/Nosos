@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{classify_link, Block, Color, Document, Format, LinkScheme, Paragraph, Result};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
-use std::path::Path;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+use std::path::{Path, PathBuf};
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+/// Maximum single XML part size (matches `package.rs` 8 MiB cap).
+const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+/// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
+const MAX_SAFE_RATIO: u64 = 150;
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -154,6 +159,60 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
 }
 
+/// Escape literal text for Markdown so imported text never becomes active markup or HTML.
+fn escape_markdown_text(s: &str, out: &mut String) {
+    for ch in s.chars() {
+        match ch {
+            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+}
+
+fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
+    if !doc.header.is_empty()
+        || !doc.footer.is_empty()
+        || !doc.running.is_empty()
+        || !doc.footnotes.is_empty()
+        || !doc.endnotes.is_empty()
+        || !doc.comments.is_empty()
+    {
+        return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
+    }
+    let has_picture = |p: &Paragraph| p.runs.iter().any(|r| r.picture.is_some());
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) if has_picture(p) => {
+                return Err("refusing lossy docx save: embedded pictures are not yet serializable");
+            }
+            Block::Table(rows) => {
+                for row in rows {
+                    for cell in row {
+                        if cell.paragraphs.iter().any(has_picture) {
+                            return Err("refusing lossy docx save: embedded pictures are not yet serializable");
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn canonical_num_id(list: &str) -> &'static str {
+    match list {
+        "bullet" | "1" => "1",
+        "decimal" | "ordered" | "2" => "2",
+        "arabic" | "3" => "3",
+        _ => "1",
+    }
+}
+
 fn write_para_xml(
     p: &Paragraph,
     hyperlinks: &mut Vec<(String, String)>,
@@ -172,14 +231,8 @@ fn write_para_xml(
     if f.page_break {
         ppr.push_str("<w:pageBreakBefore/>");
     }
-    if !f.list.is_empty() {
-        let num_id = match f.list.as_ref() {
-            "bullet" | "1" => "1",
-            "decimal" | "ordered" | "2" => "2",
-            "arabic" | "3" => "3",
-            other if other.chars().all(|c| c.is_ascii_digit()) => other,
-            _ => "1",
-        };
+    if !f.list.is_empty() && f.list.as_ref() != "0" {
+        let num_id = canonical_num_id(f.list.as_ref());
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
@@ -251,6 +304,9 @@ fn write_para_xml(
     }
 
     for run in &p.runs {
+        if run.format.generated_marker && !f.list.is_empty() && f.list.as_ref() != "0" {
+            continue;
+        }
         let safe_link = run
             .format
             .link
@@ -307,6 +363,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     if doc.truncated {
         return Err("refusing to serialize truncated document");
     }
+    validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
     let mut body = String::with_capacity(4096);
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
@@ -315,6 +372,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     ));
 
     for block in &doc.blocks {
+        if body.len() > MAX_XML_ENTRY_BYTES {
+            return Err("serialized document.xml exceeds reader 8 MiB part limit");
+        }
         match block {
             Block::Paragraph(p) => write_para_xml(p, &mut hyperlinks, &mut body),
             Block::Break => {
@@ -324,26 +384,32 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                 let bidi_tbl = rows
                     .first()
                     .and_then(|r| r.first())
-                    .is_some_and(|c| c.mirrored)
-                    || doc.section.rtl == Some(true);
+                    .is_some_and(|c| c.mirrored);
                 body.push_str("<w:tbl><w:tblPr>");
                 if bidi_tbl {
                     body.push_str("<w:bidiVisual/>");
                 }
-                body.push_str(
-                    "<w:tblBorders>\
-                     <w:top w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     <w:left w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     <w:bottom w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     <w:right w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     <w:insideH w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     <w:insideV w:val=\"single\" w:sz=\"4\" w:color=\"B4B4B4\"/>\
-                     </w:tblBorders></w:tblPr>",
-                );
+                body.push_str("</w:tblPr>");
+                if let Some(first_row) = rows
+                    .first()
+                    .filter(|r| r.iter().any(|c| c.width.is_some()))
+                {
+                    body.push_str("<w:tblGrid>");
+                    for cell in first_row {
+                        let dxa = (cell.width.unwrap_or(100.0).clamp(1.0, 2000.0) * 20.0)
+                            .round() as u32;
+                        body.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
+                    }
+                    body.push_str("</w:tblGrid>");
+                }
                 for row in rows {
                     body.push_str("<w:tr>");
                     for cell in row {
                         body.push_str("<w:tc><w:tcPr>");
+                        if let Some(w) = cell.width.filter(|v| v.is_finite() && *v > 0.0) {
+                            let dxa = (w.clamp(1.0, 2000.0) * 20.0).round() as u32;
+                            body.push_str(&format!("<w:tcW w:w=\"{dxa}\" w:type=\"dxa\"/>"));
+                        }
                         if cell.span > 1 {
                             body.push_str(&format!("<w:gridSpan w:val=\"{}\"/>", cell.span));
                         }
@@ -351,6 +417,23 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                             body.push_str("<w:vMerge/>");
                         } else if cell.rows > 1 {
                             body.push_str("<w:vMerge w:val=\"restart\"/>");
+                        }
+                        let side_tags = ["top", "right", "bottom", "left"];
+                        let has_any_border =
+                            cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
+                        if has_any_border {
+                            body.push_str("<w:tcBorders>");
+                            for (idx, tag) in side_tags.iter().enumerate() {
+                                if let Some(col) = cell.sides[idx].or(cell.border) {
+                                    body.push_str(&format!(
+                                        "<w:{tag} w:val=\"single\" w:sz=\"4\" w:color=\"{}\"/>",
+                                        hex_color(col)
+                                    ));
+                                } else {
+                                    body.push_str(&format!("<w:{tag} w:val=\"none\"/>"));
+                                }
+                            }
+                            body.push_str("</w:tcBorders>");
                         }
                         if let Some(fill) = cell.fill {
                             body.push_str(&format!(
@@ -446,45 +529,100 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     styles.push_str("</w:styles>");
 
-    let numbering = format!(
+    let mut numbering = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <w:numbering xmlns:w=\"{W_NS}\">\
-         <w:abstractNum w:abstractNumId=\"0\">\
-         <w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"•\"/></w:lvl>\
-         </w:abstractNum>\
-         <w:abstractNum w:abstractNumId=\"1\">\
-         <w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1.\"/></w:lvl>\
-         </w:abstractNum>\
-         <w:abstractNum w:abstractNumId=\"2\">\
-         <w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"arabicAbjad\"/><w:lvlText w:val=\"%1.\"/></w:lvl>\
-         </w:abstractNum>\
-         <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
+         <w:numbering xmlns:w=\"{W_NS}\">"
+    );
+    for (abs_id, fmt, txt) in [
+        (0, "bullet", "•"),
+        (1, "decimal", "%1."),
+        (2, "arabicAbjad", "%1."),
+    ] {
+        numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
+        for ilvl in 0..9 {
+            let start = if fmt == "bullet" {
+                ""
+            } else {
+                "<w:start w:val=\"1\"/>"
+            };
+            numbering.push_str(&format!(
+                "<w:lvl w:ilvl=\"{ilvl}\">{start}<w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{txt}\"/></w:lvl>"
+            ));
+        }
+        numbering.push_str("</w:abstractNum>");
+    }
+    numbering.push_str(
+        "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
          <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
          <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>\
-         </w:numbering>"
+         </w:numbering>",
     );
 
-    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-    let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(body.len() + 2048)));
-    for (name, bytes) in [
+    let entries: [(&str, &[u8]); 6] = [
         ("[Content_Types].xml", content_types.as_bytes()),
         ("_rels/.rels", root_rels.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/styles.xml", styles.as_bytes()),
         ("word/numbering.xml", numbering.as_bytes()),
         ("word/document.xml", body.as_bytes()),
-    ] {
-        zip.start_file(name, opts)
-            .map_err(|_| "failed to start zip entry")?;
-        zip.write_all(bytes)
-            .map_err(|_| "failed to write zip entry")?;
+    ];
+    for &(_, bytes) in &entries {
+        if bytes.len() > MAX_XML_ENTRY_BYTES {
+            return Err("serialized XML part exceeds reader 8 MiB limit");
+        }
     }
-    let cursor = zip.finish().map_err(|_| "failed to finish zip archive")?;
-    Ok(cursor.into_inner())
+
+    let build_zip = |store_large: bool| -> Result<Vec<u8>> {
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(body.len() + 2048)));
+        for &(name, bytes) in &entries {
+            let opts = if store_large { stored } else { deflated };
+            zip.start_file(name, opts)
+                .map_err(|_| "failed to start zip entry")?;
+            zip.write_all(bytes)
+                .map_err(|_| "failed to write zip entry")?;
+        }
+        let cursor = zip.finish().map_err(|_| "failed to finish zip archive")?;
+        Ok(cursor.into_inner())
+    };
+
+    let candidate = build_zip(false)?;
+    let mut needs_store = false;
+    if let Ok(mut archive) = ZipArchive::new(Cursor::new(&candidate)) {
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                let comp = entry.compressed_size().max(1);
+                if entry.size() > comp.saturating_mul(MAX_SAFE_RATIO) {
+                    needs_store = true;
+                    break;
+                }
+            }
+        }
+    }
+    if needs_store {
+        build_zip(true)
+    } else {
+        Ok(candidate)
+    }
 }
 
 /// Export `doc` to PlainText, Markdown, or sanitized HTML with explicit RTL/LTR directionality.
+/// Fails closed on truncated documents; use [`export_text_with_options`] to explicitly opt into
+/// partial export.
 pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
+    export_text_with_options(doc, format, false)
+}
+
+/// Export `doc` to PlainText, Markdown, or sanitized HTML with optional `allow_partial` override.
+pub fn export_text_with_options(
+    doc: &Document,
+    format: ExportFormat,
+    allow_partial: bool,
+) -> Result<String> {
+    if doc.truncated && !allow_partial {
+        return Err("refusing to export truncated document");
+    }
     let mut out = String::new();
     match format {
         ExportFormat::PlainText => {
@@ -545,7 +683,11 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
                             }
                         }
                         for r in &p.runs {
-                            if r.text.is_empty() {
+                            if r.text.is_empty()
+                                || (r.format.generated_marker
+                                    && !p.format.list.is_empty()
+                                    && p.format.list.as_ref() != "0")
+                            {
                                 continue;
                             }
                             let emit_bold = r.format.bold && p.format.heading == 0;
@@ -558,7 +700,7 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
                             if r.format.strike {
                                 out.push_str("~~");
                             }
-                            out.push_str(&r.text);
+                            escape_markdown_text(&r.text, &mut out);
                             if r.format.strike {
                                 out.push_str("~~");
                             }
@@ -581,7 +723,7 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
                                         out.push(' ');
                                     }
                                     for r in &p.runs {
-                                        out.push_str(&r.text.replace('|', "\\|").replace('\n', " "));
+                                        escape_markdown_text(&r.text, &mut out);
                                     }
                                 }
                                 out.push_str(" |");
@@ -610,74 +752,25 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
             ));
             for block in &doc.blocks {
                 match block {
-                    Block::Paragraph(p) => {
-                        let dir = match p.format.bidi.or(doc.section.rtl) {
-                            Some(true) => "rtl",
-                            _ => "ltr",
-                        };
-                        let tag = match p.format.heading {
-                            1 => "h1",
-                            2 => "h2",
-                            3 => "h3",
-                            4 => "h4",
-                            5 => "h5",
-                            6 => "h6",
-                            _ => "p",
-                        };
-                        out.push_str(&format!("<{tag} dir=\"{dir}\">"));
-                        for r in &p.runs {
-                            let link = r
-                                .format
-                                .link
-                                .as_deref()
-                                .filter(|u| is_safe_external_link(u));
-                            if let Some(url) = link {
-                                out.push_str("<a href=\"");
-                                escape_xml_attr(url, &mut out);
-                                out.push_str("\">");
-                            }
-                            if r.format.bold {
-                                out.push_str("<strong>");
-                            }
-                            if r.format.italic {
-                                out.push_str("<em>");
-                            }
-                            if r.format.underline {
-                                out.push_str("<u>");
-                            }
-                            if r.format.strike {
-                                out.push_str("<s>");
-                            }
-                            escape_xml_text(&r.text, &mut out);
-                            if r.format.strike {
-                                out.push_str("</s>");
-                            }
-                            if r.format.underline {
-                                out.push_str("</u>");
-                            }
-                            if r.format.italic {
-                                out.push_str("</em>");
-                            }
-                            if r.format.bold {
-                                out.push_str("</strong>");
-                            }
-                            if link.is_some() {
-                                out.push_str("</a>");
-                            }
-                        }
-                        out.push_str(&format!("</{tag}>"));
-                    }
+                    Block::Paragraph(p) => write_html_paragraph(p, doc.section.rtl, &mut out),
                     Block::Break => out.push_str("<hr/>"),
                     Block::Table(rows) => {
-                        out.push_str(&format!("<table dir=\"{doc_dir}\">"));
+                        let tbl_dir = if rows
+                            .first()
+                            .and_then(|r| r.first())
+                            .is_some_and(|c| c.mirrored)
+                        {
+                            "rtl"
+                        } else {
+                            "ltr"
+                        };
+                        out.push_str(&format!("<table dir=\"{tbl_dir}\">"));
                         for row in rows {
                             out.push_str("<tr>");
                             for cell in row {
                                 out.push_str("<td>");
                                 for p in &cell.paragraphs {
-                                    for r in &p.runs {
-                                        escape_xml_text(&r.text, &mut out);
-                                    }
+                                    write_html_paragraph(p, doc.section.rtl, &mut out);
                                 }
                                 out.push_str("</td>");
                             }
@@ -693,43 +786,155 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
     Ok(out)
 }
 
-/// Atomically save a [`Document`] as `.docx` to `target`, refusing to silently clobber
-/// `protected_input` (if provided) and never leaving a partial file on failure.
-pub fn save_docx_atomic(
-    doc: &Document,
+fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) {
+    let para_rtl = p.format.bidi.or(doc_rtl) == Some(true);
+    let dir = if para_rtl { "rtl" } else { "ltr" };
+    let tag = match p.format.heading {
+        1 => "h1",
+        2 => "h2",
+        3 => "h3",
+        4 => "h4",
+        5 => "h5",
+        6 => "h6",
+        _ => "p",
+    };
+    out.push_str(&format!("<{tag} dir=\"{dir}\">"));
+    for r in &p.runs {
+        let link = r
+            .format
+            .link
+            .as_deref()
+            .filter(|u| is_safe_external_link(u));
+        let explicit_dir = if r.format.rtl != para_rtl {
+            Some(if r.format.rtl { "rtl" } else { "ltr" })
+        } else {
+            None
+        };
+        if let Some(d) = explicit_dir {
+            out.push_str(&format!("<span dir=\"{d}\">"));
+        }
+        if let Some(url) = link {
+            out.push_str("<a href=\"");
+            escape_xml_attr(url, out);
+            out.push_str("\">");
+        }
+        if r.format.bold {
+            out.push_str("<strong>");
+        }
+        if r.format.italic {
+            out.push_str("<em>");
+        }
+        if r.format.underline {
+            out.push_str("<u>");
+        }
+        if r.format.strike {
+            out.push_str("<s>");
+        }
+        escape_xml_text(&r.text, out);
+        if r.format.strike {
+            out.push_str("</s>");
+        }
+        if r.format.underline {
+            out.push_str("</u>");
+        }
+        if r.format.italic {
+            out.push_str("</em>");
+        }
+        if r.format.bold {
+            out.push_str("</strong>");
+        }
+        if link.is_some() {
+            out.push_str("</a>");
+        }
+        if explicit_dir.is_some() {
+            out.push_str("</span>");
+        }
+    }
+    out.push_str(&format!("</{tag}>"));
+}
+
+/// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
+/// fsync, rename, and source-file identity protection.
+pub fn write_bytes_atomic(
+    bytes: &[u8],
     target: &Path,
     protected_input: Option<&Path>,
+    allow_overwrite: bool,
 ) -> Result<()> {
-    if protected_input.is_some_and(|src| paths_alias(src, target)) {
+    if protected_input.is_some_and(|src| same_file_identity(src, target)) {
         return Err("refusing to overwrite protected input document");
     }
-    let bytes = write_docx(doc)?;
+    if !allow_overwrite && target.exists() {
+        return Err("destination file already exists (pass --force to overwrite)");
+    }
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     let stem = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("document.docx");
     let pid = std::process::id();
-    let mut temp = parent.join(format!(".{stem}.tmp.{pid}"));
-    let mut attempt = 0u32;
-    while temp.exists() && attempt < 64 {
-        attempt += 1;
-        temp = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
+    let mut created: Option<(PathBuf, fs::File)> = None;
+    for attempt in 0u32..64 {
+        let candidate = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(file) => {
+                created = Some((candidate, file));
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("failed to create temporary file"),
+        }
     }
-    fs::write(&temp, &bytes).map_err(|_| "failed to write temporary docx")?;
+    let Some((temp, mut file)) = created else {
+        return Err("failed to allocate unique temporary file");
+    };
+    if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err("failed to write temporary file");
+    }
+    drop(file);
     if fs::rename(&temp, target).is_err() {
         let _ = fs::remove_file(&temp);
-        return Err("failed to commit saved docx");
+        return Err("failed to commit saved file");
     }
     Ok(())
 }
 
-fn paths_alias(a: &Path, b: &Path) -> bool {
+/// Atomically save a [`Document`] as `.docx` to `target`, refusing to silently clobber
+/// `protected_input` (if provided) and refusing to overwrite an existing file unless
+/// `allow_overwrite` is `true`.
+pub fn save_docx_atomic(
+    doc: &Document,
+    target: &Path,
+    protected_input: Option<&Path>,
+    allow_overwrite: bool,
+) -> Result<()> {
+    let bytes = write_docx(doc)?;
+    write_bytes_atomic(&bytes, target, protected_input, allow_overwrite)
+}
+
+fn same_file_identity(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
-    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
-        return ca == cb;
+    if fs::canonicalize(a)
+        .ok()
+        .zip(fs::canonicalize(b).ok())
+        .is_some_and(|(ca, cb)| ca == cb)
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(a)
+            .ok()
+            .zip(fs::metadata(b).ok())
+            .is_some_and(|(ma, mb)| ma.dev() == mb.dev() && ma.ino() == mb.ino())
+        {
+            return true;
+        }
     }
     false
 }
@@ -806,26 +1011,85 @@ mod tests {
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("javascript:"));
 
-        // Export Markdown preserves `# ` heading and `**` bold.
+        // Export Markdown escapes literal `<script>` while preserving `# ` heading and `***` bold+italic.
         let md = export_text(&reopened, ExportFormat::Markdown).unwrap();
-        assert!(md.starts_with("# عنوان عربي"));
+        assert!(md.starts_with("# عنوان عربي \\<script\\>"));
         assert!(md.contains("***نص منسق مع رابط***"));
     }
 
     #[test]
-    fn save_docx_atomic_protects_input_and_roundtrips() {
+    fn save_docx_atomic_protects_input_existing_files_and_roundtrips() {
         let s = EditSession::new_blank(true);
         let dir = std::env::temp_dir().join(format!("nosos-save-test-{}", std::process::id()));
         let _ = fs::create_dir_all(&dir);
         let input = dir.join("source.docx");
         let output = dir.join("edited.docx");
-        save_docx_atomic(s.document(), &input, None).unwrap();
-        assert!(save_docx_atomic(s.document(), &input, Some(&input)).is_err());
-        save_docx_atomic(s.document(), &output, Some(&input)).unwrap();
+        let _ = fs::remove_file(&input);
+        let _ = fs::remove_file(&output);
+        save_docx_atomic(s.document(), &input, None, false).unwrap();
+        // Existing file refused without allow_overwrite.
+        assert!(save_docx_atomic(s.document(), &input, None, false).is_err());
+        // Protected input refused even with allow_overwrite.
+        assert!(save_docx_atomic(s.document(), &input, Some(&input), true).is_err());
+        save_docx_atomic(s.document(), &output, Some(&input), false).unwrap();
         let reopened = crate::parse(&fs::read(&output).unwrap()).unwrap();
         assert_eq!(reopened.section.rtl, Some(true));
         let _ = fs::remove_file(&input);
         let _ = fs::remove_file(&output);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn round2_regressions_dirty_branching_graphemes_lists_and_lossy_guards() {
+        // 1. Branching undo/edit never falsely reports clean after saving rev 1.
+        let mut s = EditSession::new_blank(true);
+        s.insert_text(DocPos::new(0, 0), "مرحبا", None, false).unwrap();
+        s.mark_saved();
+        assert!(!s.is_dirty());
+        assert!(s.undo());
+        assert!(s.is_dirty());
+        s.insert_text(DocPos::new(0, 0), "سلام", None, false).unwrap();
+        assert!(s.is_dirty(), "new branched edit must remain dirty even after undoing from saved rev");
+
+        // 2. Arabic combining mark grapheme boundary is never split mid-cluster.
+        let mut g = EditSession::new_blank(true);
+        let word = "بَ"; // BA (2 bytes) + FATHA (2 bytes) = 1 extended grapheme cluster (4 bytes)
+        g.insert_text(DocPos::new(0, 0), word, None, false).unwrap();
+        let pos = g.insert_text(DocPos::new(0, 2), "X", None, false).unwrap();
+        assert_eq!(pos.offset, 1, "offset inside Arabic diacritic must clamp to cluster start 0");
+        assert_eq!(g.paragraph_text(0).unwrap(), "Xبَ");
+
+        // 3. List marker does not duplicate on write -> parse -> write -> parse round-trip.
+        let mut ls = EditSession::new_blank(false);
+        ls.insert_text(DocPos::new(0, 0), "First item", None, false).unwrap();
+        ls.apply_paragraph_format(
+            0,
+            0,
+            &crate::edit::ParaFormatPatch {
+                list: Some("bullet".into()),
+                level: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bytes1 = write_docx(ls.document()).unwrap();
+        let doc1 = crate::parse(&bytes1).unwrap();
+        let bytes2 = write_docx(&doc1).unwrap();
+        let doc2 = crate::parse(&bytes2).unwrap();
+        let t1 = export_text(&doc1, ExportFormat::Markdown).unwrap();
+        let t2 = export_text(&doc2, ExportFormat::Markdown).unwrap();
+        assert_eq!(t1, t2, "list round-trip must not duplicate bullet markers");
+
+        // 4. Truncated documents refuse export by default unless allow_partial is set.
+        let mut trunc = ls.document().clone();
+        trunc.truncated = true;
+        assert!(export_text(&trunc, ExportFormat::Markdown).is_err());
+        assert!(export_text_with_options(&trunc, ExportFormat::Markdown, true).is_ok());
+        assert!(write_docx(&trunc).is_err());
+
+        // 5. Unsupported headers/comments/pictures fail closed on write_docx (zero silent loss).
+        let mut with_header = ls.document().clone();
+        with_header.header.push(Paragraph::default());
+        assert!(write_docx(&with_header).is_err());
     }
 }
