@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="Nosos logo" width="64" height="64">
+
 # Nosos · نصوص
 
 [![Made with Slint](https://slint.dev/logo/MadeWithSlint-logo-light.svg)](https://slint.dev/)

@@ -14,6 +14,7 @@ slint::slint! {
     import { DocumentViewer, Highlight, SheetSize } from "ui/viewer.slint";
     export component ViewerWindow inherits Window {
         title: "نصوص  ·  Nosos";
+        icon: @image-url("../assets/logo.png");
         preferred-width: 990px;
         preferred-height: 780px;
         in property <int> pages <=> view.pages;
