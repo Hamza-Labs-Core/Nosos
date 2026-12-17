@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{classify_link, Block, Color, Document, Format, LinkScheme, Paragraph, Result};
+use std::fs;
 use std::io::{Cursor, Write};
+use std::path::Path;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -691,6 +693,47 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
     Ok(out)
 }
 
+/// Atomically save a [`Document`] as `.docx` to `target`, refusing to silently clobber
+/// `protected_input` (if provided) and never leaving a partial file on failure.
+pub fn save_docx_atomic(
+    doc: &Document,
+    target: &Path,
+    protected_input: Option<&Path>,
+) -> Result<()> {
+    if protected_input.is_some_and(|src| paths_alias(src, target)) {
+        return Err("refusing to overwrite protected input document");
+    }
+    let bytes = write_docx(doc)?;
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document.docx");
+    let pid = std::process::id();
+    let mut temp = parent.join(format!(".{stem}.tmp.{pid}"));
+    let mut attempt = 0u32;
+    while temp.exists() && attempt < 64 {
+        attempt += 1;
+        temp = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
+    }
+    fs::write(&temp, &bytes).map_err(|_| "failed to write temporary docx")?;
+    if fs::rename(&temp, target).is_err() {
+        let _ = fs::remove_file(&temp);
+        return Err("failed to commit saved docx");
+    }
+    Ok(())
+}
+
+fn paths_alias(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+        return ca == cb;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -767,5 +810,22 @@ mod tests {
         let md = export_text(&reopened, ExportFormat::Markdown).unwrap();
         assert!(md.starts_with("# عنوان عربي"));
         assert!(md.contains("***نص منسق مع رابط***"));
+    }
+
+    #[test]
+    fn save_docx_atomic_protects_input_and_roundtrips() {
+        let s = EditSession::new_blank(true);
+        let dir = std::env::temp_dir().join(format!("nosos-save-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let input = dir.join("source.docx");
+        let output = dir.join("edited.docx");
+        save_docx_atomic(s.document(), &input, None).unwrap();
+        assert!(save_docx_atomic(s.document(), &input, Some(&input)).is_err());
+        save_docx_atomic(s.document(), &output, Some(&input)).unwrap();
+        let reopened = crate::parse(&fs::read(&output).unwrap()).unwrap();
+        assert_eq!(reopened.section.rtl, Some(true));
+        let _ = fs::remove_file(&input);
+        let _ = fs::remove_file(&output);
+        let _ = fs::remove_dir(&dir);
     }
 }

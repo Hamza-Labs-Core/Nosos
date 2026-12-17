@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
+use nosos_slint::nosos_core::{
+    self,
+    edit::EditSession,
+    write::{export_text, save_docx_atomic, ExportFormat},
+};
 use slint::ComponentHandle;
-use std::{fs::File, io::Read};
+use std::{
+    ffi::OsString,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
 /// Whether a language tag such as `ar_EG.UTF-8` or `en-GB` is Arabic. `None`
 /// when the tag names no language.
 fn arabic(tag: &str) -> Option<bool> {
@@ -53,22 +63,111 @@ fn interface_is_arabic(flag: Option<&str>) -> bool {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).ok());
     choose(flag, [0, 1, 2].map(|i| locale[i].as_deref()), desktop())
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut path = None;
-    let mut language = None;
-    for arg in std::env::args_os().skip(1) {
-        match arg.to_str().and_then(|a| a.strip_prefix("--lang=")) {
-            Some(tag) => language = Some(tag.to_owned()),
-            None if path.is_none() => path = Some(arg),
-            None => (),
-        }
-    }
-    let path = path.ok_or("usage: nosos [--lang=ar|en] <document.docx|document.odt>")?;
-    let rtl = interface_is_arabic(language.as_deref());
+fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     File::open(path)?
         .take((32 << 20) + 1)
         .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn run_cli_new(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut rtl = false;
+    let mut out: Option<PathBuf> = None;
+    for arg in args {
+        match arg.to_str() {
+            Some("--rtl") => rtl = true,
+            Some("--ltr") => rtl = false,
+            _ if out.is_none() => out = Some(PathBuf::from(arg)),
+            _ => return Err("usage: nosos new [--rtl|--ltr] <output.docx>".into()),
+        }
+    }
+    let out = out.ok_or("usage: nosos new [--rtl|--ltr] <output.docx>")?;
+    let session = EditSession::new_blank(rtl);
+    save_docx_atomic(session.document(), &out, None).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut format = ExportFormat::Markdown;
+    let mut input: Option<PathBuf> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].to_str() {
+            Some("--format") => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .and_then(|s| s.to_str())
+                    .ok_or("missing value for --format (md|html|txt)")?;
+                format = parse_export_format(val)?;
+            }
+            Some(s) if s.strip_prefix("--format=").is_some() => {
+                if let Some(val) = s.strip_prefix("--format=") {
+                    format = parse_export_format(val)?;
+                }
+            }
+            Some("-o") | Some("--output") => {
+                i += 1;
+                let val = args.get(i).ok_or("missing value for -o/--output")?;
+                output = Some(PathBuf::from(val));
+            }
+            _ if input.is_none() => input = Some(PathBuf::from(&args[i])),
+            _ => {
+                return Err(
+                    "usage: nosos export [--format=md|html|txt] <input.docx|input.odt> [-o <out>]"
+                        .into(),
+                )
+            }
+        }
+        i += 1;
+    }
+    let input = input.ok_or(
+        "usage: nosos export [--format=md|html|txt] <input.docx|input.odt> [-o <out>]",
+    )?;
+    let bytes = read_bounded(&input)?;
+    let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
+    let exported = export_text(&doc, format).map_err(|e| e.to_string())?;
+    if let Some(out) = output {
+        fs::write(out, exported)?;
+    } else {
+        print!("{exported}");
+    }
+    Ok(())
+}
+
+fn parse_export_format(val: &str) -> Result<ExportFormat, Box<dyn std::error::Error>> {
+    match val.to_ascii_lowercase().as_str() {
+        "txt" | "text" | "plain" => Ok(ExportFormat::PlainText),
+        "md" | "markdown" => Ok(ExportFormat::Markdown),
+        "html" | "htm" => Ok(ExportFormat::Html),
+        _ => Err("unsupported --format value (expected txt, md, or html)".into()),
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(cmd) = args.first().and_then(|a| a.to_str()) {
+        if cmd == "new" {
+            return run_cli_new(&args[1..]);
+        }
+        if cmd == "export" {
+            return run_cli_export(&args[1..]);
+        }
+    }
+    let mut path = None;
+    let mut language = None;
+    for arg in args {
+        match arg.to_str().and_then(|a| a.strip_prefix("--lang=")) {
+            Some(tag) => language = Some(tag.to_owned()),
+            None if path.is_none() => path = Some(PathBuf::from(arg)),
+            None => (),
+        }
+    }
+    let path = path.ok_or("usage: nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
+    let rtl = interface_is_arabic(language.as_deref());
+    let bytes = read_bounded(&path)?;
     let result = std::thread::spawn(move || nosos_slint::Session::open(&bytes))
         .join()
         .map_err(|_| "document worker failed")?;
@@ -121,4 +220,25 @@ fn language_precedence() {
     assert!(choose(None, NONE, Some(true)));
     assert!(!choose(None, NONE, Some(false)));
     assert!(!choose(None, NONE, None));
+}
+
+#[test]
+fn cli_new_and_export_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("nosos-cli-test-{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    let docx = dir.join("arabic.docx");
+    let html = dir.join("arabic.html");
+    run_cli_new(&[OsString::from("--rtl"), docx.as_os_str().to_os_string()]).unwrap();
+    run_cli_export(&[
+        OsString::from("--format=html"),
+        docx.as_os_str().to_os_string(),
+        OsString::from("-o"),
+        html.as_os_str().to_os_string(),
+    ])
+    .unwrap();
+    let html_str = fs::read_to_string(&html).unwrap();
+    assert!(html_str.contains("dir=\"rtl\""));
+    let _ = fs::remove_file(&docx);
+    let _ = fs::remove_file(&html);
+    let _ = fs::remove_dir(&dir);
 }
