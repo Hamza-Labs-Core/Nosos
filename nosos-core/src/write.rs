@@ -637,6 +637,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         roxmltree::ParsingOptions {
             allow_dtd: false,
             nodes_limit: MAX_XML_NODES,
+            ..Default::default()
         },
     )
     .is_err()
