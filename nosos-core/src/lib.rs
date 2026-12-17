@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+pub mod edit;
 mod layout;
 mod package;
 mod parse;
+pub mod write;
 pub use layout::*;
 pub use parse::parse;
 use std::sync::Arc;
@@ -122,7 +124,7 @@ impl Default for Section {
         }
     }
 }
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Document {
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
