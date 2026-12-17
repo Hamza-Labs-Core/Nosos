@@ -1042,3 +1042,38 @@ fn style_parts_are_bounded() {
     assert!(pages[0].text.contains("body"));
     assert!(pages[0].text.contains("Document truncated"));
 }
+
+#[test]
+fn floating_picture_between_runs_is_view_only() {
+    use nosos_core::edit::{DocPos, DocRange, EditSession, FLOATING_PICTURE_ERROR};
+    let bytes = doc(
+        r#"<w:p><w:r><w:t>A</w:t></w:r><w:r><w:drawing><wp:anchor xmlns:wp="urn:wp"><wp:extent cx="10000" cy="10000"/><a:blip r:embed="missing"/></wp:anchor></w:drawing></w:r><w:r><w:t>B</w:t></w:r></w:p>"#,
+    );
+    let d = parse(&bytes).unwrap();
+    assert_eq!(layout_for_editing(&d).unwrap_err(), FLOATING_PICTURE_ERROR);
+    let mut edit = EditSession::from_document(d);
+    let before = edit.full_text();
+    let end = DocPos::new(0, 2);
+    assert_eq!(
+        edit.insert_text(end, "x", None, true),
+        Err(FLOATING_PICTURE_ERROR)
+    );
+    assert_eq!(
+        edit.delete_range(DocRange::new(DocPos::new(0, 1), end)),
+        Err(FLOATING_PICTURE_ERROR)
+    );
+    assert_eq!(edit.full_text(), before);
+    assert!(!edit.is_dirty());
+}
+
+#[test]
+fn tracked_changes_even_without_text_cannot_be_flattened_on_save() {
+    for revision in [
+        "<w:ins><w:r><w:t>new</w:t></w:r></w:ins>",
+        "<w:del><w:r><w:delText>old</w:delText></w:r></w:del>",
+        "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>",
+    ] {
+        let d = parse(&doc(&format!("<w:p>{revision}</w:p>"))).unwrap();
+        assert_eq!(write::write_docx(&d), Err(write::REVISION_SAVE_ERROR));
+    }
+}

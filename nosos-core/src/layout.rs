@@ -913,6 +913,7 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
 
 /// Paginate using the same limits as the viewer, recording source positions for hit tests.
 pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> {
+    doc.check_edit_offsets()?;
     paginate(doc, true)
 }
 

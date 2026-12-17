@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The editor owns the journal. Slint receives only a view of the current revision.
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_UNDO_STEPS},
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     layout_for_editing,
     write::{export_text, save_docx_atomic, write_bytes_atomic, ExportFormat},
     Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
@@ -9,7 +9,7 @@ use nosos_core::{
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::AtomicBool,
@@ -73,7 +73,7 @@ pub struct EditorController {
     lines: Vec<BodyLine>,
     cursor: Cursor,
     typing: Option<Format>,
-    history: VecDeque<(u64, Cursor)>,
+    history: HashMap<u64, Cursor>,
     zoom: i32,
     frame: Option<(u64, usize, i32, bool)>,
     partial: bool,
@@ -107,7 +107,7 @@ impl EditorController {
             lines,
             cursor: Cursor::default(),
             typing: None,
-            history: VecDeque::new(),
+            history: HashMap::new(),
             zoom: 100,
             frame: None,
             partial: false,
@@ -129,27 +129,9 @@ impl EditorController {
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
-                let revision = editor.edit.revision();
-                let before = editor.cursor;
-                let mut error = editor.command(&ui, cmd.as_str(), arg.as_str()).err();
-                if revision != editor.edit.revision() {
-                    editor.history.push_back((revision, before));
-                    if editor.history.len() > MAX_UNDO_STEPS * 2 {
-                        editor.history.pop_front();
-                    }
-                    match layout_for_editing(editor.edit.document()) {
-                        Ok((pages, lines)) => {
-                            editor.pages = pages;
-                            editor.lines = lines;
-                            editor.cursor.visual = None;
-                        }
-                        Err(e) => {
-                            editor.cursor.visual = None;
-                            editor.lines.clear();
-                            error = Some(e);
-                        }
-                    }
-                }
+                let error = editor
+                    .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
+                    .err();
                 editor.sync(&ui, error);
             }
         });
@@ -183,6 +165,44 @@ impl EditorController {
             }
         });
         shared
+    }
+
+    // The session uses copy-on-write snapshots. Keep the previous revision and
+    // both stacks alive until the candidate has a complete, addressable layout.
+    fn transact(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let previous = self.edit.clone();
+        let before = self.cursor;
+        let typing = self.typing.clone();
+        let result = apply(self).and_then(|()| {
+            if self.edit.revision() == previous.revision() {
+                return Ok(());
+            }
+            let (pages, lines) = layout_for_editing(self.edit.document())?;
+            if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
+                return Err("Edit exceeds layout limits. The document is unchanged.");
+            }
+            self.pages = pages;
+            self.lines = lines;
+            // Restore visual affinity only when returning to the exact layout
+            // that recorded it. New edits may have reflowed the paragraph.
+            self.cursor.visual = self
+                .history
+                .get(&self.edit.revision())
+                .and_then(|c| c.visual);
+            self.history.insert(previous.revision(), before);
+            self.history = self
+                .edit
+                .checkpoint_revisions()
+                .filter_map(|rev| self.history.get(&rev).map(|&cursor| (rev, cursor)))
+                .collect();
+            Ok(())
+        });
+        if result.is_err() {
+            self.edit = previous;
+            self.cursor = before;
+            self.typing = typing;
+        }
+        result
     }
 
     fn line(&self, src: &BodyLine) -> &TextLine {
@@ -634,11 +654,6 @@ impl EditorController {
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         let range = self.cursor.range;
         let pos = range.focus;
-        if (self.lines.is_empty() || self.pages.iter().any(|p| p.truncated))
-            && !matches!(cmd, "undo" | "redo" | "refresh" | "discard")
-        {
-            return Err("incomplete layout — undo the last edit");
-        }
         match cmd {
             "refresh" => {}
             "discard" => ui.hide().map_err(|_| "could not close editor")?,
@@ -651,10 +666,9 @@ impl EditorController {
                 if changed {
                     self.cursor = self
                         .history
-                        .iter()
-                        .rev()
-                        .find(|v| v.0 == self.edit.revision())
-                        .map_or_else(Cursor::default, |v| v.1);
+                        .get(&self.edit.revision())
+                        .copied()
+                        .unwrap_or_default();
                     self.typing = None;
                 }
             }
@@ -831,6 +845,13 @@ impl EditorController {
                 }
             }
             m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
+            nosos_core::write::REVISION_SAVE_ERROR => {
+                if ar {
+                    "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا."
+                } else {
+                    "DOCX cannot preserve tracked changes. Accept or reject them in the original document first."
+                }
+            }
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }
@@ -978,5 +999,38 @@ impl EditorController {
         }
         ui.set_marks(model(marks));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesced_typing_preserves_checkpoint_selection_and_redo_caret() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        let send = |e: &mut EditorController, cmd: &str, arg: &str| {
+            e.transact(|e| e.command(&ui, cmd, arg)).unwrap();
+        };
+        send(&mut e, "text", "abcde");
+        e.cursor.range = DocRange::new(DocPos::new(0, 4), DocPos::new(0, 2));
+        let selection = e.cursor.range;
+        send(&mut e, "text", "X");
+        let start = e.cursor.range;
+        for _ in 0..300 {
+            send(&mut e, "text", "y");
+        }
+        let end = e.cursor.range;
+        assert_eq!(e.history.len(), 3);
+        send(&mut e, "undo", "");
+        assert_eq!(e.cursor.range, start);
+        assert_eq!(e.edit.full_text(), "abXe");
+        send(&mut e, "undo", "");
+        assert_eq!(e.cursor.range, selection);
+        send(&mut e, "redo", "");
+        send(&mut e, "redo", "");
+        assert_eq!(e.cursor.range, end);
     }
 }

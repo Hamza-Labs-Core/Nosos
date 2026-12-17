@@ -4,6 +4,9 @@ use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Sectio
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+pub const FLOATING_PICTURE_ERROR: &str =
+    "Documents with floating pictures can only be opened in the viewer.";
+
 /// Maximum undo/redo snapshots retained per session.
 pub const MAX_UNDO_STEPS: usize = 128;
 /// Maximum cumulative memory retained across undo + redo history (16 MiB).
@@ -224,15 +227,17 @@ impl ParaFormatPatch {
 
 #[derive(Clone, Debug)]
 struct UndoEntry {
-    doc: Document,
+    doc: Arc<Document>,
     revision: u64,
     approx_bytes: usize,
 }
 
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
-#[derive(Debug)]
+/// Clones share immutable document snapshots, including the current revision. This
+/// allows a caller to validate an edit before committing it even with no undo budget.
+#[derive(Clone, Debug)]
 pub struct EditSession {
-    doc: Document,
+    doc: Arc<Document>,
     revision: u64,
     next_revision: u64,
     saved_revision: u64,
@@ -282,7 +287,7 @@ impl EditSession {
             doc.blocks.push(Block::Paragraph(Box::default()));
         }
         Self {
-            doc,
+            doc: Arc::new(doc),
             revision: 0,
             next_revision: 1,
             saved_revision: 0,
@@ -299,7 +304,19 @@ impl EditSession {
         if self.doc.truncated {
             return Err("cannot edit truncated document");
         }
-        Ok(())
+        self.doc.check_edit_offsets()
+    }
+
+    fn doc_mut(&mut self) -> &mut Document {
+        Arc::make_mut(&mut self.doc)
+    }
+
+    /// Revisions still reachable by undo or redo, for associated editor state.
+    pub fn checkpoint_revisions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.undo_stack
+            .iter()
+            .chain(&self.redo_stack)
+            .map(|entry| entry.revision)
     }
 
     pub fn document(&self) -> &Document {
@@ -520,7 +537,7 @@ impl EditSession {
             self.revision = self.alloc_revision();
         }
 
-        let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
+        let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
@@ -548,7 +565,7 @@ impl EditSession {
             return Err("inserted text exceeds size limit");
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let mut staged = Self::from_document(self.doc.clone());
+        let mut staged = Self::from_document((*self.doc).clone());
         let mut pos = staged.delete_range(range)?;
         let breaks = text.matches('\n').count();
         if breaks == 0 {
@@ -583,8 +600,11 @@ impl EditSession {
                 }
                 Block::Paragraph(Box::new(p))
             });
-            staged.doc.blocks.splice(tail.block..tail.block, middle);
-            rebase_sections_insert(&mut staged.doc.sections, tail.block, breaks - 1);
+            staged
+                .doc_mut()
+                .blocks
+                .splice(tail.block..tail.block, middle);
+            rebase_sections_insert(&mut staged.doc_mut().sections, tail.block, breaks - 1);
             pos = DocPos::new(tail.block + breaks - 1, tail.offset);
         }
         if staged.revision != 0 {
@@ -610,10 +630,10 @@ impl EditSession {
         let mut p = Paragraph::default();
         p.format.bidi = Some(rtl);
         p.format.rtl = rtl;
-        self.doc
+        self.doc_mut()
             .blocks
             .insert(block + 1, Block::Paragraph(Box::new(p)));
-        rebase_sections_insert(&mut self.doc.sections, block + 1, 1);
+        rebase_sections_insert(&mut self.doc_mut().sections, block + 1, 1);
         Ok(DocPos::new(block + 1, 0))
     }
 
@@ -642,7 +662,7 @@ impl EditSession {
         self.last_typing_pos = None;
 
         if start.block == end.block {
-            let Block::Paragraph(ref mut para) = self.doc.blocks[start.block] else {
+            let Block::Paragraph(ref mut para) = self.doc_mut().blocks[start.block] else {
                 return Err("position is not inside a paragraph");
             };
             delete_in_paragraph(para, start.offset, end.offset);
@@ -650,7 +670,7 @@ impl EditSession {
         }
 
         // Cross-paragraph deletion: keep prefix of `start.block` + suffix of `end.block`, remove middle.
-        let tail_runs = match &mut self.doc.blocks[end.block] {
+        let tail_runs = match &self.doc.blocks[end.block] {
             Block::Paragraph(p) => {
                 let (_, right) = split_runs_at(p, end.offset);
                 right
@@ -658,7 +678,7 @@ impl EditSession {
             _ => return Err("end position is not inside a paragraph"),
         };
         {
-            let Block::Paragraph(ref mut p_start) = self.doc.blocks[start.block] else {
+            let Block::Paragraph(ref mut p_start) = self.doc_mut().blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
             let (mut left, _) = split_runs_at(p_start, start.offset);
@@ -667,8 +687,8 @@ impl EditSession {
         }
         let remove_start = start.block + 1;
         let remove_count = end.block - start.block;
-        self.doc.blocks.drain(remove_start..=end.block);
-        rebase_sections_remove(&mut self.doc.sections, remove_start, remove_count);
+        self.doc_mut().blocks.drain(remove_start..=end.block);
+        rebase_sections_remove(&mut self.doc_mut().sections, remove_start, remove_count);
         Ok(start)
     }
 
@@ -683,7 +703,7 @@ impl EditSession {
         self.last_typing_pos = None;
 
         let new_para = {
-            let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
+            let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
                 return Err("position is not inside a paragraph");
             };
             let (left, right) = split_runs_at(para, clamped.offset);
@@ -701,10 +721,10 @@ impl EditSession {
             }
         };
         let next_block = clamped.block + 1;
-        self.doc
+        self.doc_mut()
             .blocks
             .insert(next_block, Block::Paragraph(Box::new(new_para)));
-        rebase_sections_insert(&mut self.doc.sections, next_block, 1);
+        rebase_sections_insert(&mut self.doc_mut().sections, next_block, 1);
         Ok(DocPos::new(next_block, 0))
     }
 
@@ -726,8 +746,8 @@ impl EditSession {
                 // Backspace right after a page break deletes the page break.
                 self.push_undo_checkpoint();
                 self.last_typing_pos = None;
-                self.doc.blocks.remove(block - 1);
-                rebase_sections_remove(&mut self.doc.sections, block - 1, 1);
+                self.doc_mut().blocks.remove(block - 1);
+                rebase_sections_remove(&mut self.doc_mut().sections, block - 1, 1);
                 return Ok(DocPos::new(block - 1, 0));
             }
             _ => return Err("adjacent block is not mergeable"),
@@ -735,11 +755,11 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        let Block::Paragraph(removed) = self.doc.blocks.remove(block) else {
+        let Block::Paragraph(removed) = self.doc_mut().blocks.remove(block) else {
             return Err("target block is not a paragraph");
         };
-        rebase_sections_remove(&mut self.doc.sections, block, 1);
-        let Block::Paragraph(ref mut prev) = self.doc.blocks[block - 1] else {
+        rebase_sections_remove(&mut self.doc_mut().sections, block, 1);
+        let Block::Paragraph(ref mut prev) = self.doc_mut().blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
         let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
@@ -810,7 +830,7 @@ impl EditSession {
         self.last_typing_explicit_fmt = None;
 
         for (b_idx, block) in self
-            .doc
+            .doc_mut()
             .blocks
             .iter_mut()
             .enumerate()
@@ -915,7 +935,7 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
-        for block in &mut self.doc.blocks[lo..=hi] {
+        for block in &mut self.doc_mut().blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
                 if let Some(ref list) = patch.list {
@@ -954,15 +974,15 @@ impl EditSession {
             ..Format::default()
         };
         let insert_at = after_block + 1;
-        self.doc.blocks.insert(insert_at, Block::Break);
-        self.doc.blocks.insert(
+        self.doc_mut().blocks.insert(insert_at, Block::Break);
+        self.doc_mut().blocks.insert(
             insert_at + 1,
             Block::Paragraph(Box::new(Paragraph {
                 format: p_fmt,
                 runs: Vec::new(),
             })),
         );
-        rebase_sections_insert(&mut self.doc.sections, insert_at, 2);
+        rebase_sections_insert(&mut self.doc_mut().sections, insert_at, 2);
         Ok(insert_at + 1)
     }
 
@@ -1008,8 +1028,8 @@ impl EditSession {
             table_rows.push(row);
         }
         let idx = after_block + 1;
-        self.doc.blocks.insert(idx, Block::Table(table_rows));
-        rebase_sections_insert(&mut self.doc.sections, idx, 1);
+        self.doc_mut().blocks.insert(idx, Block::Table(table_rows));
+        rebase_sections_insert(&mut self.doc_mut().sections, idx, 1);
         Ok(idx)
     }
 
@@ -1045,7 +1065,7 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        if let Some(Block::Table(rows)) = self.doc.blocks.get_mut(block) {
+        if let Some(Block::Table(rows)) = self.doc_mut().blocks.get_mut(block) {
             let cell = &mut rows[row][col];
             let mut fmt = cell
                 .paragraphs

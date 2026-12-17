@@ -187,7 +187,17 @@ fn escape_markdown_text(s: &str, out: &mut String) {
     }
 }
 
+pub const REVISION_SAVE_ERROR: &str =
+    "refusing lossy docx save: tracked changes cannot be preserved";
+
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
+    if doc.has_revisions
+        || doc.any_paragraph(|p| {
+            p.format.change.is_some() || p.runs.iter().any(|r| r.format.change.is_some())
+        })
+    {
+        return Err(REVISION_SAVE_ERROR);
+    }
     if !doc.header.is_empty()
         || !doc.footer.is_empty()
         || !doc.running.is_empty()
@@ -197,23 +207,8 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     {
         return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
     }
-    let has_picture = |p: &Paragraph| p.runs.iter().any(|r| r.picture.is_some());
-    for block in &doc.blocks {
-        match block {
-            Block::Paragraph(p) if has_picture(p) => {
-                return Err("refusing lossy docx save: embedded pictures are not yet serializable");
-            }
-            Block::Table(rows) => {
-                for row in rows {
-                    for cell in row {
-                        if cell.paragraphs.iter().any(has_picture) {
-                            return Err("refusing lossy docx save: embedded pictures are not yet serializable");
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+    if doc.any_paragraph(|p| p.runs.iter().any(|r| r.picture.is_some())) {
+        return Err("refusing lossy docx save: embedded pictures are not yet serializable");
     }
     Ok(())
 }

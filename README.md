@@ -18,7 +18,7 @@ Run `nosos edit` for a blank document or `nosos edit --lang=ar report.docx` to e
 - Click the paper to move the caret. Drag or hold Shift with the arrow keys to select. Ctrl+B, Ctrl+I and Ctrl+U apply to the selection or to subsequent typing. Ctrl+Z undoes an edit. Ctrl+Y and Ctrl+Shift+Z redo it.
 - Insert a 2×2 table after the active block. Click or Tab between cells. Enter creates a paragraph after the table. Cell editing is plain text. The editor rejects complex cell replacements.
 - Use the outline and page thumbnails to jump through the document. The stage displays one page at a time.
-- Ctrl+S opens Save As. Choose a **new** DOCX path. The editor never replaces existing files. Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. The writer rejects DOCX saves that would lose pictures, headers, footers, comments or notes.
+- Ctrl+S opens Save As. Choose a **new** DOCX path. The editor never replaces existing files. Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. The writer rejects DOCX saves that would lose tracked changes, pictures, headers, footers, comments or notes. Documents containing floating pictures open only in the viewer.
 - Hosts may import `DocumentEditor` from `nosos-slint/ui/editor.slint` or attach `EditorController` to `EditorWindow`. Only the desktop binary selects winit.
 
 ## Architecture

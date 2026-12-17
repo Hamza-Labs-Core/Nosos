@@ -129,6 +129,8 @@ impl Default for Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    /// The input contains tracked changes, including revisions with no visible run.
+    pub has_revisions: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     pub running: std::collections::HashMap<String, Vec<Paragraph>>,
@@ -144,6 +146,38 @@ pub struct Document {
     /// without it that holds only Latin text or numbers then stays a
     /// left-to-right unit inside a right-to-left paragraph. False for ODF.
     pub directed_runs: bool,
+}
+
+impl Document {
+    fn any_paragraph(&self, test: impl Fn(&Paragraph) -> bool) -> bool {
+        self.blocks.iter().any(|block| match block {
+            Block::Paragraph(p) => test(p),
+            Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .any(|cell| cell.paragraphs.iter().any(&test)),
+            Block::Break => false,
+        }) || self
+            .header
+            .iter()
+            .chain(&self.footer)
+            .chain(&self.footnotes)
+            .chain(&self.endnotes)
+            .chain(&self.comments)
+            .chain(self.running.values().flatten())
+            .any(test)
+    }
+
+    fn check_edit_offsets(&self) -> Result<()> {
+        if self.any_paragraph(|p| {
+            p.runs
+                .iter()
+                .any(|r| r.picture.as_ref().is_some_and(|pic| pic.anchor.is_some()))
+        }) {
+            return Err(edit::FLOATING_PICTURE_ERROR);
+        }
+        Ok(())
+    }
 }
 
 /// Only explicit network and mail schemes are candidates for host approval.

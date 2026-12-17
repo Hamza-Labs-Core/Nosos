@@ -372,7 +372,15 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
+            "ins" | "del" | "delText" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange"
+            | "sectPrChange" | "tblPrChange" | "trPrChange" | "tcPrChange" | "cellIns"
+            | "cellDel" | "cellMerge" | "moveFromRangeStart" | "moveToRangeStart"
+                if self.word =>
+            {
+                self.doc.has_revisions = true;
+            }
             "changed-region" => {
+                self.doc.has_revisions = true;
                 self.revisions.insert(attr(n, "id"), n);
             }
             "autoHyphenation" => self.default.hyphenate = on(attr(n, "val")),

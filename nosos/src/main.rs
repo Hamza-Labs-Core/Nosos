@@ -193,7 +193,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(p) => EditSession::open(&read_bounded(p)?)?,
             None => EditSession::new_blank(rtl),
         };
-        let controller = nosos_slint::EditorController::new(session, path)?;
+        let controller = nosos_slint::EditorController::new(session, path).map_err(|error| {
+            if rtl && error == nosos_core::edit::FLOATING_PICTURE_ERROR {
+                "لا يمكن تحرير مستند يحتوي على صور عائمة. افتحه في العارض للقراءة فقط."
+            } else {
+                error
+            }
+        })?;
         let window = nosos_slint::EditorWindow::new()?;
         window.set_ui_rtl(rtl);
         controller.attach(&window);

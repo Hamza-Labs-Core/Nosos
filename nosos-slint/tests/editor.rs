@@ -213,3 +213,66 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     assert_eq!(ui.get_state().block, 0);
     assert!(ui.get_notice().is_empty());
 }
+
+#[test]
+fn tracked_cell_save_is_rejected_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut session = EditSession::new_blank(false);
+    session.insert_table(0, 1, 1).unwrap();
+    session.set_cell_text(1, 0, 0, "removed").unwrap();
+    let mut doc = session.document().clone();
+    let Block::Table(rows) = &mut doc.blocks[1] else {
+        panic!()
+    };
+    rows[0][0].paragraphs[0].runs[0].format.change = Some(nosos_core::Change::Deletion);
+    let ui = EditorWindow::new().unwrap();
+    let _editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let path = std::env::temp_dir().join(format!("nosos-revisions-{}.docx", std::process::id()));
+    ui.invoke_dispatch("text".into(), "unsaved".into());
+    for (rtl, notice) in [(true, "المراجعة"), (false, "tracked changes")] {
+        ui.set_ui_rtl(rtl);
+        ui.invoke_dispatch("write".into(), path.to_string_lossy().as_ref().into());
+        assert!(ui.get_notice().as_str().contains(notice));
+        assert!(ui.get_state().dirty && !path.exists());
+    }
+}
+
+#[test]
+fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    // External references count toward the journal budget but don't affect pagination.
+    doc.external
+        .push("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into());
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    send("text", "keep");
+    send("all", "");
+    assert!(!ui.get_state().undo);
+    let rev = editor.borrow().session().revision();
+    // One grapheme exceeding the shaper's limit passes the aggregate edit limits.
+    send("text", &format!("x{}", "\u{301}".repeat(1024)));
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(editor.borrow().session().revision(), rev);
+    assert_eq!(editor.borrow().session().full_text(), "keep");
+    assert!(ui.get_state().dirty && !ui.get_state().undo);
+    for ext in ["txt", "docx"] {
+        let path =
+            std::env::temp_dir().join(format!("nosos-rollback-{}.{ext}", std::process::id()));
+        send("write", path.to_str().unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        if ext == "txt" {
+            assert!(String::from_utf8(bytes).unwrap().contains("keep"));
+        } else {
+            assert_eq!(EditSession::open(&bytes).unwrap().full_text(), "keep");
+        }
+    }
+    send("text", "replacement");
+    assert_eq!(editor.borrow().session().full_text(), "replacement");
+}
