@@ -548,17 +548,44 @@ impl EditSession {
             return Err("inserted text exceeds size limit");
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        // Bound repeated split/checkpoint work for clipboard input.
-        if text.matches('\n').count() > 1024 {
-            return Err("paste exceeds paragraph limit");
-        }
         let mut staged = Self::from_document(self.doc.clone());
         let mut pos = staged.delete_range(range)?;
-        for (i, part) in text.split('\n').enumerate() {
-            if i != 0 {
-                pos = staged.split_paragraph(pos)?;
+        let breaks = text.matches('\n').count();
+        if breaks == 0 {
+            pos = staged.insert_text(pos, &text, format, false)?;
+        } else {
+            // Split once, then splice all new paragraphs in one pass. A multiline
+            // paste must not clone the entire document for each clipboard line.
+            if staged.block_count().saturating_add(breaks) > MAX_BLOCKS {
+                return Err("document block limit exceeded");
             }
-            pos = staged.insert_text(pos, part, format, false)?;
+            if document_text_bytes(&staged.doc).saturating_add(text.len() - breaks) > MAX_DOC_BYTES
+            {
+                return Err("document text exceeds size limit");
+            }
+            let mut parts = text.split('\n');
+            let first = parts.next().unwrap_or_default();
+            let mut tail = staged.split_paragraph(pos)?;
+            staged.insert_text(pos, first, format, false)?;
+            let last = parts.next_back().unwrap_or_default();
+            tail = staged.insert_text(tail, last, format, false)?;
+            let Block::Paragraph(p) = &staged.doc.blocks[tail.block] else {
+                return Err("expected paragraph");
+            };
+            let style = p.format.clone();
+            let middle = parts.map(|part| {
+                let mut p = Paragraph {
+                    format: style.clone(),
+                    runs: Vec::new(),
+                };
+                if !part.is_empty() {
+                    insert_into_paragraph(&mut p, 0, part, format);
+                }
+                Block::Paragraph(Box::new(p))
+            });
+            staged.doc.blocks.splice(tail.block..tail.block, middle);
+            rebase_sections_insert(&mut staged.doc.sections, tail.block, breaks - 1);
+            pos = DocPos::new(tail.block + breaks - 1, tail.offset);
         }
         if staged.revision != 0 {
             self.push_undo_checkpoint();
@@ -1029,7 +1056,16 @@ impl EditSession {
             } else {
                 vec![Run {
                     text: text.to_string(),
-                    format: fmt.clone(),
+                    format: cell
+                        .paragraphs
+                        .first()
+                        .and_then(|p| match p.runs.as_slice() {
+                            [r] if !r.format.generated_marker && r.picture.is_none() => {
+                                Some(r.format.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| fmt.clone()),
                     picture: None,
                 }]
             };
@@ -1357,6 +1393,25 @@ mod tests {
         assert!(s.redo());
         assert_eq!(s.paragraph_text(0).as_deref(), Some("مرحبا بالعالم"));
         let _ = p2;
+    }
+
+    #[test]
+    fn multiline_replacement_is_a_single_checkpoint() {
+        let mut s = EditSession::new_blank(false);
+        s.insert_text(DocPos::default(), "abcdef", None, false)
+            .unwrap();
+        let range = DocRange::new(DocPos::new(0, 4), DocPos::new(0, 2));
+        let end = s.replace_selection(range, "X\r\nوسط\n\nY", None).unwrap();
+        assert_eq!(end, DocPos::new(3, 1));
+        assert_eq!(s.full_text(), "abX\nوسط\n\nYef");
+        assert!(s.undo());
+        assert_eq!(s.full_text(), "abcdef");
+        assert!(s
+            .replace_selection(range, &"x".repeat(MAX_INSERT_BYTES), None)
+            .is_err());
+        assert_eq!(s.full_text(), "abcdef");
+        assert!(s.redo());
+        assert_eq!(s.full_text(), "abX\nوسط\n\nYef");
     }
 
     #[test]

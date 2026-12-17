@@ -144,6 +144,7 @@ impl EditorController {
                             editor.cursor.visual = None;
                         }
                         Err(e) => {
+                            editor.cursor.visual = None;
                             editor.lines.clear();
                             error = Some(e);
                         }
@@ -296,8 +297,12 @@ impl EditorController {
         if let Some(fmt) = &self.typing {
             return Ok(fmt.clone());
         }
-        let p = self.paragraph()?;
-        let mut offset = self.cursor.range.ordered().0.offset;
+        let start = self.cursor.range.ordered().0;
+        let p = match &self.edit.document().blocks[start.block] {
+            Block::Paragraph(p) => p.as_ref(),
+            _ => self.paragraph()?,
+        };
+        let mut offset = start.offset;
         if !self.cursor.range.is_collapsed() {
             offset += 1;
         }
@@ -383,6 +388,13 @@ impl EditorController {
 
     fn replace(&mut self, range: DocRange, value: &str) -> Result<()> {
         let (start, end) = range.ordered();
+        if start.block < end.block
+            && self.edit.document().blocks[start.block..end.block]
+                .iter()
+                .any(|b| matches!(b, Block::Table(_)))
+        {
+            return Err("select text without crossing a table");
+        }
         let next = if let Some((r, c, _)) = self.cursor.cell {
             let Block::Table(rows) = &self.edit.document().blocks[start.block] else {
                 return Err("invalid table");
@@ -618,7 +630,11 @@ impl EditorController {
                 }
             }
             "text" => {
-                if !arg.is_empty() {
+                if !arg.is_empty()
+                    && !arg
+                        .chars()
+                        .any(|c| c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c))
+                {
                     self.replace(range, arg)?;
                 }
             }
@@ -628,7 +644,8 @@ impl EditorController {
                 } else if range.is_collapsed() {
                     self.edit.split_paragraph(pos)?
                 } else {
-                    self.edit.replace_selection(range, "\n", None)?
+                    self.replace(range, "\n")?;
+                    self.cursor.range.focus
                 };
                 self.cursor = Cursor::at(next);
                 self.typing = None;

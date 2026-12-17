@@ -152,3 +152,64 @@ fn rejected_replacement_keeps_document_and_selection() {
     };
     assert!(EditorController::new(EditSession::from_document(doc), None).is_err());
 }
+
+#[test]
+fn hit_test_format_and_navigate_across_pages_and_table_cells() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let c = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    send("text", "abc");
+    let y = ui.get_state().y + 3.;
+    ui.invoke_hit(0., y, false);
+    send("delete", "");
+    assert_eq!(c.borrow().session().full_text(), "bc");
+    ui.invoke_hit(0., y, false);
+    ui.invoke_hit(580., y, true);
+    send("font", "Caladea");
+    send("size", "16");
+    send("ink", "2686eb");
+    send("heading", "2");
+    send("center", "");
+    send("decimal", "");
+    {
+        let editor = c.borrow();
+        let Block::Paragraph(p) = &editor.session().document().blocks[0] else {
+            panic!()
+        };
+        let run = &p.runs[0].format;
+        assert_eq!(&*run.font, "Caladea");
+        assert_eq!(run.size, Some(16.));
+        assert_eq!(run.color, Some([38, 134, 235]));
+        assert_eq!(p.format.heading, 2);
+        assert_eq!(&*p.format.align, "center");
+        assert_eq!(&*p.format.list, "decimal");
+    }
+    send("bullet", "");
+    assert_eq!(ui.get_state().list, "bullet");
+    send("table", "");
+    send("text", "one");
+    send("next", "");
+    send("text", "two");
+    send("enter", "");
+    send("text", "after");
+    assert_eq!(c.borrow().session().full_text(), "bc\none\ttwo\n\t\nafter");
+    send("break", "");
+    send("text", "page two");
+    assert_eq!(ui.get_state().page, 1);
+    send("page", "0");
+    assert_eq!(ui.get_state().page, 0);
+    send("zoom", "10");
+    assert_eq!(ui.get_state().zoom, 110);
+    assert!(
+        ui.invoke_thumbnail(0, false, ui.get_state().version)
+            .size()
+            .width
+            > 0
+    );
+    send("block", "0");
+    assert_eq!(ui.get_state().block, 0);
+    assert!(ui.get_notice().is_empty());
+}

@@ -26,6 +26,8 @@ component Action inherits Rectangle {
     in property <bool> enabled: true;
     in property <string> path;
     in property <bool> heavy;
+    in property <bool> slant;
+    in property <bool> mirror;
     callback clicked();
     accessible-role: button;
     accessible-label: hint;
@@ -47,13 +49,16 @@ component Action inherits Rectangle {
     border-radius: segment ? 4px : (rail || kind == "" || kind == "chip" ? 8px : 6px);
     if root.path != "": Path {
         width: 16px; height: 16px;
-        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        x: root.label == "" ? (parent.width - self.width)/2 : root.mirror ? parent.width - 24px : 8px;
+        y: (parent.height - self.height)/2;
         viewbox-width: 16; viewbox-height: 16;
         stroke-width: 1.25px; stroke: root.ink; fill: transparent;
         commands: root.path;
     }
     if root.label != "": Text {
-        text: root.label; color: root.ink;
+        x: root.path == "" || root.mirror ? 0px : 19px;
+        width: parent.width - (root.path == "" ? 0px : 19px);
+        text: root.label; color: root.ink; font-italic: root.slant;
         font-size: root.segment || root.kind == "quiet" ? 11.5px : 12.5px;
         font-weight: root.primary || root.heavy || root.active ? 600 : 500;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
@@ -150,7 +155,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
         else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
-        else if name == "cancel" { root.dialog = ""; }
+        else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog != "close" { filename.focus(); }
@@ -172,6 +177,8 @@ export component DocumentEditor inherits Rectangle {
             else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
             else if e.text == Key.UpArrow { root.dispatch("up",extend); }
             else if e.text == Key.DownArrow { root.dispatch("down",extend); }
+            else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.state.page + 1) + ""); }
+            else if e.text == Key.PageUp { root.dispatch("page",max(0,root.state.page - 1) + ""); }
             else if e.text == Key.Home { root.dispatch("home",extend); }
             else if e.text == Key.End { root.dispatch("end",extend); }
             else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
@@ -248,12 +255,14 @@ export component DocumentEditor inherits Rectangle {
             }
             Action {
                 p: root.p; kind: "ghost"; x: root.ar ? 130px : parent.width - 198px; y: 8px; width: 68px; height: 30px;
+                path: "M2 2 H11 L14 5 V14 H2 Z M5 2 V6 H11 V2 M5 14 V9 H11 V14"; mirror: root.ar;
                 label: root.ar ? "حفظ" : "Save"; enabled: root.state.dirty;
                 clicked => { root.dispatch("save",""); }
             }
             Action {
                 p: root.p; kind: "primary"; x: root.ar ? 16px : parent.width - 122px; y: 8px; width: 106px; height: 30px;
-                label: root.ar ? "تصدير  ↓" : "↓  Export"; clicked => { root.dispatch("export",""); }
+                path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; mirror: root.ar;
+                label: root.ar ? "تصدير" : "Export"; clicked => { root.dispatch("export",""); }
             }
             Rectangle { y: 45px; height: 1px; background: root.p.outer; }
         }
@@ -279,12 +288,12 @@ export component DocumentEditor inherits Rectangle {
             }
             for tool[i] in [
                 {id:"bold",label:"B",on:root.state.bold},
-                {id:"italic",label:"𝐼",on:root.state.italic},
+                {id:"italic",label:"I",on:root.state.italic},
                 {id:"underline",label:"U̲",on:root.state.underline},
                 {id:"strike",label:"S̶",on:root.state.strike}
             ]: Action {
                 p: root.p; x: root.at(226px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                active: tool.on; label: tool.label; heavy: true; hint: tool.id;
+                active: tool.on; label: tool.label; slant: tool.id == "italic"; heavy: true; hint: tool.id;
                 clicked => { root.dispatch(tool.id,""); }
             }
             for tool[i] in ["start","center","end-align","justify"]: Action {
@@ -364,10 +373,10 @@ export component DocumentEditor inherits Rectangle {
                 background: root.p.stage; clip: true;
                 scroll := Flickable {
                     interactive: false;
-                    viewport-width: max(self.width, sheet.width + 72px);
-                    viewport-height: max(self.height, sheet.height + 72px);
+                    content-width: max(self.width, sheet.width + 72px);
+                    content-height: max(self.height, sheet.height + 72px);
                     sheet := Rectangle {
-                        x: (scroll.viewport-width - self.width) / 2; y: 36px;
+                        x: (scroll.content-width - self.width) / 2; y: 36px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
                         background: root.p.page; border-color: root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
@@ -400,8 +409,8 @@ export component DocumentEditor inherits Rectangle {
                                     if self.pressed { root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,true); }
                                 }
                                 scroll-event(e) => {
-                                    scroll.viewport-y = clamp(scroll.viewport-y + e.delta-y, scroll.height - scroll.viewport-height, 0px);
-                                    scroll.viewport-x = clamp(scroll.viewport-x + e.delta-x, scroll.width - scroll.viewport-width, 0px);
+                                    scroll.content-y = clamp(scroll.content-y + e.delta-y, scroll.height - scroll.content-height, 0px);
+                                    scroll.content-x = clamp(scroll.content-x + e.delta-x, scroll.width - scroll.content-width, 0px);
                                     return accept;
                                 }
                             }
@@ -505,8 +514,8 @@ export component DocumentEditor inherits Rectangle {
     changed state => {
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;
-        scroll.viewport-x = clamp(clamp(scroll.viewport-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.viewport-width,0px);
-        scroll.viewport-y = clamp(clamp(scroll.viewport-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.viewport-height,0px);
+        scroll.content-x = clamp(clamp(scroll.content-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.content-width,0px);
+        scroll.content-y = clamp(clamp(scroll.content-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.content-height,0px);
     }
     Rectangle {
         visible: root.dialog != ""; background: #00000055;
