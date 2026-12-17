@@ -572,47 +572,102 @@ impl EditSession {
         }
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut staged = Self::from_document((*self.doc).clone());
-        let mut pos = staged.delete_range(range)?;
         let breaks = text.matches('\n').count();
-        if breaks == 0 {
-            pos = staged.insert_text(pos, &text, format, false)?;
-        } else {
-            // Split once, then splice all new paragraphs in one pass. A multiline
-            // paste must not clone the entire document for each clipboard line.
-            if staged.block_count().saturating_add(breaks) > MAX_BLOCKS {
-                return Err("document block limit exceeded");
+        let (raw_start, raw_end) = range.ordered();
+        let pos = if breaks == 0 && raw_start.block == raw_end.block {
+            // Splice directly against the original paragraph's grapheme boundaries so
+            // deleting between regional indicators or combining marks never merges them
+            // and shifts the insertion point.
+            let start = staged.clamp_pos(raw_start)?;
+            let end = staged.clamp_pos(raw_end)?;
+            let removed = end.offset.saturating_sub(start.offset);
+            let para_bytes = match staged.doc.blocks.get(start.block) {
+                Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
+                _ => return Err("position is not inside a paragraph"),
+            };
+            if para_bytes
+                .saturating_sub(removed)
+                .saturating_add(text.len())
+                > MAX_PARAGRAPH_BYTES
+            {
+                return Err("paragraph text exceeds 128 KiB layout limit");
             }
-            if document_text_bytes(&staged.doc).saturating_add(text.len() - breaks) > MAX_DOC_BYTES
+            if document_text_bytes(&staged.doc)
+                .saturating_sub(removed)
+                .saturating_add(text.len())
+                > MAX_DOC_BYTES
             {
                 return Err("document text exceeds size limit");
             }
-            let mut parts = text.split('\n');
-            let first = parts.next().unwrap_or_default();
-            let mut tail = staged.split_paragraph(pos)?;
-            staged.insert_text(pos, first, format, false)?;
-            let last = parts.next_back().unwrap_or_default();
-            tail = staged.insert_text(tail, last, format, false)?;
-            let Block::Paragraph(p) = &staged.doc.blocks[tail.block] else {
-                return Err("expected paragraph");
-            };
-            let style = p.format.clone();
-            let middle = parts.map(|part| {
-                let mut p = Paragraph {
-                    format: style.clone(),
-                    runs: Vec::new(),
+            if removed > 0 || !text.is_empty() {
+                let Block::Paragraph(ref mut para) = staged.doc_mut().blocks[start.block] else {
+                    return Err("position is not inside a paragraph");
                 };
-                if !part.is_empty() {
-                    insert_into_paragraph(&mut p, 0, part, format);
+                let (mut left, mid_right) = split_runs_at(para, start.offset);
+                let (_, right) = split_runs_at(para, end.offset);
+                if !text.is_empty() {
+                    let mut fmt = format
+                        .cloned()
+                        .or_else(|| left.last().map(|r| r.format.clone()))
+                        .or_else(|| mid_right.first().map(|r| r.format.clone()))
+                        .or_else(|| right.first().map(|r| r.format.clone()))
+                        .unwrap_or_else(|| para.format.clone());
+                    fmt.generated_marker = false;
+                    left.push(Run {
+                        text: text.clone(),
+                        format: fmt,
+                        picture: None,
+                    });
                 }
-                Block::Paragraph(Box::new(p))
-            });
-            staged
-                .doc_mut()
-                .blocks
-                .splice(tail.block..tail.block, middle);
-            rebase_sections_insert(&mut staged.doc_mut().sections, tail.block, breaks - 1);
-            pos = DocPos::new(tail.block + breaks - 1, tail.offset);
-        }
+                left.extend(right);
+                para.runs = coalesce_runs(left);
+                staged.revision = staged.alloc_revision();
+            }
+            DocPos::new(start.block, start.offset + text.len())
+        } else {
+            let mut pos = staged.delete_range(range)?;
+            if breaks == 0 {
+                pos = staged.insert_text(pos, &text, format, false)?;
+            } else {
+                // Split once, then splice all new paragraphs in one pass. A multiline
+                // paste must not clone the entire document for each clipboard line.
+                if staged.block_count().saturating_add(breaks) > MAX_BLOCKS {
+                    return Err("document block limit exceeded");
+                }
+                if document_text_bytes(&staged.doc).saturating_add(text.len() - breaks)
+                    > MAX_DOC_BYTES
+                {
+                    return Err("document text exceeds size limit");
+                }
+                let mut parts = text.split('\n');
+                let first = parts.next().unwrap_or_default();
+                let mut tail = staged.split_paragraph(pos)?;
+                staged.insert_text(pos, first, format, false)?;
+                let last = parts.next_back().unwrap_or_default();
+                tail = staged.insert_text(tail, last, format, false)?;
+                let Block::Paragraph(p) = &staged.doc.blocks[tail.block] else {
+                    return Err("expected paragraph");
+                };
+                let style = p.format.clone();
+                let middle = parts.map(|part| {
+                    let mut p = Paragraph {
+                        format: style.clone(),
+                        runs: Vec::new(),
+                    };
+                    if !part.is_empty() {
+                        insert_into_paragraph(&mut p, 0, part, format);
+                    }
+                    Block::Paragraph(Box::new(p))
+                });
+                staged
+                    .doc_mut()
+                    .blocks
+                    .splice(tail.block..tail.block, middle);
+                rebase_sections_insert(&mut staged.doc_mut().sections, tail.block, breaks - 1);
+                pos = DocPos::new(tail.block + breaks - 1, tail.offset);
+            }
+            pos
+        };
         if staged.revision != 0 {
             self.push_undo_checkpoint();
             self.last_typing_pos = None;

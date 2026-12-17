@@ -200,12 +200,17 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     {
         return Err(REVISION_SAVE_ERROR);
     }
+    let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
     if !doc.header.is_empty()
         || !doc.footer.is_empty()
         || !doc.running.is_empty()
         || !doc.footnotes.is_empty()
         || !doc.endnotes.is_empty()
         || !doc.comments.is_empty()
+        || doc.any_paragraph(|p| {
+            is_comment(p.format.change.as_ref())
+                || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
+        })
     {
         return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
     }
@@ -1936,6 +1941,29 @@ mod tests {
         assert!(
             err.contains("comments"),
             "expected comments error, got: {err}"
+        );
+
+        // 3. Programmatic Document with Change::Comment on a body run and empty doc.comments
+        //    must still be rejected by the comments guard rather than silently losing metadata.
+        let mut standalone_comment = Document::default();
+        standalone_comment
+            .blocks
+            .push(Block::Paragraph(Box::new(Paragraph {
+                format: Format::default(),
+                runs: vec![crate::Run {
+                    text: "Annotated".into(),
+                    format: Format {
+                        change: Some(Change::Comment),
+                        ..Default::default()
+                    },
+                    picture: None,
+                }],
+            })));
+        let standalone_err = write_docx(&standalone_comment).unwrap_err();
+        assert_ne!(standalone_err, REVISION_SAVE_ERROR);
+        assert!(
+            standalone_err.contains("comments"),
+            "expected comments error for standalone Change::Comment, got: {standalone_err}"
         );
     }
 }

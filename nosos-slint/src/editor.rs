@@ -440,10 +440,12 @@ impl EditorController {
         };
         if let Some(j) = target {
             let next = self.line(&self.lines[j]);
-            if matches!(cmd, "left" | "right") {
-                // Visual horizontal wrap always enters the adjacent line on the opposite
-                // visual edge (right enters left edge, left enters right edge), regardless
-                // of whether the run direction matches the paragraph's base direction.
+            let same_paragraph = self.lines[j].block == self.lines[i].block
+                && self.lines[j].cell == self.lines[i].cell;
+            if matches!(cmd, "left" | "right") && same_paragraph {
+                // Visual horizontal soft-wrap within the same paragraph always enters the
+                // adjacent line on the opposite visual edge (right enters left, left enters
+                // right), even when an embedded bidi run opposes the paragraph base direction.
                 let enter_right = cmd == "left";
                 let edge = next.line.hit(if enter_right {
                     f32::INFINITY
@@ -452,8 +454,9 @@ impl EditorController {
                 });
                 return self.go(j, edge.byte, Some(edge.x), extend);
             }
-            if matches!(cmd, "next" | "previous") {
-                // At a soft wrap or cell jump keep the chosen logical boundary and bidi edge.
+            if matches!(cmd, "left" | "right" | "next" | "previous") {
+                // Crossing into another paragraph or table cell enters its logical boundary
+                // (start when moving forward, end when moving backward) with matching bidi edge.
                 let end = if forward {
                     next.line.range.start
                 } else {
@@ -537,6 +540,37 @@ impl EditorController {
         Ok(false)
     }
 
+    fn range_preserves_rich_runs(&self, start: usize, end: usize) -> Result<bool> {
+        let para = self.paragraph()?;
+        let mut cursor = 0usize;
+        let mut first_fmt: Option<&Format> = None;
+        for run in &para.runs {
+            let next = cursor + run.text.len();
+            if next > start && cursor < end {
+                if run.picture.is_some() || run.format.link.is_some() {
+                    return Ok(false);
+                }
+                if let Some(prev) = first_fmt {
+                    if prev.bold != run.format.bold
+                        || prev.italic != run.format.italic
+                        || prev.underline != run.format.underline
+                        || prev.strike != run.format.strike
+                        || prev.color != run.format.color
+                        || prev.highlight != run.format.highlight
+                        || prev.size != run.format.size
+                        || prev.font != run.format.font
+                    {
+                        return Ok(false);
+                    }
+                } else {
+                    first_fmt = Some(&run.format);
+                }
+            }
+            cursor = next;
+        }
+        Ok(true)
+    }
+
     fn replace_paragraph_text(&mut self, arg: &str) -> Result<()> {
         let pos = self.cursor.range.focus;
         let old = self.text()?;
@@ -579,6 +613,9 @@ impl EditorController {
         }
         if insert.contains('\u{FFFC}') || self.range_touches_picture(del_start, del_end)? {
             return Err("inline pictures cannot be replaced as plain text");
+        }
+        if !self.range_preserves_rich_runs(del_start, del_end)? {
+            return Err("rich paragraph formatting cannot be replaced as plain text");
         }
         self.replace_input(
             DocRange::new(
@@ -1113,6 +1150,9 @@ impl EditorController {
             "inline pictures cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال الصور المضمّنة بنص عادي."
             }
+            "rich paragraph formatting cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال فقرة منسّقة أو ذات روابط بنص عادي."
+            }
             "select text within one cell" if ar => "حدد النص داخل خلية واحدة.",
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
             _ => message,
@@ -1446,5 +1486,65 @@ mod tests {
         assert!(e.replace_paragraph_text("X\u{FFFC}Y").is_err());
         assert!(e.replace_paragraph_text("AC").is_err());
         assert_eq!(e.edit.full_text(), "A\u{FFFC}C");
+    }
+
+    #[test]
+    fn round3_rich_accessible_rejection_mixed_para_crossing_and_regional_indicator_replace() {
+        // 1. P1: Accessible SetValue("XBY") across [plain A, bold+link B, plain C] must be rejected.
+        let mut doc = EditSession::new_blank(false).document().clone();
+        doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format {
+                        bold: true,
+                        link: Some("https://example.com".into()),
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "C".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        assert!(e.replace_paragraph_text("XBY").is_err());
+        assert_eq!(e.edit.full_text(), "ABC");
+
+        // 2. P2: Shift+Right from end of LTR paragraph "A" into RTL paragraph "سلام" enters logical start (0).
+        let mut s = EditSession::new_blank(false);
+        let p = s.insert_text(DocPos::default(), "A", None, false).unwrap();
+        let p2 = s.split_paragraph(p).unwrap();
+        s.apply_paragraph_format(
+            p2.block,
+            p2.block,
+            &ParaFormatPatch {
+                rtl: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.insert_text(p2, "سلام", None, false).unwrap();
+        let mut e2 = EditorController::new(s, None).unwrap();
+        e2.go(0, 1, None, false).unwrap();
+        e2.move_cursor("right", true).unwrap();
+        assert_eq!(e2.cursor.range.focus, DocPos::new(1, 0));
+
+        // 3. P2: Replacing "x" with "y" between regional indicators "🇦x🇧" must yield "🇦y🇧", not "y🇦🇧".
+        let mut s3 = EditSession::new_blank(false);
+        s3.insert_text(DocPos::default(), "🇦x🇧", None, false)
+            .unwrap();
+        let mut e3 = EditorController::new(s3, None).unwrap();
+        e3.transact(|e| e.replace_paragraph_text("🇦y🇧")).unwrap();
+        assert_eq!(e3.edit.full_text(), "🇦y🇧");
     }
 }
