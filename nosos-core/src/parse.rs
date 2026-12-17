@@ -372,9 +372,29 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
-            "ins" | "del" | "delText" | "moveFrom" | "moveTo" | "rPrChange" | "pPrChange"
-            | "sectPrChange" | "tblPrChange" | "trPrChange" | "tcPrChange" | "cellIns"
-            | "cellDel" | "cellMerge" | "moveFromRangeStart" | "moveToRangeStart"
+            "ins"
+            | "del"
+            | "delText"
+            | "moveFrom"
+            | "moveTo"
+            | "rPrChange"
+            | "pPrChange"
+            | "sectPrChange"
+            | "tblPrChange"
+            | "tblPrExChange"
+            | "tblGridChange"
+            | "trPrChange"
+            | "tcPrChange"
+            | "numberingChange"
+            | "cellIns"
+            | "cellDel"
+            | "cellMerge"
+            | "moveFromRangeStart"
+            | "moveToRangeStart"
+            | "customXmlInsRangeStart"
+            | "customXmlDelRangeStart"
+            | "customXmlMoveFromRangeStart"
+            | "customXmlMoveToRangeStart"
                 if self.word =>
             {
                 self.doc.has_revisions = true;

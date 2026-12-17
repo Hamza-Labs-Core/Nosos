@@ -327,6 +327,12 @@ impl EditSession {
         self.revision
     }
 
+    /// Break consecutive typing coalescing (e.g. after cursor navigation or selection change).
+    pub fn break_typing_coalesce(&mut self) {
+        self.last_typing_pos = None;
+        self.last_typing_explicit_fmt = None;
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }

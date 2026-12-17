@@ -306,6 +306,7 @@ impl EditorController {
             visual: x.filter(|_| requested == offset).map(|x| (i, x)),
         };
         self.typing = None;
+        self.edit.break_typing_coalesce();
         Ok(())
     }
 
@@ -439,9 +440,20 @@ impl EditorController {
         };
         if let Some(j) = target {
             let next = self.line(&self.lines[j]);
-            if matches!(cmd, "left" | "right" | "next" | "previous") {
-                // At a soft wrap the two lines share a byte. Keep the chosen
-                // visual line (upstream end or downstream start) and bidi edge.
+            if matches!(cmd, "left" | "right") {
+                // Visual horizontal wrap always enters the adjacent line on the opposite
+                // visual edge (right enters left edge, left enters right edge), regardless
+                // of whether the run direction matches the paragraph's base direction.
+                let enter_right = cmd == "left";
+                let edge = next.line.hit(if enter_right {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                });
+                return self.go(j, edge.byte, Some(edge.x), extend);
+            }
+            if matches!(cmd, "next" | "previous") {
+                // At a soft wrap or cell jump keep the chosen logical boundary and bidi edge.
                 let end = if forward {
                     next.line.range.start
                 } else {
@@ -481,17 +493,101 @@ impl EditorController {
         }
     }
 
+    fn clamp_grapheme_boundary(text: &str, byte_offset: usize) -> usize {
+        let target = byte_offset.min(text.len());
+        if target == text.len() {
+            return target;
+        }
+        let mut last = 0usize;
+        for (idx, _) in text.grapheme_indices(true) {
+            if idx > target {
+                break;
+            }
+            last = idx;
+        }
+        last
+    }
+
     fn select_offsets(&mut self, anchor: i32, caret: i32) -> Result<()> {
         let text = self.text()?;
         let block = self.cursor.range.focus.block;
+        let marker = self.marker_len(block);
         let position = |offset: i32| {
-            let byte = (offset.max(0) as usize).clamp(self.marker_len(block), text.len());
-            DocPos::new(block, text.floor_char_boundary(byte))
+            let byte = (offset.max(0) as usize).clamp(marker, text.len());
+            let aligned = Self::clamp_grapheme_boundary(&text, byte).max(marker);
+            DocPos::new(block, aligned)
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
         self.cursor.visual = None;
         self.typing = None;
+        self.edit.break_typing_coalesce();
         Ok(())
+    }
+
+    fn range_touches_picture(&self, start: usize, end: usize) -> Result<bool> {
+        let para = self.paragraph()?;
+        let mut cursor = 0usize;
+        for run in &para.runs {
+            let next = cursor + run.text.len();
+            if run.picture.is_some() && next > start && cursor < end {
+                return Ok(true);
+            }
+            cursor = next;
+        }
+        Ok(false)
+    }
+
+    fn replace_paragraph_text(&mut self, arg: &str) -> Result<()> {
+        let pos = self.cursor.range.focus;
+        let old = self.text()?;
+        let marker = self.marker_len(pos.block);
+        let old_body = &old[marker..];
+        let new_body = if marker > 0 {
+            arg.strip_prefix(&old[..marker]).unwrap_or(arg)
+        } else {
+            arg
+        };
+        let old_g: Vec<(usize, &str)> = old_body.grapheme_indices(true).collect();
+        let new_g: Vec<(usize, &str)> = new_body.grapheme_indices(true).collect();
+        let mut p = 0usize;
+        while p < old_g.len() && p < new_g.len() && old_g[p].1 == new_g[p].1 {
+            p += 1;
+        }
+        let mut s = 0usize;
+        while p + s < old_g.len()
+            && p + s < new_g.len()
+            && old_g[old_g.len() - 1 - s].1 == new_g[new_g.len() - 1 - s].1
+        {
+            s += 1;
+        }
+        let del_start = marker + old_g.get(p).map_or(old_body.len(), |(i, _)| *i);
+        let del_end = marker
+            + if s == 0 {
+                old_body.len()
+            } else {
+                old_g[old_g.len() - s].0
+            };
+        let ins_start = new_g.get(p).map_or(new_body.len(), |(i, _)| *i);
+        let ins_end = if s == 0 {
+            new_body.len()
+        } else {
+            new_g[new_g.len() - s].0
+        };
+        let insert = &new_body[ins_start..ins_end];
+        if del_start == del_end && insert.is_empty() {
+            return Ok(());
+        }
+        if insert.contains('\u{FFFC}') || self.range_touches_picture(del_start, del_end)? {
+            return Err("inline pictures cannot be replaced as plain text");
+        }
+        self.replace_input(
+            DocRange::new(
+                DocPos::new(pos.block, del_start),
+                DocPos::new(pos.block, del_end),
+            ),
+            insert,
+            false,
+        )
     }
 
     fn input_edited(&mut self, value: &str, caret: i32) -> Result<()> {
@@ -507,29 +603,54 @@ impl EditorController {
         if !old.is_char_boundary(lo) || !old.is_char_boundary(hi) {
             return Err("invalid input selection");
         }
-        if prefix.starts_with(&old[..lo]) && suffix == &old[hi..] {
-            return self.replace_input(range, &prefix[lo..], false);
+        if prefix.starts_with(&old[..lo])
+            && suffix == &old[hi..]
+            && Self::clamp_grapheme_boundary(&old, lo) == lo
+            && Self::clamp_grapheme_boundary(&old, hi) == hi
+        {
+            let inserted = &prefix[lo..];
+            if inserted.contains('\u{FFFC}') || self.range_touches_picture(lo, hi)? {
+                return Err("inline pictures cannot be replaced as plain text");
+            }
+            return self.replace_input(range, inserted, false);
         }
         // Some input methods reconvert preceding text by requesting their own
-        // replacement range. Preserve all runs outside that UTF-8 range.
+        // replacement range. Align both boundaries to grapheme clusters so core
+        // deletion never strips an Arabic base letter when only a diacritic changed.
         let left = old
             .strip_suffix(suffix)
             .ok_or("invalid input replacement")?;
-        let start = left
+        let raw_start = left
             .chars()
             .zip(prefix.chars())
             .take_while(|(a, b)| a == b)
             .map(|(c, _)| c.len_utf8())
             .sum::<usize>();
+        let start = Self::clamp_grapheme_boundary(&old, raw_start);
+        let raw_end = left.len();
+        let end = if Self::clamp_grapheme_boundary(&old, raw_end) == raw_end {
+            raw_end
+        } else {
+            old.grapheme_indices(true)
+                .find(|&(i, _)| i > raw_end)
+                .map_or(old.len(), |(i, _)| i)
+        };
         if start < self.marker_len(focus.block) || range.anchor.block != focus.block {
             return Err("invalid input replacement");
+        }
+        let mut replacement = prefix[start..].to_string();
+        if end > raw_end {
+            replacement.push_str(&old[raw_end..end]);
+        }
+        if replacement.contains('\u{FFFC}') || self.range_touches_picture(start, end)? {
+            return Err("inline pictures cannot be replaced as plain text");
         }
         self.replace_input(
             DocRange::new(
                 DocPos::new(focus.block, start),
-                DocPos::new(focus.block, left.len()),
+                DocPos::new(focus.block, end),
             ),
-            &prefix[start..],
+            &replacement,
             false,
         )
     }
@@ -790,11 +911,7 @@ impl EditorController {
                 }
             }
             "commit" => self.replace_input(range, arg, false)?,
-            "paragraph-text" => {
-                let end = DocPos::new(pos.block, self.text()?.len());
-                let start = DocPos::new(pos.block, self.marker_len(pos.block));
-                self.replace_input(DocRange::new(start, end), arg, false)?;
-            }
+            "paragraph-text" => self.replace_paragraph_text(arg)?,
             "text" => {
                 if !arg.is_empty()
                     && !arg
@@ -846,6 +963,7 @@ impl EditorController {
                 self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
                 self.cursor.visual = None;
                 self.typing = None;
+                self.edit.break_typing_coalesce();
             }
             "copy" | "cut" => {
                 self.copy()?;
@@ -991,6 +1109,9 @@ impl EditorController {
             "formatting is available in body paragraphs" if ar => "التنسيق متاح لفقرات المستند.",
             "rich table cells cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
+            }
+            "inline pictures cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال الصور المضمّنة بنص عادي."
             }
             "select text within one cell" if ar => "حدد النص داخل خلية واحدة.",
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
@@ -1213,5 +1334,119 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right() {
+        let mut s = EditSession::new_blank(false);
+        let arabic = "عربي".repeat(90);
+        s.insert_text(DocPos::default(), &arabic, None, false)
+            .unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        assert!(
+            e.lines.len() >= 3,
+            "expected wrapped Arabic run across >= 3 lines"
+        );
+        // Walk from the visual left edge of line 0 to its visual right edge.
+        let line0_right = e.line(&e.lines[0]).line.hit(f32::INFINITY);
+        e.go(0, line0_right.byte, Some(line0_right.x), false)
+            .unwrap();
+        // One Right crosses from line 0 onto line 1's visual LEFT edge.
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.cursor.visual.map(|(_, x)| x), Some(0.0));
+        // Another Right must step within line 1, never skip line 1 to line 2.
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(
+            e.current(),
+            Some(1),
+            "second Right must remain on line 1 instead of skipping it"
+        );
+    }
+
+    #[test]
+    fn cursor_navigation_breaks_typing_undo_coalescing() {
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        e.replace(e.cursor.range, "a").unwrap();
+        e.relayout().unwrap();
+        e.move_cursor("left", false).unwrap();
+        e.move_cursor("right", false).unwrap();
+        e.replace(e.cursor.range, "b").unwrap();
+        e.relayout().unwrap();
+        assert_eq!(e.edit.full_text(), "ab");
+        assert!(e.edit.undo());
+        assert_eq!(
+            e.edit.full_text(),
+            "a",
+            "navigation between 'a' and 'b' must create a separate undo checkpoint"
+        );
+    }
+
+    #[test]
+    fn ime_reconversion_of_arabic_diacritic_preserves_base_letter() {
+        let mut s = EditSession::new_blank(true);
+        s.insert_text(DocPos::default(), "بَ", None, false).unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        // Caret at end of "بَ" (4 bytes), IME replaces with "بِ" via replacement range.
+        e.cursor.range = DocRange::collapsed(DocPos::new(0, "بَ".len()));
+        e.input_edited("بِ", "بِ".len() as i32).unwrap();
+        assert_eq!(
+            e.edit.full_text(),
+            "بِ",
+            "reconverting diacritic must preserve Arabic base letter"
+        );
+    }
+
+    #[test]
+    fn accessible_paragraph_text_preserves_inline_pictures_and_blocks_lossy_replace() {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let bold_fmt = Format {
+            bold: true,
+            ..Default::default()
+        };
+        let pic = nosos_core::Picture {
+            anchor: None,
+            data: Some(std::sync::Arc::from([0u8; 4])),
+            source: "word/media/image1.png".into(),
+            width: 10.0,
+            height: 10.0,
+        };
+        doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: bold_fmt,
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "\u{FFFC}".into(),
+                    format: Format::default(),
+                    picture: Some(pic),
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        // Editing text after the inline picture preserves both the picture run and bold run.
+        e.replace_paragraph_text("A\u{FFFC}C").unwrap();
+        e.relayout().unwrap();
+        let Block::Paragraph(ref p) = e.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(e.edit.full_text(), "A\u{FFFC}C");
+        assert!(p.runs[0].format.bold, "unchanged bold run must stay bold");
+        assert!(
+            p.runs.iter().any(|r| r.picture.is_some()),
+            "inline picture must remain intact after accessible edit"
+        );
+        // Attempting to replace across the inline picture must be rejected.
+        assert!(e.replace_paragraph_text("X\u{FFFC}Y").is_err());
+        assert!(e.replace_paragraph_text("AC").is_err());
+        assert_eq!(e.edit.full_text(), "A\u{FFFC}C");
     }
 }

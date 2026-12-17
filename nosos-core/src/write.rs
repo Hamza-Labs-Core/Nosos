@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
-use crate::{classify_link, Block, Color, Document, Format, LinkScheme, Paragraph, Result};
+use crate::{classify_link, Block, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -191,9 +191,10 @@ pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
+    let is_revision = |c: Option<Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
     if doc.has_revisions
         || doc.any_paragraph(|p| {
-            p.format.change.is_some() || p.runs.iter().any(|r| r.format.change.is_some())
+            is_revision(p.format.change) || p.runs.iter().any(|r| is_revision(r.format.change))
         })
     {
         return Err(REVISION_SAVE_ERROR);
@@ -1845,6 +1846,95 @@ mod tests {
         assert!(
             write_docx(eq_s.document()).is_err(),
             "6x120k '=' exceeding 48 MiB reader attribute budget must fail closed"
+        );
+    }
+
+    #[test]
+    fn structural_revisions_rejected_and_comments_not_misreported_as_revisions() {
+        let build_docx = |body_xml: &str, comments_xml: Option<&str>| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            let mut z = ZipWriter::new(&mut buf);
+            let opt = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            z.start_file("[Content_Types].xml", opt).unwrap();
+            let comments_override = if comments_xml.is_some() {
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#
+            } else {
+                ""
+            };
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Types xmlns="{CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>{comments_override}</Types>"#
+            )
+            .unwrap();
+            z.start_file("_rels/.rels", opt).unwrap();
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}"><Relationship Id="rId1" Type="{OFFICE_DOC_REL_TYPE}" Target="word/document.xml"/></Relationships>"#
+            )
+            .unwrap();
+            z.start_file("word/_rels/document.xml.rels", opt).unwrap();
+            let comments_rel = if comments_xml.is_some() {
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#
+            } else {
+                ""
+            };
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}">{comments_rel}</Relationships>"#
+            )
+            .unwrap();
+            z.start_file("word/document.xml", opt).unwrap();
+            write!(
+                z,
+                r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body_xml}</w:body></w:document>"#
+            )
+            .unwrap();
+            if let Some(cxml) = comments_xml {
+                z.start_file("word/comments.xml", opt).unwrap();
+                write!(z, "{cxml}").unwrap();
+            }
+            z.finish().unwrap();
+            buf.into_inner()
+        };
+
+        // 1. Structural revisions without changed text must set has_revisions and fail with REVISION_SAVE_ERROR.
+        for (name, xml) in [
+            (
+                "tblGridChange",
+                r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:tblGridChange w:id="1"><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            ),
+            (
+                "tblPrExChange",
+                r#"<w:tbl><w:tr><w:tblPrEx><w:tblPrExChange w:id="1" w:author="A"><w:tblPrEx/></w:tblPrExChange></w:tblPrEx><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            ),
+            (
+                "numberingChange",
+                r#"<w:p><w:pPr><w:numPr><w:numberingChange w:id="1" w:author="A"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#,
+            ),
+        ] {
+            let bytes = build_docx(xml, None);
+            let doc = crate::parse(&bytes).unwrap();
+            assert!(doc.has_revisions, "{name} must set doc.has_revisions");
+            assert_eq!(write_docx(&doc), Err(REVISION_SAVE_ERROR), "{name}");
+        }
+
+        // 2. Ordinary comments without tracked changes must NOT be reported as tracked revisions.
+        let comment_bytes = build_docx(
+            r#"<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Hello</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#,
+            Some(&format!(
+                r#"<?xml version="1.0"?><w:comments xmlns:w="{W_NS}"><w:comment w:id="0" w:author="A"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#
+            )),
+        );
+        let comment_doc = crate::parse(&comment_bytes).unwrap();
+        assert!(!comment_doc.has_revisions);
+        let err = write_docx(&comment_doc).unwrap_err();
+        assert_ne!(
+            err, REVISION_SAVE_ERROR,
+            "commented doc without revisions must not return REVISION_SAVE_ERROR"
+        );
+        assert!(
+            err.contains("comments"),
+            "expected comments error, got: {err}"
         );
     }
 }
