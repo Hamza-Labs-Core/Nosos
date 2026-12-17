@@ -546,7 +546,8 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
                             if r.text.is_empty() {
                                 continue;
                             }
-                            if r.format.bold {
+                            let emit_bold = r.format.bold && p.format.heading == 0;
+                            if emit_bold {
                                 out.push_str("**");
                             }
                             if r.format.italic {
@@ -562,7 +563,7 @@ pub fn export_text(doc: &Document, format: ExportFormat) -> Result<String> {
                             if r.format.italic {
                                 out.push('*');
                             }
-                            if r.format.bold {
+                            if emit_bold {
                                 out.push_str("**");
                             }
                         }
