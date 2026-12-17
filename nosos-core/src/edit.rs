@@ -1025,9 +1025,13 @@ mod tests {
         assert!(!s.is_dirty());
         assert_eq!(s.document().section.rtl, Some(true));
 
-        // Coalesced Arabic typing in paragraph 0.
-        let p1 = s.insert_text(DocPos::new(0, 0), "مرحبا", None, true).unwrap();
-        let p2 = s.insert_text(p1, " بالعالم", None, true).unwrap();
+        // Coalesced single-grapheme Arabic typing in paragraph 0.
+        let mut p2 = DocPos::new(0, 0);
+        for ch in "مرحبا بالعالم".chars() {
+            let mut buf = [0u8; 4];
+            let s_ch = ch.encode_utf8(&mut buf);
+            p2 = s.insert_text(p2, s_ch, None, true).unwrap();
+        }
         assert_eq!(s.paragraph_text(0).as_deref(), Some("مرحبا بالعالم"));
         assert!(s.is_dirty());
 
