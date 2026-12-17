@@ -1367,12 +1367,10 @@ mod tests {
     #[test]
     fn cursor_navigation_breaks_typing_undo_coalescing() {
         let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
-        e.replace(e.cursor.range, "a").unwrap();
-        e.relayout().unwrap();
+        e.transact(|e| e.replace(e.cursor.range, "a")).unwrap();
         e.move_cursor("left", false).unwrap();
         e.move_cursor("right", false).unwrap();
-        e.replace(e.cursor.range, "b").unwrap();
-        e.relayout().unwrap();
+        e.transact(|e| e.replace(e.cursor.range, "b")).unwrap();
         assert_eq!(e.edit.full_text(), "ab");
         assert!(e.edit.undo());
         assert_eq!(
@@ -1433,8 +1431,8 @@ mod tests {
         }));
         let mut e = EditorController::new(EditSession::from_document(doc), None).unwrap();
         // Editing text after the inline picture preserves both the picture run and bold run.
-        e.replace_paragraph_text("A\u{FFFC}C").unwrap();
-        e.relayout().unwrap();
+        e.transact(|e| e.replace_paragraph_text("A\u{FFFC}C"))
+            .unwrap();
         let Block::Paragraph(ref p) = e.edit.document().blocks[0] else {
             panic!("expected paragraph");
         };
