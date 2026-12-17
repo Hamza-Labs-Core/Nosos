@@ -388,32 +388,49 @@ impl EditorController {
             }
             _ => cmd == "down" || cmd == "next",
         };
-        let mut indexes = if forward {
-            i + 1..self.lines.len()
+        let target = if matches!(cmd, "next" | "previous") {
+            // Rows are drawn one visual line at a time across all columns.
+            // Tab visits each logical cell once, including multi-paragraph cells.
+            let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
+            let here = key(&self.lines[i]);
+            let candidates = self.lines.iter().enumerate().map(|(j, s)| (key(s), j));
+            if forward {
+                candidates.filter(|(k, _)| *k > here).min()
+            } else {
+                candidates.filter(|(k, _)| *k < here).max()
+            }
+            .map(|(_, j)| j)
+        } else if forward {
+            (i + 1 < self.lines.len()).then_some(i + 1)
         } else {
-            0..i
-        };
-        let matches = |j: &usize| {
-            !matches!(cmd, "next" | "previous") || !self.cursor.matches(&self.lines[*j])
-        };
-        let target = if forward {
-            indexes.find(matches)
-        } else {
-            indexes.rev().find(matches)
+            i.checked_sub(1)
         };
         if let Some(j) = target {
             let next = self.line(&self.lines[j]);
             if matches!(cmd, "left" | "right" | "next" | "previous") {
-                return self.go(
-                    j,
-                    if forward {
-                        next.line.range.start
-                    } else {
-                        next.line.range.end
-                    },
-                    None,
-                    extend,
-                );
+                // At a soft wrap the two lines share a byte. Keep the chosen
+                // visual line (upstream end or downstream start) and bidi edge.
+                let end = if forward {
+                    next.line.range.start
+                } else {
+                    next.line.range.end
+                };
+                let right = forward == next.line.rtl;
+                let edge = next.line.hit(if right {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                });
+                let x = if edge.byte == end {
+                    edge.x
+                } else {
+                    next.line
+                        .carets
+                        .iter()
+                        .find(|c| c.byte == end)
+                        .map_or(0., |c| c.x)
+                };
+                return self.go(j, end, Some(x), extend);
             }
             let caret = next.line.hit(row.bounds.x + x - next.bounds.x);
             self.go(j, caret.byte, Some(caret.x), extend)?;
@@ -1032,5 +1049,55 @@ mod tests {
         send(&mut e, "redo", "");
         send(&mut e, "redo", "");
         assert_eq!(e.cursor.range, end);
+    }
+
+    #[test]
+    fn soft_wrap_keeps_both_visual_positions_at_the_same_byte() {
+        let mut s = EditSession::new_blank(false);
+        s.insert_text(DocPos::default(), &"wrap ".repeat(90), None, false)
+            .unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        let boundary = e.line(&e.lines[1]).line.range.start;
+        assert_eq!(boundary, e.line(&e.lines[0]).line.range.end);
+        e.go(1, boundary, None, false).unwrap();
+        e.move_cursor("left", false).unwrap();
+        assert_eq!(e.current(), Some(0));
+        assert_eq!(e.cursor.range.focus.offset, boundary);
+        e.move_cursor("left", true).unwrap();
+        assert!(e.cursor.range.focus.offset < boundary);
+        e.move_cursor("right", false).unwrap();
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.cursor.range.focus.offset, boundary);
+        e.move_cursor("down", false).unwrap();
+        assert_eq!(e.current(), Some(2));
+        e.move_cursor("up", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        e.move_cursor("up", false).unwrap();
+        assert_eq!(e.current(), Some(0));
+    }
+
+    #[test]
+    fn tab_visits_wrapped_cells_in_logical_order_in_both_directions() {
+        for rtl in [false, true] {
+            let mut s = EditSession::new_blank(rtl);
+            s.insert_table(0, 2, 2).unwrap();
+            for c in 0..2 {
+                s.set_cell_text(1, 0, c, &"wrap ".repeat(50)).unwrap();
+            }
+            let mut e = EditorController::new(s, None).unwrap();
+            assert!(e.lines.len() > 6);
+            e.move_cursor("next", false).unwrap();
+            assert_eq!(e.cursor.cell, Some((0, 0, 0)));
+            for (dir, cells) in [
+                ("next", [(0, 1), (1, 0), (1, 1)]),
+                ("previous", [(1, 0), (0, 1), (0, 0)]),
+            ] {
+                for (r, c) in cells {
+                    e.move_cursor(dir, false).unwrap();
+                    assert_eq!(e.cursor.cell, Some((r, c, 0)));
+                }
+            }
+        }
     }
 }

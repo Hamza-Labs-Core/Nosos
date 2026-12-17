@@ -380,7 +380,7 @@ export component DocumentEditor inherits Rectangle {
                         x: (scroll.content-width - self.width) / 2; y: 36px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
-                        background: root.p.page; border-color: root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
+                        background: white; border-color: root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
                         Image {
                             x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
                             image-fit: fill; source: root.paper;
@@ -389,7 +389,7 @@ export component DocumentEditor inherits Rectangle {
                                 width: mark.w * root.scale * 1px; height: mark.h * root.scale * 1px;
                                 background: mark.label == "" ? #2686eb40 : transparent;
                                 if mark.label != "": Text {
-                                    text: mark.label; color: root.p.primary; font-size: 12px * root.scale;
+                                    text: mark.label; color: #080808; font-size: 12px * root.scale;
                                     horizontal-alignment: center; vertical-alignment: center;
                                 }
                             }
