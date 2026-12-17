@@ -323,6 +323,9 @@ fn native_composition_commits_once_and_flushes_before_commands() {
     input("ع", "");
     shortcut(&ui, "a");
     assert_eq!(text(), "a漢字عb");
+    input("discard", "");
+    key(&ui, Key::Escape);
+    assert_eq!(text(), "a漢字عb");
     input("ب", "");
     input("", "بِ");
     assert_eq!(text(), "بِ");

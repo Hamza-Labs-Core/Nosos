@@ -504,6 +504,9 @@ impl EditorController {
         let caret = usize::try_from(caret).map_err(|_| "invalid input position")?;
         let prefix = value.get(..caret).ok_or("invalid input position")?;
         let suffix = &value[caret..];
+        if !old.is_char_boundary(lo) || !old.is_char_boundary(hi) {
+            return Err("invalid input selection");
+        }
         if prefix.starts_with(&old[..lo]) && suffix == &old[hi..] {
             return self.replace_input(range, &prefix[lo..], false);
         }
@@ -977,7 +980,7 @@ impl EditorController {
                 if ar {
                     "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا."
                 } else {
-                    "DOCX cannot preserve tracked changes. Accept or reject them in the original document first."
+                    "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first."
                 }
             }
             m if ar && m.contains("lossy docx") => {

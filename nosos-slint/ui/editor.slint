@@ -32,7 +32,7 @@ component Action inherits Rectangle {
     accessible-role: button;
     accessible-label: hint;
     accessible-enabled: enabled;
-    Tooltip { text: root.hint; }
+    Tooltip { text: @markdown("\{root.hint}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
     private property <bool> rail: kind == "rail";
     private property <bool> primary: kind == "primary";
@@ -84,7 +84,7 @@ component Pick inherits Rectangle {
     border-color: p.divider; border-width: chip ? 0px : 1px; border-radius: 6px;
     accessible-role: button; accessible-label: hint; accessible-value: value;
     accessible-action-default => { popup.show(); }
-    Tooltip { text: root.hint; }
+    Tooltip { text: @markdown("\{root.hint}"); }
     Text {
         x: root.rtl ? 20px : 9px; width: parent.width - 29px;
         horizontal-alignment: root.rtl ? right : left;
@@ -398,6 +398,7 @@ export component DocumentEditor inherits Rectangle {
                                 }
                                 if e.text == Key.Escape && self.preedit-text != "" {
                                     self.clear-focus();
+                                    root.command("refresh", "");
                                     root.focus-editor();
                                     return accept;
                                 }
@@ -550,7 +551,7 @@ export component DocumentEditor inherits Rectangle {
                             private property <string> color-name: root.ar ? ["أسود","رمادي","أزرق","بنفسجي","أخضر"][i] : ["Black","Gray","Blue","Purple","Green"][i];
                             accessible-action-default => { root.dispatch("ink",swatch.hex); }
                             accessible-label: color-name;
-                            Tooltip { text: color-name; }
+                            Tooltip { text: @markdown("\{color-name}"); }
                             width: 27px; height: 27px; border-radius: 14px; border-width: 2px;
                             border-color: root.state.ink == swatch.hex ? root.p.accent : transparent;
                             Rectangle { x: 3.5px; y: 3.5px; width: 20px; height: 20px; border-radius: 10px;
