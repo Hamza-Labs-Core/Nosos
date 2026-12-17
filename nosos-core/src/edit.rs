@@ -549,7 +549,9 @@ impl EditSession {
                 Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
                 _ => return Err("end position is not inside a paragraph"),
             };
-            let merged_len = start.offset.saturating_add(end_para_len.saturating_sub(end.offset));
+            let merged_len = start
+                .offset
+                .saturating_add(end_para_len.saturating_sub(end.offset));
             if merged_len > MAX_PARAGRAPH_BYTES {
                 return Err("merged paragraph exceeds 128 KiB layout limit");
             }
@@ -687,7 +689,11 @@ impl EditSession {
                 continue;
             };
             let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
-            let seg_start = if b_idx == start.block { start.offset } else { 0 };
+            let seg_start = if b_idx == start.block {
+                start.offset
+            } else {
+                0
+            };
             let seg_end = if b_idx == end.block {
                 end.offset
             } else {
@@ -733,7 +739,11 @@ impl EditSession {
                 continue;
             };
             let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
-            let seg_start = if b_idx == start.block { start.offset } else { 0 };
+            let seg_start = if b_idx == start.block {
+                start.offset
+            } else {
+                0
+            };
             let seg_end = if b_idx == end.block {
                 end.offset
             } else {
@@ -919,7 +929,13 @@ impl EditSession {
     }
 
     /// Replace the text of cell `(row, col)` inside table block `block`.
-    pub fn set_cell_text(&mut self, block: usize, row: usize, col: usize, text: &str) -> Result<()> {
+    pub fn set_cell_text(
+        &mut self,
+        block: usize,
+        row: usize,
+        col: usize,
+        text: &str,
+    ) -> Result<()> {
         self.ensure_editable()?;
         if text.len() > MAX_PARAGRAPH_BYTES {
             return Err("cell text exceeds 128 KiB layout limit");
@@ -1014,8 +1030,8 @@ fn approx_format_heap_bytes(f: &Format) -> usize {
 }
 
 fn approx_para_bytes(p: &Paragraph) -> usize {
-    let mut bytes = std::mem::size_of::<Paragraph>()
-        .saturating_add(approx_format_heap_bytes(&p.format));
+    let mut bytes =
+        std::mem::size_of::<Paragraph>().saturating_add(approx_format_heap_bytes(&p.format));
     for r in &p.runs {
         bytes = bytes
             .saturating_add(std::mem::size_of::<Run>())
@@ -1039,13 +1055,15 @@ fn approx_section_bytes(s: &Section) -> usize {
 }
 
 pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
-    let mut total = std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
+    let mut total =
+        std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
     for b in &doc.blocks {
         total = total.saturating_add(std::mem::size_of::<Block>());
         match b {
             Block::Paragraph(p) => total = total.saturating_add(approx_para_bytes(p)),
             Block::Table(rows) => {
-                total = total.saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
+                total = total
+                    .saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
                 for r in rows {
                     for c in r {
                         total = total.saturating_add(std::mem::size_of::<Cell>());
@@ -1203,7 +1221,9 @@ fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
             continue;
         }
         if let Some(prev) = out.last_mut() {
-            if prev.picture.is_none() && run.picture.is_none() && formats_match(&prev.format, &run.format)
+            if prev.picture.is_none()
+                && run.picture.is_none()
+                && formats_match(&prev.format, &run.format)
             {
                 prev.text.push_str(&run.text);
                 continue;
@@ -1311,11 +1331,16 @@ mod tests {
             },
         )
         .unwrap();
-        let end = s.insert_text(DocPos::new(0, 0), "Title", None, false).unwrap();
+        let end = s
+            .insert_text(DocPos::new(0, 0), "Title", None, false)
+            .unwrap();
         let body = s.split_paragraph(end).unwrap();
         assert_eq!(body, DocPos::new(1, 0));
         if let Block::Paragraph(p) = &s.document().blocks[1] {
-            assert_eq!(p.format.heading, 0, "Enter at end of Heading 1 starts normal paragraph");
+            assert_eq!(
+                p.format.heading, 0,
+                "Enter at end of Heading 1 starts normal paragraph"
+            );
         }
         let tbl = s.insert_table(1, 2, 2).unwrap();
         s.set_cell_text(tbl, 0, 1, "Cell B1").unwrap();

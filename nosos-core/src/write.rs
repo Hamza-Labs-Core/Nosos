@@ -115,13 +115,21 @@ fn write_run_props(f: &Format, out: &mut String) {
         inner.push_str("<w:b w:val=\"0\"/>");
     }
     if let Some(cs_b) = f.cs_bold {
-        inner.push_str(if cs_b { "<w:bCs/>" } else { "<w:bCs w:val=\"0\"/>" });
+        inner.push_str(if cs_b {
+            "<w:bCs/>"
+        } else {
+            "<w:bCs w:val=\"0\"/>"
+        });
     }
     if f.italic {
         inner.push_str("<w:i/>");
     }
     if let Some(cs_i) = f.cs_italic {
-        inner.push_str(if cs_i { "<w:iCs/>" } else { "<w:iCs w:val=\"0\"/>" });
+        inner.push_str(if cs_i {
+            "<w:iCs/>"
+        } else {
+            "<w:iCs w:val=\"0\"/>"
+        });
     }
     if f.underline {
         inner.push_str("<w:u w:val=\"single\"/>");
@@ -347,16 +355,26 @@ fn write_para_xml(
         ));
     }
     if let Some(bidi) = f.bidi {
-        ppr.push_str(if bidi { "<w:bidi/>" } else { "<w:bidi w:val=\"0\"/>" });
+        ppr.push_str(if bidi {
+            "<w:bidi/>"
+        } else {
+            "<w:bidi w:val=\"0\"/>"
+        });
     }
     let has_spacing = f.spacing.iter().any(|v| v.is_some());
     if has_spacing {
         ppr.push_str("<w:spacing");
         if let Some(b) = f.spacing[0].filter(|v| v.is_finite()) {
-            ppr.push_str(&format!(" w:before=\"{}\"", (b.max(0.0) * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:before=\"{}\"",
+                (b.max(0.0) * 20.0).round() as i64
+            ));
         }
         if let Some(a) = f.spacing[1].filter(|v| v.is_finite()) {
-            ppr.push_str(&format!(" w:after=\"{}\"", (a.max(0.0) * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:after=\"{}\"",
+                (a.max(0.0) * 20.0).round() as i64
+            ));
         }
         if let Some(l) = f.spacing[2].filter(|v| v.is_finite()) {
             if l < 0.0 {
@@ -376,10 +394,16 @@ fn write_para_xml(
     if f.indent.iter().any(|v| v.is_finite() && v.abs() > 0.01) {
         ppr.push_str("<w:ind");
         if f.indent[0].abs() > 0.01 {
-            ppr.push_str(&format!(" w:left=\"{}\"", (f.indent[0] * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:left=\"{}\"",
+                (f.indent[0] * 20.0).round() as i64
+            ));
         }
         if f.indent[1].abs() > 0.01 {
-            ppr.push_str(&format!(" w:right=\"{}\"", (f.indent[1] * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:right=\"{}\"",
+                (f.indent[1] * 20.0).round() as i64
+            ));
         }
         if f.indent[2] > 0.01 {
             ppr.push_str(&format!(
@@ -546,9 +570,8 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                     body.push_str("<w:bidiVisual/>");
                 }
                 body.push_str("</w:tblPr>");
-                if let Some(first_row) = rows
-                    .first()
-                    .filter(|r| r.iter().any(|c| c.width.is_some()))
+                if let Some(first_row) =
+                    rows.first().filter(|r| r.iter().any(|c| c.width.is_some()))
                 {
                     body.push_str("<w:tblGrid>");
                     for cell in first_row {
@@ -1208,9 +1231,7 @@ mod tests {
             .insert_text(DocPos::new(0, 0), "عنوان عربي <script>", None, false)
             .unwrap();
         let p1 = s.split_paragraph(end).unwrap();
-        let p1_end = s
-            .insert_text(p1, "نص منسق مع رابط", None, false)
-            .unwrap();
+        let p1_end = s.insert_text(p1, "نص منسق مع رابط", None, false).unwrap();
         s.apply_run_format(
             DocRange::new(p1, p1_end),
             &RunFormatPatch {
@@ -1290,25 +1311,34 @@ mod tests {
     fn round2_regressions_dirty_branching_graphemes_lists_and_lossy_guards() {
         // 1. Branching undo/edit never falsely reports clean after saving rev 1.
         let mut s = EditSession::new_blank(true);
-        s.insert_text(DocPos::new(0, 0), "مرحبا", None, false).unwrap();
+        s.insert_text(DocPos::new(0, 0), "مرحبا", None, false)
+            .unwrap();
         s.mark_saved();
         assert!(!s.is_dirty());
         assert!(s.undo());
         assert!(s.is_dirty());
-        s.insert_text(DocPos::new(0, 0), "سلام", None, false).unwrap();
-        assert!(s.is_dirty(), "new branched edit must remain dirty even after undoing from saved rev");
+        s.insert_text(DocPos::new(0, 0), "سلام", None, false)
+            .unwrap();
+        assert!(
+            s.is_dirty(),
+            "new branched edit must remain dirty even after undoing from saved rev"
+        );
 
         // 2. Arabic combining mark grapheme boundary is never split mid-cluster.
         let mut g = EditSession::new_blank(true);
         let word = "بَ"; // BA (2 bytes) + FATHA (2 bytes) = 1 extended grapheme cluster (4 bytes)
         g.insert_text(DocPos::new(0, 0), word, None, false).unwrap();
         let pos = g.insert_text(DocPos::new(0, 2), "X", None, false).unwrap();
-        assert_eq!(pos.offset, 1, "offset inside Arabic diacritic must clamp to cluster start 0");
+        assert_eq!(
+            pos.offset, 1,
+            "offset inside Arabic diacritic must clamp to cluster start 0"
+        );
         assert_eq!(g.paragraph_text(0).unwrap(), "Xبَ");
 
         // 3. List marker does not duplicate on write -> parse -> write -> parse round-trip.
         let mut ls = EditSession::new_blank(false);
-        ls.insert_text(DocPos::new(0, 0), "First item", None, false).unwrap();
+        ls.insert_text(DocPos::new(0, 0), "First item", None, false)
+            .unwrap();
         ls.apply_paragraph_format(
             0,
             0,
@@ -1344,7 +1374,8 @@ mod tests {
     fn round3_regressions_list_authoring_markdown_tables_sections_and_node_limit() {
         // 1. Typing immediately after an imported list marker preserves authored text across save/reload.
         let mut ls = EditSession::new_blank(false);
-        ls.insert_text(DocPos::new(0, 0), "Item", None, false).unwrap();
+        ls.insert_text(DocPos::new(0, 0), "Item", None, false)
+            .unwrap();
         ls.apply_paragraph_format(
             0,
             0,
@@ -1367,7 +1398,10 @@ mod tests {
                 .sum::<usize>(),
             _ => 0,
         };
-        assert!(marker_len > 0, "reopened bullet paragraph should carry generated marker");
+        assert!(
+            marker_len > 0,
+            "reopened bullet paragraph should carry generated marker"
+        );
         imported
             .insert_text(DocPos::new(0, marker_len), "Authored ", None, false)
             .unwrap();
@@ -1381,10 +1415,18 @@ mod tests {
 
         // 2. Markdown escapes list/heading/entity metacharacters (-, +, ., &, (, )).
         let mut md_s = EditSession::new_blank(false);
-        md_s.insert_text(DocPos::new(0, 0), "- bullet 1. item &copy; (x)", None, false)
-            .unwrap();
+        md_s.insert_text(
+            DocPos::new(0, 0),
+            "- bullet 1. item &copy; (x)",
+            None,
+            false,
+        )
+        .unwrap();
         let md = export_text(md_s.document(), ExportFormat::Markdown).unwrap();
-        assert!(md.contains("\\- bullet 1\\. item \\&copy; \\(x\\)"), "got: {md:?}");
+        assert!(
+            md.contains("\\- bullet 1\\. item \\&copy; \\(x\\)"),
+            "got: {md:?}"
+        );
 
         // 3. Mirrored RTL table preserves asymmetric left/right borders and spanned gridCol count.
         let mut t_s = EditSession::new_blank(true);
@@ -1399,7 +1441,7 @@ mod tests {
             }
             rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
             rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
-            // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
+                                                     // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
             rows[0].pop();
             rows[0][0].span = 2;
             rows[0][0].width = Some(200.0);
@@ -1421,8 +1463,16 @@ mod tests {
         );
         let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
         if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
-            assert_eq!(rows[0][0].sides[1], Some([255, 0, 0]), "right border must round-trip");
-            assert_eq!(rows[0][0].sides[3], Some([0, 0, 255]), "left border must round-trip");
+            assert_eq!(
+                rows[0][0].sides[1],
+                Some([255, 0, 0]),
+                "right border must round-trip"
+            );
+            assert_eq!(
+                rows[0][0].sides[3],
+                Some([0, 0, 255]),
+                "left border must round-trip"
+            );
             assert_eq!(rows[0][0].span, 2, "spanned cell must round-trip");
             assert_eq!(rows[1].len(), 2, "second row must retain 2 columns");
         } else {
@@ -1431,7 +1481,9 @@ mod tests {
 
         // 4. Multi-section document preserves per-section geometry and RTL across DOCX & HTML.
         let mut sec_s = EditSession::new_blank(false);
-        sec_s.insert_text(DocPos::new(0, 0), "LTR section", None, false).unwrap();
+        sec_s
+            .insert_text(DocPos::new(0, 0), "LTR section", None, false)
+            .unwrap();
         let p1 = sec_s.split_paragraph(DocPos::new(0, 11)).unwrap();
         sec_s.insert_text(p1, "قسم عربي", None, false).unwrap();
         let mut multi_sec = sec_s.document().clone();
@@ -1453,11 +1505,18 @@ mod tests {
         multi_sec.section = second_sec;
         let sec_bytes = write_docx(&multi_sec).unwrap();
         let sec_reopened = crate::parse(&sec_bytes).unwrap();
-        assert_eq!(sec_reopened.sections.len(), 1, "earlier section must round-trip");
+        assert_eq!(
+            sec_reopened.sections.len(),
+            1,
+            "earlier section must round-trip"
+        );
         assert_eq!(sec_reopened.sections[0].1.rtl, Some(false));
         assert_eq!(sec_reopened.section.rtl, Some(true));
         let html = export_text(&sec_reopened, ExportFormat::Html).unwrap();
-        assert!(html.contains("<p dir=\"ltr\">LTR section</p>"), "got: {html:?}");
+        assert!(
+            html.contains("<p dir=\"ltr\">LTR section</p>"),
+            "got: {html:?}"
+        );
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
@@ -1478,7 +1537,9 @@ mod tests {
 
         // 6. No-op formatting patch must not dirty a clean session.
         let mut clean = EditSession::new_blank(false);
-        clean.insert_text(DocPos::new(0, 0), "Hello", None, false).unwrap();
+        clean
+            .insert_text(DocPos::new(0, 0), "Hello", None, false)
+            .unwrap();
         clean
             .apply_run_format(
                 DocRange::new(DocPos::new(0, 0), DocPos::new(0, 5)),
@@ -1498,7 +1559,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(!clean.is_dirty(), "unchanged run format patch must not dirty session");
+        assert!(
+            !clean.is_dirty(),
+            "unchanged run format patch must not dirty session"
+        );
 
         // 7. Imported bullet list with custom numId=7 preserves BOTH bullet kind and numId=7,
         //    and an authored bullet preceding an imported decimal numId=1 never collides with numId=1.
@@ -1510,15 +1574,21 @@ mod tests {
         {
             let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&b7_bytes)).unwrap();
             let mut doc_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/document.xml").unwrap(),
+                &mut doc_xml,
+            )
+            .unwrap();
             assert!(
                 doc_xml.contains("w:numId w:val=\"7\""),
                 "custom imported numId=7 must survive serialization in document.xml"
             );
             let mut num_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/numbering.xml").unwrap(), &mut num_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/numbering.xml").unwrap(),
+                &mut num_xml,
+            )
+            .unwrap();
             assert!(
                 num_xml.contains("<w:num w:numId=\"7\"><w:abstractNumId w:val=\"0\"/></w:num>"),
                 "custom imported numId=7 must keep bullet abstractNumId=0 in numbering.xml"
@@ -1584,7 +1654,10 @@ mod tests {
                 .find(|r| r.format.generated_marker)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
-            assert!(m0.contains('•'), "authored bullet must stay bullet, got: {m0:?}");
+            assert!(
+                m0.contains('•'),
+                "authored bullet must stay bullet, got: {m0:?}"
+            );
         }
         if let Block::Paragraph(ref p1) = col_reopened.blocks[1] {
             assert_eq!(p1.format.list.as_ref(), "1");
@@ -1594,7 +1667,10 @@ mod tests {
                 .find(|r| r.format.generated_marker)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
-            assert!(m1.contains('1'), "imported decimal numId=01 must stay decimal, got: {m1:?}");
+            assert!(
+                m1.contains('1'),
+                "imported decimal numId=01 must stay decimal, got: {m1:?}"
+            );
         }
 
         let mut clear_list = EditSession::from_document(b7_reopened);
@@ -1642,8 +1718,11 @@ mod tests {
         {
             let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&h_bytes)).unwrap();
             let mut doc_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/document.xml").unwrap(),
+                &mut doc_xml,
+            )
+            .unwrap();
             assert!(
                 doc_xml.contains("<w:b w:val=\"0\"/>") && doc_xml.contains("<w:bCs w:val=\"0\"/>"),
                 "unbolded heading run must emit explicit <w:b w:val=\"0\"/> and <w:bCs w:val=\"0\"/>"
@@ -1651,7 +1730,10 @@ mod tests {
         }
         let h_reopened = crate::parse(&h_bytes).unwrap();
         if let Block::Paragraph(ref p) = h_reopened.blocks[0] {
-            assert!(!p.runs[0].format.bold, "explicit unbolding on heading must survive reload");
+            assert!(
+                !p.runs[0].format.bold,
+                "explicit unbolding on heading must survive reload"
+            );
             assert_eq!(
                 p.runs[0].format.cs_bold,
                 Some(false),
@@ -1671,7 +1753,9 @@ mod tests {
             "approx_document_bytes must account for section header/footer strings"
         );
         let mut h_sess = EditSession::from_document(hdoc);
-        h_sess.insert_text(DocPos::new(0, 0), "x", None, false).unwrap();
+        h_sess
+            .insert_text(DocPos::new(0, 0), "x", None, false)
+            .unwrap();
         assert!(
             !h_sess.can_undo(),
             "document >16 MiB due to section headers/footers must not exceed history budget"

@@ -281,7 +281,12 @@ fn b10_split_formatting_runs_read_like_one_run() {
     type Runs = &'static [(&'static str, bool)];
     let cases: [(Runs, Runs, &str); 4] = [
         (
-            &[("مرحبا ", true), ("Wo", false), ("rd", false), (" عالم", true)],
+            &[
+                ("مرحبا ", true),
+                ("Wo", false),
+                ("rd", false),
+                (" عالم", true),
+            ],
             &[("مرحبا ", true), ("Word", false), (" عالم", true)],
             "ملاع Word ابحرم",
         ),
@@ -291,7 +296,12 @@ fn b10_split_formatting_runs_read_like_one_run() {
             "طقف 50% ةبسن",
         ),
         (
-            &[("السعر ", true), ("$", false), ("100", false), (" فقط", true)],
+            &[
+                ("السعر ", true),
+                ("$", false),
+                ("100", false),
+                (" فقط", true),
+            ],
             &[("السعر ", true), ("$100", false), (" فقط", true)],
             "طقف $100 رعسلا",
         ),
@@ -390,7 +400,8 @@ fn b7_typed_override_ends_with_its_run() {
         width: 5000.,
         ..Default::default()
     };
-    let shown = |spans: &[Span]| visual(text, &nosos_text::layout(text, spans, options).unwrap()[0]);
+    let shown =
+        |spans: &[Span]| visual(text, &nosos_text::layout(text, spans, options).unwrap()[0]);
     assert_eq!(shown(&[one(0, text.len(), 0)]), "afed cb");
     assert_eq!(shown(&[one(0, 6, 7), one(6, text.len(), 7)]), "afed cb");
     assert_eq!(shown(&[one(0, 6, 7), one(6, text.len(), 8)]), "acb def");
@@ -417,7 +428,10 @@ fn b7_text_children_of_one_run_are_one_run() {
         text,
     );
     assert_eq!(one, "afedcb");
-    assert_eq!(children, one, "the override ended between two text children");
+    assert_eq!(
+        children, one,
+        "the override ended between two text children"
+    );
     assert_eq!(runs, "acbdef", "the override leaked into the next run");
 
     // A plain run is judged as a whole: its brackets and its sign belong to it.
@@ -1054,7 +1068,11 @@ fn r5_sound_picture_over_the_decoder_limit_is_reported() {
             encoded(image::DynamicImage::ImageRgba16(deep)),
         ),
     ] {
-        assert!(blob.len() < 4 << 20, "{name}: fixture of {} bytes", blob.len());
+        assert!(
+            blob.len() < 4 << 20,
+            "{name}: fixture of {} bytes",
+            blob.len()
+        );
         let mut page = layout(&Document::default()).unwrap().remove(0);
         page.items.push(Item::Image(slot, Some(blob)));
         for scale in [0.25, 1.] {
@@ -1094,7 +1112,10 @@ fn r5_picture_too_large_to_decode_leaves_the_allowance_alone() {
     let r = whole(&page, 1.);
     assert!(r.partial, "the oversized picture was not reported");
     let px = r.pixmap.pixel(150, 110).unwrap();
-    assert!(marked(px), "no placeholder for the oversized picture: {px:?}");
+    assert!(
+        marked(px),
+        "no placeholder for the oversized picture: {px:?}"
+    );
     let px = r.pixmap.pixel(150, 310).unwrap();
     assert!(
         px.red() > 150 && px.green() < 80,
@@ -1474,10 +1495,7 @@ fn e9_switch_values_are_not_addresses() {
         externals(&complex(
             r#" INCLUDETEXT "https://example.test/t.docx" \t "\\\\example.test\\xsl\\t.xsl" "#
         )),
-        [
-            "https://example.test/t.docx",
-            r"\\example.test\xsl\t.xsl"
-        ]
+        ["https://example.test/t.docx", r"\\example.test\xsl\t.xsl"]
     );
     // A plain argument that looks like a path is still listed.
     let nested = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> QUOTE "\\\\example.test\\share\\a.png" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
@@ -1615,9 +1633,7 @@ fn u5_run_language_overrides_the_paragraph_default() {
     let urdu = "یہ ایک مثال ہے کہ اردو متن میں کشیدہ نہیں ہونا چاہیے اور یہ لمبا جملہ ہے تاکہ سطر مکمل ہو سکے اور دوسری سطر پر جائے ".repeat(6);
     let arabic = "هذه فقرة عربية طويلة تستخدم الكشيدة عند ضبط السطور في المستند ".repeat(10);
     let run = |lang: &str, text: &str| {
-        format!(
-            r#"<w:r><w:rPr>{lang}<w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#
-        )
+        format!(r#"<w:r><w:rPr>{lang}<w:rtl/></w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
     };
     // Kashidas on the lines that hold only the first run, and only the second.
     let stretched = |default: &str, first: &str, second: &str| {

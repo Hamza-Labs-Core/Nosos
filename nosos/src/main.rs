@@ -143,7 +143,8 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let bytes = read_bounded(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
-    let exported = export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
+    let exported =
+        export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
     if let Some(out) = output {
         write_bytes_atomic(exported.as_bytes(), &out, Some(&input), force)
             .map_err(|e| e.to_string())?;
@@ -218,14 +219,30 @@ fn language_tags() {
 fn language_precedence() {
     const NONE: [Option<&str>; 3] = [None; 3];
     // The command line wins, unless it names no language.
-    assert!(choose(Some("ar"), [Some("en_US.UTF-8"), None, None], Some(false)));
-    assert!(!choose(Some("en"), [Some("ar_EG"), None, Some("ar")], Some(true)));
+    assert!(choose(
+        Some("ar"),
+        [Some("en_US.UTF-8"), None, None],
+        Some(false)
+    ));
+    assert!(!choose(
+        Some("en"),
+        [Some("ar_EG"), None, Some("ar")],
+        Some(true)
+    ));
     assert!(choose(Some("C"), [None, None, Some("ar_SA.UTF-8")], None));
     // The first locale variable that is set decides alone.
     assert!(!choose(None, [Some("C"), None, Some("ar")], None));
-    assert!(!choose(None, [Some("C"), Some("ar"), Some("ar")], Some(true)));
+    assert!(!choose(
+        None,
+        [Some("C"), Some("ar"), Some("ar")],
+        Some(true)
+    ));
     assert!(!choose(None, [Some("en_GB"), Some("ar"), Some("ar")], None));
-    assert!(choose(None, [Some("ar_EG.UTF-8"), Some("en"), Some("en")], None));
+    assert!(choose(
+        None,
+        [Some("ar_EG.UTF-8"), Some("en"), Some("en")],
+        None
+    ));
     assert!(choose(None, [None, Some("ar_SA"), Some("en_US")], None));
     assert!(!choose(None, [None, Some("POSIX"), Some("ar")], None));
     assert!(choose(None, [None, None, Some("ar")], Some(false)));

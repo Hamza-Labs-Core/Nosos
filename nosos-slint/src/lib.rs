@@ -509,7 +509,10 @@ fn noticed(state: &Session, spans: &[(f32, f32)], view: Option<[f32; 4]>) -> boo
                 .any(|i| state.displayed_partial(i, false))
         }
         // Until the list has reported itself, every page handed out counts.
-        _ => state.shown.iter().any(|(slot, partial)| !slot.1 && *partial),
+        _ => state
+            .shown
+            .iter()
+            .any(|(slot, partial)| !slot.1 && *partial),
     }
 }
 /// Instrumentation of the render worker for the tests of this workspace. It
@@ -562,7 +565,8 @@ mod probe {
         /// Keep the worker waiting when it takes a full-size render of `page`,
         /// until the render is abandoned or the hold is lifted with `None`.
         pub fn hold(&self, page: Option<usize>) {
-            self.hold.store(page.unwrap_or(usize::MAX), Ordering::Relaxed)
+            self.hold
+                .store(page.unwrap_or(usize::MAX), Ordering::Relaxed)
         }
         /// The steps recorded so far: step, page, scale, thumbnail.
         pub fn log(&self) -> Vec<Record> {
@@ -589,11 +593,11 @@ mod probe {
         }
     }
 }
-#[cfg(not(feature = "test-probe"))]
-use probe::{Probe, Step};
 #[cfg(feature = "test-probe")]
 #[doc(hidden)]
 pub use probe::{Probe, Record, Step};
+#[cfg(not(feature = "test-probe"))]
+use probe::{Probe, Step};
 fn invalidate(model: &VecModel<i32>, i: usize) {
     if let Some(old) = model.row_data(i) {
         model.set_row_data(i, old.wrapping_add(1))
@@ -684,8 +688,12 @@ fn open(
     let viewport = Rc::new(std::cell::Cell::new(None::<[f32; 4]>));
     // Show or hide the warning from what the view was last handed.
     let announce: Rc<dyn Fn()> = {
-        let (s, weak, spans, viewport) =
-            (session.clone(), win.as_weak(), spans.clone(), viewport.clone());
+        let (s, weak, spans, viewport) = (
+            session.clone(),
+            win.as_weak(),
+            spans.clone(),
+            viewport.clone(),
+        );
         Rc::new(move || {
             if let Some(w) = weak.upgrade() {
                 let due = noticed(&s.borrow(), &spans, viewport.get());
@@ -957,7 +965,10 @@ fn scrolling_drops_renders_outside_the_view() {
     let mut dropped = q.view(20..22);
     dropped.sort_unstable();
     assert_eq!(dropped, [0, 1, 2, 3, 4, 5], "the pages to mark changed");
-    assert!(stop.load(Ordering::Relaxed), "the stale page kept the worker");
+    assert!(
+        stop.load(Ordering::Relaxed),
+        "the stale page kept the worker"
+    );
     // Only the thumbnail is left: every full-size page was scrolled past.
     assert_eq!(q.pop(), Some(thumb));
     assert_eq!(q.pop(), None);
@@ -971,7 +982,10 @@ fn scrolling_drops_renders_outside_the_view() {
     let (again, stop) = q.start().unwrap();
     assert_eq!(again, job(4));
     assert!(!stop.load(Ordering::Relaxed));
-    assert!(q.complete(again, None), "the page that came back was refused");
+    assert!(
+        q.complete(again, None),
+        "the page that came back was refused"
+    );
     assert_eq!(q.pop(), Some(job(5)));
     assert!(q.complete(job(5), None));
 
@@ -1151,7 +1165,10 @@ fn warning_outlives_the_cache_entry() {
         s.cache[0].insert(other, Pixels::new(1, 1), false);
         s.hand_out(other);
     }
-    assert!(s.cache[0].get(partial).is_none(), "the entry is still cached");
+    assert!(
+        s.cache[0].get(partial).is_none(),
+        "the entry is still cached"
+    );
     assert!(s.displayed_partial(0, false));
     assert!(noticed(&s, &spans, Some([0., 500., 1., 18.])));
     assert!(noticed(&s, &spans, None));
