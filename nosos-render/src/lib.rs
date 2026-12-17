@@ -225,7 +225,7 @@ pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Re
     render_paper(page, scale, cancel, false)
 }
 
-/// Editor paper theme. Leave embedded images and authored colors intact.
+/// Dark editor paper lifts near-black text for contrast without changing the document.
 pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, dark: bool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;

@@ -743,7 +743,7 @@ impl<'a> Pager<'a> {
             let page = self.pages.len() - 1;
             sources.push(BodyLine {
                 page,
-                line: self.pages[page].lines.len(),
+                line: self.pages[page].lines.len() - 1,
                 block,
                 cell,
             });
@@ -772,8 +772,8 @@ impl<'a> Pager<'a> {
             self.reserve_notes(&row)?;
             let y = self.y;
             self.y += row.h;
-            self.record(None);
             self.draw(row, self.left, y)?;
+            self.record(None);
             self.placed = true;
             i += 1
         }
@@ -891,8 +891,8 @@ impl<'a> Pager<'a> {
                         }
                     }
                     if let Some((r, ci, pi)) = row {
+                        self.draw(r, x + 5., y + 3.)?;
                         self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
-                        self.draw(r, x + 5., y + 3.)?
                     }
                 }
                 first = false;

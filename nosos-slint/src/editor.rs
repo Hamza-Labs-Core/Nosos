@@ -213,11 +213,26 @@ impl EditorController {
             .unwrap_or(0.)
     }
 
+    fn marker_len(&self, block: usize) -> usize {
+        match &self.edit.document().blocks[block] {
+            Block::Paragraph(p) => p
+                .runs
+                .iter()
+                .take_while(|r| r.format.generated_marker)
+                .map(|r| r.text.len())
+                .sum(),
+            _ => 0,
+        }
+    }
+
     fn go(&mut self, i: usize, offset: usize, x: Option<f32>, extend: bool) -> Result<()> {
         let src = self
             .lines
             .get(i)
             .ok_or("no editable text at this location")?;
+        // Imported list labels are synthesized runs. Keep typed text outside them.
+        let requested = offset;
+        let offset = offset.max(self.marker_len(src.block));
         let pos = DocPos::new(src.block, offset);
         let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
         if extend
@@ -236,7 +251,7 @@ impl EditorController {
                 pos,
             ),
             cell,
-            visual: x.map(|x| (i, x)),
+            visual: x.filter(|_| requested == offset).map(|x| (i, x)),
         };
         self.typing = None;
         Ok(())
@@ -440,6 +455,21 @@ impl EditorController {
             return self.replace(range, "");
         }
         let pos = range.focus;
+        if back && self.cursor.cell.is_none() {
+            let marker = self.marker_len(pos.block);
+            if marker > 0 && pos.offset <= marker {
+                self.edit.apply_paragraph_format(
+                    pos.block,
+                    pos.block,
+                    &ParaFormatPatch {
+                        list: Some("".into()),
+                        ..Default::default()
+                    },
+                )?;
+                self.cursor = Cursor::at(DocPos::new(pos.block, 0));
+                return Ok(());
+            }
+        }
         let text = self.text()?;
         let offset = if back {
             text.grapheme_indices(true)
@@ -513,6 +543,10 @@ impl EditorController {
         }
         let range = self.cursor.range;
         if !para.is_empty() {
+            let markers = [
+                self.marker_len(range.anchor.block),
+                self.marker_len(range.focus.block),
+            ];
             self.edit
                 .apply_paragraph_format(range.anchor.block, range.focus.block, &para)?;
             if let Some(rtl) = para.rtl {
@@ -523,16 +557,11 @@ impl EditorController {
             }
             // Removing generated list markers can shorten the paragraph.
             if para.list.is_some() {
-                for pos in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus] {
-                    if let Some(text) = self.edit.paragraph_text(pos.block) {
-                        pos.offset = text
-                            .grapheme_indices(true)
-                            .map(|v| v.0)
-                            .chain([text.len()])
-                            .take_while(|i| *i <= pos.offset)
-                            .last()
-                            .unwrap_or(0);
-                    }
+                for (pos, removed) in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus]
+                    .into_iter()
+                    .zip(markers)
+                {
+                    pos.offset = pos.offset.saturating_sub(removed);
                 }
             }
         } else if range.is_collapsed() {
@@ -736,6 +765,9 @@ impl EditorController {
                 ui.set_dialog(cmd.into());
             }
             "extension" => {
+                if !matches!(arg, "docx" | "html" | "md" | "txt") {
+                    return Err("choose .docx, .md, .html or .txt");
+                }
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
             }
@@ -786,13 +818,33 @@ impl EditorController {
         } else {
             None
         };
-        ui.set_notice(
-            error
-                .or(result.err())
-                .or(warning)
-                .unwrap_or_default()
-                .into(),
-        );
+        let message = error.or(warning).or(result.err()).unwrap_or_default();
+        let ar = ui.get_ui_rtl();
+        let message = match message {
+            m if m.starts_with("destination file already exists")
+                || m.contains("protected input") =>
+            {
+                if ar {
+                    "الملف موجود. اختر اسمًا جديدًا لحماية النسخة الأصلية."
+                } else {
+                    "File already exists. Choose a new name to keep the original safe."
+                }
+            }
+            m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
+            m if ar && m.contains("lossy docx") => {
+                "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
+            }
+            "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
+            "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
+            "formatting is available in body paragraphs" if ar => "التنسيق متاح لفقرات المستند.",
+            "rich table cells cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
+            }
+            "select text within one cell" if ar => "حدد النص داخل خلية واحدة.",
+            "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
+            _ => message,
+        };
+        ui.set_notice(message.into());
     }
 
     fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {

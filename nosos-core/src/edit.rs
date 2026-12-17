@@ -919,7 +919,9 @@ impl EditSession {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
                 if let Some(ref list) = patch.list {
-                    if list.is_empty() || list.as_ref() == "0" {
+                    // Authored list styles get a live marker from the editor. An old
+                    // generated marker would otherwise show the imported style instead.
+                    if matches!(list.as_ref(), "" | "0" | "bullet" | "decimal") {
                         para.runs.retain(|r| !r.format.generated_marker);
                     }
                 }

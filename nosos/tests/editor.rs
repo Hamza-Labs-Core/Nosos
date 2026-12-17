@@ -34,7 +34,9 @@ fn mirrored_maktab_shell_and_live_paper() {
         platform::update_timers_and_animations();
         ui.window().request_redraw();
         let mut frame = SharedPixelBuffer::<Rgb8Pixel>::new(1360, 840);
-        assert!(surface.draw_if_needed(|renderer| renderer.render(frame.make_mut_slice(), 1360)));
+        assert!(surface.draw_if_needed(|renderer| {
+            renderer.render(frame.make_mut_slice(), 1360);
+        }));
         frame
     };
     let check = |frame: &SharedPixelBuffer<Rgb8Pixel>, x: usize, y: usize, gray: u8| {
