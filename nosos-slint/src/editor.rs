@@ -1748,7 +1748,7 @@ mod tests {
                 },
             ],
         }));
-        let mut s10 = EditSession::from_document(doc10);
+        let mut s10 = EditSession::from_document(doc10.clone());
         s10.replace_selection(DocRange::collapsed(DocPos::new(0, 1)), "\nX", None)
             .unwrap();
         let Block::Paragraph(ref p10_new) = s10.document().blocks[1] else {
@@ -1760,7 +1760,7 @@ mod tests {
         );
 
         // 10. P2 (r6): Pending italic format cloned from linked A keeps italic without propagating link across \n.
-        let mut s11 = EditSession::from_document(doc10.clone());
+        let mut s11 = EditSession::from_document(doc10);
         let pending_italic = Format {
             italic: true,
             link: Some("https://example.com".into()),
