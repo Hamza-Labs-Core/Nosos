@@ -441,7 +441,8 @@ impl EditorController {
         if let Some(j) = target {
             let next = self.line(&self.lines[j]);
             let same_paragraph = self.lines[j].block == self.lines[i].block
-                && self.lines[j].cell == self.lines[i].cell;
+                && self.lines[j].cell.map(|(r, c, p, _)| (r, c, p))
+                    == self.lines[i].cell.map(|(r, c, p, _)| (r, c, p));
             if matches!(cmd, "left" | "right") && same_paragraph {
                 // Visual horizontal soft-wrap within the same paragraph always enters the
                 // adjacent line on the opposite visual edge (right enters left, left enters
