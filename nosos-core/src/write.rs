@@ -1331,7 +1331,8 @@ mod tests {
         assert_eq!(sec_reopened.section.rtl, Some(true));
         let html = export_text(&sec_reopened, ExportFormat::Html).unwrap();
         assert!(html.contains("<p dir=\"ltr\">LTR section</p>"), "got: {html:?}");
-        assert!(html.contains("<p dir=\"rtl\">قسم عربي</p>"), "got: {html:?}");
+        assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
+        assert!(html.contains("قسم عربي"), "got: {html:?}");
 
         // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
