@@ -634,6 +634,9 @@ impl EditorController {
         if !self.range_preserves_rich_runs(del_start, del_end)? {
             return Err("rich paragraph formatting cannot be replaced as plain text");
         }
+        // Accessible whole-paragraph edits must preserve the replaced run's own formatting
+        // rather than letting a pending collapsed-caret typing style overwrite it.
+        self.typing = None;
         self.replace_input(
             DocRange::new(
                 DocPos::new(pos.block, del_start),
@@ -1645,5 +1648,115 @@ mod tests {
             .unwrap();
         assert_eq!(s6.paragraph_text(0).unwrap(), "🇦🇧X");
         assert_eq!(next6, DocPos::new(0, 9));
+
+        // 7. P1 (r5): Pending italic typing style at caret after A must not override bold BCD on SetValue("AXCYE").
+        let mut doc7 = EditSession::new_blank(false).document().clone();
+        doc7.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "BCD".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "E".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e7 = EditorController::new(EditSession::from_document(doc7), None).unwrap();
+        e7.go(0, 1, None, false).unwrap();
+        e7.typing = Some(Format {
+            italic: true,
+            ..Default::default()
+        });
+        e7.transact(|e| e.replace_paragraph_text("AXCYE")).unwrap();
+        let Block::Paragraph(ref p7) = e7.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(p7.runs[1].format.bold && !p7.runs[1].format.italic);
+        assert_eq!(p7.runs[1].text, "XCY");
+
+        // 8. P2 (r5): Cross-paragraph replacement of (0,4)..(1,0) in "🇦x\n🇧" with "y\nz" yields "🇦y" and "z🇧".
+        let mut s8 = EditSession::new_blank(false);
+        let p8 = s8
+            .insert_text(DocPos::default(), "🇦x", None, false)
+            .unwrap();
+        let p8b = s8.split_paragraph(p8).unwrap();
+        s8.insert_text(p8b, "🇧", None, false).unwrap();
+        let next8 = s8
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 4), DocPos::new(1, 0)),
+                "y\nz",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s8.paragraph_text(0).unwrap(), "🇦y");
+        assert_eq!(s8.paragraph_text(1).unwrap(), "z🇧");
+        assert_eq!(next8, DocPos::new(1, 1));
+
+        // 9. P2 (r5): Multiline replacement at end of heading with page_break clears both on new paragraph,
+        //    and inserting "\nX" between [linked A, plain B] does not propagate link onto X.
+        let mut doc9 = EditSession::new_blank(false).document().clone();
+        doc9.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format {
+                heading: 1,
+                page_break: true,
+                ..Default::default()
+            },
+            runs: vec![nosos_core::Run {
+                text: "Title".into(),
+                format: Format::default(),
+                picture: None,
+            }],
+        }));
+        let mut s9 = EditSession::from_document(doc9);
+        s9.replace_selection(DocRange::collapsed(DocPos::new(0, 5)), "\nBody", None)
+            .unwrap();
+        let Block::Paragraph(ref p9_new) = s9.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p9_new.format.heading, 0);
+        assert!(!p9_new.format.page_break);
+
+        let mut doc10 = EditSession::new_blank(false).document().clone();
+        doc10.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format {
+                        link: Some("https://example.com".into()),
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut s10 = EditSession::from_document(doc10);
+        s10.replace_selection(DocRange::collapsed(DocPos::new(0, 1)), "\nX", None)
+            .unwrap();
+        let Block::Paragraph(ref p10_new) = s10.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            p10_new.runs.iter().all(|r| r.format.link.is_none()),
+            "inserting \\nX between linked A and plain B must not propagate A's link"
+        );
     }
 }
