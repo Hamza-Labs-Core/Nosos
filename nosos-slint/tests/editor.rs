@@ -301,6 +301,15 @@ fn native_composition_commits_once_and_flushes_before_commands() {
         ui.window().dispatch_event(WindowEvent::internal(event));
     };
     let text = || editor.borrow().session().full_text();
+    input("first", "");
+    for label in ["حفظ", "تراجع"] {
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .any(|e| e.accessible_enabled() == Some(true))
+        );
+    }
+    key(&ui, Key::Escape);
+    assert!(!ui.get_state().dirty);
     key(&ui, "ab");
     key(&ui, Key::LeftArrow);
     input("k", "");
@@ -384,4 +393,33 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     find("Heading 1", AccessibleRole::Button).invoke_accessible_default_action();
     assert_eq!(ui.get_state().heading, 1);
     ui.hide().unwrap();
+}
+
+#[test]
+fn exceeding_page_limit_preserves_undo_and_redo_branches() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    doc.blocks.extend(std::iter::repeat_n(Block::Break, 511));
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    send("text", "first");
+    send("text", "second");
+    send("undo", "");
+    assert_eq!(ui.get_state().pages, 512);
+    send("break", "");
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().page, 0);
+    assert!(ui.get_state().undo && ui.get_state().redo);
+    send("redo", "");
+    assert_eq!(
+        editor.borrow().session().paragraph_text(0).unwrap(),
+        "firstsecond"
+    );
+    send("undo", "");
+    send("undo", "");
+    assert!(!ui.get_state().dirty);
 }

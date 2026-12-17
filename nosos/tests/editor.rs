@@ -73,7 +73,8 @@ fn mirrored_maktab_shell_and_live_paper() {
     let dark = draw();
     check(&dark, 20, 500, 0);
     check(&dark, 280, 500, 13);
-    check(&dark, 650, 500, 20);
+    // Only the workspace changes theme. The sheet stays white, like the viewer.
+    check(&dark, 650, 500, 255);
     check(&dark, 1300, 500, 20);
     ui.hide().unwrap();
 }

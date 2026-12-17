@@ -80,10 +80,12 @@ component Pick inherits Rectangle {
     in property <bool> rtl;
     in property <bool> chip;
     callback picked(int, string);
+    callback before-open() -> bool;
+    function open-menu() { if root.before-open() { popup.show(); } }
     background: tap.has-hover ? p.hover : chip ? p.chip : p.subtle;
     border-color: p.divider; border-width: chip ? 0px : 1px; border-radius: 6px;
     accessible-role: button; accessible-label: hint; accessible-value: value;
-    accessible-action-default => { popup.show(); }
+    accessible-action-default => { root.open-menu(); }
     Tooltip { text: @markdown("\{root.hint}"); }
     Text {
         x: root.rtl ? 20px : 9px; width: parent.width - 29px;
@@ -95,7 +97,7 @@ component Pick inherits Rectangle {
         x: root.rtl ? 6px : parent.width - 15px; y: 12px; width: 9px; height: 6px;
         commands: "M1 1 L4.5 4.5 L8 1"; stroke: root.p.icon; stroke-width: 1.4px;
     }
-    tap := TouchArea { mouse-cursor: pointer; clicked => { popup.show(); } }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { root.open-menu(); } }
     popup := PopupWindow {
         x: 0px; y: root.height + 2px;
         width: root.width; height: 6px + root.choices.length * 30px;
@@ -132,6 +134,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <string> destination;
     private property <bool> thumbs;
     private property <bool> blink: true;
+    private property <bool> composing: keys.preedit-text != "";
     private property <bool> ar: ui-rtl;
     private property <length> nav-width: nav-open ? 224px : 0px;
     private property <length> panel-width: inspector-open ? 244px : 0px;
@@ -240,7 +243,7 @@ export component DocumentEditor inherits Rectangle {
             Action {
                 p: root.p; kind: "ghost"; x: root.ar ? 130px : parent.width - 198px; y: 8px; width: 68px; height: 30px;
                 path: "M2 2 H11 L14 5 V14 H2 Z M5 2 V6 H11 V2 M5 14 V9 H11 V14"; mirror: root.ar;
-                label: root.ar ? "حفظ" : "Save"; enabled: root.state.dirty;
+                label: root.ar ? "حفظ" : "Save"; enabled: root.state.dirty || root.composing;
                 clicked => { root.dispatch("save",""); }
             }
             Action {
@@ -259,11 +262,12 @@ export component DocumentEditor inherits Rectangle {
             for tool[i] in ["undo","redo"]: Action {
                 p: root.p; x: root.at(14px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
                 path: i == 0 ? "M5 2 L2 5 L5 8 M2 5 H10 Q14 5 14 9 V13" : "M11 2 L14 5 L11 8 M14 5 H6 Q2 5 2 9 V13";
-                enabled: i == 0 ? root.state.undo : root.state.redo;
+                enabled: i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing;
                 hint: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
                 clicked => { root.dispatch(tool,""); }
             }
             Pick {
+                before-open => { return root.flush-composition(); }
                 p: root.p; rtl: root.ar; chip: true;
                 x: root.at(96px,self.width); y: 7px; width: 112px; height: 30px;
                 choices: root.ar ? ["نص عادي","عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5","عنوان 6"] :
@@ -451,9 +455,9 @@ export component DocumentEditor inherits Rectangle {
                             Rectangle {
                                 x: root.state.x * root.scale * 1px; y: root.state.y * root.scale * 1px;
                                 height: root.state.caret-height * root.scale * 1px; width: 2px;
-                                background: root.p.cursor; visible: root.blink && keys.has-focus;
+                                background: root.p.cursor; visible: root.blink && keys.has-focus && !root.composing;
                             }
-                            if keys.preedit-text != "": Rectangle {
+                            if root.composing: Rectangle {
                                 width: min(parent.width, composition.preferred-width + 6px);
                                 height: max(18px, root.state.caret-height * root.scale * 1px);
                                 x: clamp(root.state.x * root.scale * 1px - (root.state.rtl ? self.width : 0px), 0px, parent.width - self.width);
@@ -502,18 +506,21 @@ export component DocumentEditor inherits Rectangle {
                         width: 243px; height: max(workspace.height, 326px); background: root.p.page;
                         Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 13px; en: "Typography"; ar: "الخط"; }
                         Pick {
+                            before-open => { return root.flush-composition(); }
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
                             choices: ["Noto Naskh Arabic","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                             hint: root.ar ? "نوع الخط" : "Font family";
                             value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
                         }
                         Pick {
+                            before-open => { return root.flush-composition(); }
                             p: root.p; x: root.ar ? 125px : 14px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
                             choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
                             hint: root.ar ? "حجم الخط" : "Font size";
                             value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
                         }
                         Pick {
+                            before-open => { return root.flush-composition(); }
                             p: root.p; x: root.ar ? 14px : 125px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
                             choices: ["1","1.15","1.5","1.9","2","2.5"];
                             hint: root.ar ? "تباعد الأسطر" : "Line spacing";
