@@ -1030,8 +1030,18 @@ fn approx_para_bytes(p: &Paragraph) -> usize {
     bytes
 }
 
-fn approx_document_bytes(doc: &Document) -> usize {
-    let mut total = std::mem::size_of::<Document>();
+fn approx_section_bytes(s: &Section) -> usize {
+    let mut total = std::mem::size_of::<Section>();
+    for opt in s.headers.iter().chain(s.footers.iter()) {
+        if let Some(ref text) = opt {
+            total = total.saturating_add(text.len());
+        }
+    }
+    total
+}
+
+pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
+    let mut total = std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
     for b in &doc.blocks {
         total = total.saturating_add(std::mem::size_of::<Block>());
         match b {
@@ -1067,11 +1077,11 @@ fn approx_document_bytes(doc: &Document) -> usize {
             total = total.saturating_add(approx_para_bytes(p));
         }
     }
-    total = total.saturating_add(
-        doc.sections
-            .len()
-            .saturating_mul(std::mem::size_of::<(usize, Section)>()),
-    );
+    for (_, sec) in &doc.sections {
+        total = total
+            .saturating_add(std::mem::size_of::<usize>())
+            .saturating_add(approx_section_bytes(sec));
+    }
     for ext in &doc.external {
         total = total.saturating_add(32usize.saturating_add(ext.len()));
     }

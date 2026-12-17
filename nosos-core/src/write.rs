@@ -239,7 +239,20 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
     }
 }
 
-fn resolve_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) -> String {
+fn reserve_imported_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) {
+    let list = p.format.list.as_ref();
+    if !list.is_empty() && list.bytes().all(|b| b.is_ascii_digit()) && list != "0" {
+        if !num_defs.iter().any(|(id, _)| id == list) {
+            num_defs.push((list.to_string(), infer_list_abstract_kind(p)));
+        }
+    }
+}
+
+fn resolve_num_id(
+    p: &Paragraph,
+    num_defs: &mut Vec<(String, u8)>,
+    authored_ids: &mut [Option<String>; 3],
+) -> String {
     let list = p.format.list.as_ref();
     let abs_kind = infer_list_abstract_kind(p);
     if !list.is_empty() && list.bytes().all(|b| b.is_ascii_digit()) && list != "0" {
@@ -248,27 +261,29 @@ fn resolve_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) -> String {
         }
         return list.to_string();
     }
+    if let Some(ref existing) = authored_ids[abs_kind as usize] {
+        return existing.clone();
+    }
     let preferred = match abs_kind {
         0 => "1",
         2 => "3",
         _ => "2",
     };
-    if let Some((existing_id, _)) = num_defs.iter().find(|(_, k)| *k == abs_kind) {
-        return existing_id.clone();
-    }
-    if !num_defs.iter().any(|(id, _)| id == preferred) {
-        num_defs.push((preferred.to_string(), abs_kind));
-        return preferred.to_string();
-    }
-    let mut candidate = 100u32;
-    loop {
-        let s = candidate.to_string();
-        if !num_defs.iter().any(|(id, _)| id == &s) {
-            num_defs.push((s.clone(), abs_kind));
-            return s;
+    let chosen = if !num_defs.iter().any(|(id, _)| id == preferred) {
+        preferred.to_string()
+    } else {
+        let mut candidate = 100u32;
+        loop {
+            let s = candidate.to_string();
+            if !num_defs.iter().any(|(id, _)| id == &s) {
+                break s;
+            }
+            candidate = candidate.saturating_add(1);
         }
-        candidate = candidate.saturating_add(1);
-    }
+    };
+    num_defs.push((chosen.clone(), abs_kind));
+    authored_ids[abs_kind as usize] = Some(chosen.clone());
+    chosen
 }
 
 fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
@@ -296,6 +311,7 @@ fn write_para_xml(
     p: &Paragraph,
     hyperlinks: &mut Vec<(String, String)>,
     num_defs: &mut Vec<(String, u8)>,
+    authored_ids: &mut [Option<String>; 3],
     trailing_section: Option<&crate::Section>,
     out: &mut String,
 ) {
@@ -313,7 +329,7 @@ fn write_para_xml(
         ppr.push_str("<w:pageBreakBefore/>");
     }
     if !f.list.is_empty() && f.list.as_ref() != "0" {
-        let num_id = resolve_num_id(p, num_defs);
+        let num_id = resolve_num_id(p, num_defs, authored_ids);
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
@@ -450,6 +466,24 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
     let mut num_defs: Vec<(String, u8)> = Vec::new();
+    let mut authored_ids: [Option<String>; 3] = [None, None, None];
+    // Pre-reserve every imported numeric numId across the entire document before assigning
+    // IDs to newly authored lists so an earlier authored list never steals an imported numId.
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) => reserve_imported_num_id(p, &mut num_defs),
+            Block::Table(rows) => {
+                for row in rows {
+                    for cell in row {
+                        for p in &cell.paragraphs {
+                            reserve_imported_num_id(p, &mut num_defs);
+                        }
+                    }
+                }
+            }
+            Block::Break => {}
+        }
+    }
     let mut body = String::with_capacity(4096);
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     body.push_str(&format!(
@@ -469,7 +503,14 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         match block {
             Block::Paragraph(p) => {
                 let first_sec = sec_at_end.first().copied();
-                write_para_xml(p, &mut hyperlinks, &mut num_defs, first_sec, &mut body);
+                write_para_xml(
+                    p,
+                    &mut hyperlinks,
+                    &mut num_defs,
+                    &mut authored_ids,
+                    first_sec,
+                    &mut body,
+                );
                 for sec in sec_at_end.iter().skip(1) {
                     body.push_str("<w:p><w:pPr>");
                     write_sect_pr_xml(sec, &mut body);
@@ -562,6 +603,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                                     p,
                                     &mut hyperlinks,
                                     &mut num_defs,
+                                    &mut authored_ids,
                                     None,
                                     &mut body,
                                 );
@@ -1447,15 +1489,33 @@ mod tests {
             .unwrap();
         assert!(!clean.is_dirty(), "unchanged run format patch must not dirty session");
 
-        // 7. Imported bullet list with custom numId=7 preserves bullet kind on save/reload,
-        //    and removing list formatting strips synthetic marker runs.
+        // 7. Imported bullet list with custom numId=7 preserves BOTH bullet kind and numId=7,
+        //    and an authored bullet preceding an imported decimal numId=1 never collides with numId=1.
         let mut bdoc = imported.document().clone();
         if let Block::Paragraph(ref mut p) = bdoc.blocks[0] {
             p.format.list = "7".into();
         }
         let b7_bytes = write_docx(&bdoc).unwrap();
+        {
+            let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&b7_bytes)).unwrap();
+            let mut doc_xml = String::new();
+            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
+                .unwrap();
+            assert!(
+                doc_xml.contains("w:numId w:val=\"7\""),
+                "custom imported numId=7 must survive serialization in document.xml"
+            );
+            let mut num_xml = String::new();
+            std::io::Read::read_to_string(&mut zr.by_name("word/numbering.xml").unwrap(), &mut num_xml)
+                .unwrap();
+            assert!(
+                num_xml.contains("<w:num w:numId=\"7\"><w:abstractNumId w:val=\"0\"/></w:num>"),
+                "custom imported numId=7 must keep bullet abstractNumId=0 in numbering.xml"
+            );
+        }
         let b7_reopened = crate::parse(&b7_bytes).unwrap();
         if let Block::Paragraph(ref p) = b7_reopened.blocks[0] {
+            assert_eq!(p.format.list.as_ref(), "7");
             let marker = p
                 .runs
                 .iter()
@@ -1467,6 +1527,60 @@ mod tests {
                 "imported bullet numId=7 must remain bullet, got marker: {marker:?}"
             );
         }
+
+        // Authored bullet BEFORE an imported decimal list with numId=1 must not steal numId=1.
+        let mut col_doc = Document::default();
+        col_doc.blocks.push(Block::Paragraph(Paragraph {
+            format: crate::ParaFormat {
+                list: "bullet".into(),
+                ..Default::default()
+            },
+            runs: vec![crate::Run {
+                text: "Authored bullet".into(),
+                ..Default::default()
+            }],
+        }));
+        col_doc.blocks.push(Block::Paragraph(Paragraph {
+            format: crate::ParaFormat {
+                list: "1".into(),
+                ..Default::default()
+            },
+            runs: vec![
+                crate::Run {
+                    text: "1. ".into(),
+                    format: crate::Format {
+                        generated_marker: true,
+                        ..Default::default()
+                    },
+                },
+                crate::Run {
+                    text: "Imported decimal".into(),
+                    ..Default::default()
+                },
+            ],
+        }));
+        let col_reopened = crate::parse(&write_docx(&col_doc).unwrap()).unwrap();
+        if let Block::Paragraph(ref p0) = col_reopened.blocks[0] {
+            assert_ne!(p0.format.list.as_ref(), "1");
+            let m0 = p0
+                .runs
+                .iter()
+                .find(|r| r.format.generated_marker)
+                .map(|r| r.text.as_str())
+                .unwrap_or("");
+            assert!(m0.contains('•'), "authored bullet must stay bullet, got: {m0:?}");
+        }
+        if let Block::Paragraph(ref p1) = col_reopened.blocks[1] {
+            assert_eq!(p1.format.list.as_ref(), "1");
+            let m1 = p1
+                .runs
+                .iter()
+                .find(|r| r.format.generated_marker)
+                .map(|r| r.text.as_str())
+                .unwrap_or("");
+            assert!(m1.contains('1'), "imported decimal numId=1 must stay decimal, got: {m1:?}");
+        }
+
         let mut clear_list = EditSession::from_document(b7_reopened);
         clear_list
             .apply_paragraph_format(
@@ -1486,9 +1600,11 @@ mod tests {
             "removing list formatting must strip synthetic marker, got: {cleared_txt:?}"
         );
 
-        // 8. Explicit unbolding of a heading run survives write_docx -> parse round-trip.
-        let mut hs = EditSession::new_blank(false);
-        let hend = hs.insert_text(DocPos::new(0, 0), "Plain Heading", None, false).unwrap();
+        // 8. Explicit unbolding of both Latin and Arabic (complex-script) heading runs survives round-trip.
+        let mut hs = EditSession::new_blank(true);
+        let hend = hs
+            .insert_text(DocPos::new(0, 0), "عنوان عربي", None, false)
+            .unwrap();
         hs.apply_paragraph_format(
             0,
             0,
@@ -1506,12 +1622,94 @@ mod tests {
             },
         )
         .unwrap();
-        let h_reopened = crate::parse(&write_docx(hs.document()).unwrap()).unwrap();
+        let h_bytes = write_docx(hs.document()).unwrap();
+        {
+            let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&h_bytes)).unwrap();
+            let mut doc_xml = String::new();
+            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
+                .unwrap();
+            assert!(
+                doc_xml.contains("<w:b w:val=\"0\"/>") && doc_xml.contains("<w:bCs w:val=\"0\"/>"),
+                "unbolded heading run must emit explicit <w:b w:val=\"0\"/> and <w:bCs w:val=\"0\"/>"
+            );
+        }
+        let h_reopened = crate::parse(&h_bytes).unwrap();
         if let Block::Paragraph(ref p) = h_reopened.blocks[0] {
             assert!(!p.runs[0].format.bold, "explicit unbolding on heading must survive reload");
+            assert_eq!(
+                p.runs[0].format.cs_bold,
+                Some(false),
+                "explicit complex-script unbolding must survive reload"
+            );
         }
 
-        // 9. Document exceeding package.rs 72-byte `=` charge fails closed in write_docx (never truncates).
+        // 9. Undo history accounting includes Section header/footer heap strings (both doc.section & doc.sections).
+        let mut hdoc = Document::default();
+        hdoc.blocks.push(Block::Paragraph(Paragraph::default()));
+        hdoc.section.headers[0] = Some("H".repeat(9 * 1024 * 1024));
+        let mut sec2 = crate::Section::default();
+        sec2.footers[0] = Some("F".repeat(9 * 1024 * 1024));
+        hdoc.sections.push((1, sec2));
+        assert!(
+            crate::edit::approx_document_bytes(&hdoc) >= 18 * 1024 * 1024,
+            "approx_document_bytes must account for section header/footer strings"
+        );
+        let mut h_sess = EditSession::from_document(hdoc);
+        h_sess.insert_text(DocPos::new(0, 0), "x", None, false).unwrap();
+        assert!(
+            !h_sess.can_undo(),
+            "document >16 MiB due to section headers/footers must not exceed history budget"
+        );
+
+        // 10. Multi-section direction during insert_table and insert_page_break uses the target section.
+        let mut ms_doc = Document::default();
+        ms_doc.section.rtl = Some(false); // section 2 (trailing): LTR
+        let mut s1 = crate::Section::default();
+        s1.rtl = Some(true); // section 1: RTL
+        ms_doc.sections.push((1, s1));
+        ms_doc.blocks.push(Block::Paragraph(Paragraph {
+            format: crate::ParaFormat {
+                bidi: Some(true),
+                ..Default::default()
+            },
+            runs: vec![crate::Run {
+                text: "قسم أول".into(),
+                ..Default::default()
+            }],
+        }));
+        ms_doc.blocks.push(Block::Paragraph(Paragraph {
+            format: crate::ParaFormat {
+                bidi: Some(false),
+                ..Default::default()
+            },
+            runs: vec![crate::Run {
+                text: "Section 2".into(),
+                ..Default::default()
+            }],
+        }));
+        let mut ms = EditSession::from_document(ms_doc);
+        let tbl_idx = ms.insert_table(1, 1, 2).unwrap();
+        if let Block::Table(ref rows) = ms.document().blocks[tbl_idx] {
+            assert!(
+                !rows[0][0].mirrored,
+                "table inserted in LTR section 2 must not inherit RTL from section 1"
+            );
+            assert_eq!(rows[0][0].paragraphs[0].format.bidi, Some(false));
+        } else {
+            panic!("expected Table at {tbl_idx}");
+        }
+        let pb_para_idx = ms.insert_page_break(tbl_idx).unwrap();
+        if let Block::Paragraph(ref p) = ms.document().blocks[pb_para_idx] {
+            assert_eq!(
+                p.format.bidi,
+                Some(false),
+                "page break inserted in LTR section 2 must inherit section 2 LTR direction"
+            );
+        } else {
+            panic!("expected Paragraph at {pb_para_idx}");
+        }
+
+        // 11. Document exceeding package.rs 72-byte `=` charge fails closed in write_docx (never truncates).
         let mut eq_s = EditSession::new_blank(false);
         let eq_chunk = "=".repeat(120_000);
         let mut eq_pos = DocPos::new(0, 0);
