@@ -111,15 +111,17 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
     if f.bold {
         inner.push_str("<w:b/>");
+    } else if f.bold_set {
+        inner.push_str("<w:b w:val=\"0\"/>");
     }
-    if f.cs_bold == Some(true) {
-        inner.push_str("<w:bCs/>");
+    if let Some(cs_b) = f.cs_bold {
+        inner.push_str(if cs_b { "<w:bCs/>" } else { "<w:bCs w:val=\"0\"/>" });
     }
     if f.italic {
         inner.push_str("<w:i/>");
     }
-    if f.cs_italic == Some(true) {
-        inner.push_str("<w:iCs/>");
+    if let Some(cs_i) = f.cs_italic {
+        inner.push_str(if cs_i { "<w:iCs/>" } else { "<w:iCs w:val=\"0\"/>" });
     }
     if f.underline {
         inner.push_str("<w:u w:val=\"single\"/>");
@@ -208,19 +210,64 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn resolve_num_id(list: &str, extra_num_ids: &mut Vec<String>) -> String {
-    match list {
-        "bullet" | "1" => "1".to_string(),
-        "decimal" | "ordered" | "2" => "2".to_string(),
-        "arabic" | "3" => "3".to_string(),
-        other if !other.is_empty() && other.bytes().all(|b| b.is_ascii_digit()) && other != "0" => {
-            let owned = other.to_string();
-            if !extra_num_ids.contains(&owned) {
-                extra_num_ids.push(owned.clone());
+fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
+    match p.format.list.as_ref() {
+        "bullet" => return 0,
+        "decimal" | "ordered" => return 1,
+        "arabic" => return 2,
+        _ => {}
+    }
+    if let Some(marker) = p.runs.iter().find(|r| r.format.generated_marker) {
+        let trimmed = marker.text.trim();
+        if let Some(first) = trimmed.chars().next() {
+            if matches!(
+                first,
+                '•' | '◦' | '▪' | '-' | '–' | '—' | '*' | '○' | '■' | '➢' | '✓' | '‣'
+            ) {
+                return 0;
             }
-            owned
+            if ('\u{0621}'..='\u{064A}').contains(&first) {
+                return 2;
+            }
+            return 1;
         }
-        _ => "1".to_string(),
+    }
+    match p.format.list.as_ref() {
+        "1" => 0,
+        "3" => 2,
+        _ => 1,
+    }
+}
+
+fn resolve_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) -> String {
+    let list = p.format.list.as_ref();
+    let abs_kind = infer_list_abstract_kind(p);
+    if !list.is_empty() && list.bytes().all(|b| b.is_ascii_digit()) && list != "0" {
+        if !num_defs.iter().any(|(id, _)| id == list) {
+            num_defs.push((list.to_string(), abs_kind));
+        }
+        return list.to_string();
+    }
+    let preferred = match abs_kind {
+        0 => "1",
+        2 => "3",
+        _ => "2",
+    };
+    if let Some((existing_id, _)) = num_defs.iter().find(|(_, k)| *k == abs_kind) {
+        return existing_id.clone();
+    }
+    if !num_defs.iter().any(|(id, _)| id == preferred) {
+        num_defs.push((preferred.to_string(), abs_kind));
+        return preferred.to_string();
+    }
+    let mut candidate = 100u32;
+    loop {
+        let s = candidate.to_string();
+        if !num_defs.iter().any(|(id, _)| id == &s) {
+            num_defs.push((s.clone(), abs_kind));
+            return s;
+        }
+        candidate = candidate.saturating_add(1);
     }
 }
 
@@ -248,7 +295,7 @@ fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
 fn write_para_xml(
     p: &Paragraph,
     hyperlinks: &mut Vec<(String, String)>,
-    extra_num_ids: &mut Vec<String>,
+    num_defs: &mut Vec<(String, u8)>,
     trailing_section: Option<&crate::Section>,
     out: &mut String,
 ) {
@@ -266,7 +313,7 @@ fn write_para_xml(
         ppr.push_str("<w:pageBreakBefore/>");
     }
     if !f.list.is_empty() && f.list.as_ref() != "0" {
-        let num_id = resolve_num_id(f.list.as_ref(), extra_num_ids);
+        let num_id = resolve_num_id(p, num_defs);
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
@@ -341,7 +388,7 @@ fn write_para_xml(
     }
 
     for run in &p.runs {
-        if run.format.generated_marker && !f.list.is_empty() && f.list.as_ref() != "0" {
+        if run.format.generated_marker {
             continue;
         }
         let safe_link = run
@@ -402,7 +449,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
-    let mut extra_num_ids: Vec<String> = Vec::new();
+    let mut num_defs: Vec<(String, u8)> = Vec::new();
     let mut body = String::with_capacity(4096);
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     body.push_str(&format!(
@@ -422,7 +469,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         match block {
             Block::Paragraph(p) => {
                 let first_sec = sec_at_end.first().copied();
-                write_para_xml(p, &mut hyperlinks, &mut extra_num_ids, first_sec, &mut body);
+                write_para_xml(p, &mut hyperlinks, &mut num_defs, first_sec, &mut body);
                 for sec in sec_at_end.iter().skip(1) {
                     body.push_str("<w:p><w:pPr>");
                     write_sect_pr_xml(sec, &mut body);
@@ -514,7 +561,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                                 write_para_xml(
                                     p,
                                     &mut hyperlinks,
-                                    &mut extra_num_ids,
+                                    &mut num_defs,
                                     None,
                                     &mut body,
                                 );
@@ -610,15 +657,18 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         }
         numbering.push_str("</w:abstractNum>");
     }
-    numbering.push_str(
-        "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
-         <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
-         <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>",
-    );
-    for id in &extra_num_ids {
-        numbering.push_str(&format!(
-            "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"1\"/></w:num>"
-        ));
+    if num_defs.is_empty() {
+        numbering.push_str(
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
+             <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
+             <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>",
+        );
+    } else {
+        for (id, abs_kind) in &num_defs {
+            numbering.push_str(&format!(
+                "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{abs_kind}\"/></w:num>"
+            ));
+        }
     }
     numbering.push_str("</w:numbering>");
 
@@ -666,22 +716,31 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
 
     let candidate = build_zip(false)?;
     let mut needs_store = false;
-    if let Ok(mut archive) = ZipArchive::new(Cursor::new(&candidate)) {
+    {
+        let mut archive =
+            ZipArchive::new(Cursor::new(&candidate)).map_err(|_| "failed to verify docx zip")?;
         for i in 0..archive.len() {
-            if let Ok(entry) = archive.by_index(i) {
-                let comp = entry.compressed_size().max(1);
-                if entry.size() > comp.saturating_mul(MAX_SAFE_RATIO) {
-                    needs_store = true;
-                    break;
-                }
+            let entry = archive
+                .by_index(i)
+                .map_err(|_| "failed to inspect docx zip entry")?;
+            let comp = entry.compressed_size().max(1);
+            if entry.size() > comp.saturating_mul(MAX_SAFE_RATIO) {
+                needs_store = true;
+                break;
             }
         }
     }
-    if needs_store {
-        build_zip(true)
+    let final_bytes = if needs_store {
+        build_zip(true)?
     } else {
-        Ok(candidate)
+        candidate
+    };
+    // Validate full reader compatibility (including package.rs bounded_xml 48 MiB budget) before returning.
+    let reopened = crate::parse(&final_bytes)?;
+    if reopened.truncated {
+        return Err("serialized docx exceeds reader budgets");
     }
+    Ok(final_bytes)
 }
 
 /// Export `doc` to PlainText, Markdown, or sanitized HTML with explicit RTL/LTR directionality.
@@ -1287,11 +1346,26 @@ mod tests {
             }
             rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
             rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
-            // Make row 0 span 2 columns while row 1 has 2 separate cells.
+            // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
             rows[0].pop();
             rows[0][0].span = 2;
+            rows[0][0].width = Some(200.0);
+            rows[1][0].width = Some(100.0);
+            rows[1][1].width = Some(100.0);
         }
         let tbl_bytes = write_docx(&doc_tbl).unwrap();
+        let mut tbl_zip = ZipArchive::new(Cursor::new(&tbl_bytes)).unwrap();
+        let mut doc_xml_str = String::new();
+        std::io::Read::read_to_string(
+            &mut tbl_zip.by_name("word/document.xml").unwrap(),
+            &mut doc_xml_str,
+        )
+        .unwrap();
+        assert_eq!(
+            doc_xml_str.matches("<w:gridCol ").count(),
+            2,
+            "spanned first row must emit 2 gridCol entries"
+        );
         let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
         if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
             assert_eq!(rows[0][0].sides[1], Some([255, 0, 0]), "right border must round-trip");
@@ -1372,5 +1446,84 @@ mod tests {
             )
             .unwrap();
         assert!(!clean.is_dirty(), "unchanged run format patch must not dirty session");
+
+        // 7. Imported bullet list with custom numId=7 preserves bullet kind on save/reload,
+        //    and removing list formatting strips synthetic marker runs.
+        let mut bdoc = imported.document().clone();
+        if let Block::Paragraph(ref mut p) = bdoc.blocks[0] {
+            p.format.list = "7".into();
+        }
+        let b7_bytes = write_docx(&bdoc).unwrap();
+        let b7_reopened = crate::parse(&b7_bytes).unwrap();
+        if let Block::Paragraph(ref p) = b7_reopened.blocks[0] {
+            let marker = p
+                .runs
+                .iter()
+                .find(|r| r.format.generated_marker)
+                .map(|r| r.text.as_str())
+                .unwrap_or("");
+            assert!(
+                marker.contains('•'),
+                "imported bullet numId=7 must remain bullet, got marker: {marker:?}"
+            );
+        }
+        let mut clear_list = EditSession::from_document(b7_reopened);
+        clear_list
+            .apply_paragraph_format(
+                0,
+                0,
+                &crate::edit::ParaFormatPatch {
+                    list: Some("".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let cleared_bytes = write_docx(clear_list.document()).unwrap();
+        let cleared_doc = crate::parse(&cleared_bytes).unwrap();
+        let cleared_txt = export_text(&cleared_doc, ExportFormat::PlainText).unwrap();
+        assert!(
+            !cleared_txt.contains('•'),
+            "removing list formatting must strip synthetic marker, got: {cleared_txt:?}"
+        );
+
+        // 8. Explicit unbolding of a heading run survives write_docx -> parse round-trip.
+        let mut hs = EditSession::new_blank(false);
+        let hend = hs.insert_text(DocPos::new(0, 0), "Plain Heading", None, false).unwrap();
+        hs.apply_paragraph_format(
+            0,
+            0,
+            &crate::edit::ParaFormatPatch {
+                heading: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        hs.apply_run_format(
+            DocRange::new(DocPos::new(0, 0), hend),
+            &RunFormatPatch {
+                bold: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let h_reopened = crate::parse(&write_docx(hs.document()).unwrap()).unwrap();
+        if let Block::Paragraph(ref p) = h_reopened.blocks[0] {
+            assert!(!p.runs[0].format.bold, "explicit unbolding on heading must survive reload");
+        }
+
+        // 9. Document exceeding package.rs 72-byte `=` charge fails closed in write_docx (never truncates).
+        let mut eq_s = EditSession::new_blank(false);
+        let eq_chunk = "=".repeat(120_000);
+        let mut eq_pos = DocPos::new(0, 0);
+        for i in 0..6 {
+            eq_pos = eq_s.insert_text(eq_pos, &eq_chunk, None, false).unwrap();
+            if i < 5 {
+                eq_pos = eq_s.split_paragraph(eq_pos).unwrap();
+            }
+        }
+        assert!(
+            write_docx(eq_s.document()).is_err(),
+            "6x120k '=' exceeding 48 MiB reader attribute budget must fail closed"
+        );
     }
 }

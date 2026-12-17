@@ -760,6 +760,16 @@ impl EditSession {
         Ok(())
     }
 
+    fn section_rtl_at(&self, block_idx: usize) -> bool {
+        self.doc
+            .sections
+            .iter()
+            .find(|(end, _)| block_idx < *end)
+            .map(|(_, s)| s.rtl)
+            .unwrap_or(self.doc.section.rtl)
+            .unwrap_or(false)
+    }
+
     /// Apply a paragraph-level formatting patch to all paragraphs in `start_block..=end_block`.
     pub fn apply_paragraph_format(
         &mut self,
@@ -816,6 +826,11 @@ impl EditSession {
         for block in &mut self.doc.blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
+                if let Some(ref list) = patch.list {
+                    if list.is_empty() || list.as_ref() == "0" {
+                        para.runs.retain(|r| !r.format.generated_marker);
+                    }
+                }
                 if let Some(rtl) = patch.rtl {
                     for run in &mut para.runs {
                         run.format.bidi = Some(rtl);
@@ -838,7 +853,7 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        let rtl = self.doc.section.rtl.unwrap_or(false);
+        let rtl = self.section_rtl_at(after_block);
         let p_fmt = Format {
             bidi: Some(rtl),
             rtl,
@@ -872,7 +887,7 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        let rtl = self.doc.section.rtl.unwrap_or(false);
+        let rtl = self.section_rtl_at(after_block);
         let mut table_rows = Vec::with_capacity(rows);
         for _ in 0..rows {
             let mut row = Vec::with_capacity(cols);
@@ -987,15 +1002,27 @@ fn document_text_bytes(doc: &Document) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
+fn approx_format_heap_bytes(f: &Format) -> usize {
+    f.cs_font
+        .len()
+        .saturating_add(f.western_font.len())
+        .saturating_add(f.font.len())
+        .saturating_add(f.align.len())
+        .saturating_add(f.list.len())
+        .saturating_add(f.note.as_ref().map_or(0, |s| s.len()))
+        .saturating_add(f.link.as_ref().map_or(0, |s| s.len()))
+}
+
 fn approx_para_bytes(p: &Paragraph) -> usize {
-    let mut bytes = 128usize;
+    let mut bytes = std::mem::size_of::<Paragraph>()
+        .saturating_add(approx_format_heap_bytes(&p.format));
     for r in &p.runs {
         bytes = bytes
-            .saturating_add(128)
-            .saturating_add(r.text.len());
+            .saturating_add(std::mem::size_of::<Run>())
+            .saturating_add(r.text.capacity().max(r.text.len()))
+            .saturating_add(approx_format_heap_bytes(&r.format));
         if let Some(ref pic) = r.picture {
             bytes = bytes
-                .saturating_add(96)
                 .saturating_add(pic.source.len())
                 .saturating_add(pic.data.as_ref().map_or(0, |d| d.len()));
         }
@@ -1004,22 +1031,23 @@ fn approx_para_bytes(p: &Paragraph) -> usize {
 }
 
 fn approx_document_bytes(doc: &Document) -> usize {
-    let mut total = 1024usize;
+    let mut total = std::mem::size_of::<Document>();
     for b in &doc.blocks {
+        total = total.saturating_add(std::mem::size_of::<Block>());
         match b {
             Block::Paragraph(p) => total = total.saturating_add(approx_para_bytes(p)),
             Block::Table(rows) => {
-                total = total.saturating_add(64);
+                total = total.saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
                 for r in rows {
                     for c in r {
-                        total = total.saturating_add(192);
+                        total = total.saturating_add(std::mem::size_of::<Cell>());
                         for p in &c.paragraphs {
                             total = total.saturating_add(approx_para_bytes(p));
                         }
                     }
                 }
             }
-            Block::Break => total = total.saturating_add(32),
+            Block::Break => {}
         }
     }
     for list in [
@@ -1034,14 +1062,18 @@ fn approx_document_bytes(doc: &Document) -> usize {
         }
     }
     for (k, paras) in &doc.running {
-        total = total.saturating_add(64 + k.len());
+        total = total.saturating_add(64usize.saturating_add(k.len()));
         for p in paras {
             total = total.saturating_add(approx_para_bytes(p));
         }
     }
-    total = total.saturating_add(doc.sections.len().saturating_mul(256));
+    total = total.saturating_add(
+        doc.sections
+            .len()
+            .saturating_mul(std::mem::size_of::<(usize, Section)>()),
+    );
     for ext in &doc.external {
-        total = total.saturating_add(32 + ext.len());
+        total = total.saturating_add(32usize.saturating_add(ext.len()));
     }
     total
 }
