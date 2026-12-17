@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+use i_slint_core::{
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
+    items::{AccessibleRole, ItemRc},
+    window::WindowInner,
+};
 use nosos_core::{edit::EditSession, Block};
 use nosos_slint::{EditorController, EditorWindow};
 use slint::{
@@ -277,6 +282,34 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
     assert_eq!(editor.borrow().session().full_text(), "replacement");
 }
 
+// The high-level element query API needs SLINT_EMIT_DEBUG_INFO. Walk the
+// actual accessibility properties instead, including in release builds.
+fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> ItemRc {
+    use std::ops::ControlFlow;
+    let window = WindowInner::from_pub(ui.window());
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            if item.accessible_role() == role
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|s| s == label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    find(ItemRc::new_root(window.component()))
+        .or_else(|| {
+            window
+                .active_popups()
+                .iter()
+                .find_map(|popup| find(ItemRc::new_root(popup.component.clone())))
+        })
+        .unwrap_or_else(|| panic!("missing {label}"))
+}
+
 #[test]
 fn native_composition_commits_once_and_flushes_before_commands() {
     use i_slint_core::input::{InternalKeyEvent, KeyEventType};
@@ -303,9 +336,12 @@ fn native_composition_commits_once_and_flushes_before_commands() {
     let text = || editor.borrow().session().full_text();
     input("first", "");
     for label in ["حفظ", "تراجع"] {
-        assert!(
-            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
-                .any(|e| e.accessible_enabled() == Some(true))
+        let button = accessible(&ui, label, AccessibleRole::Button);
+        assert_eq!(
+            button
+                .accessible_string_property(AccessibleStringProperty::Enabled)
+                .unwrap(),
+            "true"
         );
     }
     key(&ui, Key::Escape);
@@ -343,7 +379,6 @@ fn native_composition_commits_once_and_flushes_before_commands() {
 
 #[test]
 fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
-    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
     i_slint_backend_testing::init_no_event_loop();
     let ui = EditorWindow::new().unwrap();
     let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -351,20 +386,27 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
         .attach(&ui);
     ui.show().unwrap();
     ui.invoke_focus_editor();
-    let find = |label: &str, role| {
-        ElementHandle::find_by_accessible_label(&ui, label)
-            .find(|e| e.accessible_role() == Some(role))
-            .unwrap_or_else(|| panic!("missing {label}"))
-    };
+    let find = |label: &str, role| accessible(&ui, label, role);
     let input = find("نص المستند", AccessibleRole::TextInput);
-    input.set_accessible_value("aبc");
-    assert_eq!(input.accessible_value().unwrap(), "aبc");
-    input.set_accessible_selection_offsets(3, 1);
+    input.accessible_action(&AccessibilityAction::SetValue("aبc".into()));
+    let value = || {
+        input
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap()
+    };
+    assert_eq!(value(), "aبc");
+    input.accessible_action(&AccessibilityAction::SetSelectionOffsets(3, 1));
+    {
+        let field = input.downcast::<i_slint_core::items::TextInput>().unwrap();
+        let field = field.as_pin_ref();
+        assert_eq!(field.anchor_position(&value()), 3);
+        assert_eq!(field.cursor_position(&value()), 1);
+    }
     key(&ui, "X");
     assert_eq!(editor.borrow().session().full_text(), "aXc");
     shortcut(&ui, "z");
     key(&ui, "Y");
-    assert_eq!(input.accessible_value().unwrap(), "aYc");
+    assert_eq!(value(), "aYc");
     for label in [
         "غامق",
         "مائل",
@@ -388,9 +430,14 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     find("Document text", AccessibleRole::TextInput);
     find("Bold", AccessibleRole::Button);
     let style = find("Paragraph style", AccessibleRole::Button);
-    assert_eq!(style.accessible_value().unwrap(), "Body text");
-    style.invoke_accessible_default_action();
-    find("Heading 1", AccessibleRole::Button).invoke_accessible_default_action();
+    assert_eq!(
+        style
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap(),
+        "Body text"
+    );
+    style.accessible_action(&AccessibilityAction::Default);
+    find("Heading 1", AccessibleRole::Button).accessible_action(&AccessibilityAction::Default);
     assert_eq!(ui.get_state().heading, 1);
     ui.hide().unwrap();
 }
