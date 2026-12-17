@@ -1336,8 +1336,10 @@ mod tests {
 
         // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
-        let tabs = "\t".repeat(300_000);
-        big.insert_text(DocPos::new(0, 0), &tabs, None, false).unwrap();
+        let chunk = "\t".repeat(100_000);
+        for _ in 0..3 {
+            big.insert_text(DocPos::new(0, 0), &chunk, None, false).unwrap();
+        }
         assert!(
             write_docx(big.document()).is_err(),
             "document exceeding reader 300k XML node cap must fail closed"
