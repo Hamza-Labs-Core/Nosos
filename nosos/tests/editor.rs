@@ -51,12 +51,23 @@ fn mirrored_maktab_shell_and_live_paper() {
     check(&blank, 50, 145, 250);
     check(&blank, 50, 500, 255);
     ui.invoke_dispatch("text".into(), "نصوص Nosos".into());
+    assert!(ui.get_notice().is_empty(), "{}", ui.get_notice());
+    assert!(ui.get_state().dirty);
+    assert_eq!(ui.get_state().words, 2);
     let edited = draw();
     let changed = (190..280)
         .flat_map(|y| (350..990).map(move |x| y * 1360 + x))
         .filter(|&i| edited.as_slice()[i] != blank.as_slice()[i])
         .count();
-    assert!(changed > 45, "no text appeared on the paper");
+    if changed <= 45 {
+        let ink = (90..808)
+            .flat_map(|y| (245..1087).map(move |x| (x, y)))
+            .filter(|&(x, y)| edited.as_slice()[y * 1360 + x].r < 140)
+            .collect::<Vec<_>>();
+        let state = ui.get_state();
+        panic!("Only {changed} pixels changed on the first line. Stage ink spans {:?} to {:?} ({} pixels), caret ({}, {}), paper {:?}",
+            ink.first(),ink.last(),ink.len(),state.x,state.y,ui.get_paper().size());
+    }
     ui.invoke_dispatch("theme".into(), "".into());
     ui.invoke_dispatch("language".into(), "".into());
     let dark = draw();

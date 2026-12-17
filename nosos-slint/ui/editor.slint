@@ -372,6 +372,7 @@ export component DocumentEditor inherits Rectangle {
                 width: parent.width - root.nav-width - root.panel-width;
                 background: root.p.stage; clip: true;
                 scroll := Flickable {
+                    x: 0px; y: 0px; width: stage.width; height: stage.height;
                     interactive: false;
                     content-width: max(self.width, sheet.width + 72px);
                     content-height: max(self.height, sheet.height + 72px);
@@ -514,11 +515,16 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
+    // Avoid scrolling the page during the pre-show layout pass. Reveal the
+    // caret only once the stage has a usable viewport.
+    changed height => { scroll.content-y = 0px; }
     changed state => {
+        if scroll.width < 64px || scroll.height < 96px { return; }
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;
         scroll.content-x = clamp(clamp(scroll.content-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.content-width,0px);
-        scroll.content-y = clamp(clamp(scroll.content-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.content-height,0px);
+        scroll.content-y = y < scroll.height - 60px ? 0px :
+            clamp(clamp(scroll.content-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.content-height,0px);
     }
     Rectangle {
         visible: root.dialog != ""; background: #00000055;
