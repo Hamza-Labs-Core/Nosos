@@ -86,6 +86,20 @@ pub struct RunFormatPatch {
 }
 
 impl RunFormatPatch {
+    pub fn is_empty(&self) -> bool {
+        self.bold.is_none()
+            && self.italic.is_none()
+            && self.underline.is_none()
+            && self.strike.is_none()
+            && self.rtl.is_none()
+            && self.font.is_none()
+            && self.cs_font.is_none()
+            && self.size.is_none()
+            && self.color.is_none()
+            && self.highlight.is_none()
+            && self.link.is_none()
+    }
+
     pub fn apply_to(&self, f: &mut Format) {
         if let Some(b) = self.bold {
             f.bold = b;
@@ -146,6 +160,18 @@ pub struct ParaFormatPatch {
 }
 
 impl ParaFormatPatch {
+    pub fn is_empty(&self) -> bool {
+        self.rtl.is_none()
+            && self.align.is_none()
+            && self.heading.is_none()
+            && self.list.is_none()
+            && self.level.is_none()
+            && self.keep.is_none()
+            && self.page_break.is_none()
+            && self.indent.is_none()
+            && self.spacing.is_none()
+    }
+
     pub fn apply_to(&self, f: &mut Format) {
         if let Some(rtl) = self.rtl {
             f.bidi = Some(rtl);
@@ -214,6 +240,7 @@ pub struct EditSession {
     redo_stack: VecDeque<UndoEntry>,
     history_bytes: usize,
     last_typing_pos: Option<DocPos>,
+    last_typing_explicit_fmt: Option<Format>,
 }
 
 impl EditSession {
@@ -263,6 +290,7 @@ impl EditSession {
             redo_stack: VecDeque::new(),
             history_bytes: 0,
             last_typing_pos: None,
+            last_typing_explicit_fmt: None,
         }
     }
 
@@ -390,6 +418,10 @@ impl EditSession {
                 approx_bytes: bytes,
             });
             self.trim_history();
+        } else {
+            // Do not retain stale pre-gap snapshots that would make undo jump across skipped edits.
+            self.undo_stack.clear();
+            self.history_bytes = 0;
         }
         self.revision = self.alloc_revision();
     }
@@ -469,9 +501,16 @@ impl EditSession {
         if document_text_bytes(&self.doc).saturating_add(text.len()) > MAX_DOC_BYTES {
             return Err("document text exceeds size limit");
         }
-        let single_grapheme = nosos_text::is_single_grapheme(text);
+        let coalescible_grapheme =
+            nosos_text::is_single_grapheme(text) && !text.contains(['\n', '\r']);
+        let same_explicit_fmt = match (&self.last_typing_explicit_fmt, format) {
+            (None, None) => true,
+            (Some(a), Some(b)) => formats_match(a, b),
+            _ => false,
+        };
         let should_checkpoint = !(coalesce_typing
-            && single_grapheme
+            && coalescible_grapheme
+            && same_explicit_fmt
             && self.last_typing_pos == Some(clamped)
             && !self.undo_stack.is_empty());
         if should_checkpoint {
@@ -486,11 +525,13 @@ impl EditSession {
         };
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
         let next_pos = DocPos::new(clamped.block, end_offset);
-        self.last_typing_pos = if coalesce_typing && single_grapheme {
-            Some(next_pos)
+        if coalesce_typing && coalescible_grapheme {
+            self.last_typing_pos = Some(next_pos);
+            self.last_typing_explicit_fmt = format.cloned();
         } else {
-            None
-        };
+            self.last_typing_pos = None;
+            self.last_typing_explicit_fmt = None;
+        }
         Ok(next_pos)
     }
 
@@ -629,11 +670,56 @@ impl EditSession {
         let (raw_start, raw_end) = range.ordered();
         let start = self.clamp_pos(raw_start)?;
         let end = self.clamp_pos(raw_end)?;
-        if start == end {
+        if start == end || patch.is_empty() {
+            return Ok(());
+        }
+        // Skip checkpoint & dirtying when applying `patch` produces zero observable change.
+        let mut any_change = false;
+        for (b_idx, block) in self
+            .doc
+            .blocks
+            .iter()
+            .enumerate()
+            .take(end.block + 1)
+            .skip(start.block)
+        {
+            let Block::Paragraph(para) = block else {
+                continue;
+            };
+            let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
+            let seg_start = if b_idx == start.block { start.offset } else { 0 };
+            let seg_end = if b_idx == end.block {
+                end.offset
+            } else {
+                para_len
+            };
+            if seg_start >= seg_end {
+                continue;
+            }
+            let (_, mid_and_right) = split_runs_at(para, seg_start);
+            let tmp = Paragraph {
+                format: para.format.clone(),
+                runs: mid_and_right,
+            };
+            let (mid, _) = split_runs_at(&tmp, seg_end - seg_start);
+            for r in &mid {
+                let mut after = r.format.clone();
+                patch.apply_to(&mut after);
+                if !formats_match(&r.format, &after) {
+                    any_change = true;
+                    break;
+                }
+            }
+            if any_change {
+                break;
+            }
+        }
+        if !any_change {
             return Ok(());
         }
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
+        self.last_typing_explicit_fmt = None;
 
         for (b_idx, block) in self
             .doc
@@ -690,14 +776,42 @@ impl EditSession {
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
-        if !self.doc.blocks[lo..=hi]
-            .iter()
-            .any(|b| matches!(b, Block::Paragraph(_)))
-        {
+        if patch.is_empty() {
+            return Ok(());
+        }
+        let mut any_change = false;
+        for block in &self.doc.blocks[lo..=hi] {
+            if let Block::Paragraph(para) = block {
+                let mut after = para.format.clone();
+                patch.apply_to(&mut after);
+                if after.bidi != para.format.bidi
+                    || after.rtl != para.format.rtl
+                    || after.align != para.format.align
+                    || after.heading != para.format.heading
+                    || after.list != para.format.list
+                    || after.level != para.format.level
+                    || after.keep != para.format.keep
+                    || after.page_break != para.format.page_break
+                    || after.indent != para.format.indent
+                    || after.spacing != para.format.spacing
+                {
+                    any_change = true;
+                    break;
+                }
+                if let Some(rtl) = patch.rtl {
+                    if para.runs.iter().any(|r| r.format.bidi != Some(rtl)) {
+                        any_change = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !any_change {
             return Ok(());
         }
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
+        self.last_typing_explicit_fmt = None;
 
         for block in &mut self.doc.blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
@@ -817,11 +931,12 @@ impl EditSession {
 
         if let Some(Block::Table(rows)) = self.doc.blocks.get_mut(block) {
             let cell = &mut rows[row][col];
-            let fmt = cell
+            let mut fmt = cell
                 .paragraphs
                 .first()
                 .map(|p| p.format.clone())
                 .unwrap_or_default();
+            fmt.generated_marker = false;
             let runs = if text.is_empty() {
                 Vec::new()
             } else {
@@ -872,21 +987,63 @@ fn document_text_bytes(doc: &Document) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
+fn approx_para_bytes(p: &Paragraph) -> usize {
+    let mut bytes = 128usize;
+    for r in &p.runs {
+        bytes = bytes
+            .saturating_add(128)
+            .saturating_add(r.text.len());
+        if let Some(ref pic) = r.picture {
+            bytes = bytes
+                .saturating_add(96)
+                .saturating_add(pic.source.len())
+                .saturating_add(pic.data.as_ref().map_or(0, |d| d.len()));
+        }
+    }
+    bytes
+}
+
 fn approx_document_bytes(doc: &Document) -> usize {
-    let text = document_text_bytes(doc);
-    let structural = doc
-        .blocks
-        .iter()
-        .map(|b| match b {
-            Block::Paragraph(p) => 128usize.saturating_add(p.runs.len().saturating_mul(128)),
-            Block::Table(rows) => rows
-                .iter()
-                .map(|r| r.len().saturating_mul(256))
-                .fold(64usize, usize::saturating_add),
-            Block::Break => 32,
-        })
-        .fold(1024usize, usize::saturating_add);
-    text.saturating_add(structural)
+    let mut total = 1024usize;
+    for b in &doc.blocks {
+        match b {
+            Block::Paragraph(p) => total = total.saturating_add(approx_para_bytes(p)),
+            Block::Table(rows) => {
+                total = total.saturating_add(64);
+                for r in rows {
+                    for c in r {
+                        total = total.saturating_add(192);
+                        for p in &c.paragraphs {
+                            total = total.saturating_add(approx_para_bytes(p));
+                        }
+                    }
+                }
+            }
+            Block::Break => total = total.saturating_add(32),
+        }
+    }
+    for list in [
+        &doc.header,
+        &doc.footer,
+        &doc.footnotes,
+        &doc.endnotes,
+        &doc.comments,
+    ] {
+        for p in list {
+            total = total.saturating_add(approx_para_bytes(p));
+        }
+    }
+    for (k, paras) in &doc.running {
+        total = total.saturating_add(64 + k.len());
+        for p in paras {
+            total = total.saturating_add(approx_para_bytes(p));
+        }
+    }
+    total = total.saturating_add(doc.sections.len().saturating_mul(256));
+    for ext in &doc.external {
+        total = total.saturating_add(32 + ext.len());
+    }
+    total
 }
 
 fn rebase_sections_insert(sections: &mut [(usize, Section)], insert_at: usize, count: usize) {
@@ -916,11 +1073,13 @@ fn insert_into_paragraph(
     explicit_fmt: Option<&Format>,
 ) -> usize {
     let (mut left, right) = split_runs_at(para, offset);
-    let fmt = explicit_fmt
+    let mut fmt = explicit_fmt
         .cloned()
         .or_else(|| left.last().map(|r| r.format.clone()))
         .or_else(|| right.first().map(|r| r.format.clone()))
         .unwrap_or_else(|| para.format.clone());
+    // Authored text must never inherit the synthetic parser list-marker flag.
+    fmt.generated_marker = false;
     left.push(Run {
         text: text.to_string(),
         format: fmt,

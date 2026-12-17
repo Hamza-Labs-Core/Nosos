@@ -8,6 +8,8 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 8 MiB cap).
 const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum XML nodes per part (safely under `package.rs:202`'s 291,808-node cap).
+const MAX_XML_NODES: u32 = 290_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
 const MAX_SAFE_RATIO: u64 = 150;
 
@@ -159,11 +161,13 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
 }
 
-/// Escape literal text for Markdown so imported text never becomes active markup or HTML.
+/// Escape literal text for Markdown so imported text never becomes active markup, lists,
+/// thematic breaks, or HTML character references.
 fn escape_markdown_text(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
-            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' => {
+            '\\' | '*' | '_' | '`' | '[' | ']' | '<' | '>' | '#' | '~' | '|' | '!' | '-' | '+'
+            | '.' | '&' | '(' | ')' => {
                 out.push('\\');
                 out.push(ch);
             }
@@ -204,18 +208,44 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn canonical_num_id(list: &str) -> &'static str {
+fn resolve_num_id(list: &str, extra_num_ids: &mut Vec<String>) -> String {
     match list {
-        "bullet" | "1" => "1",
-        "decimal" | "ordered" | "2" => "2",
-        "arabic" | "3" => "3",
-        _ => "1",
+        "bullet" | "1" => "1".to_string(),
+        "decimal" | "ordered" | "2" => "2".to_string(),
+        "arabic" | "3" => "3".to_string(),
+        other if !other.is_empty() && other.bytes().all(|b| b.is_ascii_digit()) && other != "0" => {
+            let owned = other.to_string();
+            if !extra_num_ids.contains(&owned) {
+                extra_num_ids.push(owned.clone());
+            }
+            owned
+        }
+        _ => "1".to_string(),
     }
+}
+
+fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
+    let pg_w = (s.width.clamp(72.0, 2000.0) * 20.0).round() as u32;
+    let pg_h = (s.height.clamp(72.0, 2000.0) * 20.0).round() as u32;
+    let mt = (s.margins[0].clamp(0.0, 500.0) * 20.0).round() as u32;
+    let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
+    let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
+    let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
+    out.push_str(&format!(
+        "<w:sectPr><w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+         <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
+    ));
+    if s.rtl == Some(true) {
+        out.push_str("<w:bidi/>");
+    }
+    out.push_str("</w:sectPr>");
 }
 
 fn write_para_xml(
     p: &Paragraph,
     hyperlinks: &mut Vec<(String, String)>,
+    extra_num_ids: &mut Vec<String>,
+    trailing_section: Option<&crate::Section>,
     out: &mut String,
 ) {
     out.push_str("<w:p>");
@@ -232,7 +262,7 @@ fn write_para_xml(
         ppr.push_str("<w:pageBreakBefore/>");
     }
     if !f.list.is_empty() && f.list.as_ref() != "0" {
-        let num_id = canonical_num_id(f.list.as_ref());
+        let num_id = resolve_num_id(f.list.as_ref(), extra_num_ids);
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
@@ -296,6 +326,9 @@ fn write_para_xml(
             _ => "left",
         };
         ppr.push_str(&format!("<w:jc w:val=\"{jc}\"/>"));
+    }
+    if let Some(sec) = trailing_section {
+        write_sect_pr_xml(sec, &mut ppr);
     }
     if !ppr.is_empty() {
         out.push_str("<w:pPr>");
@@ -365,20 +398,40 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
+    let mut extra_num_ids: Vec<String> = Vec::new();
     let mut body = String::with_capacity(4096);
     body.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
     body.push_str(&format!(
         "<w:document xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\"><w:body>"
     ));
 
-    for block in &doc.blocks {
+    for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized document.xml exceeds reader 8 MiB part limit");
         }
+        let sec_at_end: Vec<&crate::Section> = doc
+            .sections
+            .iter()
+            .filter(|(end, _)| *end == block_idx + 1)
+            .map(|(_, s)| s)
+            .collect();
         match block {
-            Block::Paragraph(p) => write_para_xml(p, &mut hyperlinks, &mut body),
+            Block::Paragraph(p) => {
+                let first_sec = sec_at_end.first().copied();
+                write_para_xml(p, &mut hyperlinks, &mut extra_num_ids, first_sec, &mut body);
+                for sec in sec_at_end.iter().skip(1) {
+                    body.push_str("<w:p><w:pPr>");
+                    write_sect_pr_xml(sec, &mut body);
+                    body.push_str("</w:pPr></w:p>");
+                }
+            }
             Block::Break => {
                 body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
+                for sec in &sec_at_end {
+                    body.push_str("<w:p><w:pPr>");
+                    write_sect_pr_xml(sec, &mut body);
+                    body.push_str("</w:pPr></w:p>");
+                }
             }
             Block::Table(rows) => {
                 let bidi_tbl = rows
@@ -396,12 +449,21 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                 {
                     body.push_str("<w:tblGrid>");
                     for cell in first_row {
-                        let dxa = (cell.width.unwrap_or(100.0).clamp(1.0, 2000.0) * 20.0)
-                            .round() as u32;
-                        body.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
+                        let span = cell.span.max(1);
+                        let per_col = cell.width.unwrap_or(100.0 * span as f32) / span as f32;
+                        let dxa = (per_col.clamp(1.0, 2000.0) * 20.0).round() as u32;
+                        for _ in 0..span {
+                            body.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
+                        }
                     }
                     body.push_str("</w:tblGrid>");
                 }
+                // `parse.rs` swaps `sides[1]` and `sides[3]` on mirrored RTL tables; invert here.
+                let side_tags = if bidi_tbl {
+                    ["top", "left", "bottom", "right"]
+                } else {
+                    ["top", "right", "bottom", "left"]
+                };
                 for row in rows {
                     body.push_str("<w:tr>");
                     for cell in row {
@@ -418,7 +480,6 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                         } else if cell.rows > 1 {
                             body.push_str("<w:vMerge w:val=\"restart\"/>");
                         }
-                        let side_tags = ["top", "right", "bottom", "left"];
                         let has_any_border =
                             cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
                         if has_any_border {
@@ -446,7 +507,13 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                             body.push_str("<w:p/>");
                         } else {
                             for p in &cell.paragraphs {
-                                write_para_xml(p, &mut hyperlinks, &mut body);
+                                write_para_xml(
+                                    p,
+                                    &mut hyperlinks,
+                                    &mut extra_num_ids,
+                                    None,
+                                    &mut body,
+                                );
                             }
                         }
                         body.push_str("</w:tc>");
@@ -454,26 +521,18 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                     body.push_str("</w:tr>");
                 }
                 body.push_str("</w:tbl>");
+                for sec in &sec_at_end {
+                    body.push_str("<w:p><w:pPr>");
+                    write_sect_pr_xml(sec, &mut body);
+                    body.push_str("</w:pPr></w:p>");
+                }
             }
         }
     }
 
-    // Section properties (`w:pgSz`, `w:pgMar`, `w:bidi`).
-    let s = &doc.section;
-    let pg_w = (s.width.clamp(72.0, 2000.0) * 20.0).round() as u32;
-    let pg_h = (s.height.clamp(72.0, 2000.0) * 20.0).round() as u32;
-    let mt = (s.margins[0].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
-    body.push_str(&format!(
-        "<w:sectPr><w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
-         <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
-    ));
-    if s.rtl == Some(true) {
-        body.push_str("<w:bidi/>");
-    }
-    body.push_str("</w:sectPr></w:body></w:document>");
+    // Final section properties (`w:pgSz`, `w:pgMar`, `w:bidi`).
+    write_sect_pr_xml(&doc.section, &mut body);
+    body.push_str("</w:body></w:document>");
 
     let content_types = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
@@ -533,17 +592,13 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <w:numbering xmlns:w=\"{W_NS}\">"
     );
-    for (abs_id, fmt, txt) in [
-        (0, "bullet", "•"),
-        (1, "decimal", "%1."),
-        (2, "arabicAbjad", "%1."),
-    ] {
+    for (abs_id, fmt) in [(0, "bullet"), (1, "decimal"), (2, "arabicAbjad")] {
         numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
         for ilvl in 0..9 {
-            let start = if fmt == "bullet" {
-                ""
+            let (start, txt) = if fmt == "bullet" {
+                ("", "•".to_string())
             } else {
-                "<w:start w:val=\"1\"/>"
+                ("<w:start w:val=\"1\"/>", format!("%{}.", ilvl + 1))
             };
             numbering.push_str(&format!(
                 "<w:lvl w:ilvl=\"{ilvl}\">{start}<w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{txt}\"/></w:lvl>"
@@ -554,9 +609,14 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     numbering.push_str(
         "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
          <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
-         <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>\
-         </w:numbering>",
+         <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>",
     );
+    for id in &extra_num_ids {
+        numbering.push_str(&format!(
+            "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"1\"/></w:num>"
+        ));
+    }
+    numbering.push_str("</w:numbering>");
 
     let entries: [(&str, &[u8]); 6] = [
         ("[Content_Types].xml", content_types.as_bytes()),
@@ -570,6 +630,18 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         if bytes.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized XML part exceeds reader 8 MiB limit");
         }
+    }
+    // Enforce `package.rs`'s XML node-count cutoff so written documents never reopen truncated.
+    if roxmltree::Document::parse_with_options(
+        &body,
+        roxmltree::ParsingOptions {
+            allow_dtd: false,
+            nodes_limit: MAX_XML_NODES,
+        },
+    )
+    .is_err()
+    {
+        return Err("serialized document.xml exceeds reader XML node limit");
     }
 
     let build_zip = |store_large: bool| -> Result<Vec<u8>> {
@@ -742,7 +814,12 @@ pub fn export_text_with_options(
             }
         }
         ExportFormat::Html => {
-            let doc_dir = if doc.section.rtl == Some(true) {
+            let first_sec_rtl = doc
+                .sections
+                .first()
+                .map(|(_, s)| s.rtl)
+                .unwrap_or(doc.section.rtl);
+            let doc_dir = if first_sec_rtl == Some(true) {
                 "rtl"
             } else {
                 "ltr"
@@ -750,9 +827,15 @@ pub fn export_text_with_options(
             out.push_str(&format!(
                 "<!DOCTYPE html><html dir=\"{doc_dir}\"><head><meta charset=\"utf-8\"></head><body>"
             ));
-            for block in &doc.blocks {
+            for (block_idx, block) in doc.blocks.iter().enumerate() {
+                let block_sec_rtl = doc
+                    .sections
+                    .iter()
+                    .find(|(end, _)| block_idx < *end)
+                    .map(|(_, s)| s.rtl)
+                    .unwrap_or(doc.section.rtl);
                 match block {
-                    Block::Paragraph(p) => write_html_paragraph(p, doc.section.rtl, &mut out),
+                    Block::Paragraph(p) => write_html_paragraph(p, block_sec_rtl, &mut out),
                     Block::Break => out.push_str("<hr/>"),
                     Block::Table(rows) => {
                         let tbl_dir = if rows
@@ -770,7 +853,7 @@ pub fn export_text_with_options(
                             for cell in row {
                                 out.push_str("<td>");
                                 for p in &cell.paragraphs {
-                                    write_html_paragraph(p, doc.section.rtl, &mut out);
+                                    write_html_paragraph(p, block_sec_rtl, &mut out);
                                 }
                                 out.push_str("</td>");
                             }
@@ -867,16 +950,31 @@ pub fn write_bytes_atomic(
     if !allow_overwrite && target.exists() {
         return Err("destination file already exists (pass --force to overwrite)");
     }
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let stem = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("document.docx");
     let pid = std::process::id();
+    let existing_perms = if allow_overwrite {
+        fs::metadata(target).ok().map(|m| m.permissions())
+    } else {
+        None
+    };
     let mut created: Option<(PathBuf, fs::File)> = None;
     for attempt in 0u32..64 {
         let candidate = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
-        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
             Ok(file) => {
                 created = Some((candidate, file));
                 break;
@@ -888,15 +986,47 @@ pub fn write_bytes_atomic(
     let Some((temp, mut file)) = created else {
         return Err("failed to allocate unique temporary file");
     };
-    if file.write_all(bytes).and_then(|_| file.sync_all()).is_err() {
+    let write_res = file
+        .write_all(bytes)
+        .and_then(|_| {
+            if let Some(perms) = existing_perms {
+                file.set_permissions(perms)?;
+            }
+            Ok(())
+        })
+        .and_then(|_| file.sync_all());
+    if write_res.is_err() {
         drop(file);
         let _ = fs::remove_file(&temp);
         return Err("failed to write temporary file");
     }
     drop(file);
-    if fs::rename(&temp, target).is_err() {
-        let _ = fs::remove_file(&temp);
-        return Err("failed to commit saved file");
+    if allow_overwrite {
+        if fs::rename(&temp, target).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err("failed to commit saved file");
+        }
+    } else {
+        // Atomic no-replace commit: hard_link fails with AlreadyExists under concurrent races!
+        match fs::hard_link(&temp, target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&temp);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = fs::remove_file(&temp);
+                return Err("destination file already exists (pass --force to overwrite)");
+            }
+            Err(_) => {
+                let _ = fs::remove_file(&temp);
+                return Err("failed to commit saved file without overwrite");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        fs::File::open(parent)
+            .and_then(|dir| dir.sync_all())
+            .map_err(|_| "failed to sync parent directory")?;
     }
     Ok(())
 }
@@ -1091,5 +1221,136 @@ mod tests {
         let mut with_header = ls.document().clone();
         with_header.header.push(Paragraph::default());
         assert!(write_docx(&with_header).is_err());
+    }
+
+    #[test]
+    fn round3_regressions_list_authoring_markdown_tables_sections_and_node_limit() {
+        // 1. Typing immediately after an imported list marker preserves authored text across save/reload.
+        let mut ls = EditSession::new_blank(false);
+        ls.insert_text(DocPos::new(0, 0), "Item", None, false).unwrap();
+        ls.apply_paragraph_format(
+            0,
+            0,
+            &crate::edit::ParaFormatPatch {
+                list: Some("bullet".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let bytes = write_docx(ls.document()).unwrap();
+        let reopened = crate::parse(&bytes).unwrap();
+        let mut imported = EditSession::from_document(reopened);
+        // Offset 0 or right after the generated marker run must NEVER mark newly inserted text as generated.
+        let marker_len = match &imported.document().blocks[0] {
+            Block::Paragraph(p) => p
+                .runs
+                .iter()
+                .filter(|r| r.format.generated_marker)
+                .map(|r| r.text.len())
+                .sum::<usize>(),
+            _ => 0,
+        };
+        assert!(marker_len > 0, "reopened bullet paragraph should carry generated marker");
+        imported
+            .insert_text(DocPos::new(0, marker_len), "Authored ", None, false)
+            .unwrap();
+        let saved2 = write_docx(imported.document()).unwrap();
+        let reloaded2 = crate::parse(&saved2).unwrap();
+        let txt = export_text(&reloaded2, ExportFormat::PlainText).unwrap();
+        assert!(
+            txt.contains("Authored Item"),
+            "authored text typed right after list marker must survive round-trip, got: {txt:?}"
+        );
+
+        // 2. Markdown escapes list/heading/entity metacharacters (-, +, ., &, (, )).
+        let mut md_s = EditSession::new_blank(false);
+        md_s.insert_text(DocPos::new(0, 0), "- bullet 1. item &copy; (x)", None, false)
+            .unwrap();
+        let md = export_text(md_s.document(), ExportFormat::Markdown).unwrap();
+        assert!(md.contains("\\- bullet 1\\. item \\&copy; \\(x\\)"), "got: {md:?}");
+
+        // 3. Mirrored RTL table preserves asymmetric left/right borders and spanned gridCol count.
+        let mut t_s = EditSession::new_blank(true);
+        let t_idx = t_s.insert_table(0, 2, 2).unwrap();
+        let mut doc_tbl = t_s.document().clone();
+        if let Block::Table(ref mut rows) = doc_tbl.blocks[t_idx] {
+            // Mark mirrored with asymmetric left vs right border colors (sides: [top, right, bottom, left]).
+            for row in rows.iter_mut() {
+                for cell in row.iter_mut() {
+                    cell.mirrored = true;
+                }
+            }
+            rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
+            rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
+            // Make row 0 span 2 columns while row 1 has 2 separate cells.
+            rows[0].pop();
+            rows[0][0].span = 2;
+        }
+        let tbl_bytes = write_docx(&doc_tbl).unwrap();
+        let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
+        if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
+            assert_eq!(rows[0][0].sides[1], Some([255, 0, 0]), "right border must round-trip");
+            assert_eq!(rows[0][0].sides[3], Some([0, 0, 255]), "left border must round-trip");
+            assert_eq!(rows[0][0].span, 2, "spanned cell must round-trip");
+            assert_eq!(rows[1].len(), 2, "second row must retain 2 columns");
+        } else {
+            panic!("expected table block");
+        }
+
+        // 4. Multi-section document preserves per-section geometry and RTL across DOCX & HTML.
+        let mut sec_s = EditSession::new_blank(false);
+        sec_s.insert_text(DocPos::new(0, 0), "LTR section", None, false).unwrap();
+        let p1 = sec_s.split_paragraph(DocPos::new(0, 11)).unwrap();
+        sec_s.insert_text(p1, "قسم عربي", None, false).unwrap();
+        let mut multi_sec = sec_s.document().clone();
+        let mut first_sec = multi_sec.section.clone();
+        first_sec.rtl = Some(false);
+        first_sec.size = [595.0, 842.0];
+        let mut second_sec = multi_sec.section.clone();
+        second_sec.rtl = Some(true);
+        second_sec.size = [842.0, 595.0];
+        multi_sec.sections = vec![(1, first_sec)];
+        multi_sec.section = second_sec;
+        let sec_bytes = write_docx(&multi_sec).unwrap();
+        let sec_reopened = crate::parse(&sec_bytes).unwrap();
+        assert_eq!(sec_reopened.sections.len(), 1, "earlier section must round-trip");
+        assert_eq!(sec_reopened.sections[0].1.rtl, Some(false));
+        assert_eq!(sec_reopened.section.rtl, Some(true));
+        let html = export_text(&sec_reopened, ExportFormat::Html).unwrap();
+        assert!(html.contains("<p dir=\"ltr\">LTR section</p>"), "got: {html:?}");
+        assert!(html.contains("<p dir=\"rtl\">قسم عربي</p>"), "got: {html:?}");
+
+        // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
+        let mut big = EditSession::new_blank(false);
+        let tabs = "\t".repeat(300_000);
+        big.insert_text(DocPos::new(0, 0), &tabs, None, false).unwrap();
+        assert!(
+            write_docx(big.document()).is_err(),
+            "document exceeding reader 300k XML node cap must fail closed"
+        );
+
+        // 6. No-op formatting patch must not dirty a clean session.
+        let mut clean = EditSession::new_blank(false);
+        clean.insert_text(DocPos::new(0, 0), "Hello", None, false).unwrap();
+        clean
+            .apply_run_format(
+                DocRange::new(DocPos::new(0, 0), DocPos::new(0, 5)),
+                &RunFormatPatch {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        clean.mark_saved();
+        clean
+            .apply_run_format(
+                DocRange::new(DocPos::new(0, 0), DocPos::new(0, 5)),
+                &RunFormatPatch {
+                    bold: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!clean.is_dirty(), "unchanged run format patch must not dirty session");
     }
 }
