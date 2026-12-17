@@ -47,6 +47,8 @@ fn mirrored_maktab_shell_and_live_paper() {
     check(&blank, 1340, 500, 0);
     check(&blank, 250, 500, 245);
     check(&blank, 650, 500, 255);
+    // The first inspector field is pinned at the top, even on a tall window.
+    check(&blank, 50, 145, 250);
     check(&blank, 50, 500, 255);
     ui.invoke_dispatch("text".into(), "نصوص Nosos".into());
     let edited = draw();

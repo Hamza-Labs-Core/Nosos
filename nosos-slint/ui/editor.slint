@@ -426,8 +426,11 @@ export component DocumentEditor inherits Rectangle {
                 x: root.ar ? 0px : parent.width - self.width; width: 244px;
                 Rectangle { x: root.ar ? 243px : 0px; width: 1px; background: root.p.outer; }
                 ScrollView {
+                    content-height: max(self.height, 326px);
+                    content-width: self.width;
                     Rectangle {
-                        width: 243px; height: 326px;
+                        x: root.ar ? 0px : 1px; y: 0px;
+                        width: 243px; height: max(workspace.height, 326px); background: root.p.page;
                         Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 13px; en: "Typography"; ar: "الخط"; }
                         Pick {
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
