@@ -321,7 +321,20 @@ fn lines(
 /// height it may take and the margin room on each side, which decides how far
 /// an outdent may reach. Sections that agree on all of these share it.
 type Running = (usize, usize, u32, u32, Option<bool>, [u32; 2]);
+/// A body line and its source. The shaped line range is paragraph-relative.
+/// Running headers, notes and other non-editable text have no entry.
+#[derive(Debug, Clone, Copy)]
+pub struct BodyLine {
+    pub page: usize,
+    pub line: usize,
+    pub block: usize,
+    /// Row, column and paragraph within the cell, and the cell's hit area.
+    pub cell: Option<(usize, usize, usize, Rect)>,
+}
+
 struct Pager<'a> {
+    sources: Option<Vec<BodyLine>>,
+    block: Option<usize>,
     pages: Vec<Page>,
     section: &'a Section,
     y: f32,
@@ -725,6 +738,17 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
+    fn record(&mut self, cell: Option<(usize, usize, usize, Rect)>) {
+        if let (Some(block), Some(sources)) = (self.block, &mut self.sources) {
+            let page = self.pages.len() - 1;
+            sources.push(BodyLine {
+                page,
+                line: self.pages[page].lines.len(),
+                block,
+                cell,
+            });
+        }
+    }
     fn paragraph(&mut self, p: &Paragraph) -> Result<()> {
         if p.format.page_break && self.y > self.top {
             self.new_page()?
@@ -748,6 +772,7 @@ impl<'a> Pager<'a> {
             self.reserve_notes(&row)?;
             let y = self.y;
             self.y += row.h;
+            self.record(None);
             self.draw(row, self.left, y)?;
             self.placed = true;
             i += 1
@@ -759,7 +784,7 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn table(&mut self, rows: &[Vec<Cell>]) -> Result<()> {
-        for cells in rows {
+        for (ri, cells) in rows.iter().enumerate() {
             let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
             let Some(first) = cells.first() else { continue };
             let table = first
@@ -794,17 +819,17 @@ impl<'a> Pager<'a> {
             let mut parts = vec![];
             let mut pending = 0;
             let mut x = self.left;
-            for c in cells {
+            for (ci, c) in cells.iter().enumerate() {
                 let w = table * natural(c) / total;
                 let mut content = vec![];
-                for p in &c.paragraphs {
+                for (pi, p) in c.paragraphs.iter().enumerate() {
                     let rows = self.flow(p, (w - 10.).max(1.), [0.; 2], usize::MAX)?;
                     self.floats(p)?;
                     pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
                     if pending + self.budget > BUDGET {
                         return Err("table content limit");
                     }
-                    content.extend(rows)
+                    content.extend(rows.into_iter().map(|r| (r, ci, pi)))
                 }
                 parts.push((
                     if c.mirrored {
@@ -826,23 +851,23 @@ impl<'a> Pager<'a> {
                 }
                 let h = parts
                     .iter_mut()
-                    .filter_map(|(_, _, _, it)| it.peek().map(|r| r.h))
+                    .filter_map(|(_, _, _, it)| it.peek().map(|r| r.0.h))
                     .fold(16., f32::max)
                     + 6.;
                 if parts
                     .iter_mut()
-                    .any(|p| p.3.peek().is_some_and(|r| r.page_break))
+                    .any(|p| p.3.peek().is_some_and(|r| r.0.page_break))
                 {
                     self.new_page()?
                 }
                 let glyphs = parts
                     .iter_mut()
-                    .filter_map(|p| p.3.peek().map(|r| r.line.glyphs.len()))
+                    .filter_map(|p| p.3.peek().map(|r| r.0.line.glyphs.len()))
                     .sum();
                 self.crowded(glyphs)?;
                 self.room(h)?;
                 for part in &mut parts {
-                    if let Some(row) = part.3.peek() {
+                    if let Some((row, _, _)) = part.3.peek() {
                         self.reserve_notes(row)?
                     }
                 }
@@ -865,7 +890,8 @@ impl<'a> Pager<'a> {
                             page.items.push(Item::Line(a, b, color))
                         }
                     }
-                    if let Some(r) = row {
+                    if let Some((r, ci, pi)) = row {
+                        self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
                         self.draw(r, x + 5., y + 3.)?
                     }
                 }
@@ -882,6 +908,15 @@ impl<'a> Pager<'a> {
     }
 }
 pub fn layout(doc: &Document) -> Result<Vec<Page>> {
+    paginate(doc, false).map(|(pages, _)| pages)
+}
+
+/// Paginate using the same limits as the viewer, recording source positions for hit tests.
+pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> {
+    paginate(doc, true)
+}
+
+fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)> {
     let mut notes = std::collections::HashMap::<String, Vec<&Paragraph>>::new();
     for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
         let key = p
@@ -892,6 +927,8 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
         notes.entry(key).or_default().push(p);
     }
     let mut pager = Pager {
+        sources: editing.then(Vec::new),
+        block: None,
         pages: vec![],
         section: &doc.section,
         doc,
@@ -940,13 +977,21 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
             pager.left = left;
             pager.first_page = pager.pages.len();
             pager.new_page()?;
-            for block in doc.blocks.get(start..end).ok_or("invalid section")? {
+            for (index, block) in doc
+                .blocks
+                .get(start..end)
+                .ok_or("invalid section")?
+                .iter()
+                .enumerate()
+            {
+                pager.block = Some(start + index);
                 match block {
                     Block::Paragraph(p) => pager.paragraph(p)?,
                     Block::Break => pager.new_page()?,
                     Block::Table(rows) => pager.table(rows)?,
                 }
             }
+            pager.block = None;
             start = end;
         }
         for group in std::mem::take(&mut pager.notes).into_values() {
@@ -1013,5 +1058,5 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
         }
         pager.pages.reverse();
     }
-    Ok(pager.pages)
+    Ok((pager.pages, pager.sources.unwrap_or_default()))
 }

@@ -1,0 +1,913 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The editor owns the journal. Slint receives only a view of the current revision.
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch, MAX_UNDO_STEPS},
+    layout_for_editing,
+    write::{export_text, save_docx_atomic, write_bytes_atomic, ExportFormat},
+    Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
+};
+use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::AtomicBool,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+slint::slint! {
+    #[edition = "1.19"]
+    import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "ui/editor.slint";
+    export component EditorWindow inherits Window {
+        icon: @image-url("../assets/logo.png");
+        title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
+        preferred-width: 1360px; preferred-height: 840px;
+        min-width: 900px; min-height: 530px;
+        in property <EditorState> state <=> view.state;
+        in property <image> paper <=> view.paper;
+        in property <[PaperMark]> marks <=> view.marks;
+        in property <[OutlineItem]> outline <=> view.outline;
+        in property <string> notice <=> view.notice;
+        in-out property <bool> ui-rtl <=> view.ui-rtl;
+        in-out property <bool> dark <=> view.dark;
+        in-out property <bool> nav-open <=> view.nav-open;
+        in-out property <bool> inspector-open <=> view.inspector-open;
+        in-out property <string> dialog <=> view.dialog;
+        in-out property <string> destination <=> view.destination;
+        callback command <=> view.command;
+        callback hit <=> view.hit;
+        pure callback thumbnail <=> view.thumbnail;
+        public function dispatch(name: string, value: string) { view.dispatch(name, value); }
+        public function focus-editor() { view.focus-editor(); }
+        forward-focus: view;
+        view := DocumentEditor {}
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cursor {
+    range: DocRange,
+    cell: Option<(usize, usize, usize)>,
+    // Preserve the visual edge of an ambiguous bidi or line-wrap boundary.
+    visual: Option<(usize, f32)>,
+}
+
+impl Cursor {
+    fn at(pos: DocPos) -> Self {
+        Self {
+            range: DocRange::collapsed(pos),
+            ..Self::default()
+        }
+    }
+    fn matches(self, src: &BodyLine) -> bool {
+        self.range.focus.block == src.block && self.cell == src.cell.map(|(r, c, p, _)| (r, c, p))
+    }
+}
+
+pub struct EditorController {
+    edit: EditSession,
+    source: Option<PathBuf>,
+    saved: Option<PathBuf>,
+    pages: Vec<Page>,
+    lines: Vec<BodyLine>,
+    cursor: Cursor,
+    typing: Option<Format>,
+    history: VecDeque<(u64, Cursor)>,
+    zoom: i32,
+    frame: Option<(u64, usize, i32, bool)>,
+    partial: bool,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(items)).into()
+}
+
+fn render(page: &Page, scale: f32, dark: bool) -> Result<(Image, bool)> {
+    let k = super::job(0, page, scale, false).scale;
+    let rendered = nosos_render::render_paper(page, k, &AtomicBool::new(false), dark)?;
+    let map = rendered.pixmap;
+    let pixels = super::Pixels::clone_from_slice(map.data(), map.width(), map.height());
+    Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
+}
+
+impl EditorController {
+    pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
+        edit.ensure_editable()?;
+        let (pages, lines) = layout_for_editing(edit.document())?;
+        if pages.iter().any(|p| p.truncated) {
+            return Err("cannot edit incomplete layout");
+        }
+        let mut editor = Self {
+            edit,
+            source,
+            saved: None,
+            pages,
+            lines,
+            cursor: Cursor::default(),
+            typing: None,
+            history: VecDeque::new(),
+            zoom: 100,
+            frame: None,
+            partial: false,
+            clipboard: None,
+        };
+        editor.go(0, 0, None, false)?;
+        Ok(editor)
+    }
+
+    pub fn session(&self) -> &EditSession {
+        &self.edit
+    }
+
+    pub fn attach(mut self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+        self.sync(ui, None);
+        let shared = Rc::new(RefCell::new(self));
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_command(move |cmd, arg| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let revision = editor.edit.revision();
+                let before = editor.cursor;
+                let mut error = editor.command(&ui, cmd.as_str(), arg.as_str()).err();
+                if revision != editor.edit.revision() {
+                    editor.history.push_back((revision, before));
+                    if editor.history.len() > MAX_UNDO_STEPS * 2 {
+                        editor.history.pop_front();
+                    }
+                    match layout_for_editing(editor.edit.document()) {
+                        Ok((pages, lines)) => {
+                            editor.pages = pages;
+                            editor.lines = lines;
+                            editor.cursor.visual = None;
+                        }
+                        Err(e) => {
+                            editor.lines.clear();
+                            error = Some(e);
+                        }
+                    }
+                }
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_hit(move |x, y, extend| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor.hit(x, y, extend).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        ui.on_thumbnail(move |i, dark, _| {
+            c.try_borrow()
+                .ok()
+                .and_then(|e| {
+                    let page = e.pages.get(i as usize)?;
+                    let (image, partial) = render(page, 132. / page.width, dark).ok()?;
+                    (!partial).then_some(image)
+                })
+                .unwrap_or_default()
+        });
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.get_state().dirty) {
+                ui.set_dialog("close".into());
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                CloseRequestResponse::HideWindow
+            }
+        });
+        shared
+    }
+
+    fn line(&self, src: &BodyLine) -> &TextLine {
+        &self.pages[src.page].lines[src.line]
+    }
+
+    fn current(&self) -> Option<usize> {
+        let pos = self.cursor.range.focus;
+        if let Some((i, _)) = self.cursor.visual {
+            return Some(i);
+        }
+        self.lines
+            .iter()
+            .rposition(|s| self.cursor.matches(s) && self.line(s).line.range.start <= pos.offset)
+    }
+
+    fn caret_x(&self, row: &TextLine) -> f32 {
+        self.cursor
+            .visual
+            .map(|(_, x)| x)
+            .or_else(|| {
+                row.line
+                    .carets
+                    .iter()
+                    .find(|c| c.byte == self.cursor.range.focus.offset)
+                    .map(|c| c.x)
+            })
+            .unwrap_or(0.)
+    }
+
+    fn go(&mut self, i: usize, offset: usize, x: Option<f32>, extend: bool) -> Result<()> {
+        let src = self
+            .lines
+            .get(i)
+            .ok_or("no editable text at this location")?;
+        let pos = DocPos::new(src.block, offset);
+        let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
+        if extend
+            && (cell != self.cursor.cell
+                || (cell.is_some() && pos.block != self.cursor.range.focus.block))
+        {
+            return Err("select text within one cell");
+        }
+        self.cursor = Cursor {
+            range: DocRange::new(
+                if extend {
+                    self.cursor.range.anchor
+                } else {
+                    pos
+                },
+                pos,
+            ),
+            cell,
+            visual: x.map(|x| (i, x)),
+        };
+        self.typing = None;
+        Ok(())
+    }
+
+    fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
+        let page = self.lines[self.current().ok_or("no editable line")?].page;
+        let distance = |s: &BodyLine| {
+            let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
+            let dy = (b.y - y).max(y - b.y - b.h).max(0.);
+            let dx = if s.cell.is_some() {
+                (b.x - x).max(x - b.x - b.w).max(0.)
+            } else {
+                0.
+            };
+            dx.hypot(dy)
+        };
+        let (i, src) = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.page == page)
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .ok_or("empty page")?;
+        let row = self.line(src);
+        let c = row.line.hit(x - row.bounds.x);
+        self.go(i, c.byte, Some(c.x), extend)
+    }
+
+    fn paragraph(&self) -> Result<&Paragraph> {
+        match (
+            self.edit
+                .document()
+                .blocks
+                .get(self.cursor.range.focus.block),
+            self.cursor.cell,
+        ) {
+            (Some(Block::Paragraph(p)), None) => Ok(p),
+            (Some(Block::Table(rows)), Some((r, c, p))) => rows
+                .get(r)
+                .and_then(|row| row.get(c))
+                .and_then(|cell| cell.paragraphs.get(p))
+                .ok_or("invalid cell"),
+            _ => Err("select a paragraph"),
+        }
+    }
+
+    fn text(&self) -> Result<String> {
+        Ok(self
+            .paragraph()?
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect())
+    }
+
+    fn run(&self) -> Result<Format> {
+        if let Some(fmt) = &self.typing {
+            return Ok(fmt.clone());
+        }
+        let p = self.paragraph()?;
+        let mut offset = self.cursor.range.ordered().0.offset;
+        if !self.cursor.range.is_collapsed() {
+            offset += 1;
+        }
+        for r in &p.runs {
+            if offset <= r.text.len() {
+                return Ok(r.format.clone());
+            }
+            offset -= r.text.len();
+        }
+        Ok(p.runs.last().map_or(&p.format, |r| &r.format).clone())
+    }
+
+    fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
+        let i = self.current().ok_or("no editable line")?;
+        let row = self.line(&self.lines[i]);
+        let pos = self.cursor.range.focus;
+        let x = self.caret_x(row);
+        let forward = match cmd {
+            "home" | "end" | "word-left" | "word-right" => {
+                let text = self.text()?;
+                let offset = match cmd {
+                    "home" => 0,
+                    "end" => text.len(),
+                    "word-left" => text
+                        .unicode_word_indices()
+                        .take_while(|(j, _)| *j < pos.offset)
+                        .last()
+                        .map_or(0, |v| v.0),
+                    _ => text
+                        .unicode_word_indices()
+                        .find(|(j, _)| *j > pos.offset)
+                        .map_or(text.len(), |v| v.0),
+                };
+                return self.go(i, offset, None, extend);
+            }
+            "left" | "right" => {
+                let right = cmd == "right";
+                if let Some(next) = row
+                    .line
+                    .carets
+                    .iter()
+                    .find(|c| c.byte == pos.offset && c.x == x)
+                    .and_then(|c| row.line.visual_step(*c, right))
+                {
+                    return self.go(i, next.byte, Some(next.x), extend);
+                }
+                right != row.line.rtl
+            }
+            _ => cmd == "down" || cmd == "next",
+        };
+        let mut indexes = if forward {
+            i + 1..self.lines.len()
+        } else {
+            0..i
+        };
+        let matches = |j: &usize| {
+            !matches!(cmd, "next" | "previous") || !self.cursor.matches(&self.lines[*j])
+        };
+        let target = if forward {
+            indexes.find(matches)
+        } else {
+            indexes.rev().find(matches)
+        };
+        if let Some(j) = target {
+            let next = self.line(&self.lines[j]);
+            if matches!(cmd, "left" | "right" | "next" | "previous") {
+                return self.go(
+                    j,
+                    if forward {
+                        next.line.range.start
+                    } else {
+                        next.line.range.end
+                    },
+                    None,
+                    extend,
+                );
+            }
+            let caret = next.line.hit(row.bounds.x + x - next.bounds.x);
+            self.go(j, caret.byte, Some(caret.x), extend)?;
+        }
+        Ok(())
+    }
+
+    fn replace(&mut self, range: DocRange, value: &str) -> Result<()> {
+        let (start, end) = range.ordered();
+        let next = if let Some((r, c, _)) = self.cursor.cell {
+            let Block::Table(rows) = &self.edit.document().blocks[start.block] else {
+                return Err("invalid table");
+            };
+            let cell = &rows[r][c];
+            let p = self.paragraph()?;
+            if cell.paragraphs.len() != 1
+                || p.runs.len() > 1
+                || p.runs.iter().any(|run| {
+                    run.picture.is_some()
+                        || run.format.link.is_some()
+                        || run.format.generated_marker
+                })
+            {
+                return Err("rich table cells cannot be replaced as plain text");
+            }
+            if value.contains(['\n', '\r']) {
+                return Err("use one line per cell");
+            }
+            let mut text = self.text()?;
+            if text.get(start.offset..end.offset).is_none() {
+                return Err("invalid selection");
+            }
+            text.replace_range(start.offset..end.offset, value);
+            self.edit.set_cell_text(start.block, r, c, &text)?;
+            DocPos::new(start.block, start.offset + value.len())
+        } else if value.is_empty() {
+            self.edit.delete_range(range)?
+        } else if range.is_collapsed() && !value.contains(['\r', '\n']) {
+            self.edit
+                .insert_text(start, value, self.typing.as_ref(), true)?
+        } else {
+            self.edit
+                .replace_selection(range, value, self.typing.as_ref())?
+        };
+        self.cursor.range = DocRange::collapsed(next);
+        Ok(())
+    }
+
+    fn erase(&mut self, back: bool) -> Result<()> {
+        let range = self.cursor.range;
+        if !range.is_collapsed() {
+            return self.replace(range, "");
+        }
+        let pos = range.focus;
+        let text = self.text()?;
+        let offset = if back {
+            text.grapheme_indices(true)
+                .rev()
+                .find(|(i, _)| *i < pos.offset)
+                .map(|v| v.0)
+        } else {
+            text.grapheme_indices(true)
+                .map(|v| v.0)
+                .chain([text.len()])
+                .find(|i| *i > pos.offset)
+        };
+        if let Some(offset) = offset {
+            return self.replace(DocRange::new(pos, DocPos::new(pos.block, offset)), "");
+        }
+        if self.cursor.cell.is_none() {
+            let block = pos.block + usize::from(!back);
+            if block > 0 && block < self.edit.block_count() {
+                self.cursor = Cursor::at(self.edit.merge_with_previous(block)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
+        if self.cursor.cell.is_some() {
+            return Err("formatting is available in body paragraphs");
+        }
+        let f = self.run()?;
+        let p = &self.paragraph()?.format;
+        let mut run = RunFormatPatch::default();
+        let mut para = ParaFormatPatch::default();
+        match cmd {
+            "bold" => run.bold = Some(!f.bold),
+            "italic" => run.italic = Some(!f.italic),
+            "underline" => run.underline = Some(!f.underline),
+            "strike" => run.strike = Some(!f.strike),
+            "font" => {
+                if arg.is_empty() || arg.len() > 128 {
+                    return Err("invalid font name");
+                }
+                run.font = Some(arg.into());
+                run.cs_font = Some(arg.into());
+            }
+            "size" => {
+                run.size = Some(
+                    arg.parse::<f32>()
+                        .ok()
+                        .filter(|n| (4.0..=144.).contains(n))
+                        .ok_or("font size must be 4–144 pt")?,
+                )
+            }
+            "ink" => {
+                let value = u32::from_str_radix(arg, 16).map_err(|_| "invalid ink")?;
+                run.color = Some(Some([(value >> 16) as u8, (value >> 8) as u8, value as u8]));
+            }
+            "rtl" | "ltr" => para.rtl = Some(cmd == "rtl"),
+            "start" | "center" | "end-align" | "justify" => {
+                para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
+            }
+            "bullet" | "decimal" => {
+                para.list = Some(if p.list.as_ref() == cmd { "" } else { cmd }.into())
+            }
+            "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
+            "spacing" => {
+                let mut spacing = p.spacing;
+                spacing[2] = Some(-arg.parse::<f32>().map_err(|_| "invalid spacing")?);
+                para.spacing = Some(spacing);
+            }
+            _ => return Err("unknown command"),
+        }
+        let range = self.cursor.range;
+        if !para.is_empty() {
+            self.edit
+                .apply_paragraph_format(range.anchor.block, range.focus.block, &para)?;
+            if let Some(rtl) = para.rtl {
+                if let Some(f) = &mut self.typing {
+                    f.bidi = Some(rtl);
+                    f.rtl = rtl;
+                }
+            }
+            // Removing generated list markers can shorten the paragraph.
+            if para.list.is_some() {
+                for pos in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus] {
+                    if let Some(text) = self.edit.paragraph_text(pos.block) {
+                        pos.offset = text
+                            .grapheme_indices(true)
+                            .map(|v| v.0)
+                            .chain([text.len()])
+                            .take_while(|i| *i <= pos.offset)
+                            .last()
+                            .unwrap_or(0);
+                    }
+                }
+            }
+        } else if range.is_collapsed() {
+            let mut next = f;
+            run.apply_to(&mut next);
+            self.typing = Some(next);
+        } else {
+            self.edit.apply_run_format(range, &run)?;
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self) -> Result<()> {
+        let (a, b) = self.cursor.range.ordered();
+        if a == b {
+            return Ok(());
+        }
+        let mut out = String::new();
+        for block in a.block..=b.block {
+            if block != a.block {
+                out.push('\n');
+            }
+            let s = if self.cursor.cell.is_some() {
+                self.text()?
+            } else {
+                self.edit
+                    .paragraph_text(block)
+                    .ok_or("copy one table cell at a time")?
+            };
+            let lo = if block == a.block { a.offset } else { 0 };
+            let hi = if block == b.block { b.offset } else { s.len() };
+            out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
+        }
+        self.clipboard()?
+            .set_text(out)
+            .map_err(|_| "clipboard write failed")
+    }
+
+    fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut().ok_or("clipboard unavailable")
+    }
+
+    fn save(&mut self, path: &Path) -> Result<()> {
+        let source = self.source.as_deref();
+        let kind = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "docx" => {
+                save_docx_atomic(self.edit.document(), path, source, false)?;
+                self.edit.mark_saved();
+                self.saved = Some(path.to_owned());
+                return Ok(());
+            }
+            "txt" => ExportFormat::PlainText,
+            "md" => ExportFormat::Markdown,
+            "html" => ExportFormat::Html,
+            _ => return Err("choose .docx, .md, .html or .txt"),
+        };
+        let text = export_text(self.edit.document(), kind)?;
+        write_bytes_atomic(text.as_bytes(), path, source, false)
+    }
+
+    fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
+        let range = self.cursor.range;
+        let pos = range.focus;
+        if (self.lines.is_empty() || self.pages.iter().any(|p| p.truncated))
+            && !matches!(cmd, "undo" | "redo" | "refresh" | "discard")
+        {
+            return Err("incomplete layout — undo the last edit");
+        }
+        match cmd {
+            "refresh" => {}
+            "discard" => ui.hide().map_err(|_| "could not close editor")?,
+            "undo" | "redo" => {
+                let changed = if cmd == "undo" {
+                    self.edit.undo()
+                } else {
+                    self.edit.redo()
+                };
+                if changed {
+                    self.cursor = self
+                        .history
+                        .iter()
+                        .rev()
+                        .find(|v| v.0 == self.edit.revision())
+                        .map_or_else(Cursor::default, |v| v.1);
+                    self.typing = None;
+                }
+            }
+            "text" => {
+                if !arg.is_empty() {
+                    self.replace(range, arg)?;
+                }
+            }
+            "enter" => {
+                let next = if self.cursor.cell.is_some() {
+                    self.edit.exit_table(pos.block)?
+                } else if range.is_collapsed() {
+                    self.edit.split_paragraph(pos)?
+                } else {
+                    self.edit.replace_selection(range, "\n", None)?
+                };
+                self.cursor = Cursor::at(next);
+                self.typing = None;
+            }
+            "backspace" | "delete" => self.erase(cmd == "backspace")?,
+            "table" => {
+                let block = self.edit.insert_table(pos.block, 2, 2)?;
+                self.cursor = Cursor::at(DocPos::new(block, 0));
+                self.cursor.cell = Some((0, 0, 0));
+                self.typing = None;
+            }
+            "break" => {
+                self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
+                self.typing = None;
+            }
+            "all" => {
+                let (first, last) = if self.cursor.cell.is_some() {
+                    (pos.block, pos.block)
+                } else {
+                    let mut body = self.lines.iter().filter(|s| s.cell.is_none());
+                    let first = body.next().ok_or("select a cell")?.block;
+                    (first, body.next_back().map_or(first, |s| s.block))
+                };
+                let len = if self.cursor.cell.is_some() {
+                    self.text()?.len()
+                } else {
+                    self.edit
+                        .paragraph_text(last)
+                        .ok_or("missing paragraph")?
+                        .len()
+                };
+                self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
+                self.cursor.visual = None;
+                self.typing = None;
+            }
+            "copy" | "cut" => {
+                self.copy()?;
+                if cmd == "cut" {
+                    self.replace(range, "")?;
+                }
+            }
+            "paste" => {
+                let text = self
+                    .clipboard()?
+                    .get_text()
+                    .map_err(|_| "clipboard read failed")?;
+                if !text.is_empty() {
+                    self.replace(range, &text)?;
+                }
+            }
+            "block" | "page" => {
+                let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
+                let i = self
+                    .lines
+                    .iter()
+                    .position(|s| {
+                        if cmd == "block" {
+                            s.block == target
+                        } else {
+                            s.page == target
+                        }
+                    })
+                    .ok_or("no editable text on page")?;
+                self.go(i, self.line(&self.lines[i]).line.range.start, None, false)?;
+            }
+            "home" | "end" | "up" | "down" | "left" | "right" | "word-left" | "word-right"
+            | "next" | "previous" => self.move_cursor(cmd, arg == "extend")?,
+            "zoom" => {
+                self.zoom =
+                    (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
+            }
+            "save" | "export" => {
+                let base = self.saved.as_ref().or(self.source.as_ref());
+                let mut path = base.map_or_else(
+                    || PathBuf::from("Untitled.docx"),
+                    |p| {
+                        let mut name = p.file_stem().unwrap_or_default().to_owned();
+                        name.push("-edited.docx");
+                        p.with_file_name(name)
+                    },
+                );
+                if path.is_relative() {
+                    path = std::env::current_dir()
+                        .map_err(|_| "unknown current directory")?
+                        .join(path);
+                }
+                ui.set_destination(path.to_str().ok_or("path is not valid UTF-8")?.into());
+                ui.set_dialog(cmd.into());
+            }
+            "extension" => {
+                let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
+                ui.set_destination(path.to_string_lossy().as_ref().into());
+            }
+            "write" => {
+                let path = Path::new(arg);
+                if ui.get_dialog() == "save"
+                    && !path
+                        .extension()
+                        .is_some_and(|v| v.eq_ignore_ascii_case("docx"))
+                {
+                    return Err("save as .docx");
+                }
+                self.save(path)?;
+                ui.set_dialog("".into());
+                ui.invoke_focus_editor();
+            }
+            _ => self.format(cmd, arg)?,
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        let mut state = ui.get_state();
+        state.dirty = self.edit.is_dirty();
+        state.undo = self.edit.can_undo();
+        state.redo = self.edit.can_redo();
+        state.name = self
+            .saved
+            .as_ref()
+            .or(self.source.as_ref())
+            .and_then(|p| p.file_name())
+            .map_or_else(
+                || {
+                    SharedString::from(if ui.get_ui_rtl() {
+                        "بدون عنوان"
+                    } else {
+                        "Untitled"
+                    })
+                },
+                |n| n.to_string_lossy().as_ref().into(),
+            );
+        let result = self.update(ui, &mut state);
+        ui.set_state(state);
+        let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
+            Some("Incomplete layout · تراجع عن آخر تعديل")
+        } else if self.partial {
+            Some("Partial render · العرض غير مكتمل")
+        } else {
+            None
+        };
+        ui.set_notice(
+            error
+                .or(result.err())
+                .or(warning)
+                .unwrap_or_default()
+                .into(),
+        );
+    }
+
+    fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {
+        let index = self.current().ok_or("no editable line")?;
+        let src = self.lines[index];
+        let page = &self.pages[src.page];
+        let key = (self.edit.revision(), src.page, self.zoom, ui.get_dark());
+        if self.frame != Some(key) {
+            let (image, partial) = render(page, self.zoom as f32 * 0.0124, ui.get_dark())?;
+            self.partial = partial;
+            ui.set_paper(image);
+            if self.frame.is_none_or(|old| old.0 != key.0) {
+                let mut outline = Vec::new();
+                for (i, b) in self.edit.document().blocks.iter().enumerate() {
+                    if let Block::Paragraph(p) = b {
+                        if p.format.heading > 0 || outline.is_empty() {
+                            let title: String = p
+                                .runs
+                                .iter()
+                                .flat_map(|r| r.text.chars())
+                                .take(80)
+                                .collect();
+                            outline.push(OutlineItem {
+                                block: i as i32,
+                                title: title.into(),
+                                level: p.format.heading.into(),
+                            });
+                        }
+                    }
+                }
+                ui.set_outline(model(outline));
+                state.words = self.edit.full_text().split_whitespace().count() as i32;
+                state.version = state.version.wrapping_add(1);
+            }
+            self.frame = Some(key);
+        }
+        let row = self.line(&src);
+        let para = &self.paragraph()?.format;
+        let run = self.run()?;
+        state.pages = self.pages.len() as i32;
+        state.page = src.page as i32;
+        state.block = src.block as i32;
+        state.zoom = self.zoom;
+        state.w = page.width;
+        state.h = page.height;
+        state.x = row.bounds.x + self.caret_x(row);
+        state.y = row.bounds.y;
+        state.caret_height = row.bounds.h;
+        state.bold = run.bold;
+        state.italic = run.italic;
+        state.underline = run.underline;
+        state.strike = run.strike;
+        state.rtl = para.bidi.unwrap_or(row.line.rtl);
+        state.align = match para.align.as_ref() {
+            "center" => "center",
+            "justify" | "both" | "distribute" => "justify",
+            "right" | "end" => "end-align",
+            _ => "start",
+        }
+        .into();
+        state.list = para.list.as_ref().into();
+        state.heading = para.heading.into();
+        state.font = if run.font.is_empty() {
+            if state.rtl {
+                "Noto Naskh Arabic"
+            } else {
+                "Carlito"
+            }
+        } else {
+            run.font.as_ref()
+        }
+        .into();
+        state.size = run.size.unwrap_or(12.);
+        state.spacing = para.spacing[2].unwrap_or(-1.).abs();
+        let [r, g, b] = run.color.unwrap_or([8; 3]);
+        state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
+        let (a, b) = self.cursor.range.ordered();
+        let mut marks = Vec::new();
+        let mut number = 0;
+        for s in &self.lines {
+            let l = self.line(s);
+            if s.cell.is_none() && l.line.range.start == 0 {
+                if let Block::Paragraph(p) = &self.edit.document().blocks[s.block] {
+                    let list = p.format.list.as_ref();
+                    number = if list == "decimal" { number + 1 } else { 0 };
+                    if s.page == src.page
+                        && matches!(list, "decimal" | "bullet")
+                        && !p.runs.iter().any(|r| r.format.generated_marker)
+                    {
+                        let x = if l.line.rtl {
+                            l.bounds.x + l.bounds.w + 3.
+                        } else {
+                            l.bounds.x - 23.
+                        };
+                        marks.push(PaperMark {
+                            x,
+                            y: l.bounds.y,
+                            w: 20.,
+                            h: l.bounds.h,
+                            label: if number > 0 {
+                                format!("{number}.").into()
+                            } else {
+                                "•".into()
+                            },
+                        });
+                    }
+                }
+            }
+            if s.page != src.page
+                || s.block < a.block
+                || s.block > b.block
+                || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
+            {
+                continue;
+            }
+            let start = if s.block == a.block { a.offset } else { 0 };
+            let end = if s.block == b.block {
+                b.offset
+            } else {
+                usize::MAX
+            };
+            for span in l.line.selection(start..end) {
+                marks.push(PaperMark {
+                    x: l.bounds.x + span.start,
+                    y: l.bounds.y,
+                    w: span.end - span.start,
+                    h: l.bounds.h,
+                    label: SharedString::default(),
+                });
+            }
+        }
+        ui.set_marks(model(marks));
+        Ok(())
+    }
+}

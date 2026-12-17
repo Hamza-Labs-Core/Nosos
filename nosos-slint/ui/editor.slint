@@ -1,0 +1,563 @@
+// SPDX-License-Identifier: MPL-2.0
+import { ListView, ScrollView } from "std-widgets.slint";
+
+export struct EditorState {
+    name: string, dirty: bool, undo: bool, redo: bool,
+    page: int, pages: int, words: int, block: int, zoom: int, version: int,
+    w: float, h: float, x: float, y: float, caret-height: float,
+    bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
+    align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
+}
+export struct PaperMark { x: float, y: float, w: float, h: float, label: string }
+export struct OutlineItem { title: string, block: int, level: int }
+struct Palette {
+    page: color, subtle: color, stage: color, hover: color, chip: color,
+    primary: color, strong: color, icon: color, muted: color, caption: color,
+    outer: color, divider: color, inner: color, accent: color, cursor: color,
+    green-bg: color, green: color, blue-bg: color, blue: color,
+}
+
+component Action inherits Rectangle {
+    in property <Palette> p;
+    in property <string> label;
+    in property <string> hint: label;
+    in property <string> kind;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <string> path;
+    in property <bool> heavy;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    private property <bool> rail: kind == "rail";
+    private property <bool> primary: kind == "primary";
+    private property <bool> segment: kind == "segment";
+    private property <color> ink: rail ? (active ? #fff : #ffffff9e) :
+        primary ? (p.page == #141414 ? #080808 : #fff) :
+        segment ? (active ? p.primary : p.muted) :
+        active ? p.accent : kind == "quiet" ? p.muted : p.icon;
+    opacity: enabled ? 1 : 0.42;
+    background: rail ? (active || touch.has-hover ? #ffffff29 : transparent) :
+        primary ? (p.page == #141414 ? #fff : #080808) :
+        segment && active ? p.page : touch.has-hover ? p.hover :
+        active || kind == "chip" ? p.chip : kind == "ghost" ? p.subtle : transparent;
+    border-color: p.divider;
+    border-width: kind == "ghost" ? 1px : 0px;
+    border-radius: segment ? 4px : (rail || kind == "" || kind == "chip" ? 8px : 6px);
+    if root.path != "": Path {
+        width: 16px; height: 16px;
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        viewbox-width: 16; viewbox-height: 16;
+        stroke-width: 1.25px; stroke: root.ink; fill: transparent;
+        commands: root.path;
+    }
+    if root.label != "": Text {
+        text: root.label; color: root.ink;
+        font-size: root.segment || root.kind == "quiet" ? 11.5px : 12.5px;
+        font-weight: root.primary || root.heavy || root.active ? 600 : 500;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Pick inherits Rectangle {
+    in property <Palette> p;
+    in property <string> value;
+    in property <[string]> choices;
+    in property <bool> rtl;
+    in property <bool> chip;
+    callback picked(int, string);
+    background: tap.has-hover ? p.hover : chip ? p.chip : p.subtle;
+    border-color: p.divider; border-width: chip ? 0px : 1px; border-radius: 6px;
+    accessible-role: button; accessible-label: value;
+    Text {
+        x: root.rtl ? 20px : 9px; width: parent.width - 29px;
+        horizontal-alignment: root.rtl ? right : left;
+        vertical-alignment: center; overflow: elide;
+        text: root.value; font-size: 12px; color: root.p.primary;
+    }
+    Path {
+        x: root.rtl ? 6px : parent.width - 15px; y: 12px; width: 9px; height: 6px;
+        commands: "M1 1 L4.5 4.5 L8 1"; stroke: root.p.icon; stroke-width: 1.4px;
+    }
+    tap := TouchArea { mouse-cursor: pointer; clicked => { popup.show(); } }
+    popup := PopupWindow {
+        x: 0px; y: root.height + 2px;
+        width: root.width; height: 6px + root.choices.length * 30px;
+        Rectangle {
+            background: root.p.page; border-color: root.p.inner; border-width: 1px; border-radius: 6px;
+            for choice[i] in root.choices: Action {
+                p: root.p; x: 3px; y: 3px + i * 30px; width: parent.width - 6px; height: 30px;
+                label: choice; active: choice == root.value;
+                clicked => { root.picked(i,choice); popup.close(); }
+            }
+        }
+    }
+}
+
+component Caption inherits Rectangle {
+    in property <string> en;
+    in property <string> ar;
+    in property <Palette> p;
+    Text { color: root.p.caption; text: root.en; font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; }
+    Text { color: root.p.caption; text: root.ar; font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+}
+
+export component DocumentEditor inherits Rectangle {
+    in property <EditorState> state;
+    in property <image> paper;
+    in property <[PaperMark]> marks;
+    in property <[OutlineItem]> outline;
+    in property <string> notice;
+    in-out property <bool> ui-rtl: true;
+    in-out property <bool> dark;
+    in-out property <bool> nav-open: true;
+    in-out property <bool> inspector-open: true;
+    in-out property <string> dialog;
+    in-out property <string> destination;
+    private property <bool> thumbs;
+    private property <bool> blink: true;
+    private property <bool> ar: ui-rtl;
+    private property <length> nav-width: nav-open ? 224px : 0px;
+    private property <length> panel-width: inspector-open ? 244px : 0px;
+    private property <float> scale: state.zoom * 0.0124;
+    private property <Palette> p: {
+        page: dark ? #141414 : #ffffff, subtle: dark ? #1a1a1a : #fafafa,
+        stage: dark ? #0d0d0d : #f5f5f5, hover: dark ? #222222 : #f5f3f5,
+        chip: dark ? #202020 : #f4f4f4, primary: dark ? #f2f2f2 : #080808,
+        strong: dark ? #ffffff : #000000, icon: dark ? #e5e5e5 : #111111,
+        muted: dark ? #9a9a9a : #777777, caption: dark ? #7a7a7a : #888888,
+        outer: dark ? #262626 : #e8e8e8, divider: dark ? #232323 : #eeeeee,
+        inner: dark ? #2e2e2e : #dddddd, accent: #2686eb, cursor: #2f6fe4,
+        green-bg: dark ? #1c2d20 : #e8f4e8, green: dark ? #6cbf86 : #3f8f52,
+        blue-bg: dark ? #17273b : #e7f0fd, blue: dark ? #6ea8f7 : #2768b6,
+    };
+    callback command(string,string);
+    callback hit(float,float,bool);
+    pure callback thumbnail(int,bool,int) -> image;
+    background: p.page;
+    clip: true;
+    forward-focus: keys;
+    public function focus-editor() { keys.focus(); root.blink = true; }
+    public function dispatch(name: string, value: string) {
+        if name == "nav" { root.nav-open = !root.nav-open; }
+        else if name == "inspector" { root.inspector-open = !root.inspector-open; }
+        else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
+        else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
+        else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
+        else if name == "cancel" { root.dialog = ""; }
+        else { root.command(name,value); }
+        if root.dialog == "" { root.focus-editor(); }
+        else if root.dialog != "close" { filename.focus(); }
+    }
+    pure function at(offset: length, span: length) -> length {
+        return root.ar ? root.width - 48px - offset - span : offset;
+    }
+    Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if root.dialog != "" {
+                if e.text == Key.Escape { root.dispatch("cancel",""); }
+                return accept;
+            }
+            let ctrl = e.modifiers.control;
+            let shift = e.modifiers.shift;
+            let extend = shift ? "extend" : "";
+            if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
+            else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
+            else if e.text == Key.UpArrow { root.dispatch("up",extend); }
+            else if e.text == Key.DownArrow { root.dispatch("down",extend); }
+            else if e.text == Key.Home { root.dispatch("home",extend); }
+            else if e.text == Key.End { root.dispatch("end",extend); }
+            else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
+            else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
+            else if e.text == Key.Backspace { root.dispatch("backspace",""); }
+            else if e.text == Key.Delete { root.dispatch("delete",""); }
+            else if ctrl {
+                if e.text == "z" || e.text == "Z" { root.dispatch(shift ? "redo" : "undo",""); }
+                else if e.text == "y" || e.text == "Y" { root.dispatch("redo",""); }
+                else if e.text == "s" || e.text == "S" { root.dispatch("save",""); }
+                else if e.text == "b" || e.text == "B" { root.dispatch("bold",""); }
+                else if e.text == "i" || e.text == "I" { root.dispatch("italic",""); }
+                else if e.text == "u" || e.text == "U" { root.dispatch("underline",""); }
+                else if e.text == "a" || e.text == "A" { root.dispatch("all",""); }
+                else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
+                else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
+                else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
+                else { return reject; }
+            }
+            else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
+                root.dispatch("text",e.text);
+            } else { return reject; }
+            return accept;
+        }
+    }
+    rail := Rectangle {
+        x: root.ar ? root.width - 48px : 0px; width: 48px; background: #000000;
+        Rectangle {
+            x: 8px; y: 12px; width: 32px; height: 32px; border-radius: 8px;
+            Image { x: 1px; y: 1px; width: 30px; height: 30px; source: @image-url("../../assets/logo.png"); }
+        }
+        for item[i] in [
+            {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open, icon:"M2 2 H14 V14 H2 Z M10 2 V14"},
+            {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:"M2 2 H14 V14 H2 Z M2 7 H14 M7 2 V14"},
+            {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:"M1 4 H15 M1 8 H15 M1 12 H15 M5 2 V6 M11 6 V10 M6 10 V14"}
+        ]: Action {
+            x: 7px; y: 62px + i * 42px; width: 34px; height: 34px;
+            p: root.p; path: item.icon; hint: item.title; kind: "rail"; active: item.on;
+            if item.on: Rectangle {
+                width: 3px; height: 18px; x: root.ar ? 38px : -7px; y: 8px;
+                background: root.p.accent;
+            }
+            clicked => { root.dispatch(item.id,""); }
+        }
+        Rectangle { x: 14px; y: parent.height - 59px; width: 20px; height: 1px; background: #ffffff24; }
+        Action {
+            p: root.p; x: 7px; y: parent.height - 46px; width: 34px; height: 34px; kind: "rail";
+            path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; hint: root.ar ? "تصدير" : "Export";
+            clicked => { root.dispatch("export",""); }
+        }
+    }
+    main := Rectangle {
+        x: root.ar ? 0px : 48px; width: root.width - 48px;
+        header := Rectangle {
+            height: 46px; y: 0px;
+            Rectangle {
+                x: root.at(16px,self.width); y: 7px; width: 104px; height: 31px;
+                background: root.p.subtle; border-color: root.p.divider; border-width: 1px; border-radius: 6px;
+                Text { text: "مكتب  Maktab"; color: root.p.primary; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Text {
+                x: root.at(140px,self.width); width: min(300px, header.width - 465px);
+                text: root.state.name; color: root.p.primary; font-weight: 600; font-size: 13.5px;
+                horizontal-alignment: root.ar ? right : left; vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                x: root.at(455px,self.width); width: 92px; height: 24px; y: 11px; border-radius: 6px;
+                Rectangle { x: root.ar ? 81px : 5px; y: 9px; width: 6px; height: 6px; border-radius: 3px; background: root.state.dirty ? #e37435 : #6cbf86; }
+                Text {
+                    x: root.ar ? 0px : 16px; width: 76px;
+                    text: root.state.dirty ? (root.ar ? "غير محفوظ" : "Unsaved") : (root.ar ? "محفوظ" : "Saved");
+                    color: root.p.muted; font-size: 11.5px; vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
+                }
+            }
+            Action {
+                p: root.p; kind: "ghost"; x: root.ar ? 130px : parent.width - 198px; y: 8px; width: 68px; height: 30px;
+                label: root.ar ? "حفظ" : "Save"; enabled: root.state.dirty;
+                clicked => { root.dispatch("save",""); }
+            }
+            Action {
+                p: root.p; kind: "primary"; x: root.ar ? 16px : parent.width - 122px; y: 8px; width: 106px; height: 30px;
+                label: root.ar ? "تصدير  ↓" : "↓  Export"; clicked => { root.dispatch("export",""); }
+            }
+            Rectangle { y: 45px; height: 1px; background: root.p.outer; }
+        }
+
+        toolbar := Rectangle {
+            y: 46px; height: 44px;
+            for pos in [86,218,364,510,620,696]: Rectangle {
+                x: root.at(pos * 1px,1px); y: 12px; height: 20px; width: 1px; background: root.p.inner;
+            }
+            for tool[i] in ["undo","redo"]: Action {
+                p: root.p; x: root.at(14px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
+                path: i == 0 ? "M5 2 L2 5 L5 8 M2 5 H10 Q14 5 14 9 V13" : "M11 2 L14 5 L11 8 M14 5 H6 Q2 5 2 9 V13";
+                enabled: i == 0 ? root.state.undo : root.state.redo;
+                hint: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
+                clicked => { root.dispatch(tool,""); }
+            }
+            Pick {
+                p: root.p; rtl: root.ar; chip: true;
+                x: root.at(96px,self.width); y: 7px; width: 112px; height: 30px;
+                choices: root.ar ? ["نص عادي","عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5","عنوان 6"] :
+                    ["Body text","Heading 1","Heading 2","Heading 3","Heading 4","Heading 5","Heading 6"];
+                value: self.choices[root.state.heading]; picked(i,v) => { root.dispatch("heading",i + ""); }
+            }
+            for tool[i] in [
+                {id:"bold",label:"B",on:root.state.bold},
+                {id:"italic",label:"𝐼",on:root.state.italic},
+                {id:"underline",label:"U̲",on:root.state.underline},
+                {id:"strike",label:"S̶",on:root.state.strike}
+            ]: Action {
+                p: root.p; x: root.at(226px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
+                active: tool.on; label: tool.label; heavy: true; hint: tool.id;
+                clicked => { root.dispatch(tool.id,""); }
+            }
+            for tool[i] in ["start","center","end-align","justify"]: Action {
+                p: root.p; x: root.at(372px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
+                active: root.state.align == tool; hint: tool;
+                path: i == 3 ? "M2 3 H14 M2 8 H14 M2 13 H14" : i == 1 ? "M2 3 H14 M4 8 H12 M2 13 H14" :
+                    (i == 0) == root.state.rtl ? "M2 3 H14 M6 8 H14 M4 13 H14" : "M2 3 H14 M2 8 H10 M2 13 H12";
+                clicked => { root.dispatch(tool,""); }
+            }
+            for tool[i] in ["rtl","ltr"]: Action {
+                p: root.p; x: root.at(517px + i * 50px,self.width); y: 7px; width: 46px; height: 30px;
+                label: i == 0 ? "RTL ¶" : "LTR ¶"; active: root.state.rtl == (i == 0);
+                clicked => { root.dispatch(tool,""); }
+            }
+            for tool[i] in ["bullet","decimal"]: Action {
+                p: root.p; x: root.at(626px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
+                label: i == 0 ? "• ≡" : "1 ≡"; active: root.state.list == tool; hint: tool;
+                clicked => { root.dispatch(tool,""); }
+            }
+            Action {
+                p: root.p; x: root.at(704px,self.width); y: 7px; width: 68px; height: 30px;
+                label: root.ar ? "جدول  ⊞" : "⊞  Table"; clicked => { root.dispatch("table",""); }
+            }
+            Action {
+                p: root.p; x: root.at(776px,self.width); y: 7px; width: 70px; height: 30px;
+                label: root.ar ? "فاصل" : "Break"; hint: root.ar ? "فاصل صفحة" : "Page break";
+                clicked => { root.dispatch("break",""); }
+            }
+            Rectangle { y: 43px; height: 1px; background: root.p.inner; }
+        }
+        workspace := Rectangle {
+            y: 90px; height: parent.height - 122px;
+            if root.nav-open: Rectangle {
+                width: 224px; x: root.ar ? parent.width - self.width : 0px;
+                Rectangle { x: root.ar ? 0px : 223px; width: 1px; background: root.p.outer; }
+                Rectangle {
+                    x: 12px; y: 12px; height: 28px; width: 200px; border-radius: 6px; background: root.p.chip;
+                    for tab[i] in [root.ar ? "المخطط" : "Outline",root.ar ? "الصفحات" : "Pages"]: Action {
+                        p: root.p; kind: "segment"; width: 98px; height: 24px; y: 2px;
+                        x: (i == 0) == root.ar ? 100px : 2px; active: root.thumbs == (i == 1);
+                        label: tab; clicked => { root.thumbs = i == 1; root.focus-editor(); }
+                    }
+                }
+                Rectangle { y: 50px; height: 1px; background: root.p.divider; }
+                if !root.thumbs: ListView {
+                    y: 61px; x: 10px; width: 204px; height: parent.height - 71px;
+                    for entry[i] in root.outline: Rectangle {
+                        height: 36px; width: 204px; border-radius: 6px;
+                        private property <bool> current: entry.block <= root.state.block && (i+1 >= root.outline.length || root.outline[i+1].block > root.state.block);
+                        background: current || tap.has-hover ? root.p.hover : transparent;
+                        Text {
+                            x: 9px; width: parent.width - 18px; text: entry.title == "" ? (root.ar ? "بداية المستند" : "Document start") : entry.title;
+                            font-size: 12px; font-weight: parent.current ? 600 : 400;
+                            color: parent.current ? root.p.primary : root.p.muted; overflow: elide;
+                            horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+                        }
+                        tap := TouchArea { clicked => { root.dispatch("block",entry.block + ""); } }
+                    }
+                }
+                if root.thumbs: ListView {
+                    y: 61px; x: 10px; width: 204px; height: parent.height - 71px;
+                    for page[i] in root.state.pages: Rectangle {
+                        width: 204px; height: 216px;
+                        Rectangle {
+                            x: 33px; y: 3px; width: 138px; height: 184px; border-radius: 8px;
+                            border-width: 1.5px; border-color: i == root.state.page ? root.p.accent : root.p.inner;
+                            Image { x: 4px; y: 4px; width: 130px; height: 176px; image-fit: contain; source: root.thumbnail(i,root.dark,root.state.version); }
+                        }
+                        Text { y: 188px; height: 22px; color: root.p.muted; font-size: 11.5px; text: i+1; horizontal-alignment: center; }
+                        TouchArea { clicked => { root.dispatch("page",i + ""); } }
+                    }
+                }
+            }
+            stage := Rectangle {
+                x: root.ar ? root.panel-width : root.nav-width;
+                width: parent.width - root.nav-width - root.panel-width;
+                background: root.p.stage; clip: true;
+                scroll := Flickable {
+                    interactive: false;
+                    viewport-width: max(self.width, sheet.width + 72px);
+                    viewport-height: max(self.height, sheet.height + 72px);
+                    sheet := Rectangle {
+                        x: (scroll.viewport-width - self.width) / 2; y: 36px;
+                        width: root.state.w * root.scale * 1px + 2px;
+                        height: root.state.h * root.scale * 1px + 2px;
+                        background: root.p.page; border-color: root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
+                        Image {
+                            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                            image-fit: fill; source: root.paper;
+                            for mark in root.marks: Rectangle {
+                                x: mark.x * root.scale * 1px; y: mark.y * root.scale * 1px;
+                                width: mark.w * root.scale * 1px; height: mark.h * root.scale * 1px;
+                                background: mark.label == "" ? #2686eb40 : transparent;
+                                if mark.label != "": Text {
+                                    text: mark.label; color: root.p.primary; font-size: 12px * root.scale;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                x: root.state.x * root.scale * 1px; y: root.state.y * root.scale * 1px;
+                                height: root.state.caret-height * root.scale * 1px; width: 2px;
+                                background: root.p.cursor; visible: root.blink && keys.has-focus;
+                            }
+                            TouchArea {
+                                mouse-cursor: text;
+                                pointer-event(e) => {
+                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                                        root.focus-editor();
+                                        root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,false);
+                                    }
+                                }
+                                moved => {
+                                    if self.pressed { root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,true); }
+                                }
+                                scroll-event(e) => {
+                                    scroll.viewport-y = clamp(scroll.viewport-y + e.delta-y, scroll.height - scroll.viewport-height, 0px);
+                                    scroll.viewport-x = clamp(scroll.viewport-x + e.delta-x, scroll.width - scroll.viewport-width, 0px);
+                                    return accept;
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.notice != "" && root.dialog == "": Rectangle {
+                    height: 34px; y: 0px; background: root.p.blue-bg;
+                    Text { text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+            if root.inspector-open: Rectangle {
+                x: root.ar ? 0px : parent.width - self.width; width: 244px;
+                Rectangle { x: root.ar ? 243px : 0px; width: 1px; background: root.p.outer; }
+                ScrollView {
+                    Rectangle {
+                        width: 243px; height: 326px;
+                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 13px; en: "Typography"; ar: "الخط"; }
+                        Pick {
+                            p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
+                            choices: ["Noto Naskh Arabic","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
+                            value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
+                        }
+                        Pick {
+                            p: root.p; x: root.ar ? 125px : 14px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
+                            choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
+                            value: root.state.size + " pt"; picked(i,v) => { root.dispatch("size",v); }
+                        }
+                        Pick {
+                            p: root.p; x: root.ar ? 14px : 125px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
+                            choices: ["1","1.15","1.5","1.9","2","2.5"];
+                            value: root.state.spacing + ""; picked(i,v) => { root.dispatch("spacing",v); }
+                        }
+                        for pos in [123,246,322]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
+                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 137px; en: "Paragraph"; ar: "الفقرة"; }
+                        Rectangle {
+                            x: 14px; y: 164px; width: 215px; height: 30px; border-radius: 6px;
+                            border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
+                            for lang[i] in ["عربي RTL","LTR English"]: Action {
+                                p: root.p; kind: "segment"; x: (i == 0) == root.ar ? 108px : 3px;
+                                y: 3px; width: 104px; height: 24px; label: lang; active: (i == 0) == root.state.rtl;
+                                clicked => { root.dispatch(i == 0 ? "rtl" : "ltr",""); }
+                            }
+                        }
+                        Rectangle {
+                            x: 14px; y: 202px; width: 215px; height: 30px; border-radius: 6px;
+                            border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
+                            for align[i] in ["start","center","end-align","justify"]: Action {
+                                p: root.p; kind: "segment"; x: 3px + (root.ar ? 3 - i : i) * 52px;
+                                y: 3px; width: 52px; height: 24px; active: root.state.align == align;
+                                label: root.ar ? ["بداية","وسط","نهاية","ضبط"][i] : ["Start","Center","End","Justify"][i];
+                                clicked => { root.dispatch(align,""); }
+                            }
+                        }
+                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 260px; en: "Ink"; ar: "لون النص"; }
+                        for swatch[i] in [
+                            {hex:"080808",ink:#080808},{hex:"555555",ink:#555555},{hex:"2686eb",ink:#2686eb},
+                            {hex:"7058e8",ink:#7058e8},{hex:"3f8f52",ink:#3f8f52}
+                        ]: Rectangle {
+                            x: root.ar ? 205px - i * 28px : 11px + i * 28px; y: 284px;
+                            width: 27px; height: 27px; border-radius: 14px; border-width: 2px;
+                            border-color: root.state.ink == swatch.hex ? root.p.accent : transparent;
+                            Rectangle { x: 3.5px; y: 3.5px; width: 20px; height: 20px; border-radius: 10px;
+                                border-width: 1.5px; border-color: root.p.inner; background: swatch.ink; }
+                            TouchArea { mouse-cursor: pointer; clicked => { root.dispatch("ink",swatch.hex); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            y: parent.height - 32px; height: 32px;
+            Rectangle { y: 0px; height: 1px; background: root.p.outer; }
+            Text {
+                x: root.at(14px,self.width); width: 178px;
+                text: root.ar ? "صفحة " + (root.state.page+1) + " من " + root.state.pages + "    " + root.state.words + " كلمة" :
+                    "Page " + (root.state.page+1) + " of " + root.state.pages + "    " + root.state.words + " words";
+                color: root.p.muted; font-size: 11.5px;
+                horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+            }
+            Action {
+                p: root.p; kind: "quiet"; x: root.at(196px,self.width); y: 4px; height: 24px; width: 104px;
+                label: root.ar ? "العربية · RTL" : "English · LTR"; clicked => { root.dispatch("language",""); }
+            }
+            Action {
+                p: root.p; kind: "quiet"; x: root.ar ? 14px : parent.width - 82px; y: 4px; width: 68px; height: 24px;
+                label: root.dark ? (root.ar ? "فاتح ☀" : "☀ Light") : (root.ar ? "داكن ☾" : "☾ Dark");
+                clicked => { root.dispatch("theme",""); }
+            }
+            Rectangle {
+                x: root.ar ? 88px : parent.width - 192px; width: 104px;
+                Text { text: root.state.zoom + "%"; font-size: 11.5px; font-weight: 500; color: root.p.primary; vertical-alignment: center; horizontal-alignment: center; }
+                for step[i] in ["−","+"]: Action {
+                    p: root.p; kind: "quiet"; x: (i == 0) == root.ar ? 76px : 0px; y: 4px; width: 28px; height: 24px;
+                    label: step; clicked => { root.dispatch("zoom",i == 0 ? "-10" : "10"); }
+                }
+            }
+        }
+    }
+    changed state => {
+        let x = sheet.x + root.state.x * root.scale * 1px;
+        let y = sheet.y + root.state.y * root.scale * 1px;
+        scroll.viewport-x = clamp(clamp(scroll.viewport-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.viewport-width,0px);
+        scroll.viewport-y = clamp(clamp(scroll.viewport-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.viewport-height,0px);
+    }
+    Rectangle {
+        visible: root.dialog != ""; background: #00000055;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        Rectangle {
+            width: 520px; height: root.dialog == "close" ? 144px : 236px;
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            border-radius: 12px; border-width: 1px; border-color: root.p.outer; background: root.p.page;
+            TouchArea {}
+            Text {
+                x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
+                font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
+                text: root.dialog == "close" ? (root.ar ? "هل تريد تجاهل التغييرات؟" : "Discard unsaved changes?") :
+                    root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
+            }
+            Text {
+                x: 18px; y: 46px; width: parent.width - 36px; height: 26px; color: root.p.muted;
+                font-size: 12px; horizontal-alignment: root.ar ? right : left;
+                text: root.dialog == "close" ? root.state.name : root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+            }
+            Rectangle {
+                visible: root.dialog != "close"; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
+                background: root.p.subtle; border-color: filename.has-focus ? root.p.cursor : root.p.inner;
+                border-width: 1px; border-radius: 6px;
+                filename := TextInput {
+                    x: 8px; width: parent.width - 16px; text <=> root.destination;
+                    color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
+                    accepted => { root.dispatch("write",self.text); }
+                }
+            }
+            if root.dialog == "export": Rectangle {
+                x: 18px; y: 113px; height: 28px; width: 260px;
+                for ext[i] in ["docx","md","html","txt"]: Action {
+                    p: root.p; x: i * 64px; width: 60px; height: 26px; kind: "ghost";
+                    label: "." + ext; clicked => { root.dispatch("extension",ext); }
+                }
+            }
+            if root.dialog != "close": Text {
+                x: 18px; y: 143px; width: parent.width - 36px; height: 38px; wrap: word-wrap;
+                text: root.notice; color: root.p.blue; font-size: 12px;
+            }
+            Action {
+                p: root.p; kind: "ghost"; x: 278px; y: parent.height - 48px; height: 30px; width: 96px;
+                label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.dispatch("cancel",""); }
+            }
+            Action {
+                p: root.p; kind: "primary"; x: 382px; y: parent.height - 48px; height: 30px; width: 120px;
+                label: root.dialog == "close" ? (root.ar ? "تجاهل" : "Discard") :
+                    root.dialog == "save" ? (root.ar ? "حفظ" : "Save") : (root.ar ? "تصدير" : "Export");
+                clicked => { root.dispatch(root.dialog == "close" ? "discard" : "write",root.destination); }
+            }
+        }
+    }
+}

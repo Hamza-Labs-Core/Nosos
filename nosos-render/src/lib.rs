@@ -222,13 +222,22 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
 /// more than 48 MiB to decode. Such a picture is a placeholder and the page
 /// is partial.
 pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Rendered> {
+    render_paper(page, scale, cancel, false)
+}
+
+/// Editor paper theme. Leave embedded images and authored colors intact.
+pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, dark: bool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
     if w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 || !(0.01..=8.).contains(&scale) {
         return Err("raster limit");
     }
     let mut map = Pixmap::new(w, h).ok_or("invalid page")?;
-    map.fill(tiny_skia::Color::WHITE);
+    map.fill(if dark {
+        tiny_skia::Color::from_rgba8(20, 20, 20, 255)
+    } else {
+        tiny_skia::Color::WHITE
+    });
     let pixels = w as u64 * h as u64;
     let mut canvas = Canvas {
         map,
@@ -261,7 +270,11 @@ pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Re
                 glyphs,
                 color,
             } => {
-                let p = paint(*color);
+                let p = paint(if dark && color.iter().all(|c| *c < 96) {
+                    [242; 3]
+                } else {
+                    *color
+                });
                 for g in glyphs {
                     drawn += 1;
                     if drawn.is_multiple_of(512) && stopped() {

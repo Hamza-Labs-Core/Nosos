@@ -535,6 +535,61 @@ impl EditSession {
         Ok(next_pos)
     }
 
+    /// Replace a selection, including paragraph breaks, as one undo step.
+    /// Validate on a private copy so a rejected paste cannot delete the selection.
+    pub fn replace_selection(
+        &mut self,
+        range: DocRange,
+        text: &str,
+        format: Option<&Format>,
+    ) -> Result<DocPos> {
+        self.ensure_editable()?;
+        if text.len() > MAX_INSERT_BYTES {
+            return Err("inserted text exceeds size limit");
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        // Bound repeated split/checkpoint work for clipboard input.
+        if text.matches('\n').count() > 1024 {
+            return Err("paste exceeds paragraph limit");
+        }
+        let mut staged = Self::from_document(self.doc.clone());
+        let mut pos = staged.delete_range(range)?;
+        for (i, part) in text.split('\n').enumerate() {
+            if i != 0 {
+                pos = staged.split_paragraph(pos)?;
+            }
+            pos = staged.insert_text(pos, part, format, false)?;
+        }
+        if staged.revision != 0 {
+            self.push_undo_checkpoint();
+            self.last_typing_pos = None;
+            self.doc = staged.doc;
+        }
+        Ok(pos)
+    }
+
+    /// Add an editable paragraph immediately after a table.
+    pub fn exit_table(&mut self, block: usize) -> Result<DocPos> {
+        self.ensure_editable()?;
+        if !matches!(self.doc.blocks.get(block), Some(Block::Table(_))) {
+            return Err("expected table");
+        }
+        if self.doc.blocks.len() >= MAX_BLOCKS {
+            return Err("document block limit exceeded");
+        }
+        self.push_undo_checkpoint();
+        self.last_typing_pos = None;
+        let rtl = self.section_rtl_at(block);
+        let mut p = Paragraph::default();
+        p.format.bidi = Some(rtl);
+        p.format.rtl = rtl;
+        self.doc
+            .blocks
+            .insert(block + 1, Block::Paragraph(Box::new(p)));
+        rebase_sections_insert(&mut self.doc.sections, block + 1, 1);
+        Ok(DocPos::new(block + 1, 0))
+    }
+
     /// Delete all text and intermediate blocks spanned by `range`, returning the collapsed caret.
     pub fn delete_range(&mut self, range: DocRange) -> Result<DocPos> {
         self.ensure_editable()?;
@@ -913,6 +968,7 @@ impl EditSession {
                     span: 1,
                     rows: 1,
                     border: Some([180, 180, 180]),
+                    sides: [Some([180, 180, 180]); 4],
                     paragraphs: vec![Paragraph {
                         format: pf,
                         runs: Vec::new(),

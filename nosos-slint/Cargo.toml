@@ -8,6 +8,7 @@ rust-version="1.95"
 
 [dependencies]
 nosos-core.workspace=true
+unicode-segmentation="1"
 nosos-render.workspace=true
 slint.workspace=true
 arboard={version="3",default-features=false}
@@ -19,4 +20,5 @@ unicode-casefold="0.2"
 test-probe=[]
 
 [dev-dependencies]
+i-slint-backend-testing="=1.19.1"
 zip={version="9.9",default-features=false}

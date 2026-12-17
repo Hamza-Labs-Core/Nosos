@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Slint bridge. The embeddable component lives in ui/viewer.slint.
+mod editor;
+pub use editor::{EditorController, EditorState, EditorWindow, OutlineItem, PaperMark};
 use nosos_core::{Page, Rect, Result};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};

@@ -173,17 +173,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return run_cli_export(&args[1..]);
         }
     }
+    let mut edit = false;
     let mut path = None;
     let mut language = None;
     for arg in args {
+        if arg == "--edit" || (arg == "edit" && path.is_none()) {
+            edit = true;
+            continue;
+        }
         match arg.to_str().and_then(|a| a.strip_prefix("--lang=")) {
             Some(tag) => language = Some(tag.to_owned()),
             None if path.is_none() => path = Some(PathBuf::from(arg)),
-            None => (),
+            None => return Err("expected one input document".into()),
         }
     }
-    let path = path.ok_or("usage: nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
     let rtl = interface_is_arabic(language.as_deref());
+    if edit {
+        let session = match &path {
+            Some(p) => EditSession::open(&read_bounded(p)?)?,
+            None => EditSession::new_blank(rtl),
+        };
+        let controller = nosos_slint::EditorController::new(session, path)?;
+        let window = nosos_slint::EditorWindow::new()?;
+        window.set_ui_rtl(rtl);
+        controller.attach(&window);
+        window.invoke_focus_editor();
+        window.run()?;
+        return Ok(());
+    }
+    let path = path.ok_or("usage: nosos edit [--lang=ar|en] [file] | nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
     let bytes = read_bounded(&path)?;
     let result = std::thread::spawn(move || nosos_slint::Session::open(&bytes))
         .join()
