@@ -1306,12 +1306,12 @@ mod tests {
         let mut multi_sec = sec_s.document().clone();
         let mut first_sec = multi_sec.section.clone();
         first_sec.rtl = Some(false);
-        first_sec.width = Some(595.0);
-        first_sec.height = Some(842.0);
+        first_sec.width = 595.0;
+        first_sec.height = 842.0;
         let mut second_sec = multi_sec.section.clone();
         second_sec.rtl = Some(true);
-        second_sec.width = Some(842.0);
-        second_sec.height = Some(595.0);
+        second_sec.width = 842.0;
+        second_sec.height = 595.0;
         multi_sec.sections = vec![(1, first_sec)];
         multi_sec.section = second_sec;
         let sec_bytes = write_docx(&multi_sec).unwrap();
