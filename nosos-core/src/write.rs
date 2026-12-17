@@ -239,14 +239,24 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
     }
 }
 
+fn is_zero_list_id(list: &str) -> bool {
+    !list.is_empty() && list.bytes().all(|b| b == b'0')
+}
+
+fn canonical_imported_num_id(list: &str) -> Option<String> {
+    if list.is_empty() || !list.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let trimmed = list.trim_start_matches('0');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 fn reserve_imported_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) {
-    let list = p.format.list.as_ref();
-    if !list.is_empty()
-        && list.bytes().all(|b| b.is_ascii_digit())
-        && list != "0"
-        && !num_defs.iter().any(|(id, _)| id == list)
-    {
-        num_defs.push((list.to_string(), infer_list_abstract_kind(p)));
+    let Some(canon) = canonical_imported_num_id(p.format.list.as_ref()) else {
+        return;
+    };
+    if !num_defs.iter().any(|(id, _)| id == &canon) {
+        num_defs.push((canon, infer_list_abstract_kind(p)));
     }
 }
 
@@ -255,13 +265,12 @@ fn resolve_num_id(
     num_defs: &mut Vec<(String, u8)>,
     authored_ids: &mut [Option<String>; 3],
 ) -> String {
-    let list = p.format.list.as_ref();
     let abs_kind = infer_list_abstract_kind(p);
-    if !list.is_empty() && list.bytes().all(|b| b.is_ascii_digit()) && list != "0" {
-        if !num_defs.iter().any(|(id, _)| id == list) {
-            num_defs.push((list.to_string(), abs_kind));
+    if let Some(canon) = canonical_imported_num_id(p.format.list.as_ref()) {
+        if !num_defs.iter().any(|(id, _)| id == &canon) {
+            num_defs.push((canon.clone(), abs_kind));
         }
-        return list.to_string();
+        return canon;
     }
     if let Some(ref existing) = authored_ids[abs_kind as usize] {
         return existing.clone();
@@ -330,7 +339,7 @@ fn write_para_xml(
     if f.page_break {
         ppr.push_str("<w:pageBreakBefore/>");
     }
-    if !f.list.is_empty() && f.list.as_ref() != "0" {
+    if !f.list.is_empty() && !is_zero_list_id(f.list.as_ref()) {
         let num_id = resolve_num_id(p, num_defs, authored_ids);
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
@@ -1530,7 +1539,8 @@ mod tests {
             );
         }
 
-        // Authored bullet BEFORE an imported decimal list with numId=1 must not steal numId=1.
+        // Authored bullet BEFORE an imported decimal list with non-canonical numId="01" must not
+        // collide on integer numId 1 after OOXML numeric normalization.
         let mut col_doc = Document::default();
         col_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
             format: Format {
@@ -1545,7 +1555,7 @@ mod tests {
         })));
         col_doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
             format: Format {
-                list: "1".into(),
+                list: "01".into(),
                 ..Default::default()
             },
             runs: vec![
@@ -1567,6 +1577,7 @@ mod tests {
         let col_reopened = crate::parse(&write_docx(&col_doc).unwrap()).unwrap();
         if let Block::Paragraph(ref p0) = col_reopened.blocks[0] {
             assert_ne!(p0.format.list.as_ref(), "1");
+            assert_ne!(p0.format.list.as_ref(), "01");
             let m0 = p0
                 .runs
                 .iter()
@@ -1583,7 +1594,7 @@ mod tests {
                 .find(|r| r.format.generated_marker)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
-            assert!(m1.contains('1'), "imported decimal numId=1 must stay decimal, got: {m1:?}");
+            assert!(m1.contains('1'), "imported decimal numId=01 must stay decimal, got: {m1:?}");
         }
 
         let mut clear_list = EditSession::from_document(b7_reopened);
@@ -1697,7 +1708,31 @@ mod tests {
             }],
         })));
         let mut ms = EditSession::from_document(ms_doc);
-        let tbl_idx = ms.insert_table(1, 1, 2).unwrap();
+        // Exercise BOTH sections: first RTL section (differs from trailing doc.section.rtl = Some(false))
+        // AND second trailing LTR section!
+        let rtl_tbl_idx = ms.insert_table(0, 1, 2).unwrap();
+        if let Block::Table(ref rows) = ms.document().blocks[rtl_tbl_idx] {
+            assert!(
+                rows[0][0].mirrored,
+                "table inserted in RTL section 1 must be mirrored even when doc.section.rtl is false"
+            );
+            assert_eq!(rows[0][0].paragraphs[0].format.bidi, Some(true));
+        } else {
+            panic!("expected Table at {rtl_tbl_idx}");
+        }
+        let rtl_pb_idx = ms.insert_page_break(rtl_tbl_idx).unwrap();
+        if let Block::Paragraph(ref p) = ms.document().blocks[rtl_pb_idx] {
+            assert_eq!(
+                p.format.bidi,
+                Some(true),
+                "page break inserted in RTL section 1 must inherit section 1 RTL direction"
+            );
+        } else {
+            panic!("expected Paragraph at {rtl_pb_idx}");
+        }
+        // Now insert into trailing LTR section 2 (currently at the last block index).
+        let sec2_idx = ms.document().blocks.len() - 1;
+        let tbl_idx = ms.insert_table(sec2_idx, 1, 2).unwrap();
         if let Block::Table(ref rows) = ms.document().blocks[tbl_idx] {
             assert!(
                 !rows[0][0].mirrored,
