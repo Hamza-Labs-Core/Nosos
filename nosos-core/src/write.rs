@@ -1308,6 +1308,12 @@ mod tests {
         let p1 = sec_s.split_paragraph(DocPos::new(0, 11)).unwrap();
         sec_s.insert_text(p1, "قسم عربي", None, false).unwrap();
         let mut multi_sec = sec_s.document().clone();
+        // Clear explicit paragraph bidi so each paragraph inherits its own section's RTL direction.
+        for block in &mut multi_sec.blocks {
+            if let Block::Paragraph(p) = block {
+                p.format.bidi = None;
+            }
+        }
         let mut first_sec = multi_sec.section.clone();
         first_sec.rtl = Some(false);
         first_sec.width = 595.0;
