@@ -151,7 +151,7 @@ impl FontRegistry {
             if font.bold() != requested_bold && Font::family(name).is_some() {
                 let alias = Font::resolve(name, requested_bold, italic);
                 if alias.loaded() == Some(font) {
-                    return alias;
+                    return alias.with_requested_bold(requested_bold);
                 }
             }
             return font.with_requested_bold(requested_bold);
@@ -172,7 +172,7 @@ impl Font {
     fn base_id(self) -> u8 {
         self.0 & FONT_ID_MASK
     }
-    fn with_requested_bold(self, requested_bold: bool) -> Self {
+    pub(super) fn with_requested_bold(self, requested_bold: bool) -> Self {
         let base = Self(self.base_id());
         if base.bold() == requested_bold {
             base

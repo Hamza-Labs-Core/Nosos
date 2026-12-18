@@ -135,7 +135,7 @@ impl Font {
         Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
     }
     pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
-        Self::variant(Self::family(name).unwrap_or(0), bold, italic)
+        Self::variant(Self::family(name).unwrap_or(0), bold, italic).with_requested_bold(bold)
     }
     #[cfg(feature = "bundled-fonts")]
     pub fn face(self) -> &'static ttf_parser::Face<'static> {

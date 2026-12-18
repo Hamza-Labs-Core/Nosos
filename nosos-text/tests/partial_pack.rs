@@ -161,6 +161,35 @@ fn partial_pack_preserves_bold_weight_for_arabic_fallback() {
         .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
         .all(|g| g.font == arabic_bold));
 
+    // Symbol and emoji families (single-weight built-ins) also preserve requested bold fallback weight.
+    let emoji_regular = db
+        .register("Noto Emoji", 400, false, &font_bytes("NotoEmoji.ttf"), 0)
+        .unwrap();
+    for emoji_bold in [
+        db.resolve("Noto Emoji", 700, false),
+        Font::resolve("Noto Emoji", true, false),
+    ] {
+        assert!(std::ptr::eq(
+            emoji_bold.try_face().unwrap(),
+            emoji_regular.try_face().unwrap(),
+        ));
+        let arabic_only = "مرحبا";
+        let emoji_line = measure(
+            arabic_only,
+            &[Span {
+                range: 0..arabic_only.len(),
+                style: Style {
+                    font: emoji_bold,
+                    ..Style::default()
+                },
+            }],
+            Options::default(),
+        )
+        .unwrap();
+        assert!(!emoji_line.glyphs.is_empty());
+        assert!(emoji_line.glyphs.iter().all(|g| g.font == arabic_bold));
+    }
+
     // Registering Carlito Bold afterwards updates future layouts without mutating old glyphs.
     let carlito_bold = db
         .register("Carlito", 700, false, &font_bytes("Carlito-Bold.ttf"), 0)
