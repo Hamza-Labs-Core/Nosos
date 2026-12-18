@@ -757,8 +757,15 @@ impl EditorController {
             self.edit
                 .insert_text(start, value, self.typing.as_ref(), coalesce)?
         } else {
-            self.edit
-                .replace_selection(range, value, self.typing.as_ref())?
+            let next = self
+                .edit
+                .replace_selection(range, value, self.typing.as_ref())?;
+            if value.contains(['\r', '\n']) {
+                if let Some(f) = &mut self.typing {
+                    f.link = None;
+                }
+            }
+            next
         };
         self.cursor.range = DocRange::collapsed(next);
         Ok(())
@@ -1759,8 +1766,9 @@ mod tests {
             "inserting \\nX between linked A and plain B must not propagate A's link"
         );
 
-        // 10. P2 (r6): Pending italic format cloned from linked A keeps italic without propagating link across \n.
-        let mut s11 = EditSession::from_document(doc10);
+        // 10. P2 (r6/r7): Pending italic format cloned from linked A keeps italic without
+        //     propagating link across \n OR onto subsequent keystrokes via EditorController.
+        let mut s11 = EditSession::from_document(doc10.clone());
         let pending_italic = Format {
             italic: true,
             link: Some("https://example.com".into()),
@@ -1776,6 +1784,40 @@ mod tests {
             panic!("expected paragraph");
         };
         assert!(p11_new.runs[0].format.italic && p11_new.runs[0].format.link.is_none());
+
+        let mut e10 = EditorController::new(EditSession::from_document(doc10), None).unwrap();
+        e10.go(0, 1, None, false).unwrap();
+        e10.transact(|e| e.format("italic", "")).unwrap();
+        assert!(
+            e10.typing
+                .as_ref()
+                .is_some_and(|f| f.italic && f.link.is_some()),
+            "toggling italic after linked A captures inherited link in pending typing format"
+        );
+        e10.transact(|e| e.replace(e.cursor.range, "\nX")).unwrap();
+        assert!(
+            e10.typing
+                .as_ref()
+                .is_some_and(|f| f.italic && f.link.is_none()),
+            "multiline paste must clear inherited link from pending typing format while keeping italic"
+        );
+        e10.transact(|e| e.replace_input(e.cursor.range, "Y", true))
+            .unwrap();
+        let Block::Paragraph(ref p10_ctrl) = e10.edit.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(e10.edit.paragraph_text(1).as_deref(), Some("XYB"));
+        assert!(
+            p10_ctrl.runs.iter().all(|r| r.format.link.is_none()),
+            "neither pasted X nor subsequently typed Y may inherit A's hyperlink"
+        );
+        let italic_text: String = p10_ctrl
+            .runs
+            .iter()
+            .filter(|r| r.format.italic)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(italic_text, "XY");
 
         // 11. P2 (r6): Replacing (0,0)..(1,0) with "X\n" from empty para 0 to linked para 1 keeps X unlinked.
         let mut doc12 = EditSession::new_blank(false).document().clone();
