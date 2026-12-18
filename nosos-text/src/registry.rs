@@ -2,6 +2,35 @@
 use super::*;
 use std::sync::{Mutex, OnceLock};
 const FIRST_EXTRA: u8 = 24;
+const MAX_COLLECTION_FACES: u32 = 64;
+
+fn validate_font_data(data: &[u8], index: u32) -> Result<(), Error> {
+    if data.is_empty() || data.len() > 16 << 20 {
+        return Err(Error::Font);
+    }
+    if data.starts_with(b"ttcf") {
+        if data.len() < 12 {
+            return Err(Error::Font);
+        }
+        let version = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
+        if !matches!(version, 0x0001_0000 | 0x0002_0000) {
+            return Err(Error::Font);
+        }
+        let declared = u32::from_be_bytes([data[8], data[9], data[10], data[11]]);
+        if declared == 0 || declared > MAX_COLLECTION_FACES || index >= declared {
+            return Err(Error::Font);
+        }
+        let min_header = 12usize
+            .checked_add((declared as usize).saturating_mul(4))
+            .ok_or(Error::Font)?;
+        if data.len() < min_header {
+            return Err(Error::Font);
+        }
+    } else if index != 0 {
+        return Err(Error::Font);
+    }
+    Ok(())
+}
 // Aliases point at stable registration IDs. Loading an optional style later
 // must never change the outlines referenced by an existing glyph.
 #[cfg(not(feature = "bundled-fonts"))]
@@ -31,7 +60,11 @@ impl FontRegistry {
         data: &[u8],
         index: u32,
     ) -> Result<Font, Error> {
-        if name.len() > 128 || data.len() > 16 << 20 || Face::from_slice(data, index).is_none() {
+        if name.len() > 128 {
+            return Err(Error::Font);
+        }
+        validate_font_data(data, index)?;
+        if Face::from_slice(data, index).is_none() {
             return Err(Error::Font);
         }
         let mut reg = REGISTERED.lock().map_err(|_| Error::Font)?;
@@ -109,7 +142,10 @@ impl FontRegistry {
                 }
             }
         }
-        best.map_or_else(|| Font::resolve(name, weight >= 600, italic), |b| b.0)
+        if let Some((font, _)) = best.filter(|_| Font::family(name).is_none()) {
+            return font;
+        }
+        Font::resolve(name, weight >= 600, italic)
     }
 }
 #[derive(Debug, Clone, Copy, Default)]
@@ -145,8 +181,11 @@ impl Font {
             .or_else(|| EXTRA[0].get().map(|_| Self(FIRST_EXTRA)))
     }
     pub(super) fn bold(self) -> bool {
-        if self.0 < FIRST_EXTRA {
+        if self.0 < 22 {
             return self.0 % 2 == 1;
+        }
+        if self.0 < FIRST_EXTRA {
+            return false;
         }
         REGISTERED
             .lock()
@@ -154,7 +193,7 @@ impl Font {
             .and_then(|r| r.get((self.0 - FIRST_EXTRA) as usize).map(|v| v.1 >= 600))
             .unwrap_or(false)
     }
-    fn try_buzz(self) -> Option<&'static Face<'static>> {
+    pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
         #[cfg(feature = "bundled-fonts")]
         if self.0 < FIRST_EXTRA {
             return FACES.get(self.0 as usize);
@@ -162,26 +201,30 @@ impl Font {
         let font = self.primary()?;
         EXTRA[(font.0 - FIRST_EXTRA) as usize].get()
     }
-    pub(super) fn buzz(self) -> &'static Face<'static> {
-        self.try_buzz()
-            .expect("register a font before accessing its face")
-    }
     /// No face is available before the first registration in external-font builds.
     pub fn try_face(self) -> Option<&'static ttf_parser::Face<'static>> {
         self.try_buzz().map(AsRef::as_ref)
     }
-    pub fn metrics(self, size: f32) -> Metrics {
-        let f = self.face();
+    /// Returns scaled font metrics, or `None` before fonts are registered in
+    /// external-font builds.
+    pub fn try_metrics(self, size: f32) -> Option<Metrics> {
+        let f = self.try_face()?;
         let s = size / f.units_per_em() as f32;
         let u = f.underline_metrics();
-        Metrics {
+        Some(Metrics {
             ascent: f.ascender() as f32 * s,
             descent: -(f.descender() as f32) * s,
             line_gap: f.line_gap() as f32 * s,
             baseline: f.ascender() as f32 * s,
             underline: u.map_or(size * 0.1, |m| -(m.position as f32) * s),
             underline_thickness: u.map_or(size * 0.05, |m| m.thickness as f32 * s),
-        }
+        })
+    }
+    /// Returns scaled font metrics. In external-font builds before any font is
+    /// registered, returns zeroed [`Metrics::default`] rather than panicking;
+    /// prefer [`Self::try_metrics`] to distinguish unregistered state.
+    pub fn metrics(self, size: f32) -> Metrics {
+        self.try_metrics(size).unwrap_or_default()
     }
 }
 
@@ -195,4 +238,73 @@ fn same_face() {
         db.resolve("Carlito", 410, false),
         db.resolve("Carlito", 420, false)
     )
+}
+
+#[test]
+fn rejects_invalid_font_collections() {
+    let db = FontRegistry::default();
+    let make_ttc = |version: u32, count: u32, extra_bytes: usize| {
+        let mut bytes = Vec::with_capacity(12 + extra_bytes);
+        bytes.extend_from_slice(b"ttcf");
+        bytes.extend_from_slice(&version.to_be_bytes());
+        bytes.extend_from_slice(&count.to_be_bytes());
+        bytes.resize(12 + extra_bytes, 0);
+        bytes
+    };
+    assert_eq!(
+        db.register(
+            "OverflowMax",
+            400,
+            false,
+            &make_ttc(0x0001_0000, u32::MAX, 0),
+            0
+        ),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register(
+            "OverflowWasm",
+            400,
+            false,
+            &make_ttc(0x0001_0000, 0x4000_0000, 0),
+            0
+        ),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register("ZeroFaces", 400, false, &make_ttc(0x0001_0000, 0, 0), 0),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register(
+            "TooManyFaces",
+            400,
+            false,
+            &make_ttc(0x0001_0000, MAX_COLLECTION_FACES + 1, 0),
+            0
+        ),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register(
+            "TruncatedTable",
+            400,
+            false,
+            &make_ttc(0x0001_0000, 4, 8),
+            0
+        ),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register("IndexOob", 400, false, &make_ttc(0x0001_0000, 2, 8), 2),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register("BadVersion", 400, false, &make_ttc(0x0003_0000, 1, 4), 0),
+        Err(Error::Font)
+    );
+    assert_eq!(
+        db.register("SingleWithIndex", 400, false, &[0, 1, 0, 0, 0, 0, 0, 0], 1),
+        Err(Error::Font)
+    );
 }

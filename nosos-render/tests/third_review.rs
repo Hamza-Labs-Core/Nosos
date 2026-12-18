@@ -3,6 +3,7 @@
 // recorded failing before its fix (see docs/rereview.md). The tests added for
 // the reviews of that work (b6, b7, b10, r1, r5, r6, h4, u5, e8, e9) were written
 // without a local run; the CI run is their record.
+#![cfg(feature = "bundled-fonts")]
 use nosos_core::*;
 use nosos_text::{Font, Glyph, Options, Span, Style};
 use std::io::{Cursor, Write};

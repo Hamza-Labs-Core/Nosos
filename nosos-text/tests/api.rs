@@ -59,7 +59,8 @@ fn measure_and_metrics() {
     assert_eq!(caret.affinity, Affinity::Downstream);
     assert!(line.visual_step(caret, true).unwrap().x > caret.x);
     let font = FontRegistry::default().resolve("monospace", 700, true);
-    assert!(font.face().is_monospaced());
+    assert!(font.try_face().unwrap().is_monospaced());
+    assert!(font.try_metrics(14.).unwrap().underline_thickness > 0.);
     assert!(font.metrics(14.).underline_thickness > 0.);
 }
 #[test]

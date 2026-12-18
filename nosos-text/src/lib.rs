@@ -135,20 +135,18 @@ impl Font {
         Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
     }
     pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
-        let requested = Self::variant(Self::family(name).unwrap_or(0), bold, italic);
-        requested.primary().unwrap_or(requested)
+        Self::variant(Self::family(name).unwrap_or(0), bold, italic)
     }
-    /// Returns the outline face. In external-font builds, register fonts before
-    /// calling this method or use [Self::try_face] during initialization.
+    #[cfg(feature = "bundled-fonts")]
     pub fn face(self) -> &'static ttf_parser::Face<'static> {
-        self.buzz()
+        self.try_face().expect("bundled font face")
     }
     fn fallback(self, g: &str) -> Result<Self, Error> {
         let covers = |font: Self| {
             g.chars().all(|c| {
                 c.is_control()
                     || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe0f}' | '\u{feff}')
-                    || font.face().glyph_index(c).is_some()
+                    || font.try_face().is_some_and(|f| f.glyph_index(c).is_some())
             })
         };
         let primary = self.primary().ok_or(Error::Font)?;
@@ -460,7 +458,9 @@ impl Paragraph<'_> {
                 Direction::LeftToRight
             });
             buf.guess_segment_properties();
-            let face = u.font.buzz();
+            let Some(face) = u.font.try_buzz() else {
+                continue;
+            };
             grow(&mut line.metrics, u.font.metrics(u.style.size));
             let scale = u.style.size / face.units_per_em() as f32;
             let mut plans = self.plans.borrow_mut();
@@ -617,7 +617,9 @@ impl Paragraph<'_> {
         let mut stretch = HashSet::new();
         let mut remaining = extra * 0.75;
         for (_, a) in candidates {
-            let f = a.font.face();
+            let Some(f) = a.font.try_face() else {
+                continue;
+            };
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
@@ -945,7 +947,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let mut full = p.shape(0..units.len(), &empty, false);
     if units.is_empty() {
         let style = spans.first().map_or_else(Style::default, |s| s.style);
-        full.metrics = style.font.primary().ok_or(Error::Font)?.metrics(style.size);
+        full.metrics = style.font.try_metrics(style.size).ok_or(Error::Font)?;
         return Ok(vec![full]);
     }
     let mut widths = vec![0.; text.len() + 1];
@@ -1012,7 +1014,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             line.truncated = true;
             if options.ellipsis {
                 let font = units[start].style.font.fallback("…")?;
-                let face = font.face();
+                let face = font.try_face().ok_or(Error::Font)?;
                 if let Some(id) = face.glyph_index('…') {
                     let size = units[start].style.size;
                     let advance = face.glyph_hor_advance(id).unwrap_or_default() as f32 * size
@@ -1146,8 +1148,16 @@ mod tests {
         }
         #[cfg(not(feature = "bundled-fonts"))]
         {
-            assert_eq!(Font::resolve("Calibri", false, false), latin);
-            assert_eq!(Font::resolve("Noto Naskh Arabic", false, false), arabic);
+            assert!(std::ptr::eq(
+                Font::resolve("Calibri", false, false).try_face().unwrap(),
+                latin.try_face().unwrap(),
+            ));
+            assert!(std::ptr::eq(
+                Font::resolve("Noto Naskh Arabic", false, false)
+                    .try_face()
+                    .unwrap(),
+                arabic.try_face().unwrap(),
+            ));
             let mixed = measure("العَرَبِيَّة A12 ٣٤", &[], Options::default()).unwrap();
             assert!(mixed.glyphs.iter().all(|g| g.id != 0));
             assert!(mixed.glyphs.iter().any(|g| g.font == latin));
@@ -1177,6 +1187,8 @@ mod tests {
             assert_eq!(
                 font.fallback("س").unwrap(),
                 Font::resolve("Noto Naskh Arabic", false, false)
+                    .primary()
+                    .unwrap()
             )
         }
     }

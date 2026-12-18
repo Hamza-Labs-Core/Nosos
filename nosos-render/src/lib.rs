@@ -368,8 +368,29 @@ pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, _dark: bool) -
     })
 }
 
+#[cfg(test)]
+fn ensure_test_fonts() {
+    #[cfg(all(not(feature = "bundled-fonts"), not(target_arch = "wasm32")))]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let registry = nosos_text::FontRegistry::default();
+            let fonts =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nosos-text/fonts");
+            for (name, file) in [
+                ("Carlito", "Carlito-Regular.ttf"),
+                ("Noto Naskh Arabic", "NotoNaskhArabic.ttf"),
+            ] {
+                let bytes = std::fs::read(fonts.join(file)).unwrap();
+                registry.register(name, 400, false, &bytes, 0).unwrap();
+            }
+        });
+    }
+}
+
 #[test]
 fn damaged_blob_once() {
+    ensure_test_fonts();
     let mut page = nosos_core::layout(&nosos_core::Document::default())
         .unwrap()
         .remove(0);
@@ -439,6 +460,7 @@ fn picture_over_the_decoder_limit_is_refunded() {
 
 #[test]
 fn black_ink_on_white_table_fill_has_contrast_in_both_themes() {
+    ensure_test_fonts();
     let mut edit = nosos_core::edit::EditSession::new_blank(false);
     edit.insert_table(0, 1, 1).unwrap();
     edit.set_cell_text(1, 0, 0, "Black ink").unwrap();
