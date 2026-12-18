@@ -78,6 +78,86 @@ fn partial_pack_preserves_bold_weight_for_arabic_fallback() {
     assert!(reg_line
         .glyphs
         .iter()
+        .filter(|g| text[g.byte..].starts_with('A'))
+        .all(|g| g.font == carlito_regular));
+    assert!(reg_line
+        .glyphs
+        .iter()
+        .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
+        .all(|g| g.font == arabic_bold));
+
+    // Registered Liberation Mono Bold (with no regular/bold-italic) must be retained, not fall back to Carlito.
+    let mono_bold = db
+        .register(
+            "Liberation Mono",
+            700,
+            false,
+            &font_bytes("LiberationMono-Bold.ttf"),
+            0,
+        )
+        .unwrap();
+    let mono_resolved = db.resolve("Liberation Mono", 700, true);
+    assert_eq!(mono_resolved, mono_bold);
+    assert!(mono_resolved.try_face().unwrap().is_monospaced());
+    let mono_line = measure(
+        text,
+        &[Span {
+            range: 0..text.len(),
+            style: Style {
+                font: mono_resolved,
+                ..Style::default()
+            },
+        }],
+        Options::default(),
+    )
+    .unwrap();
+    assert!(mono_line
+        .glyphs
+        .iter()
+        .filter(|g| text[g.byte..].starts_with('A'))
+        .all(|g| g.font == mono_bold));
+    assert!(mono_line
+        .glyphs
+        .iter()
+        .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
+        .all(|g| g.font == arabic_bold));
+
+    // Custom family with only regular registered still preserves requested bold weight for Arabic fallback,
+    // while emitting the stable registered face ID for Latin glyphs.
+    let custom_regular = db
+        .register(
+            "Custom Latin",
+            400,
+            false,
+            &font_bytes("Carlito-Regular.ttf"),
+            0,
+        )
+        .unwrap();
+    let custom_bold = db.resolve("Custom Latin", 700, false);
+    assert!(std::ptr::eq(
+        custom_bold.try_face().unwrap(),
+        custom_regular.try_face().unwrap(),
+    ));
+    let custom_line = measure(
+        text,
+        &[Span {
+            range: 0..text.len(),
+            style: Style {
+                font: custom_bold,
+                ..Style::default()
+            },
+        }],
+        Options::default(),
+    )
+    .unwrap();
+    assert!(custom_line
+        .glyphs
+        .iter()
+        .filter(|g| text[g.byte..].starts_with('A'))
+        .all(|g| g.font == custom_regular));
+    assert!(custom_line
+        .glyphs
+        .iter()
         .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
         .all(|g| g.font == arabic_bold));
 

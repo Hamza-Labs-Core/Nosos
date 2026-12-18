@@ -2,6 +2,9 @@
 use super::*;
 use std::sync::{Mutex, OnceLock};
 const FIRST_EXTRA: u8 = 24;
+const FONT_ID_MASK: u8 = 0x3f;
+const WEIGHT_OVERRIDE: u8 = 0x80;
+const WEIGHT_BOLD: u8 = 0x40;
 const MAX_COLLECTION_FACES: u32 = 64;
 
 fn validate_font_data(data: &[u8], index: u32) -> Result<(), Error> {
@@ -99,6 +102,7 @@ impl FontRegistry {
         Ok(font)
     }
     pub fn resolve(&self, name: &str, weight: u16, italic: bool) -> Font {
+        let requested_bold = weight >= 600;
         let mut best = None;
         if let Ok(reg) = REGISTERED.lock() {
             best = reg
@@ -127,7 +131,7 @@ impl FontRegistry {
             };
             if let Some(id) = self.system.query(&query) {
                 let Some(info) = self.system.face(id) else {
-                    return Font::resolve(name, weight >= 600, italic);
+                    return Font::resolve(name, requested_bold, italic);
                 };
                 if let Some(Ok(font)) = self.system.with_face_data(id, |data, index| {
                     self.register(
@@ -138,14 +142,14 @@ impl FontRegistry {
                         index,
                     )
                 }) {
-                    return font;
+                    return font.with_requested_bold(requested_bold);
                 }
             }
         }
-        if let Some((font, _)) = best.filter(|_| Font::family(name).is_none()) {
-            return font;
-        }
-        Font::resolve(name, weight >= 600, italic)
+        best.map_or_else(
+            || Font::resolve(name, requested_bold, italic),
+            |(font, _)| font.with_requested_bold(requested_bold),
+        )
     }
 }
 #[derive(Debug, Clone, Copy, Default)]
@@ -158,22 +162,49 @@ pub struct Metrics {
     pub underline_thickness: f32,
 }
 impl Font {
-    pub(super) fn loaded(self) -> Option<Self> {
-        #[cfg(not(feature = "bundled-fonts"))]
-        if self.0 < FIRST_EXTRA {
-            // Prefer the exact style, then the same family's regular face.
-            let regular = match self.0 {
-                0..=15 => self.0 / 4 * 4,
-                16..=17 => 16,
-                18..=21 => 18,
-                _ => self.0,
-            };
-            return PACK[self.0 as usize]
-                .get()
-                .or_else(|| PACK[regular as usize].get())
-                .copied();
+    fn base_id(self) -> u8 {
+        self.0 & FONT_ID_MASK
+    }
+    fn with_requested_bold(self, requested_bold: bool) -> Self {
+        let base = Self(self.base_id());
+        if base.bold() == requested_bold {
+            base
+        } else {
+            Self(base.0 | WEIGHT_OVERRIDE | if requested_bold { WEIGHT_BOLD } else { 0 })
         }
-        Some(self)
+    }
+    pub(super) fn loaded(self) -> Option<Self> {
+        let id = self.base_id();
+        #[cfg(not(feature = "bundled-fonts"))]
+        if id < FIRST_EXTRA {
+            // Prefer exact style, then same weight non-italic, then regular, then any loaded style in the family.
+            let candidates: [u8; 4] = match id {
+                0..=15 => {
+                    let base = id / 4 * 4;
+                    let same_weight = base + (id - base) % 2;
+                    [id, same_weight, base, base + 1]
+                }
+                16..=17 => [id, 16, 17, 16],
+                18..=21 => {
+                    let base = 18;
+                    let same_weight = base + (id - base) % 2;
+                    [id, same_weight, base, base + 1]
+                }
+                _ => [id, id, id, id],
+            };
+            if let Some(found) = candidates
+                .into_iter()
+                .find_map(|slot| PACK[slot as usize].get())
+            {
+                return Some(*found);
+            }
+            if id < 16 || (18..=21).contains(&id) {
+                let base = if id < 16 { id / 4 * 4 } else { 18 };
+                return (base..base + 4).find_map(|slot| PACK[slot as usize].get().copied());
+            }
+            return None;
+        }
+        Some(Self(id))
     }
     pub(super) fn primary(self) -> Option<Self> {
         self.loaded()
@@ -181,22 +212,27 @@ impl Font {
             .or_else(|| EXTRA[0].get().map(|_| Self(FIRST_EXTRA)))
     }
     pub(super) fn bold(self) -> bool {
-        if self.0 < 22 {
-            return self.0 % 2 == 1;
+        if self.0 & WEIGHT_OVERRIDE != 0 {
+            return self.0 & WEIGHT_BOLD != 0;
         }
-        if self.0 < FIRST_EXTRA {
+        let id = self.base_id();
+        if id < 22 {
+            return id % 2 == 1;
+        }
+        if id < FIRST_EXTRA {
             return false;
         }
         REGISTERED
             .lock()
             .ok()
-            .and_then(|r| r.get((self.0 - FIRST_EXTRA) as usize).map(|v| v.1 >= 600))
+            .and_then(|r| r.get((id - FIRST_EXTRA) as usize).map(|v| v.1 >= 600))
             .unwrap_or(false)
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
+        let id = self.base_id();
         #[cfg(feature = "bundled-fonts")]
-        if self.0 < FIRST_EXTRA {
-            return FACES.get(self.0 as usize);
+        if id < FIRST_EXTRA {
+            return FACES.get(id as usize);
         }
         let font = self.primary()?;
         EXTRA[(font.0 - FIRST_EXTRA) as usize].get()
