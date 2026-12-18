@@ -4,12 +4,23 @@
 
 [![Made with Slint](https://slint.dev/logo/MadeWithSlint-logo-light.svg)](https://slint.dev/)
 
-نصوص means “texts”. Nosos is the document tool in an Arabic-native office suite alongside Jadawel, Shara2e7 and Rosoom. The roadmap starts with a desktop attachment viewer for Bareed, continues with Bareed Mobile, then adds editing. This repository contains the read-only desktop implementation.
+نصوص means “texts”. Nosos is the document tool in an Arabic-native office suite alongside Jadawel, Shara2e7 and Rosoom. The roadmap starts with a desktop attachment viewer for Bareed, continues with Bareed Mobile, then adds editing. The desktop app supports an interactive editor and a separate read-only attachment viewer.
 
 ```sh
 cargo run --release --locked -p nosos -- report.docx
 cargo run --release --locked -p nosos -- notes.odt
 ```
+
+## Editing
+
+Run `nosos edit` for a blank document or `nosos edit --lang=ar report.docx` to edit a DOCX or ODT. The equivalent flag is `--edit`. Plain file opens still launch the viewer. The language control mirrors the interface independently of paragraph direction.
+
+- Click the paper to move the caret. Drag or hold Shift with the arrow keys to select. Ctrl+B, Ctrl+I and Ctrl+U apply to the selection or to subsequent typing. Ctrl+Z undoes an edit. Ctrl+Y and Ctrl+Shift+Z redo it.
+- Input methods show preedit text at the caret. Escape cancels a composition. Save, Undo and selection changes commit pending text first. Screen readers can read, select and edit the active paragraph.
+- Insert a 2×2 table after the active block. Click or Tab between cells. Enter creates a paragraph after the table. Cell editing is plain text. The editor rejects complex cell replacements.
+- Use the outline and page thumbnails to jump through the document. The stage displays one page at a time.
+- Ctrl+S opens Save As. Choose a **new** DOCX path. The editor never replaces existing files. Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. The writer rejects DOCX saves that would lose tracked changes, pictures, headers, footers, comments or notes. Documents containing floating pictures open only in the viewer.
+- Hosts may import `DocumentEditor` from `nosos-slint/ui/editor.slint` or attach `EditorController` to `EditorWindow`. Only the desktop binary selects winit.
 
 ## Architecture
 
@@ -19,7 +30,7 @@ cargo run --release --locked -p nosos -- notes.odt
 | nosos-core | In-memory ZIP and XML readers, editable Rust data structures, pagination, display lists and hit testing |
 | nosos-render | tiny-skia outline rasterization, PNG, JPEG, GIF and BMP decoding, PNG output |
 | nosos-slint | Embeddable Slint 1.19.1 component and Rust session |
-| nosos | Desktop file viewer with a winit software renderer |
+| nosos | Desktop viewer and editor with a winit software renderer |
 
 The core has no GUI dependency. Call `nosos_core::parse(bytes)`, inspect `Document::external`, then call `nosos_core::layout(&document)`. Pages contain logical text, visual lines and `Item` commands for glyph groups, rectangles, lines, images and links. Coordinates are points. `nosos_render::render_checked(&page, scale, &cancel)` returns a pixmap at pixels per point and says whether part of the page was left out.
 

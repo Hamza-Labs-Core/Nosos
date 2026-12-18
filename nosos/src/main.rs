@@ -143,7 +143,8 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let bytes = read_bounded(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
-    let exported = export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
+    let exported =
+        export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
     if let Some(out) = output {
         write_bytes_atomic(exported.as_bytes(), &out, Some(&input), force)
             .map_err(|e| e.to_string())?;
@@ -172,17 +173,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return run_cli_export(&args[1..]);
         }
     }
+    let mut edit = false;
     let mut path = None;
     let mut language = None;
     for arg in args {
+        if arg == "--edit" || (arg == "edit" && path.is_none()) {
+            edit = true;
+            continue;
+        }
         match arg.to_str().and_then(|a| a.strip_prefix("--lang=")) {
             Some(tag) => language = Some(tag.to_owned()),
             None if path.is_none() => path = Some(PathBuf::from(arg)),
-            None => (),
+            None => return Err("expected one input document".into()),
         }
     }
-    let path = path.ok_or("usage: nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
     let rtl = interface_is_arabic(language.as_deref());
+    if edit {
+        let session = match &path {
+            Some(p) => EditSession::open(&read_bounded(p)?)?,
+            None => EditSession::new_blank(rtl),
+        };
+        let controller = nosos_slint::EditorController::new(session, path).map_err(|error| {
+            if rtl && error == nosos_core::edit::FLOATING_PICTURE_ERROR {
+                "لا يمكن تحرير مستند يحتوي على صور عائمة. افتحه في العارض للقراءة فقط."
+            } else {
+                error
+            }
+        })?;
+        let window = nosos_slint::EditorWindow::new()?;
+        window.set_ui_rtl(rtl);
+        controller.attach(&window);
+        window.invoke_focus_editor();
+        window.run()?;
+        return Ok(());
+    }
+    let path = path.ok_or("usage: nosos edit [--lang=ar|en] [file] | nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
     let bytes = read_bounded(&path)?;
     let result = std::thread::spawn(move || nosos_slint::Session::open(&bytes))
         .join()
@@ -218,14 +243,30 @@ fn language_tags() {
 fn language_precedence() {
     const NONE: [Option<&str>; 3] = [None; 3];
     // The command line wins, unless it names no language.
-    assert!(choose(Some("ar"), [Some("en_US.UTF-8"), None, None], Some(false)));
-    assert!(!choose(Some("en"), [Some("ar_EG"), None, Some("ar")], Some(true)));
+    assert!(choose(
+        Some("ar"),
+        [Some("en_US.UTF-8"), None, None],
+        Some(false)
+    ));
+    assert!(!choose(
+        Some("en"),
+        [Some("ar_EG"), None, Some("ar")],
+        Some(true)
+    ));
     assert!(choose(Some("C"), [None, None, Some("ar_SA.UTF-8")], None));
     // The first locale variable that is set decides alone.
     assert!(!choose(None, [Some("C"), None, Some("ar")], None));
-    assert!(!choose(None, [Some("C"), Some("ar"), Some("ar")], Some(true)));
+    assert!(!choose(
+        None,
+        [Some("C"), Some("ar"), Some("ar")],
+        Some(true)
+    ));
     assert!(!choose(None, [Some("en_GB"), Some("ar"), Some("ar")], None));
-    assert!(choose(None, [Some("ar_EG.UTF-8"), Some("en"), Some("en")], None));
+    assert!(choose(
+        None,
+        [Some("ar_EG.UTF-8"), Some("en"), Some("en")],
+        None
+    ));
     assert!(choose(None, [None, Some("ar_SA"), Some("en_US")], None));
     assert!(!choose(None, [None, Some("POSIX"), Some("ar")], None));
     assert!(choose(None, [None, None, Some("ar")], Some(false)));

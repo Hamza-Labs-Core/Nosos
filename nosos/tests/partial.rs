@@ -362,7 +362,11 @@ fn partial_page_warning_follows_what_is_on_screen() {
     }))
     .unwrap();
     let session = Session::open(&document()).unwrap();
-    assert!(session.pages().len() >= 4, "{} pages", session.pages().len());
+    assert!(
+        session.pages().len() >= 4,
+        "{} pages",
+        session.pages().len()
+    );
     let probe = Arc::new(Probe::recording());
     let win = nosos_slint::window_probed(session, probe.clone()).unwrap();
     win.show().unwrap();
@@ -397,7 +401,10 @@ fn partial_page_warning_follows_what_is_on_screen() {
         !s.page_tops(arabic).is_empty()
     });
     let book = stage.page_tops(arabic)[0];
-    assert!(book - arabic.bottom < 24, "a gap between the bar and the pages");
+    assert!(
+        book - arabic.bottom < 24,
+        "a gap between the bar and the pages"
+    );
     stage.wait_for("the mark on the small page", |s| s.marks(arabic).0 >= 60);
     let (_, left, right) = stage.marks(arabic);
     assert!(
@@ -405,22 +412,41 @@ fn partial_page_warning_follows_what_is_on_screen() {
         "the mark is not in the rail on the right: {left}..{right}"
     );
     assert_eq!(win.get_partial_text().as_str(), PARTIAL_NOTICE[1]);
-    assert_eq!(win.invoke_incomplete_text(0).as_str(), "الصفحة 1 غير مكتملة");
+    assert_eq!(
+        win.invoke_incomplete_text(0).as_str(),
+        "الصفحة 1 غير مكتملة"
+    );
 
     // ---- In English: the words are drawn, and the rail and its mark move left.
     win.set_rtl(false);
     stage.settle();
     assert_eq!(win.get_partial_text().as_str(), PARTIAL_NOTICE[0]);
-    assert_eq!(win.invoke_incomplete_text(2).as_str(), "Page 3 is incomplete");
+    assert_eq!(
+        win.invoke_incomplete_text(2).as_str(),
+        "Page 3 is incomplete"
+    );
     assert!(warned(), "no warning in English");
     let english = stage.bar().expect("no bar in English");
-    assert_eq!((english.top, english.left, english.right), (arabic.top, arabic.left, arabic.right));
+    assert_eq!(
+        (english.top, english.left, english.right),
+        (arabic.top, arabic.left, arabic.right)
+    );
     let ink = stage.ink(english);
-    assert!(ink >= 40, "the bar has no text: {ink} dark pixels in {english:?}");
-    assert_eq!(stage.bands(english).len(), 1, "the wide bar is not one line");
+    assert!(
+        ink >= 40,
+        "the bar has no text: {ink} dark pixels in {english:?}"
+    );
+    assert_eq!(
+        stage.bands(english).len(),
+        1,
+        "the wide bar is not one line"
+    );
     stage.wait_for("the mark on the left", |s| s.marks(english).0 >= 60);
     let (_, left, right) = stage.marks(english);
-    assert!(right < RAIL, "the mark is not in the rail on the left: {left}..{right}");
+    assert!(
+        right < RAIL,
+        "the mark is not in the rail on the left: {left}..{right}"
+    );
     // The pointer on the marked small page brings up the tip, and only then.
     let before = stage.tip();
     let on_page = LogicalPosition::new(left as f32 + 40., stage.mark_top(english) as f32 + 40.);
@@ -428,13 +454,20 @@ fn partial_page_warning_follows_what_is_on_screen() {
         .dispatch_event(WindowEvent::PointerMoved { position: on_page });
     stage.settle();
     let tip = stage.tip();
-    assert!(tip >= before + 500, "no tip on the marked page: {before} then {tip}");
+    assert!(
+        tip >= before + 500,
+        "no tip on the marked page: {before} then {tip}"
+    );
     win.window().dispatch_event(WindowEvent::PointerExited);
     stage.settle();
     assert_eq!(stage.tip(), before, "the tip stayed after the pointer left");
     win.set_rtl(true);
     stage.settle();
-    assert_eq!(stage.bar(), Some(arabic), "the bar changed after a round trip");
+    assert_eq!(
+        stage.bar(),
+        Some(arabic),
+        "the bar changed after a round trip"
+    );
 
     // ---- The pages do not move when the warning comes and goes. Scroll
     // until the second page begins under the first, then just far enough
@@ -453,12 +486,23 @@ fn partial_page_warning_follows_what_is_on_screen() {
             break;
         }
     }
-    assert_eq!(tops.len(), 2, "the second page never came into view: {tops:?}");
+    assert_eq!(
+        tops.len(),
+        2,
+        "the second page never came into view: {tops:?}"
+    );
     // The first page is now cut by the top of the list, so its first row in
     // the frame is the top of the list: half a gap above where it began.
     let view = tops[0];
-    assert_eq!(book, view + GAP / 2, "the list does not begin under the bar");
-    assert!(warned() && stage.bar() == Some(arabic), "the warning scrolled away");
+    assert_eq!(
+        book,
+        view + GAP / 2,
+        "the list does not begin under the bar"
+    );
+    assert!(
+        warned() && stage.bar() == Some(arabic),
+        "the warning scrolled away"
+    );
     let second = tops[1];
     // The first page ends a gap above the second. Six rows more and it is out.
     let past = second - GAP - view + 6;
@@ -473,7 +517,11 @@ fn partial_page_warning_follows_what_is_on_screen() {
     // Nothing of the first page is left: from the top of the list down to
     // the second page there is only the gap.
     for y in view..second - past {
-        assert_ne!(stage.pixel(COLUMN, y), WHITE, "row {y} still shows the first page");
+        assert_ne!(
+            stage.pixel(COLUMN, y),
+            WHITE,
+            "row {y} still shows the first page"
+        );
     }
     // Back up by the same amount: the page and the warning return in place.
     wheel(win.window(), past as f32);
@@ -497,7 +545,10 @@ fn partial_page_warning_follows_what_is_on_screen() {
     // The warning belongs to the raster on screen and must not drop meanwhile.
     win.set_zoom(0.5);
     stage.turn();
-    assert!(warned(), "the warning dropped while the old raster was shown");
+    assert!(
+        warned(),
+        "the warning dropped while the old raster was shown"
+    );
     stage.until("the page to be drawn at the new zoom", || {
         step(&probe.log(), 0, Step::Completed, 0.5).is_some()
     });
@@ -536,7 +587,10 @@ fn partial_page_warning_follows_what_is_on_screen() {
     let log = probe.log();
     let again = step(&log, abandoned, Step::Started, 1.5).expect("not taken again");
     let completed = step(&log, abandoned, Step::Completed, 1.5).unwrap();
-    assert!(again < completed, "finished without being taken again: {log:?}");
+    assert!(
+        again < completed,
+        "finished without being taken again: {log:?}"
+    );
     assert_eq!(win.get_error_text().as_str(), "");
     stage.until("the warning for the page that came back", warned);
 
@@ -558,7 +612,10 @@ fn partial_page_warning_follows_what_is_on_screen() {
     // The text is on several lines, each whole, with the fill of the bar
     // around them: above the first, under the last and on both sides.
     let lines = stage.bands(narrow);
-    assert!(lines.len() >= 2, "the warning is not on several lines: {lines:?}");
+    assert!(
+        lines.len() >= 2,
+        "the warning is not on several lines: {lines:?}"
+    );
     assert!(
         lines.iter().all(|line| line.1 - line.0 >= 4),
         "a line of the warning is cut: {lines:?} in {narrow:?}"
@@ -573,7 +630,10 @@ fn partial_page_warning_follows_what_is_on_screen() {
         left >= narrow.left + 2 && right + 2 <= narrow.right,
         "the warning is cut at the side: {left}..{right} in {narrow:?}"
     );
-    assert!(narrow.bottom + 1 < HEIGHT as usize, "the bar runs out of the window");
+    assert!(
+        narrow.bottom + 1 < HEIGHT as usize,
+        "the bar runs out of the window"
+    );
     assert!(warned());
     win.hide().unwrap();
 }

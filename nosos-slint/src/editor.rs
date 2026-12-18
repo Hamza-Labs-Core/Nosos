@@ -1,0 +1,1850 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The editor owns the journal. Slint receives only a view of the current revision.
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    layout_for_editing,
+    write::{export_text, save_docx_atomic, write_bytes_atomic, ExportFormat},
+    Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
+};
+use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::atomic::AtomicBool,
+};
+use unicode_segmentation::UnicodeSegmentation;
+
+slint::slint! {
+    #[edition = "1.19"]
+    import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "ui/editor.slint";
+    export component EditorWindow inherits Window {
+        icon: @image-url("../assets/logo.png");
+        title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
+        preferred-width: 1360px; preferred-height: 840px;
+        min-width: 900px; min-height: 530px;
+        in property <EditorState> state <=> view.state;
+        in property <image> paper <=> view.paper;
+        in property <[PaperMark]> marks <=> view.marks;
+        in property <[OutlineItem]> outline <=> view.outline;
+        in property <string> notice <=> view.notice;
+        in-out property <bool> ui-rtl <=> view.ui-rtl;
+        in-out property <bool> dark <=> view.dark;
+        in-out property <bool> nav-open <=> view.nav-open;
+        in-out property <bool> inspector-open <=> view.inspector-open;
+        in-out property <string> dialog <=> view.dialog;
+        in-out property <string> destination <=> view.destination;
+        callback command <=> view.command;
+        callback hit <=> view.hit;
+        callback input-edited <=> view.input-edited;
+        callback select-offsets <=> view.select-offsets;
+        public function sync-input(value: string, anchor: int, caret: int) {
+            view.sync-input(value, anchor, caret);
+        }
+        public function flush-composition() -> bool { return view.flush-composition(); }
+        pure callback thumbnail <=> view.thumbnail;
+        public function dispatch(name: string, value: string) { view.dispatch(name, value); }
+        public function focus-editor() { view.focus-editor(); }
+        forward-focus: view;
+        view := DocumentEditor {}
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Cursor {
+    range: DocRange,
+    cell: Option<(usize, usize, usize)>,
+    // Preserve the visual edge of an ambiguous bidi or line-wrap boundary.
+    visual: Option<(usize, f32)>,
+}
+
+impl Cursor {
+    fn at(pos: DocPos) -> Self {
+        Self {
+            range: DocRange::collapsed(pos),
+            ..Self::default()
+        }
+    }
+    fn matches(self, src: &BodyLine) -> bool {
+        self.range.focus.block == src.block && self.cell == src.cell.map(|(r, c, p, _)| (r, c, p))
+    }
+}
+
+pub struct EditorController {
+    edit: EditSession,
+    source: Option<PathBuf>,
+    saved: Option<PathBuf>,
+    pages: Vec<Page>,
+    lines: Vec<BodyLine>,
+    cursor: Cursor,
+    typing: Option<Format>,
+    history: HashMap<u64, Cursor>,
+    zoom: i32,
+    frame: Option<(u64, usize, i32, bool)>,
+    partial: bool,
+    clipboard: Option<arboard::Clipboard>,
+}
+
+fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(items)).into()
+}
+
+fn render(page: &Page, scale: f32, dark: bool) -> Result<(Image, bool)> {
+    let k = super::job(0, page, scale, false).scale;
+    let rendered = nosos_render::render_paper(page, k, &AtomicBool::new(false), dark)?;
+    let map = rendered.pixmap;
+    let pixels = super::Pixels::clone_from_slice(map.data(), map.width(), map.height());
+    Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
+}
+
+impl EditorController {
+    pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
+        edit.ensure_editable()?;
+        let (pages, lines) = layout_for_editing(edit.document())?;
+        if pages.iter().any(|p| p.truncated) {
+            return Err("cannot edit incomplete layout");
+        }
+        let mut editor = Self {
+            edit,
+            source,
+            saved: None,
+            pages,
+            lines,
+            cursor: Cursor::default(),
+            typing: None,
+            history: HashMap::new(),
+            zoom: 100,
+            frame: None,
+            partial: false,
+            clipboard: None,
+        };
+        editor.go(0, 0, None, false)?;
+        Ok(editor)
+    }
+
+    pub fn session(&self) -> &EditSession {
+        &self.edit
+    }
+
+    pub fn attach(mut self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+        self.sync(ui, None);
+        let shared = Rc::new(RefCell::new(self));
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_command(move |cmd, arg| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor
+                    .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
+                    .err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_input_edited(move |text, caret| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor
+                    .transact(|e| e.input_edited(text.as_str(), caret))
+                    .err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_select_offsets(move |anchor, caret| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor.select_offsets(anchor, caret).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_hit(move |x, y, extend| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                let error = editor.hit(x, y, extend).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        ui.on_thumbnail(move |i, dark, _| {
+            c.try_borrow()
+                .ok()
+                .and_then(|e| {
+                    let page = e.pages.get(i as usize)?;
+                    let (image, partial) = render(page, 132. / page.width, dark).ok()?;
+                    (!partial).then_some(image)
+                })
+                .unwrap_or_default()
+        });
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.invoke_flush_composition() {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
+                if !ui.get_state().dirty {
+                    return CloseRequestResponse::HideWindow;
+                }
+                ui.set_dialog("close".into());
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                CloseRequestResponse::HideWindow
+            }
+        });
+        shared
+    }
+
+    // The session uses copy-on-write snapshots. Keep the previous revision and
+    // both stacks alive until the candidate has a complete, addressable layout.
+    fn transact(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let previous = self.edit.clone();
+        let before = self.cursor;
+        let typing = self.typing.clone();
+        let result = apply(self).and_then(|()| {
+            if self.edit.revision() == previous.revision() {
+                return Ok(());
+            }
+            let (pages, lines) = layout_for_editing(self.edit.document())?;
+            if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
+                return Err("Edit exceeds layout limits. The document is unchanged.");
+            }
+            self.pages = pages;
+            self.lines = lines;
+            // Restore visual affinity only when returning to the exact layout
+            // that recorded it. New edits may have reflowed the paragraph.
+            self.cursor.visual = self
+                .history
+                .get(&self.edit.revision())
+                .and_then(|c| c.visual);
+            self.history.insert(previous.revision(), before);
+            self.history = self
+                .edit
+                .checkpoint_revisions()
+                .filter_map(|rev| self.history.get(&rev).map(|&cursor| (rev, cursor)))
+                .collect();
+            Ok(())
+        });
+        if result.is_err() {
+            self.edit = previous;
+            self.cursor = before;
+            self.typing = typing;
+        }
+        result
+    }
+
+    fn line(&self, src: &BodyLine) -> &TextLine {
+        &self.pages[src.page].lines[src.line]
+    }
+
+    fn current(&self) -> Option<usize> {
+        let pos = self.cursor.range.focus;
+        if let Some((i, _)) = self.cursor.visual {
+            return Some(i);
+        }
+        self.lines
+            .iter()
+            .rposition(|s| self.cursor.matches(s) && self.line(s).line.range.start <= pos.offset)
+    }
+
+    fn caret_x(&self, row: &TextLine) -> f32 {
+        self.cursor
+            .visual
+            .map(|(_, x)| x)
+            .or_else(|| {
+                row.line
+                    .carets
+                    .iter()
+                    .find(|c| c.byte == self.cursor.range.focus.offset)
+                    .map(|c| c.x)
+            })
+            .unwrap_or(0.)
+    }
+
+    fn marker_len(&self, block: usize) -> usize {
+        match &self.edit.document().blocks[block] {
+            Block::Paragraph(p) => p
+                .runs
+                .iter()
+                .take_while(|r| r.format.generated_marker)
+                .map(|r| r.text.len())
+                .sum(),
+            _ => 0,
+        }
+    }
+
+    fn go(&mut self, i: usize, offset: usize, x: Option<f32>, extend: bool) -> Result<()> {
+        let src = self
+            .lines
+            .get(i)
+            .ok_or("no editable text at this location")?;
+        // Imported list labels are synthesized runs. Keep typed text outside them.
+        let requested = offset;
+        let offset = offset.max(self.marker_len(src.block));
+        let pos = DocPos::new(src.block, offset);
+        let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
+        if extend
+            && (cell != self.cursor.cell
+                || (cell.is_some() && pos.block != self.cursor.range.focus.block))
+        {
+            return Err("select text within one cell");
+        }
+        self.cursor = Cursor {
+            range: DocRange::new(
+                if extend {
+                    self.cursor.range.anchor
+                } else {
+                    pos
+                },
+                pos,
+            ),
+            cell,
+            visual: x.filter(|_| requested == offset).map(|x| (i, x)),
+        };
+        self.typing = None;
+        self.edit.break_typing_coalesce();
+        Ok(())
+    }
+
+    fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
+        let page = self.lines[self.current().ok_or("no editable line")?].page;
+        let distance = |s: &BodyLine| {
+            let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
+            let dy = (b.y - y).max(y - b.y - b.h).max(0.);
+            let dx = if s.cell.is_some() {
+                (b.x - x).max(x - b.x - b.w).max(0.)
+            } else {
+                0.
+            };
+            dx.hypot(dy)
+        };
+        let (i, src) = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.page == page)
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .ok_or("empty page")?;
+        let row = self.line(src);
+        let c = row.line.hit(x - row.bounds.x);
+        self.go(i, c.byte, Some(c.x), extend)
+    }
+
+    fn paragraph(&self) -> Result<&Paragraph> {
+        match (
+            self.edit
+                .document()
+                .blocks
+                .get(self.cursor.range.focus.block),
+            self.cursor.cell,
+        ) {
+            (Some(Block::Paragraph(p)), None) => Ok(p),
+            (Some(Block::Table(rows)), Some((r, c, p))) => rows
+                .get(r)
+                .and_then(|row| row.get(c))
+                .and_then(|cell| cell.paragraphs.get(p))
+                .ok_or("invalid cell"),
+            _ => Err("select a paragraph"),
+        }
+    }
+
+    fn text(&self) -> Result<String> {
+        Ok(self
+            .paragraph()?
+            .runs
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect())
+    }
+
+    fn run(&self) -> Result<Format> {
+        if let Some(fmt) = &self.typing {
+            return Ok(fmt.clone());
+        }
+        let start = self.cursor.range.ordered().0;
+        let p = match &self.edit.document().blocks[start.block] {
+            Block::Paragraph(p) => p.as_ref(),
+            _ => self.paragraph()?,
+        };
+        let mut offset = start.offset;
+        if !self.cursor.range.is_collapsed() {
+            offset += 1;
+        }
+        for r in &p.runs {
+            if offset <= r.text.len() {
+                return Ok(r.format.clone());
+            }
+            offset -= r.text.len();
+        }
+        Ok(p.runs.last().map_or(&p.format, |r| &r.format).clone())
+    }
+
+    fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
+        let i = self.current().ok_or("no editable line")?;
+        let row = self.line(&self.lines[i]);
+        let pos = self.cursor.range.focus;
+        let x = self.caret_x(row);
+        let forward = match cmd {
+            "home" | "end" | "word-left" | "word-right" => {
+                let text = self.text()?;
+                let offset = match cmd {
+                    "home" => 0,
+                    "end" => text.len(),
+                    "word-left" => text
+                        .unicode_word_indices()
+                        .take_while(|(j, _)| *j < pos.offset)
+                        .last()
+                        .map_or(0, |v| v.0),
+                    _ => text
+                        .unicode_word_indices()
+                        .find(|(j, _)| *j > pos.offset)
+                        .map_or(text.len(), |v| v.0),
+                };
+                return self.go(i, offset, None, extend);
+            }
+            "left" | "right" => {
+                let right = cmd == "right";
+                if let Some(next) = row
+                    .line
+                    .carets
+                    .iter()
+                    .find(|c| c.byte == pos.offset && c.x == x)
+                    .and_then(|c| row.line.visual_step(*c, right))
+                {
+                    return self.go(i, next.byte, Some(next.x), extend);
+                }
+                right != row.line.rtl
+            }
+            _ => cmd == "down" || cmd == "next",
+        };
+        let target = if matches!(cmd, "next" | "previous") {
+            // Rows are drawn one visual line at a time across all columns.
+            // Tab visits each logical cell once, including multi-paragraph cells.
+            let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
+            let here = key(&self.lines[i]);
+            let candidates = self.lines.iter().enumerate().map(|(j, s)| (key(s), j));
+            if forward {
+                candidates.filter(|(k, _)| *k > here).min()
+            } else {
+                candidates.filter(|(k, _)| *k < here).max()
+            }
+            .map(|(_, j)| j)
+        } else if forward {
+            (i + 1 < self.lines.len()).then_some(i + 1)
+        } else {
+            i.checked_sub(1)
+        };
+        if let Some(j) = target {
+            let next = self.line(&self.lines[j]);
+            let same_paragraph = self.lines[j].block == self.lines[i].block
+                && self.lines[j].cell.map(|(r, c, p, _)| (r, c, p))
+                    == self.lines[i].cell.map(|(r, c, p, _)| (r, c, p));
+            if matches!(cmd, "left" | "right") && same_paragraph {
+                // Visual horizontal soft-wrap within the same paragraph always enters the
+                // adjacent line on the opposite visual edge (right enters left, left enters
+                // right), even when an embedded bidi run opposes the paragraph base direction.
+                let enter_right = cmd == "left";
+                let edge = next.line.hit(if enter_right {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                });
+                return self.go(j, edge.byte, Some(edge.x), extend);
+            }
+            if matches!(cmd, "left" | "right" | "next" | "previous") {
+                // Crossing into another paragraph or table cell enters its logical boundary
+                // (start when moving forward, end when moving backward) with matching bidi edge.
+                let end = if forward {
+                    next.line.range.start
+                } else {
+                    next.line.range.end
+                };
+                let right = forward == next.line.rtl;
+                let edge = next.line.hit(if right {
+                    f32::INFINITY
+                } else {
+                    f32::NEG_INFINITY
+                });
+                let x = if edge.byte == end {
+                    edge.x
+                } else {
+                    next.line
+                        .carets
+                        .iter()
+                        .find(|c| c.byte == end)
+                        .map_or(0., |c| c.x)
+                };
+                return self.go(j, end, Some(x), extend);
+            }
+            let caret = next.line.hit(row.bounds.x + x - next.bounds.x);
+            self.go(j, caret.byte, Some(caret.x), extend)?;
+        }
+        Ok(())
+    }
+
+    // The native field mirrors just the focused paragraph. A selection that
+    // crosses paragraphs is clipped for the IME, but committed as one full edit.
+    fn input_anchor(&self, len: usize) -> usize {
+        let range = self.cursor.range;
+        match range.anchor.block.cmp(&range.focus.block) {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Greater => len,
+            std::cmp::Ordering::Equal => range.anchor.offset,
+        }
+    }
+
+    fn clamp_grapheme_boundary(text: &str, byte_offset: usize) -> usize {
+        let target = byte_offset.min(text.len());
+        if target == text.len() {
+            return target;
+        }
+        let mut last = 0usize;
+        for (idx, _) in text.grapheme_indices(true) {
+            if idx > target {
+                break;
+            }
+            last = idx;
+        }
+        last
+    }
+
+    fn select_offsets(&mut self, anchor: i32, caret: i32) -> Result<()> {
+        let text = self.text()?;
+        let block = self.cursor.range.focus.block;
+        let marker = self.marker_len(block);
+        let position = |offset: i32| {
+            let byte = (offset.max(0) as usize).clamp(marker, text.len());
+            let aligned = Self::clamp_grapheme_boundary(&text, byte).max(marker);
+            DocPos::new(block, aligned)
+        };
+        self.cursor.range = DocRange::new(position(anchor), position(caret));
+        self.cursor.visual = None;
+        self.typing = None;
+        self.edit.break_typing_coalesce();
+        Ok(())
+    }
+
+    fn range_touches_picture(&self, start: usize, end: usize) -> Result<bool> {
+        let para = self.paragraph()?;
+        let mut cursor = 0usize;
+        for run in &para.runs {
+            let next = cursor + run.text.len();
+            if run.picture.is_some() && next > start && cursor < end {
+                return Ok(true);
+            }
+            cursor = next;
+        }
+        Ok(false)
+    }
+
+    fn range_preserves_rich_runs(&self, start: usize, end: usize) -> Result<bool> {
+        let para = self.paragraph()?;
+        let mut cursor = 0usize;
+        let mut first_fmt: Option<&Format> = None;
+        for run in &para.runs {
+            let next = cursor + run.text.len();
+            if next > start && cursor < end {
+                if run.picture.is_some()
+                    || run.format.link.is_some()
+                    || run.format.note.is_some()
+                    || run.format.change.is_some()
+                    || run.format.generated_marker
+                {
+                    return Ok(false);
+                }
+                if let Some(prev) = first_fmt {
+                    if prev.bold != run.format.bold
+                        || prev.italic != run.format.italic
+                        || prev.underline != run.format.underline
+                        || prev.strike != run.format.strike
+                        || prev.color != run.format.color
+                        || prev.highlight != run.format.highlight
+                        || prev.size != run.format.size
+                        || prev.font != run.format.font
+                        || prev.cs_font != run.format.cs_font
+                        || prev.western_font != run.format.western_font
+                        || prev.cs_size != run.format.cs_size
+                        || prev.cs_bold != run.format.cs_bold
+                        || prev.cs_italic != run.format.cs_italic
+                        || prev.bold_set != run.format.bold_set
+                        || prev.hidden != run.format.hidden
+                        || prev.language != run.format.language
+                        || prev.rtl != run.format.rtl
+                        || prev.bidi != run.format.bidi
+                        || prev.eastern != run.format.eastern
+                    {
+                        return Ok(false);
+                    }
+                } else {
+                    first_fmt = Some(&run.format);
+                }
+            }
+            cursor = next;
+        }
+        Ok(true)
+    }
+
+    fn replace_paragraph_text(&mut self, arg: &str) -> Result<()> {
+        let pos = self.cursor.range.focus;
+        let old = self.text()?;
+        let marker = self.marker_len(pos.block);
+        let old_body = &old[marker..];
+        let new_body = if marker > 0 {
+            arg.strip_prefix(&old[..marker]).unwrap_or(arg)
+        } else {
+            arg
+        };
+        let old_g: Vec<(usize, &str)> = old_body.grapheme_indices(true).collect();
+        let new_g: Vec<(usize, &str)> = new_body.grapheme_indices(true).collect();
+        let mut p = 0usize;
+        while p < old_g.len() && p < new_g.len() && old_g[p].1 == new_g[p].1 {
+            p += 1;
+        }
+        let mut s = 0usize;
+        while p + s < old_g.len()
+            && p + s < new_g.len()
+            && old_g[old_g.len() - 1 - s].1 == new_g[new_g.len() - 1 - s].1
+        {
+            s += 1;
+        }
+        let del_start = marker + old_g.get(p).map_or(old_body.len(), |(i, _)| *i);
+        let del_end = marker
+            + if s == 0 {
+                old_body.len()
+            } else {
+                old_g[old_g.len() - s].0
+            };
+        let ins_start = new_g.get(p).map_or(new_body.len(), |(i, _)| *i);
+        let ins_end = if s == 0 {
+            new_body.len()
+        } else {
+            new_g[new_g.len() - s].0
+        };
+        let insert = &new_body[ins_start..ins_end];
+        if del_start == del_end && insert.is_empty() {
+            return Ok(());
+        }
+        if insert.contains('\u{FFFC}') || self.range_touches_picture(del_start, del_end)? {
+            return Err("inline pictures cannot be replaced as plain text");
+        }
+        if !self.range_preserves_rich_runs(del_start, del_end)? {
+            return Err("rich paragraph formatting cannot be replaced as plain text");
+        }
+        // Accessible whole-paragraph edits must preserve the replaced run's own formatting
+        // rather than letting a pending collapsed-caret typing style overwrite it.
+        self.typing = None;
+        self.replace_input(
+            DocRange::new(
+                DocPos::new(pos.block, del_start),
+                DocPos::new(pos.block, del_end),
+            ),
+            insert,
+            false,
+        )
+    }
+
+    fn input_edited(&mut self, value: &str, caret: i32) -> Result<()> {
+        let old = self.text()?;
+        let range = self.cursor.range;
+        let focus = range.focus;
+        let anchor = self.input_anchor(old.len());
+        let lo = anchor.min(focus.offset);
+        let hi = anchor.max(focus.offset);
+        let caret = usize::try_from(caret).map_err(|_| "invalid input position")?;
+        let prefix = value.get(..caret).ok_or("invalid input position")?;
+        let suffix = &value[caret..];
+        if !old.is_char_boundary(lo) || !old.is_char_boundary(hi) {
+            return Err("invalid input selection");
+        }
+        if prefix.starts_with(&old[..lo])
+            && suffix == &old[hi..]
+            && Self::clamp_grapheme_boundary(&old, lo) == lo
+            && Self::clamp_grapheme_boundary(&old, hi) == hi
+        {
+            let inserted = &prefix[lo..];
+            if inserted.contains('\u{FFFC}') || self.range_touches_picture(lo, hi)? {
+                return Err("inline pictures cannot be replaced as plain text");
+            }
+            return self.replace_input(range, inserted, false);
+        }
+        // Some input methods reconvert preceding text by requesting their own
+        // replacement range. Align both boundaries to grapheme clusters so core
+        // deletion never strips an Arabic base letter when only a diacritic changed.
+        let left = old
+            .strip_suffix(suffix)
+            .ok_or("invalid input replacement")?;
+        let raw_start = left
+            .chars()
+            .zip(prefix.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(c, _)| c.len_utf8())
+            .sum::<usize>();
+        let start = Self::clamp_grapheme_boundary(&old, raw_start);
+        let raw_end = left.len();
+        let end = if Self::clamp_grapheme_boundary(&old, raw_end) == raw_end {
+            raw_end
+        } else {
+            old.grapheme_indices(true)
+                .find(|&(i, _)| i > raw_end)
+                .map_or(old.len(), |(i, _)| i)
+        };
+        if start < self.marker_len(focus.block) || range.anchor.block != focus.block {
+            return Err("invalid input replacement");
+        }
+        let mut replacement = prefix[start..].to_string();
+        if end > raw_end {
+            replacement.push_str(&old[raw_end..end]);
+        }
+        if replacement.contains('\u{FFFC}') || self.range_touches_picture(start, end)? {
+            return Err("inline pictures cannot be replaced as plain text");
+        }
+        self.replace_input(
+            DocRange::new(
+                DocPos::new(focus.block, start),
+                DocPos::new(focus.block, end),
+            ),
+            &replacement,
+            false,
+        )
+    }
+
+    fn replace(&mut self, range: DocRange, value: &str) -> Result<()> {
+        self.replace_input(range, value, true)
+    }
+
+    fn replace_input(&mut self, range: DocRange, value: &str, coalesce: bool) -> Result<()> {
+        let (start, end) = range.ordered();
+        if start.block < end.block
+            && self.edit.document().blocks[start.block..end.block]
+                .iter()
+                .any(|b| matches!(b, Block::Table(_)))
+        {
+            return Err("select text without crossing a table");
+        }
+        let next = if let Some((r, c, _)) = self.cursor.cell {
+            let Block::Table(rows) = &self.edit.document().blocks[start.block] else {
+                return Err("invalid table");
+            };
+            let cell = &rows[r][c];
+            let p = self.paragraph()?;
+            if cell.paragraphs.len() != 1
+                || p.runs.len() > 1
+                || p.runs.iter().any(|run| {
+                    run.picture.is_some()
+                        || run.format.link.is_some()
+                        || run.format.generated_marker
+                })
+            {
+                return Err("rich table cells cannot be replaced as plain text");
+            }
+            if value.contains(['\n', '\r']) {
+                return Err("use one line per cell");
+            }
+            let mut text = self.text()?;
+            if text.get(start.offset..end.offset).is_none() {
+                return Err("invalid selection");
+            }
+            text.replace_range(start.offset..end.offset, value);
+            self.edit.set_cell_text(start.block, r, c, &text)?;
+            DocPos::new(start.block, start.offset + value.len())
+        } else if value.is_empty() {
+            self.edit.delete_range(range)?
+        } else if range.is_collapsed() && !value.contains(['\r', '\n']) {
+            self.edit
+                .insert_text(start, value, self.typing.as_ref(), coalesce)?
+        } else {
+            let next = self
+                .edit
+                .replace_selection(range, value, self.typing.as_ref())?;
+            if value.contains(['\r', '\n']) {
+                if let Some(f) = &mut self.typing {
+                    f.link = None;
+                }
+            }
+            next
+        };
+        self.cursor.range = DocRange::collapsed(next);
+        Ok(())
+    }
+
+    fn erase(&mut self, back: bool) -> Result<()> {
+        let range = self.cursor.range;
+        if !range.is_collapsed() {
+            return self.replace(range, "");
+        }
+        let pos = range.focus;
+        if back && self.cursor.cell.is_none() {
+            let marker = self.marker_len(pos.block);
+            if marker > 0 && pos.offset <= marker {
+                self.edit.apply_paragraph_format(
+                    pos.block,
+                    pos.block,
+                    &ParaFormatPatch {
+                        list: Some("".into()),
+                        ..Default::default()
+                    },
+                )?;
+                self.cursor = Cursor::at(DocPos::new(pos.block, 0));
+                return Ok(());
+            }
+        }
+        let text = self.text()?;
+        let offset = if back {
+            text.grapheme_indices(true)
+                .rev()
+                .find(|(i, _)| *i < pos.offset)
+                .map(|v| v.0)
+        } else {
+            text.grapheme_indices(true)
+                .map(|v| v.0)
+                .chain([text.len()])
+                .find(|i| *i > pos.offset)
+        };
+        if let Some(offset) = offset {
+            return self.replace(DocRange::new(pos, DocPos::new(pos.block, offset)), "");
+        }
+        if self.cursor.cell.is_none() {
+            let block = pos.block + usize::from(!back);
+            if block > 0 && block < self.edit.block_count() {
+                self.cursor = Cursor::at(self.edit.merge_with_previous(block)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
+        if self.cursor.cell.is_some() {
+            return Err("formatting is available in body paragraphs");
+        }
+        let f = self.run()?;
+        let p = &self.paragraph()?.format;
+        let mut run = RunFormatPatch::default();
+        let mut para = ParaFormatPatch::default();
+        match cmd {
+            "bold" => run.bold = Some(!f.bold),
+            "italic" => run.italic = Some(!f.italic),
+            "underline" => run.underline = Some(!f.underline),
+            "strike" => run.strike = Some(!f.strike),
+            "font" => {
+                if arg.is_empty() || arg.len() > 128 {
+                    return Err("invalid font name");
+                }
+                run.font = Some(arg.into());
+                run.cs_font = Some(arg.into());
+            }
+            "size" => {
+                run.size = Some(
+                    arg.parse::<f32>()
+                        .ok()
+                        .filter(|n| (4.0..=144.).contains(n))
+                        .ok_or("font size must be 4–144 pt")?,
+                )
+            }
+            "ink" => {
+                let value = u32::from_str_radix(arg, 16).map_err(|_| "invalid ink")?;
+                run.color = Some(Some([(value >> 16) as u8, (value >> 8) as u8, value as u8]));
+            }
+            "rtl" | "ltr" => para.rtl = Some(cmd == "rtl"),
+            "start" | "center" | "end-align" | "justify" => {
+                para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
+            }
+            "bullet" | "decimal" => {
+                para.list = Some(if p.list.as_ref() == cmd { "" } else { cmd }.into())
+            }
+            "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
+            "spacing" => {
+                let mut spacing = p.spacing;
+                spacing[2] = Some(-arg.parse::<f32>().map_err(|_| "invalid spacing")?);
+                para.spacing = Some(spacing);
+            }
+            _ => return Err("unknown command"),
+        }
+        let range = self.cursor.range;
+        if !para.is_empty() {
+            let markers = [
+                self.marker_len(range.anchor.block),
+                self.marker_len(range.focus.block),
+            ];
+            self.edit
+                .apply_paragraph_format(range.anchor.block, range.focus.block, &para)?;
+            if let Some(rtl) = para.rtl {
+                if let Some(f) = &mut self.typing {
+                    f.bidi = Some(rtl);
+                    f.rtl = rtl;
+                }
+            }
+            // Removing generated list markers can shorten the paragraph.
+            if para.list.is_some() {
+                for (pos, removed) in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus]
+                    .into_iter()
+                    .zip(markers)
+                {
+                    pos.offset = pos.offset.saturating_sub(removed);
+                }
+            }
+        } else if range.is_collapsed() {
+            let mut next = f;
+            run.apply_to(&mut next);
+            self.typing = Some(next);
+        } else {
+            self.edit.apply_run_format(range, &run)?;
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self) -> Result<()> {
+        let (a, b) = self.cursor.range.ordered();
+        if a == b {
+            return Ok(());
+        }
+        let mut out = String::new();
+        for block in a.block..=b.block {
+            if block != a.block {
+                out.push('\n');
+            }
+            let s = if self.cursor.cell.is_some() {
+                self.text()?
+            } else {
+                self.edit
+                    .paragraph_text(block)
+                    .ok_or("copy one table cell at a time")?
+            };
+            let lo = if block == a.block { a.offset } else { 0 };
+            let hi = if block == b.block { b.offset } else { s.len() };
+            out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
+        }
+        self.clipboard()?
+            .set_text(out)
+            .map_err(|_| "clipboard write failed")
+    }
+
+    fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().ok();
+        }
+        self.clipboard.as_mut().ok_or("clipboard unavailable")
+    }
+
+    fn save(&mut self, path: &Path) -> Result<()> {
+        let source = self.source.as_deref();
+        let kind = match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "docx" => {
+                save_docx_atomic(self.edit.document(), path, source, false)?;
+                self.edit.mark_saved();
+                self.saved = Some(path.to_owned());
+                return Ok(());
+            }
+            "txt" => ExportFormat::PlainText,
+            "md" => ExportFormat::Markdown,
+            "html" => ExportFormat::Html,
+            _ => return Err("choose .docx, .md, .html or .txt"),
+        };
+        let text = export_text(self.edit.document(), kind)?;
+        write_bytes_atomic(text.as_bytes(), path, source, false)
+    }
+
+    fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
+        let range = self.cursor.range;
+        let pos = range.focus;
+        match cmd {
+            "refresh" => {}
+            "discard" => ui.hide().map_err(|_| "could not close editor")?,
+            "undo" | "redo" => {
+                let changed = if cmd == "undo" {
+                    self.edit.undo()
+                } else {
+                    self.edit.redo()
+                };
+                if changed {
+                    self.cursor = self
+                        .history
+                        .get(&self.edit.revision())
+                        .copied()
+                        .unwrap_or_default();
+                    self.typing = None;
+                }
+            }
+            "commit" => self.replace_input(range, arg, false)?,
+            "paragraph-text" => self.replace_paragraph_text(arg)?,
+            "text" => {
+                if !arg.is_empty()
+                    && !arg
+                        .chars()
+                        .any(|c| c.is_control() || ('\u{f700}'..='\u{f8ff}').contains(&c))
+                {
+                    self.replace(range, arg)?;
+                }
+            }
+            "enter" => {
+                let next = if self.cursor.cell.is_some() {
+                    self.edit.exit_table(pos.block)?
+                } else if range.is_collapsed() {
+                    self.edit.split_paragraph(pos)?
+                } else {
+                    self.replace(range, "\n")?;
+                    self.cursor.range.focus
+                };
+                self.cursor = Cursor::at(next);
+                self.typing = None;
+            }
+            "backspace" | "delete" => self.erase(cmd == "backspace")?,
+            "table" => {
+                let block = self.edit.insert_table(pos.block, 2, 2)?;
+                self.cursor = Cursor::at(DocPos::new(block, 0));
+                self.cursor.cell = Some((0, 0, 0));
+                self.typing = None;
+            }
+            "break" => {
+                self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
+                self.typing = None;
+            }
+            "all" => {
+                let (first, last) = if self.cursor.cell.is_some() {
+                    (pos.block, pos.block)
+                } else {
+                    let mut body = self.lines.iter().filter(|s| s.cell.is_none());
+                    let first = body.next().ok_or("select a cell")?.block;
+                    (first, body.next_back().map_or(first, |s| s.block))
+                };
+                let len = if self.cursor.cell.is_some() {
+                    self.text()?.len()
+                } else {
+                    self.edit
+                        .paragraph_text(last)
+                        .ok_or("missing paragraph")?
+                        .len()
+                };
+                self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
+                self.cursor.visual = None;
+                self.typing = None;
+                self.edit.break_typing_coalesce();
+            }
+            "copy" | "cut" => {
+                self.copy()?;
+                if cmd == "cut" {
+                    self.replace(range, "")?;
+                }
+            }
+            "paste" => {
+                let text = self
+                    .clipboard()?
+                    .get_text()
+                    .map_err(|_| "clipboard read failed")?;
+                if !text.is_empty() {
+                    self.replace(range, &text)?;
+                }
+            }
+            "block" | "page" => {
+                let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
+                let i = self
+                    .lines
+                    .iter()
+                    .position(|s| {
+                        if cmd == "block" {
+                            s.block == target
+                        } else {
+                            s.page == target
+                        }
+                    })
+                    .ok_or("no editable text on page")?;
+                self.go(i, self.line(&self.lines[i]).line.range.start, None, false)?;
+            }
+            "home" | "end" | "up" | "down" | "left" | "right" | "word-left" | "word-right"
+            | "next" | "previous" => self.move_cursor(cmd, arg == "extend")?,
+            "zoom" => {
+                self.zoom =
+                    (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
+            }
+            "save" | "export" => {
+                let base = self.saved.as_ref().or(self.source.as_ref());
+                let mut path = base.map_or_else(
+                    || PathBuf::from("Untitled.docx"),
+                    |p| {
+                        let mut name = p.file_stem().unwrap_or_default().to_owned();
+                        name.push("-edited.docx");
+                        p.with_file_name(name)
+                    },
+                );
+                if path.is_relative() {
+                    path = std::env::current_dir()
+                        .map_err(|_| "unknown current directory")?
+                        .join(path);
+                }
+                ui.set_destination(path.to_str().ok_or("path is not valid UTF-8")?.into());
+                ui.set_dialog(cmd.into());
+            }
+            "extension" => {
+                if !matches!(arg, "docx" | "html" | "md" | "txt") {
+                    return Err("choose .docx, .md, .html or .txt");
+                }
+                let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
+                ui.set_destination(path.to_string_lossy().as_ref().into());
+            }
+            "write" => {
+                let path = Path::new(arg);
+                if ui.get_dialog() == "save"
+                    && !path
+                        .extension()
+                        .is_some_and(|v| v.eq_ignore_ascii_case("docx"))
+                {
+                    return Err("save as .docx");
+                }
+                self.save(path)?;
+                ui.set_dialog("".into());
+                ui.invoke_focus_editor();
+            }
+            _ => self.format(cmd, arg)?,
+        }
+        Ok(())
+    }
+
+    fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        let mut state = ui.get_state();
+        state.dirty = self.edit.is_dirty();
+        state.undo = self.edit.can_undo();
+        state.redo = self.edit.can_redo();
+        state.name = self
+            .saved
+            .as_ref()
+            .or(self.source.as_ref())
+            .and_then(|p| p.file_name())
+            .map_or_else(
+                || {
+                    SharedString::from(if ui.get_ui_rtl() {
+                        "بدون عنوان"
+                    } else {
+                        "Untitled"
+                    })
+                },
+                |n| n.to_string_lossy().as_ref().into(),
+            );
+        let result = self.update(ui, &mut state);
+        ui.set_state(state);
+        if let Ok(text) = self.text() {
+            let anchor = self.input_anchor(text.len());
+            ui.invoke_sync_input(
+                text.into(),
+                anchor as i32,
+                self.cursor.range.focus.offset as i32,
+            );
+        }
+        let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
+            Some("Incomplete layout · تراجع عن آخر تعديل")
+        } else if self.partial {
+            Some("Partial render · العرض غير مكتمل")
+        } else {
+            None
+        };
+        let message = error.or(warning).or(result.err()).unwrap_or_default();
+        let ar = ui.get_ui_rtl();
+        let message = match message {
+            m if m.starts_with("destination file already exists")
+                || m.contains("protected input") =>
+            {
+                if ar {
+                    "الملف موجود. اختر اسمًا جديدًا لحماية النسخة الأصلية."
+                } else {
+                    "File already exists. Choose a new name to keep the original safe."
+                }
+            }
+            m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
+            nosos_core::write::REVISION_SAVE_ERROR => {
+                if ar {
+                    "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا."
+                } else {
+                    "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first."
+                }
+            }
+            m if ar && m.contains("lossy docx") => {
+                "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
+            }
+            "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
+            "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
+            "formatting is available in body paragraphs" if ar => "التنسيق متاح لفقرات المستند.",
+            "rich table cells cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
+            }
+            "inline pictures cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال الصور المضمّنة بنص عادي."
+            }
+            "rich paragraph formatting cannot be replaced as plain text" if ar => {
+                "لا يمكن استبدال فقرة منسّقة أو ذات روابط بنص عادي."
+            }
+            "select text within one cell" if ar => "حدد النص داخل خلية واحدة.",
+            "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
+            _ => message,
+        };
+        ui.set_notice(message.into());
+    }
+
+    fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {
+        let index = self.current().ok_or("no editable line")?;
+        let src = self.lines[index];
+        let page = &self.pages[src.page];
+        let key = (self.edit.revision(), src.page, self.zoom, ui.get_dark());
+        if self.frame != Some(key) {
+            let (image, partial) = render(page, self.zoom as f32 * 0.0124, ui.get_dark())?;
+            self.partial = partial;
+            ui.set_paper(image);
+            if self.frame.is_none_or(|old| old.0 != key.0) {
+                let mut outline = Vec::new();
+                for (i, b) in self.edit.document().blocks.iter().enumerate() {
+                    if let Block::Paragraph(p) = b {
+                        if p.format.heading > 0 || outline.is_empty() {
+                            let title: String = p
+                                .runs
+                                .iter()
+                                .flat_map(|r| r.text.chars())
+                                .take(80)
+                                .collect();
+                            outline.push(OutlineItem {
+                                block: i as i32,
+                                title: title.into(),
+                                level: p.format.heading.into(),
+                            });
+                        }
+                    }
+                }
+                ui.set_outline(model(outline));
+                state.words = self.edit.full_text().split_whitespace().count() as i32;
+                state.version = state.version.wrapping_add(1);
+            }
+            self.frame = Some(key);
+        }
+        let row = self.line(&src);
+        let para = &self.paragraph()?.format;
+        let run = self.run()?;
+        state.pages = self.pages.len() as i32;
+        state.page = src.page as i32;
+        state.block = src.block as i32;
+        state.zoom = self.zoom;
+        state.w = page.width;
+        state.h = page.height;
+        state.x = row.bounds.x + self.caret_x(row);
+        state.y = row.bounds.y;
+        state.caret_height = row.bounds.h;
+        state.bold = run.bold;
+        state.italic = run.italic;
+        state.underline = run.underline;
+        state.strike = run.strike;
+        state.rtl = para.bidi.unwrap_or(row.line.rtl);
+        state.align = match para.align.as_ref() {
+            "center" => "center",
+            "justify" | "both" | "distribute" => "justify",
+            "right" | "end" => "end-align",
+            _ => "start",
+        }
+        .into();
+        state.list = para.list.as_ref().into();
+        state.heading = para.heading.into();
+        state.font = if run.font.is_empty() {
+            if state.rtl {
+                "Noto Naskh Arabic"
+            } else {
+                "Carlito"
+            }
+        } else {
+            run.font.as_ref()
+        }
+        .into();
+        state.size = run.size.unwrap_or(12.);
+        state.spacing = para.spacing[2].unwrap_or(-1.).abs();
+        let [r, g, b] = run.color.unwrap_or([8; 3]);
+        state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
+        let (a, b) = self.cursor.range.ordered();
+        let mut marks = Vec::new();
+        let mut number = 0;
+        for s in &self.lines {
+            let l = self.line(s);
+            if s.cell.is_none() && l.line.range.start == 0 {
+                if let Block::Paragraph(p) = &self.edit.document().blocks[s.block] {
+                    let list = p.format.list.as_ref();
+                    number = if list == "decimal" { number + 1 } else { 0 };
+                    if s.page == src.page
+                        && matches!(list, "decimal" | "bullet")
+                        && !p.runs.iter().any(|r| r.format.generated_marker)
+                    {
+                        let x = if l.line.rtl {
+                            l.bounds.x + l.bounds.w + 3.
+                        } else {
+                            l.bounds.x - 23.
+                        };
+                        marks.push(PaperMark {
+                            x,
+                            y: l.bounds.y,
+                            w: 20.,
+                            h: l.bounds.h,
+                            label: if number > 0 {
+                                format!("{number}.").into()
+                            } else {
+                                "•".into()
+                            },
+                        });
+                    }
+                }
+            }
+            if s.page != src.page
+                || s.block < a.block
+                || s.block > b.block
+                || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
+            {
+                continue;
+            }
+            let start = if s.block == a.block { a.offset } else { 0 };
+            let end = if s.block == b.block {
+                b.offset
+            } else {
+                usize::MAX
+            };
+            for span in l.line.selection(start..end) {
+                marks.push(PaperMark {
+                    x: l.bounds.x + span.start,
+                    y: l.bounds.y,
+                    w: span.end - span.start,
+                    h: l.bounds.h,
+                    label: SharedString::default(),
+                });
+            }
+        }
+        ui.set_marks(model(marks));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesced_typing_preserves_checkpoint_selection_and_redo_caret() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        let send = |e: &mut EditorController, cmd: &str, arg: &str| {
+            e.transact(|e| e.command(&ui, cmd, arg)).unwrap();
+        };
+        send(&mut e, "text", "abcde");
+        e.cursor.range = DocRange::new(DocPos::new(0, 4), DocPos::new(0, 2));
+        let selection = e.cursor.range;
+        send(&mut e, "text", "X");
+        let start = e.cursor.range;
+        for _ in 0..300 {
+            send(&mut e, "text", "y");
+        }
+        let end = e.cursor.range;
+        assert_eq!(e.history.len(), 3);
+        send(&mut e, "undo", "");
+        assert_eq!(e.cursor.range, start);
+        assert_eq!(e.edit.full_text(), "abXe");
+        send(&mut e, "undo", "");
+        assert_eq!(e.cursor.range, selection);
+        send(&mut e, "redo", "");
+        send(&mut e, "redo", "");
+        assert_eq!(e.cursor.range, end);
+    }
+
+    #[test]
+    fn soft_wrap_keeps_both_visual_positions_at_the_same_byte() {
+        let mut s = EditSession::new_blank(false);
+        s.insert_text(DocPos::default(), &"wrap ".repeat(90), None, false)
+            .unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        let boundary = e.line(&e.lines[1]).line.range.start;
+        assert_eq!(boundary, e.line(&e.lines[0]).line.range.end);
+        e.go(1, boundary, None, false).unwrap();
+        e.move_cursor("left", false).unwrap();
+        assert_eq!(e.current(), Some(0));
+        assert_eq!(e.cursor.range.focus.offset, boundary);
+        e.move_cursor("left", true).unwrap();
+        assert!(e.cursor.range.focus.offset < boundary);
+        e.move_cursor("right", false).unwrap();
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.cursor.range.focus.offset, boundary);
+        e.move_cursor("down", false).unwrap();
+        assert_eq!(e.current(), Some(2));
+        e.move_cursor("up", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        e.move_cursor("up", false).unwrap();
+        assert_eq!(e.current(), Some(0));
+    }
+
+    #[test]
+    fn tab_visits_wrapped_cells_in_logical_order_in_both_directions() {
+        for rtl in [false, true] {
+            let mut s = EditSession::new_blank(rtl);
+            s.insert_table(0, 2, 2).unwrap();
+            for c in 0..2 {
+                s.set_cell_text(1, 0, c, &"wrap ".repeat(50)).unwrap();
+            }
+            let mut e = EditorController::new(s, None).unwrap();
+            assert!(e.lines.len() > 6);
+            e.move_cursor("next", false).unwrap();
+            assert_eq!(e.cursor.cell, Some((0, 0, 0)));
+            for (dir, cells) in [
+                ("next", [(0, 1), (1, 0), (1, 1)]),
+                ("previous", [(1, 0), (0, 1), (0, 0)]),
+            ] {
+                for (r, c) in cells {
+                    e.move_cursor(dir, false).unwrap();
+                    assert_eq!(e.cursor.cell, Some((r, c, 0)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right() {
+        let mut s = EditSession::new_blank(false);
+        let arabic = "عربي".repeat(90);
+        s.insert_text(DocPos::default(), &arabic, None, false)
+            .unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        assert!(
+            e.lines.len() >= 3,
+            "expected wrapped Arabic run across >= 3 lines"
+        );
+        // Walk from the visual left edge of line 0 to its visual right edge.
+        let line0_right = e.line(&e.lines[0]).line.hit(f32::INFINITY);
+        e.go(0, line0_right.byte, Some(line0_right.x), false)
+            .unwrap();
+        // One Right crosses from line 0 onto line 1's visual LEFT edge.
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.cursor.visual.map(|(_, x)| x), Some(0.0));
+        // Another Right must step within line 1, never skip line 1 to line 2.
+        e.move_cursor("right", false).unwrap();
+        assert_eq!(
+            e.current(),
+            Some(1),
+            "second Right must remain on line 1 instead of skipping it"
+        );
+    }
+
+    #[test]
+    fn cursor_navigation_breaks_typing_undo_coalescing() {
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        e.transact(|e| e.replace(e.cursor.range, "a")).unwrap();
+        e.move_cursor("left", false).unwrap();
+        e.move_cursor("right", false).unwrap();
+        e.transact(|e| e.replace(e.cursor.range, "b")).unwrap();
+        assert_eq!(e.edit.full_text(), "ab");
+        assert!(e.edit.undo());
+        assert_eq!(
+            e.edit.full_text(),
+            "a",
+            "navigation between 'a' and 'b' must create a separate undo checkpoint"
+        );
+    }
+
+    #[test]
+    fn ime_reconversion_of_arabic_diacritic_preserves_base_letter() {
+        let mut s = EditSession::new_blank(true);
+        s.insert_text(DocPos::default(), "بَ", None, false).unwrap();
+        let mut e = EditorController::new(s, None).unwrap();
+        // Caret at end of "بَ" (4 bytes), IME replaces with "بِ" via replacement range.
+        e.cursor.range = DocRange::collapsed(DocPos::new(0, "بَ".len()));
+        e.input_edited("بِ", "بِ".len() as i32).unwrap();
+        assert_eq!(
+            e.edit.full_text(),
+            "بِ",
+            "reconverting diacritic must preserve Arabic base letter"
+        );
+    }
+
+    #[test]
+    fn accessible_paragraph_text_preserves_inline_pictures_and_blocks_lossy_replace() {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let bold_fmt = Format {
+            bold: true,
+            ..Default::default()
+        };
+        let pic = nosos_core::Picture {
+            anchor: None,
+            data: Some(std::sync::Arc::from([0u8; 4])),
+            source: "word/media/image1.png".into(),
+            width: 10.0,
+            height: 10.0,
+        };
+        doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: bold_fmt,
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "\u{FFFC}".into(),
+                    format: Format::default(),
+                    picture: Some(pic),
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        // Editing text after the inline picture preserves both the picture run and bold run.
+        e.transact(|e| e.replace_paragraph_text("A\u{FFFC}C"))
+            .unwrap();
+        let Block::Paragraph(ref p) = e.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(e.edit.full_text(), "A\u{FFFC}C");
+        assert!(p.runs[0].format.bold, "unchanged bold run must stay bold");
+        assert!(
+            p.runs.iter().any(|r| r.picture.is_some()),
+            "inline picture must remain intact after accessible edit"
+        );
+        // Attempting to replace across the inline picture must be rejected.
+        assert!(e.replace_paragraph_text("X\u{FFFC}Y").is_err());
+        assert!(e.replace_paragraph_text("AC").is_err());
+        assert_eq!(e.edit.full_text(), "A\u{FFFC}C");
+    }
+
+    #[test]
+    fn round3_rich_accessible_rejection_mixed_para_crossing_and_regional_indicator_replace() {
+        // 1. P1: Accessible SetValue("XBY") across [plain A, bold+link B, plain C] must be rejected.
+        let mut doc = EditSession::new_blank(false).document().clone();
+        doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format {
+                        bold: true,
+                        link: Some("https://example.com".into()),
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "C".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        assert!(e.replace_paragraph_text("XBY").is_err());
+        assert_eq!(e.edit.full_text(), "ABC");
+
+        // 2. P2: Shift+Right from end of LTR paragraph "A" into RTL paragraph "سلام" enters logical start (0).
+        let mut s = EditSession::new_blank(false);
+        let p = s.insert_text(DocPos::default(), "A", None, false).unwrap();
+        let p2 = s.split_paragraph(p).unwrap();
+        s.apply_paragraph_format(
+            p2.block,
+            p2.block,
+            &ParaFormatPatch {
+                rtl: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        s.insert_text(p2, "سلام", None, false).unwrap();
+        let mut e2 = EditorController::new(s, None).unwrap();
+        e2.go(0, 1, None, false).unwrap();
+        e2.move_cursor("right", true).unwrap();
+        assert_eq!(e2.cursor.range.focus, DocPos::new(1, 0));
+
+        // 3. P2: Replacing "x" with "y" between regional indicators "🇦x🇧" must yield "🇦y🇧", not "y🇦🇧".
+        let mut s3 = EditSession::new_blank(false);
+        s3.insert_text(DocPos::default(), "🇦x🇧", None, false)
+            .unwrap();
+        let mut e3 = EditorController::new(s3, None).unwrap();
+        e3.transact(|e| e.replace_paragraph_text("🇦y🇧")).unwrap();
+        assert_eq!(e3.edit.full_text(), "🇦y🇧");
+
+        // 4. P1 (r4): Accessible SetValue("AXCYE") on [plain A, bold BCD, plain E] preserves bold on XCY.
+        let mut doc4 = EditSession::new_blank(false).document().clone();
+        doc4.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "BCD".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "E".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e4 = EditorController::new(EditSession::from_document(doc4), None).unwrap();
+        e4.transact(|e| e.replace_paragraph_text("AXCYE")).unwrap();
+        assert_eq!(e4.edit.full_text(), "AXCYE");
+        let Block::Paragraph(ref p4) = e4.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p4.runs.len(), 3);
+        assert!(!p4.runs[0].format.bold && p4.runs[0].text == "A");
+        assert!(p4.runs[1].format.bold && p4.runs[1].text == "XCY");
+        assert!(!p4.runs[2].format.bold && p4.runs[2].text == "E");
+
+        // 5. P2 (r4): Multiline replacement of "x" in "🇦x🇧" with "y\nz" produces "🇦y\nz🇧".
+        let mut s5 = EditSession::new_blank(false);
+        s5.insert_text(DocPos::default(), "🇦x🇧", None, false)
+            .unwrap();
+        let next5 = s5
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 4), DocPos::new(0, 5)),
+                "y\nz",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s5.paragraph_text(0).unwrap(), "🇦y");
+        assert_eq!(s5.paragraph_text(1).unwrap(), "z🇧");
+        assert_eq!(next5, DocPos::new(1, 1));
+
+        // 6. P2 (r4): Separate runs ["🇦", "🇧🇨"] replacing final "🇨" with "X" yields "🇦🇧X".
+        let mut doc6 = EditSession::new_blank(false).document().clone();
+        doc6.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "🇦".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "🇧🇨".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+            ],
+        }));
+        let mut s6 = EditSession::from_document(doc6);
+        let next6 = s6
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 8), DocPos::new(0, 12)),
+                "X",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s6.paragraph_text(0).unwrap(), "🇦🇧X");
+        assert_eq!(next6, DocPos::new(0, 9));
+
+        // 7. P1 (r5): Pending italic typing style at caret after A must not override bold BCD on SetValue("AXCYE").
+        let mut doc7 = EditSession::new_blank(false).document().clone();
+        doc7.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "BCD".into(),
+                    format: Format {
+                        bold: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "E".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut e7 = EditorController::new(EditSession::from_document(doc7), None).unwrap();
+        e7.go(0, 1, None, false).unwrap();
+        e7.typing = Some(Format {
+            italic: true,
+            ..Default::default()
+        });
+        e7.transact(|e| e.replace_paragraph_text("AXCYE")).unwrap();
+        let Block::Paragraph(ref p7) = e7.edit.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(p7.runs[1].format.bold && !p7.runs[1].format.italic);
+        assert_eq!(p7.runs[1].text, "XCY");
+
+        // 8. P2 (r5): Cross-paragraph replacement of (0,4)..(1,0) in "🇦x\n🇧" with "y\nz" yields "🇦y" and "z🇧".
+        let mut s8 = EditSession::new_blank(false);
+        let p8 = s8
+            .insert_text(DocPos::default(), "🇦x", None, false)
+            .unwrap();
+        let p8b = s8.split_paragraph(p8).unwrap();
+        s8.insert_text(p8b, "🇧", None, false).unwrap();
+        let next8 = s8
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 4), DocPos::new(1, 0)),
+                "y\nz",
+                None,
+            )
+            .unwrap();
+        assert_eq!(s8.paragraph_text(0).unwrap(), "🇦y");
+        assert_eq!(s8.paragraph_text(1).unwrap(), "z🇧");
+        assert_eq!(next8, DocPos::new(1, 1));
+
+        // 9. P2 (r5): Multiline replacement at end of heading with page_break clears both on new paragraph,
+        //    and inserting "\nX" between [linked A, plain B] does not propagate link onto X.
+        let mut doc9 = EditSession::new_blank(false).document().clone();
+        doc9.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format {
+                heading: 1,
+                page_break: true,
+                ..Default::default()
+            },
+            runs: vec![nosos_core::Run {
+                text: "Title".into(),
+                format: Format::default(),
+                picture: None,
+            }],
+        }));
+        let mut s9 = EditSession::from_document(doc9);
+        s9.replace_selection(DocRange::collapsed(DocPos::new(0, 5)), "\nBody", None)
+            .unwrap();
+        let Block::Paragraph(ref p9_new) = s9.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(p9_new.format.heading, 0);
+        assert!(!p9_new.format.page_break);
+
+        let mut doc10 = EditSession::new_blank(false).document().clone();
+        doc10.blocks[0] = Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![
+                nosos_core::Run {
+                    text: "A".into(),
+                    format: Format {
+                        link: Some("https://example.com".into()),
+                        ..Default::default()
+                    },
+                    picture: None,
+                },
+                nosos_core::Run {
+                    text: "B".into(),
+                    format: Format::default(),
+                    picture: None,
+                },
+            ],
+        }));
+        let mut s10 = EditSession::from_document(doc10.clone());
+        s10.replace_selection(DocRange::collapsed(DocPos::new(0, 1)), "\nX", None)
+            .unwrap();
+        let Block::Paragraph(ref p10_new) = s10.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            p10_new.runs.iter().all(|r| r.format.link.is_none()),
+            "inserting \\nX between linked A and plain B must not propagate A's link"
+        );
+
+        // 10. P2 (r6/r7): Pending italic format cloned from linked A keeps italic without
+        //     propagating link across \n OR onto subsequent keystrokes via EditorController.
+        let mut s11 = EditSession::from_document(doc10.clone());
+        let pending_italic = Format {
+            italic: true,
+            link: Some("https://example.com".into()),
+            ..Default::default()
+        };
+        s11.replace_selection(
+            DocRange::collapsed(DocPos::new(0, 1)),
+            "\nX",
+            Some(&pending_italic),
+        )
+        .unwrap();
+        let Block::Paragraph(ref p11_new) = s11.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert!(p11_new.runs[0].format.italic && p11_new.runs[0].format.link.is_none());
+
+        let mut e10 = EditorController::new(EditSession::from_document(doc10), None).unwrap();
+        e10.go(0, 1, None, false).unwrap();
+        e10.transact(|e| e.format("italic", "")).unwrap();
+        assert!(
+            e10.typing
+                .as_ref()
+                .is_some_and(|f| f.italic && f.link.is_some()),
+            "toggling italic after linked A captures inherited link in pending typing format"
+        );
+        e10.transact(|e| e.replace(e.cursor.range, "\nX")).unwrap();
+        assert!(
+            e10.typing
+                .as_ref()
+                .is_some_and(|f| f.italic && f.link.is_none()),
+            "multiline paste must clear inherited link from pending typing format while keeping italic"
+        );
+        e10.transact(|e| e.replace_input(e.cursor.range, "Y", true))
+            .unwrap();
+        let Block::Paragraph(ref p10_ctrl) = e10.edit.document().blocks[1] else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(e10.edit.paragraph_text(1).as_deref(), Some("XYB"));
+        assert!(
+            p10_ctrl.runs.iter().all(|r| r.format.link.is_none()),
+            "neither pasted X nor subsequently typed Y may inherit A's hyperlink"
+        );
+        let italic_text: String = p10_ctrl
+            .runs
+            .iter()
+            .filter(|r| r.format.italic)
+            .map(|r| r.text.as_str())
+            .collect();
+        assert_eq!(italic_text, "XY");
+
+        // 11. P2 (r6): Replacing (0,0)..(1,0) with "X\n" from empty para 0 to linked para 1 keeps X unlinked.
+        let mut doc12 = EditSession::new_blank(false).document().clone();
+        doc12.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            format: Format::default(),
+            runs: vec![nosos_core::Run {
+                text: "B".into(),
+                format: Format {
+                    link: Some("https://example.com".into()),
+                    ..Default::default()
+                },
+                picture: None,
+            }],
+        })));
+        let mut s12 = EditSession::from_document(doc12);
+        s12.replace_selection(
+            DocRange::new(DocPos::new(0, 0), DocPos::new(1, 0)),
+            "X\n",
+            None,
+        )
+        .unwrap();
+        let Block::Paragraph(ref p12_head) = s12.document().blocks[0] else {
+            panic!("expected paragraph");
+        };
+        assert!(
+            p12_head.runs.iter().all(|r| r.format.link.is_none()),
+            "X in preceding empty paragraph must not inherit hyperlink backward from para 1"
+        );
+    }
+}

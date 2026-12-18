@@ -222,6 +222,11 @@ pub fn render_with(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Pixma
 /// more than 48 MiB to decode. Such a picture is a placeholder and the page
 /// is partial.
 pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Rendered> {
+    render_paper(page, scale, cancel, false)
+}
+
+/// Theme changes apply to the workspace. Keep paper, fills, ink and decorations faithful.
+pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, _dark: bool) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
     if w > 8192 || h > 8192 || w as u64 * h as u64 > 16_000_000 || !(0.01..=8.).contains(&scale) {
@@ -430,4 +435,30 @@ fn picture_over_the_decoder_limit_is_refunded() {
     let mut budget = 32_000_000;
     assert_eq!(decode(png.get_ref(), &mut budget).err(), Some(OVER));
     assert_eq!(budget, 32_000_000, "a picture never decoded was charged");
+}
+
+#[test]
+fn black_ink_on_white_table_fill_has_contrast_in_both_themes() {
+    let mut edit = nosos_core::edit::EditSession::new_blank(false);
+    edit.insert_table(0, 1, 1).unwrap();
+    edit.set_cell_text(1, 0, 0, "Black ink").unwrap();
+    let mut doc = edit.document().clone();
+    let nosos_core::Block::Table(rows) = &mut doc.blocks[1] else {
+        panic!()
+    };
+    let cell = &mut rows[0][0];
+    cell.fill = Some([255; 3]);
+    cell.sides = [None; 4];
+    cell.paragraphs[0].runs[0].format.color = Some([0; 3]);
+    let page = nosos_core::layout(&doc).unwrap().remove(0);
+    let cancel = AtomicBool::new(false);
+    let draw = |dark| render_paper(&page, 2., &cancel, dark).unwrap().pixmap;
+    let light = draw(false);
+    let dark = draw(true);
+    // No borders or other content on this page. Only ink can produce dark pixels.
+    for map in [&light, &dark] {
+        assert!(map.pixels().iter().filter(|p| p.red() < 64).count() > 50);
+        assert!(map.pixels().iter().filter(|p| p.red() == 255).count() > map.pixels().len() / 2);
+    }
+    assert!(light.data() == dark.data());
 }

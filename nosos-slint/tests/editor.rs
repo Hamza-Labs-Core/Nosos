@@ -1,0 +1,472 @@
+// SPDX-License-Identifier: MPL-2.0
+use i_slint_core::{
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
+    items::{AccessibleRole, ItemRc},
+    window::WindowInner,
+};
+use nosos_core::{edit::EditSession, Block};
+use nosos_slint::{EditorController, EditorWindow};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle, SharedString,
+};
+
+fn key(ui: &EditorWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn shortcut(ui: &EditorWindow, letter: &str) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(ui, letter);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+#[test]
+fn keyboard_and_shell() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let controller = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let action = |name: &str| ui.invoke_dispatch(name.into(), "".into());
+    assert!(!ui.get_state().dirty);
+    key(&ui, "a");
+    key(&ui, Key::Return);
+    key(&ui, "بِ");
+    assert_eq!(controller.borrow().session().full_text(), "a\nبِ");
+    key(&ui, Key::Backspace);
+    key(&ui, Key::Backspace);
+    assert_eq!(controller.borrow().session().full_text(), "a");
+    assert!(ui.get_state().dirty && ui.get_state().undo);
+    shortcut(&ui, "a");
+    shortcut(&ui, "b");
+    shortcut(&ui, "i");
+    shortcut(&ui, "u");
+    action("rtl");
+    {
+        let editor = controller.borrow();
+        let Block::Paragraph(p) = &editor.session().document().blocks[0] else {
+            panic!()
+        };
+        let f = &p.runs[0].format;
+        assert!(f.bold && f.italic && f.underline);
+        assert_eq!(p.format.bidi, Some(true));
+    }
+    action("table");
+    key(&ui, "اسم");
+    assert!(controller.borrow().session().full_text().contains("اسم"));
+    shortcut(&ui, "z");
+    assert!(ui.get_state().redo);
+    assert!(!controller.borrow().session().full_text().contains("اسم"));
+    shortcut(&ui, "y");
+    assert!(controller.borrow().session().full_text().contains("اسم"));
+    action("break");
+    assert_eq!(ui.get_state().pages, 2);
+    assert_eq!(ui.get_state().page, 1);
+    let rtl = ui.get_ui_rtl();
+    for name in ["nav", "inspector", "theme", "language"] {
+        action(name);
+    }
+    assert!(!ui.get_nav_open() && !ui.get_inspector_open());
+    assert!(ui.get_dark());
+    assert_ne!(ui.get_ui_rtl(), rtl);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn safe_save_and_export() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-editor-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("original.docx");
+    let original = nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
+    std::fs::write(&source, &original).unwrap();
+    let ui = EditorWindow::new().unwrap();
+    let c = EditorController::new(EditSession::open(&original).unwrap(), Some(source.clone()))
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    key(&ui, "Hello");
+    let write = |name: &str| {
+        ui.invoke_dispatch(
+            "write".into(),
+            dir.join(name).to_string_lossy().as_ref().into(),
+        )
+    };
+    write("original.docx");
+    assert!(ui.get_state().dirty && !ui.get_notice().is_empty());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+    for name in ["copy.html", "copy.md", "copy.txt"] {
+        write(name);
+        assert!(std::fs::read_to_string(dir.join(name))
+            .unwrap()
+            .contains("Hello"));
+        assert!(ui.get_state().dirty);
+    }
+    shortcut(&ui, "s");
+    assert_eq!(ui.get_dialog(), "save");
+    write("copy.docx");
+    assert!(!ui.get_state().dirty);
+    let saved = std::fs::read(dir.join("copy.docx")).unwrap();
+    assert_eq!(
+        EditSession::open(&saved).unwrap().full_text(),
+        c.borrow().session().full_text()
+    );
+    ui.invoke_focus_editor();
+    key(&ui, "!");
+    write("copy.docx");
+    assert!(ui.get_state().dirty && !ui.get_notice().is_empty());
+    assert_eq!(std::fs::read(dir.join("copy.docx")).unwrap(), saved);
+    ui.hide().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn rejected_replacement_keeps_document_and_selection() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let c = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.invoke_dispatch("text".into(), "keep".into());
+    ui.invoke_dispatch("all".into(), "".into());
+    ui.invoke_dispatch(
+        "text".into(),
+        "x".repeat(nosos_core::edit::MAX_INSERT_BYTES + 1).into(),
+    );
+    assert_eq!(c.borrow().session().full_text(), "keep");
+    assert!(!ui.get_notice().is_empty());
+    ui.invoke_dispatch("text".into(), "replace".into());
+    assert_eq!(c.borrow().session().full_text(), "replace");
+    ui.invoke_dispatch("undo".into(), "".into());
+    assert_eq!(c.borrow().session().full_text(), "keep");
+    let doc = nosos_core::Document {
+        truncated: true,
+        ..Default::default()
+    };
+    assert!(EditorController::new(EditSession::from_document(doc), None).is_err());
+}
+
+#[test]
+fn hit_test_format_and_navigate_across_pages_and_table_cells() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let c = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    send("text", "abc");
+    let y = ui.get_state().y + 3.;
+    ui.invoke_hit(0., y, false);
+    send("delete", "");
+    assert_eq!(c.borrow().session().full_text(), "bc");
+    ui.invoke_hit(0., y, false);
+    ui.invoke_hit(580., y, true);
+    send("font", "Caladea");
+    send("size", "16");
+    send("ink", "2686eb");
+    send("heading", "2");
+    send("center", "");
+    send("decimal", "");
+    {
+        let editor = c.borrow();
+        let Block::Paragraph(p) = &editor.session().document().blocks[0] else {
+            panic!()
+        };
+        let run = &p.runs[0].format;
+        assert_eq!(&*run.font, "Caladea");
+        assert_eq!(run.size, Some(16.));
+        assert_eq!(run.color, Some([38, 134, 235]));
+        assert_eq!(p.format.heading, 2);
+        assert_eq!(&*p.format.align, "center");
+        assert_eq!(&*p.format.list, "decimal");
+    }
+    send("bullet", "");
+    assert_eq!(ui.get_state().list, "bullet");
+    send("table", "");
+    send("text", "one");
+    send("next", "");
+    send("text", "two");
+    send("enter", "");
+    send("text", "after");
+    assert_eq!(c.borrow().session().full_text(), "bc\none\ttwo\n\t\nafter");
+    send("break", "");
+    send("text", "page two");
+    assert_eq!(ui.get_state().page, 1);
+    send("page", "0");
+    assert_eq!(ui.get_state().page, 0);
+    send("zoom", "10");
+    assert_eq!(ui.get_state().zoom, 110);
+    assert!(
+        ui.invoke_thumbnail(0, false, ui.get_state().version)
+            .size()
+            .width
+            > 0
+    );
+    send("block", "0");
+    assert_eq!(ui.get_state().block, 0);
+    assert!(ui.get_notice().is_empty());
+}
+
+#[test]
+fn tracked_cell_save_is_rejected_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut session = EditSession::new_blank(false);
+    session.insert_table(0, 1, 1).unwrap();
+    session.set_cell_text(1, 0, 0, "removed").unwrap();
+    let mut doc = session.document().clone();
+    let Block::Table(rows) = &mut doc.blocks[1] else {
+        panic!()
+    };
+    rows[0][0].paragraphs[0].runs[0].format.change = Some(nosos_core::Change::Deletion);
+    let ui = EditorWindow::new().unwrap();
+    let _editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let path = std::env::temp_dir().join(format!("nosos-revisions-{}.docx", std::process::id()));
+    ui.invoke_dispatch("text".into(), "unsaved".into());
+    for (rtl, notice) in [(true, "المراجعة"), (false, "tracked changes")] {
+        ui.set_ui_rtl(rtl);
+        ui.invoke_dispatch("write".into(), path.to_string_lossy().as_ref().into());
+        assert!(ui.get_notice().as_str().contains(notice));
+        assert!(ui.get_state().dirty && !path.exists());
+    }
+}
+
+#[test]
+fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    // External references count toward the journal budget but don't affect pagination.
+    doc.external
+        .push("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into());
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    send("text", "keep");
+    send("all", "");
+    assert!(!ui.get_state().undo);
+    let rev = editor.borrow().session().revision();
+    // One grapheme exceeding the shaper's limit passes the aggregate edit limits.
+    send("text", &format!("x{}", "\u{301}".repeat(1024)));
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(editor.borrow().session().revision(), rev);
+    assert_eq!(editor.borrow().session().full_text(), "keep");
+    assert!(ui.get_state().dirty && !ui.get_state().undo);
+    for ext in ["txt", "docx"] {
+        let path =
+            std::env::temp_dir().join(format!("nosos-rollback-{}.{ext}", std::process::id()));
+        send("write", path.to_str().unwrap());
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        if ext == "txt" {
+            assert!(String::from_utf8(bytes).unwrap().contains("keep"));
+        } else {
+            assert_eq!(EditSession::open(&bytes).unwrap().full_text(), "keep");
+        }
+    }
+    send("text", "replacement");
+    assert_eq!(editor.borrow().session().full_text(), "replacement");
+}
+
+// The high-level element query API needs SLINT_EMIT_DEBUG_INFO. Walk the
+// actual accessibility properties instead, including in release builds.
+fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> ItemRc {
+    use std::ops::ControlFlow;
+    let window = WindowInner::from_pub(ui.window());
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            if item.accessible_role() == role
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|s| s == label)
+            {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    find(ItemRc::new_root(window.component()))
+        .or_else(|| {
+            window
+                .active_popups()
+                .iter()
+                .find_map(|popup| find(ItemRc::new_root(popup.component.clone())))
+        })
+        .unwrap_or_else(|| panic!("missing {label}"))
+}
+
+#[test]
+fn native_composition_commits_once_and_flushes_before_commands() {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let input = |preedit: &str, commit: &str| {
+        let mut event = InternalKeyEvent {
+            event_type: if commit.is_empty() {
+                KeyEventType::UpdateComposition
+            } else {
+                KeyEventType::CommitComposition
+            },
+            preedit_text: preedit.into(),
+            ..Default::default()
+        };
+        event.key_event.text = commit.into();
+        ui.window().dispatch_event(WindowEvent::internal(event));
+    };
+    let text = || editor.borrow().session().full_text();
+    input("first", "");
+    for label in ["حفظ", "تراجع"] {
+        let button = accessible(&ui, label, AccessibleRole::Button);
+        assert_eq!(
+            button
+                .accessible_string_property(AccessibleStringProperty::Enabled)
+                .unwrap(),
+            "true"
+        );
+    }
+    key(&ui, Key::Escape);
+    assert!(!ui.get_state().dirty);
+    key(&ui, "ab");
+    key(&ui, Key::LeftArrow);
+    input("k", "");
+    input("ka", "");
+    assert_eq!(text(), "ab");
+    input("", "か");
+    assert_eq!(text(), "aかb");
+    shortcut(&ui, "z");
+    assert_eq!(text(), "ab");
+    input("漢", "");
+    shortcut(&ui, "s");
+    assert_eq!(ui.get_dialog(), "save");
+    assert_eq!(text(), "a漢b");
+    ui.invoke_dispatch("cancel".into(), "".into());
+    input("字", "");
+    shortcut(&ui, "z");
+    assert_eq!(text(), "a漢b");
+    shortcut(&ui, "y");
+    assert_eq!(text(), "a漢字b");
+    input("ع", "");
+    shortcut(&ui, "a");
+    assert_eq!(text(), "a漢字عb");
+    input("discard", "");
+    key(&ui, Key::Escape);
+    assert_eq!(text(), "a漢字عb");
+    input("ب", "");
+    input("", "بِ");
+    assert_eq!(text(), "بِ");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let find = |label: &str, role| accessible(&ui, label, role);
+    let input = find("نص المستند", AccessibleRole::TextInput);
+    input.accessible_action(&AccessibilityAction::SetValue("aبc".into()));
+    let value = || {
+        input
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap()
+    };
+    assert_eq!(value(), "aبc");
+    input.accessible_action(&AccessibilityAction::SetSelectionOffsets(3, 1));
+    {
+        let field = input.downcast::<i_slint_core::items::TextInput>().unwrap();
+        let field = field.as_pin_ref();
+        assert_eq!(field.anchor_position(&value()), 3);
+        assert_eq!(field.cursor_position(&value()), 1);
+    }
+    key(&ui, "X");
+    assert_eq!(editor.borrow().session().full_text(), "aXc");
+    shortcut(&ui, "z");
+    key(&ui, "Y");
+    assert_eq!(value(), "aYc");
+    for label in [
+        "غامق",
+        "مائل",
+        "تسطير",
+        "يتوسطه خط",
+        "محاذاة إلى البداية",
+        "توسيط",
+        "محاذاة إلى النهاية",
+        "ضبط النص",
+        "قائمة نقطية",
+        "قائمة مرقمة",
+        "من اليمين إلى اليسار",
+        "من اليسار إلى اليمين",
+        "نوع الخط",
+        "حجم الخط",
+        "تباعد الأسطر",
+    ] {
+        find(label, AccessibleRole::Button);
+    }
+    ui.invoke_dispatch("language".into(), "".into());
+    find("Document text", AccessibleRole::TextInput);
+    find("Bold", AccessibleRole::Button);
+    let style = find("Paragraph style", AccessibleRole::Button);
+    assert_eq!(
+        style
+            .accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap(),
+        "Body text"
+    );
+    style.accessible_action(&AccessibilityAction::Default);
+    find("Heading 1", AccessibleRole::Button).accessible_action(&AccessibilityAction::Default);
+    assert_eq!(ui.get_state().heading, 1);
+    ui.hide().unwrap();
+}
+
+#[test]
+fn exceeding_page_limit_preserves_undo_and_redo_branches() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    doc.blocks.extend(std::iter::repeat_n(Block::Break, 511));
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    send("text", "first");
+    send("text", "second");
+    send("undo", "");
+    assert_eq!(ui.get_state().pages, 512);
+    send("break", "");
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().page, 0);
+    assert!(ui.get_state().undo && ui.get_state().redo);
+    send("redo", "");
+    assert_eq!(
+        editor.borrow().session().paragraph_text(0).unwrap(),
+        "firstsecond"
+    );
+    send("undo", "");
+    send("undo", "");
+    assert!(!ui.get_state().dirty);
+}

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
-use crate::{classify_link, Block, Color, Document, Format, LinkScheme, Paragraph, Result};
+use crate::{classify_link, Block, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -115,13 +115,21 @@ fn write_run_props(f: &Format, out: &mut String) {
         inner.push_str("<w:b w:val=\"0\"/>");
     }
     if let Some(cs_b) = f.cs_bold {
-        inner.push_str(if cs_b { "<w:bCs/>" } else { "<w:bCs w:val=\"0\"/>" });
+        inner.push_str(if cs_b {
+            "<w:bCs/>"
+        } else {
+            "<w:bCs w:val=\"0\"/>"
+        });
     }
     if f.italic {
         inner.push_str("<w:i/>");
     }
     if let Some(cs_i) = f.cs_italic {
-        inner.push_str(if cs_i { "<w:iCs/>" } else { "<w:iCs w:val=\"0\"/>" });
+        inner.push_str(if cs_i {
+            "<w:iCs/>"
+        } else {
+            "<w:iCs w:val=\"0\"/>"
+        });
     }
     if f.underline {
         inner.push_str("<w:u w:val=\"single\"/>");
@@ -179,33 +187,35 @@ fn escape_markdown_text(s: &str, out: &mut String) {
     }
 }
 
+pub const REVISION_SAVE_ERROR: &str =
+    "refusing lossy docx save: tracked changes cannot be preserved";
+
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
+    let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
+    if doc.has_revisions
+        || doc.any_paragraph(|p| {
+            is_revision(p.format.change.as_ref())
+                || p.runs.iter().any(|r| is_revision(r.format.change.as_ref()))
+        })
+    {
+        return Err(REVISION_SAVE_ERROR);
+    }
+    let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
     if !doc.header.is_empty()
         || !doc.footer.is_empty()
         || !doc.running.is_empty()
         || !doc.footnotes.is_empty()
         || !doc.endnotes.is_empty()
         || !doc.comments.is_empty()
+        || doc.any_paragraph(|p| {
+            is_comment(p.format.change.as_ref())
+                || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
+        })
     {
         return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
     }
-    let has_picture = |p: &Paragraph| p.runs.iter().any(|r| r.picture.is_some());
-    for block in &doc.blocks {
-        match block {
-            Block::Paragraph(p) if has_picture(p) => {
-                return Err("refusing lossy docx save: embedded pictures are not yet serializable");
-            }
-            Block::Table(rows) => {
-                for row in rows {
-                    for cell in row {
-                        if cell.paragraphs.iter().any(has_picture) {
-                            return Err("refusing lossy docx save: embedded pictures are not yet serializable");
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
+    if doc.any_paragraph(|p| p.runs.iter().any(|r| r.picture.is_some())) {
+        return Err("refusing lossy docx save: embedded pictures are not yet serializable");
     }
     Ok(())
 }
@@ -347,16 +357,26 @@ fn write_para_xml(
         ));
     }
     if let Some(bidi) = f.bidi {
-        ppr.push_str(if bidi { "<w:bidi/>" } else { "<w:bidi w:val=\"0\"/>" });
+        ppr.push_str(if bidi {
+            "<w:bidi/>"
+        } else {
+            "<w:bidi w:val=\"0\"/>"
+        });
     }
     let has_spacing = f.spacing.iter().any(|v| v.is_some());
     if has_spacing {
         ppr.push_str("<w:spacing");
         if let Some(b) = f.spacing[0].filter(|v| v.is_finite()) {
-            ppr.push_str(&format!(" w:before=\"{}\"", (b.max(0.0) * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:before=\"{}\"",
+                (b.max(0.0) * 20.0).round() as i64
+            ));
         }
         if let Some(a) = f.spacing[1].filter(|v| v.is_finite()) {
-            ppr.push_str(&format!(" w:after=\"{}\"", (a.max(0.0) * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:after=\"{}\"",
+                (a.max(0.0) * 20.0).round() as i64
+            ));
         }
         if let Some(l) = f.spacing[2].filter(|v| v.is_finite()) {
             if l < 0.0 {
@@ -376,10 +396,16 @@ fn write_para_xml(
     if f.indent.iter().any(|v| v.is_finite() && v.abs() > 0.01) {
         ppr.push_str("<w:ind");
         if f.indent[0].abs() > 0.01 {
-            ppr.push_str(&format!(" w:left=\"{}\"", (f.indent[0] * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:left=\"{}\"",
+                (f.indent[0] * 20.0).round() as i64
+            ));
         }
         if f.indent[1].abs() > 0.01 {
-            ppr.push_str(&format!(" w:right=\"{}\"", (f.indent[1] * 20.0).round() as i64));
+            ppr.push_str(&format!(
+                " w:right=\"{}\"",
+                (f.indent[1] * 20.0).round() as i64
+            ));
         }
         if f.indent[2] > 0.01 {
             ppr.push_str(&format!(
@@ -546,9 +572,8 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                     body.push_str("<w:bidiVisual/>");
                 }
                 body.push_str("</w:tblPr>");
-                if let Some(first_row) = rows
-                    .first()
-                    .filter(|r| r.iter().any(|c| c.width.is_some()))
+                if let Some(first_row) =
+                    rows.first().filter(|r| r.iter().any(|c| c.width.is_some()))
                 {
                     body.push_str("<w:tblGrid>");
                     for cell in first_row {
@@ -1208,9 +1233,7 @@ mod tests {
             .insert_text(DocPos::new(0, 0), "عنوان عربي <script>", None, false)
             .unwrap();
         let p1 = s.split_paragraph(end).unwrap();
-        let p1_end = s
-            .insert_text(p1, "نص منسق مع رابط", None, false)
-            .unwrap();
+        let p1_end = s.insert_text(p1, "نص منسق مع رابط", None, false).unwrap();
         s.apply_run_format(
             DocRange::new(p1, p1_end),
             &RunFormatPatch {
@@ -1290,25 +1313,34 @@ mod tests {
     fn round2_regressions_dirty_branching_graphemes_lists_and_lossy_guards() {
         // 1. Branching undo/edit never falsely reports clean after saving rev 1.
         let mut s = EditSession::new_blank(true);
-        s.insert_text(DocPos::new(0, 0), "مرحبا", None, false).unwrap();
+        s.insert_text(DocPos::new(0, 0), "مرحبا", None, false)
+            .unwrap();
         s.mark_saved();
         assert!(!s.is_dirty());
         assert!(s.undo());
         assert!(s.is_dirty());
-        s.insert_text(DocPos::new(0, 0), "سلام", None, false).unwrap();
-        assert!(s.is_dirty(), "new branched edit must remain dirty even after undoing from saved rev");
+        s.insert_text(DocPos::new(0, 0), "سلام", None, false)
+            .unwrap();
+        assert!(
+            s.is_dirty(),
+            "new branched edit must remain dirty even after undoing from saved rev"
+        );
 
         // 2. Arabic combining mark grapheme boundary is never split mid-cluster.
         let mut g = EditSession::new_blank(true);
         let word = "بَ"; // BA (2 bytes) + FATHA (2 bytes) = 1 extended grapheme cluster (4 bytes)
         g.insert_text(DocPos::new(0, 0), word, None, false).unwrap();
         let pos = g.insert_text(DocPos::new(0, 2), "X", None, false).unwrap();
-        assert_eq!(pos.offset, 1, "offset inside Arabic diacritic must clamp to cluster start 0");
+        assert_eq!(
+            pos.offset, 1,
+            "offset inside Arabic diacritic must clamp to cluster start 0"
+        );
         assert_eq!(g.paragraph_text(0).unwrap(), "Xبَ");
 
         // 3. List marker does not duplicate on write -> parse -> write -> parse round-trip.
         let mut ls = EditSession::new_blank(false);
-        ls.insert_text(DocPos::new(0, 0), "First item", None, false).unwrap();
+        ls.insert_text(DocPos::new(0, 0), "First item", None, false)
+            .unwrap();
         ls.apply_paragraph_format(
             0,
             0,
@@ -1344,7 +1376,8 @@ mod tests {
     fn round3_regressions_list_authoring_markdown_tables_sections_and_node_limit() {
         // 1. Typing immediately after an imported list marker preserves authored text across save/reload.
         let mut ls = EditSession::new_blank(false);
-        ls.insert_text(DocPos::new(0, 0), "Item", None, false).unwrap();
+        ls.insert_text(DocPos::new(0, 0), "Item", None, false)
+            .unwrap();
         ls.apply_paragraph_format(
             0,
             0,
@@ -1367,7 +1400,10 @@ mod tests {
                 .sum::<usize>(),
             _ => 0,
         };
-        assert!(marker_len > 0, "reopened bullet paragraph should carry generated marker");
+        assert!(
+            marker_len > 0,
+            "reopened bullet paragraph should carry generated marker"
+        );
         imported
             .insert_text(DocPos::new(0, marker_len), "Authored ", None, false)
             .unwrap();
@@ -1381,10 +1417,18 @@ mod tests {
 
         // 2. Markdown escapes list/heading/entity metacharacters (-, +, ., &, (, )).
         let mut md_s = EditSession::new_blank(false);
-        md_s.insert_text(DocPos::new(0, 0), "- bullet 1. item &copy; (x)", None, false)
-            .unwrap();
+        md_s.insert_text(
+            DocPos::new(0, 0),
+            "- bullet 1. item &copy; (x)",
+            None,
+            false,
+        )
+        .unwrap();
         let md = export_text(md_s.document(), ExportFormat::Markdown).unwrap();
-        assert!(md.contains("\\- bullet 1\\. item \\&copy; \\(x\\)"), "got: {md:?}");
+        assert!(
+            md.contains("\\- bullet 1\\. item \\&copy; \\(x\\)"),
+            "got: {md:?}"
+        );
 
         // 3. Mirrored RTL table preserves asymmetric left/right borders and spanned gridCol count.
         let mut t_s = EditSession::new_blank(true);
@@ -1399,7 +1443,7 @@ mod tests {
             }
             rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
             rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
-            // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
+                                                     // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
             rows[0].pop();
             rows[0][0].span = 2;
             rows[0][0].width = Some(200.0);
@@ -1421,8 +1465,16 @@ mod tests {
         );
         let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
         if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
-            assert_eq!(rows[0][0].sides[1], Some([255, 0, 0]), "right border must round-trip");
-            assert_eq!(rows[0][0].sides[3], Some([0, 0, 255]), "left border must round-trip");
+            assert_eq!(
+                rows[0][0].sides[1],
+                Some([255, 0, 0]),
+                "right border must round-trip"
+            );
+            assert_eq!(
+                rows[0][0].sides[3],
+                Some([0, 0, 255]),
+                "left border must round-trip"
+            );
             assert_eq!(rows[0][0].span, 2, "spanned cell must round-trip");
             assert_eq!(rows[1].len(), 2, "second row must retain 2 columns");
         } else {
@@ -1431,7 +1483,9 @@ mod tests {
 
         // 4. Multi-section document preserves per-section geometry and RTL across DOCX & HTML.
         let mut sec_s = EditSession::new_blank(false);
-        sec_s.insert_text(DocPos::new(0, 0), "LTR section", None, false).unwrap();
+        sec_s
+            .insert_text(DocPos::new(0, 0), "LTR section", None, false)
+            .unwrap();
         let p1 = sec_s.split_paragraph(DocPos::new(0, 11)).unwrap();
         sec_s.insert_text(p1, "قسم عربي", None, false).unwrap();
         let mut multi_sec = sec_s.document().clone();
@@ -1453,11 +1507,18 @@ mod tests {
         multi_sec.section = second_sec;
         let sec_bytes = write_docx(&multi_sec).unwrap();
         let sec_reopened = crate::parse(&sec_bytes).unwrap();
-        assert_eq!(sec_reopened.sections.len(), 1, "earlier section must round-trip");
+        assert_eq!(
+            sec_reopened.sections.len(),
+            1,
+            "earlier section must round-trip"
+        );
         assert_eq!(sec_reopened.sections[0].1.rtl, Some(false));
         assert_eq!(sec_reopened.section.rtl, Some(true));
         let html = export_text(&sec_reopened, ExportFormat::Html).unwrap();
-        assert!(html.contains("<p dir=\"ltr\">LTR section</p>"), "got: {html:?}");
+        assert!(
+            html.contains("<p dir=\"ltr\">LTR section</p>"),
+            "got: {html:?}"
+        );
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
@@ -1478,7 +1539,9 @@ mod tests {
 
         // 6. No-op formatting patch must not dirty a clean session.
         let mut clean = EditSession::new_blank(false);
-        clean.insert_text(DocPos::new(0, 0), "Hello", None, false).unwrap();
+        clean
+            .insert_text(DocPos::new(0, 0), "Hello", None, false)
+            .unwrap();
         clean
             .apply_run_format(
                 DocRange::new(DocPos::new(0, 0), DocPos::new(0, 5)),
@@ -1498,7 +1561,10 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(!clean.is_dirty(), "unchanged run format patch must not dirty session");
+        assert!(
+            !clean.is_dirty(),
+            "unchanged run format patch must not dirty session"
+        );
 
         // 7. Imported bullet list with custom numId=7 preserves BOTH bullet kind and numId=7,
         //    and an authored bullet preceding an imported decimal numId=1 never collides with numId=1.
@@ -1510,15 +1576,21 @@ mod tests {
         {
             let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&b7_bytes)).unwrap();
             let mut doc_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/document.xml").unwrap(),
+                &mut doc_xml,
+            )
+            .unwrap();
             assert!(
                 doc_xml.contains("w:numId w:val=\"7\""),
                 "custom imported numId=7 must survive serialization in document.xml"
             );
             let mut num_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/numbering.xml").unwrap(), &mut num_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/numbering.xml").unwrap(),
+                &mut num_xml,
+            )
+            .unwrap();
             assert!(
                 num_xml.contains("<w:num w:numId=\"7\"><w:abstractNumId w:val=\"0\"/></w:num>"),
                 "custom imported numId=7 must keep bullet abstractNumId=0 in numbering.xml"
@@ -1584,7 +1656,10 @@ mod tests {
                 .find(|r| r.format.generated_marker)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
-            assert!(m0.contains('•'), "authored bullet must stay bullet, got: {m0:?}");
+            assert!(
+                m0.contains('•'),
+                "authored bullet must stay bullet, got: {m0:?}"
+            );
         }
         if let Block::Paragraph(ref p1) = col_reopened.blocks[1] {
             assert_eq!(p1.format.list.as_ref(), "1");
@@ -1594,7 +1669,10 @@ mod tests {
                 .find(|r| r.format.generated_marker)
                 .map(|r| r.text.as_str())
                 .unwrap_or("");
-            assert!(m1.contains('1'), "imported decimal numId=01 must stay decimal, got: {m1:?}");
+            assert!(
+                m1.contains('1'),
+                "imported decimal numId=01 must stay decimal, got: {m1:?}"
+            );
         }
 
         let mut clear_list = EditSession::from_document(b7_reopened);
@@ -1642,8 +1720,11 @@ mod tests {
         {
             let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&h_bytes)).unwrap();
             let mut doc_xml = String::new();
-            std::io::Read::read_to_string(&mut zr.by_name("word/document.xml").unwrap(), &mut doc_xml)
-                .unwrap();
+            std::io::Read::read_to_string(
+                &mut zr.by_name("word/document.xml").unwrap(),
+                &mut doc_xml,
+            )
+            .unwrap();
             assert!(
                 doc_xml.contains("<w:b w:val=\"0\"/>") && doc_xml.contains("<w:bCs w:val=\"0\"/>"),
                 "unbolded heading run must emit explicit <w:b w:val=\"0\"/> and <w:bCs w:val=\"0\"/>"
@@ -1651,7 +1732,10 @@ mod tests {
         }
         let h_reopened = crate::parse(&h_bytes).unwrap();
         if let Block::Paragraph(ref p) = h_reopened.blocks[0] {
-            assert!(!p.runs[0].format.bold, "explicit unbolding on heading must survive reload");
+            assert!(
+                !p.runs[0].format.bold,
+                "explicit unbolding on heading must survive reload"
+            );
             assert_eq!(
                 p.runs[0].format.cs_bold,
                 Some(false),
@@ -1671,7 +1755,9 @@ mod tests {
             "approx_document_bytes must account for section header/footer strings"
         );
         let mut h_sess = EditSession::from_document(hdoc);
-        h_sess.insert_text(DocPos::new(0, 0), "x", None, false).unwrap();
+        h_sess
+            .insert_text(DocPos::new(0, 0), "x", None, false)
+            .unwrap();
         assert!(
             !h_sess.can_undo(),
             "document >16 MiB due to section headers/footers must not exceed history budget"
@@ -1766,6 +1852,118 @@ mod tests {
         assert!(
             write_docx(eq_s.document()).is_err(),
             "6x120k '=' exceeding 48 MiB reader attribute budget must fail closed"
+        );
+    }
+
+    #[test]
+    fn structural_revisions_rejected_and_comments_not_misreported_as_revisions() {
+        let build_docx = |body_xml: &str, comments_xml: Option<&str>| -> Vec<u8> {
+            let mut buf = Cursor::new(Vec::new());
+            let mut z = ZipWriter::new(&mut buf);
+            let opt = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            z.start_file("[Content_Types].xml", opt).unwrap();
+            let comments_override = if comments_xml.is_some() {
+                r#"<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#
+            } else {
+                ""
+            };
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Types xmlns="{CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>{comments_override}</Types>"#
+            )
+            .unwrap();
+            z.start_file("_rels/.rels", opt).unwrap();
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}"><Relationship Id="rId1" Type="{OFFICE_DOC_REL_TYPE}" Target="word/document.xml"/></Relationships>"#
+            )
+            .unwrap();
+            z.start_file("word/_rels/document.xml.rels", opt).unwrap();
+            let comments_rel = if comments_xml.is_some() {
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>"#
+            } else {
+                ""
+            };
+            write!(
+                z,
+                r#"<?xml version="1.0"?><Relationships xmlns="{REL_NS}">{comments_rel}</Relationships>"#
+            )
+            .unwrap();
+            z.start_file("word/document.xml", opt).unwrap();
+            write!(
+                z,
+                r#"<?xml version="1.0"?><w:document xmlns:w="{W_NS}"><w:body>{body_xml}</w:body></w:document>"#
+            )
+            .unwrap();
+            if let Some(cxml) = comments_xml {
+                z.start_file("word/comments.xml", opt).unwrap();
+                write!(z, "{cxml}").unwrap();
+            }
+            z.finish().unwrap();
+            buf.into_inner()
+        };
+
+        // 1. Structural revisions without changed text must set has_revisions and fail with REVISION_SAVE_ERROR.
+        for (name, xml) in [
+            (
+                "tblGridChange",
+                r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:tblGridChange w:id="1"><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            ),
+            (
+                "tblPrExChange",
+                r#"<w:tbl><w:tr><w:tblPrEx><w:tblPrExChange w:id="1" w:author="A"><w:tblPrEx/></w:tblPrExChange></w:tblPrEx><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            ),
+            (
+                "numberingChange",
+                r#"<w:p><w:pPr><w:numPr><w:numberingChange w:id="1" w:author="A"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>"#,
+            ),
+        ] {
+            let bytes = build_docx(xml, None);
+            let doc = crate::parse(&bytes).unwrap();
+            assert!(doc.has_revisions, "{name} must set doc.has_revisions");
+            assert_eq!(write_docx(&doc), Err(REVISION_SAVE_ERROR), "{name}");
+        }
+
+        // 2. Ordinary comments without tracked changes must NOT be reported as tracked revisions.
+        let comment_bytes = build_docx(
+            r#"<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>Hello</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#,
+            Some(&format!(
+                r#"<?xml version="1.0"?><w:comments xmlns:w="{W_NS}"><w:comment w:id="0" w:author="A"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:comment></w:comments>"#
+            )),
+        );
+        let comment_doc = crate::parse(&comment_bytes).unwrap();
+        assert!(!comment_doc.has_revisions);
+        let err = write_docx(&comment_doc).unwrap_err();
+        assert_ne!(
+            err, REVISION_SAVE_ERROR,
+            "commented doc without revisions must not return REVISION_SAVE_ERROR"
+        );
+        assert!(
+            err.contains("comments"),
+            "expected comments error, got: {err}"
+        );
+
+        // 3. Programmatic Document with Change::Comment on a body run and empty doc.comments
+        //    must still be rejected by the comments guard rather than silently losing metadata.
+        let mut standalone_comment = Document::default();
+        standalone_comment
+            .blocks
+            .push(Block::Paragraph(Box::new(Paragraph {
+                format: Format::default(),
+                runs: vec![crate::Run {
+                    text: "Annotated".into(),
+                    format: Format {
+                        change: Some(Change::Comment),
+                        ..Default::default()
+                    },
+                    picture: None,
+                }],
+            })));
+        let standalone_err = write_docx(&standalone_comment).unwrap_err();
+        assert_ne!(standalone_err, REVISION_SAVE_ERROR);
+        assert!(
+            standalone_err.contains("comments"),
+            "expected comments error for standalone Change::Comment, got: {standalone_err}"
         );
     }
 }

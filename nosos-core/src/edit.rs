@@ -4,6 +4,9 @@ use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Sectio
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+pub const FLOATING_PICTURE_ERROR: &str =
+    "Documents with floating pictures can only be opened in the viewer.";
+
 /// Maximum undo/redo snapshots retained per session.
 pub const MAX_UNDO_STEPS: usize = 128;
 /// Maximum cumulative memory retained across undo + redo history (16 MiB).
@@ -224,15 +227,17 @@ impl ParaFormatPatch {
 
 #[derive(Clone, Debug)]
 struct UndoEntry {
-    doc: Document,
+    doc: Arc<Document>,
     revision: u64,
     approx_bytes: usize,
 }
 
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
-#[derive(Debug)]
+/// Clones share immutable document snapshots, including the current revision. This
+/// allows a caller to validate an edit before committing it even with no undo budget.
+#[derive(Clone, Debug)]
 pub struct EditSession {
-    doc: Document,
+    doc: Arc<Document>,
     revision: u64,
     next_revision: u64,
     saved_revision: u64,
@@ -282,7 +287,7 @@ impl EditSession {
             doc.blocks.push(Block::Paragraph(Box::default()));
         }
         Self {
-            doc,
+            doc: Arc::new(doc),
             revision: 0,
             next_revision: 1,
             saved_revision: 0,
@@ -299,7 +304,19 @@ impl EditSession {
         if self.doc.truncated {
             return Err("cannot edit truncated document");
         }
-        Ok(())
+        self.doc.check_edit_offsets()
+    }
+
+    fn doc_mut(&mut self) -> &mut Document {
+        Arc::make_mut(&mut self.doc)
+    }
+
+    /// Revisions still reachable by undo or redo, for associated editor state.
+    pub fn checkpoint_revisions(&self) -> impl Iterator<Item = u64> + '_ {
+        self.undo_stack
+            .iter()
+            .chain(&self.redo_stack)
+            .map(|entry| entry.revision)
     }
 
     pub fn document(&self) -> &Document {
@@ -308,6 +325,12 @@ impl EditSession {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Break consecutive typing coalescing (e.g. after cursor navigation or selection change).
+    pub fn break_typing_coalesce(&mut self) {
+        self.last_typing_pos = None;
+        self.last_typing_explicit_fmt = None;
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -520,7 +543,7 @@ impl EditSession {
             self.revision = self.alloc_revision();
         }
 
-        let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
+        let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
@@ -533,6 +556,294 @@ impl EditSession {
             self.last_typing_explicit_fmt = None;
         }
         Ok(next_pos)
+    }
+
+    /// Replace a selection, including paragraph breaks, as one undo step.
+    /// Validate on a private copy so a rejected paste cannot delete the selection.
+    pub fn replace_selection(
+        &mut self,
+        range: DocRange,
+        text: &str,
+        format: Option<&Format>,
+    ) -> Result<DocPos> {
+        self.ensure_editable()?;
+        if text.len() > MAX_INSERT_BYTES {
+            return Err("inserted text exceeds size limit");
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut staged = Self::from_document((*self.doc).clone());
+        let breaks = text.matches('\n').count();
+        let (raw_start, raw_end) = range.ordered();
+        let start = staged.clamp_pos(raw_start)?;
+        let end = staged.clamp_pos(raw_end)?;
+        let removed_blocks = end.block - start.block;
+        let has_removal = start != end;
+        let removed_bytes = if start.block == end.block {
+            end.offset.saturating_sub(start.offset)
+        } else {
+            let start_para_bytes = match staged.doc.blocks.get(start.block) {
+                Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
+                _ => return Err("position is not inside a paragraph"),
+            };
+            let mut total = start_para_bytes.saturating_sub(start.offset);
+            for b in &staged.doc.blocks[start.block + 1..end.block] {
+                total = total.saturating_add(match b {
+                    Block::Paragraph(p) => paragraph_text_bytes(p),
+                    Block::Table(rows) => rows
+                        .iter()
+                        .flat_map(|r| r.iter())
+                        .flat_map(|c| c.paragraphs.iter())
+                        .map(paragraph_text_bytes)
+                        .fold(0usize, usize::saturating_add),
+                    Block::Break => 0,
+                });
+            }
+            total.saturating_add(end.offset)
+        };
+        let tail_para_bytes = match staged.doc.blocks.get(end.block) {
+            Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
+            _ => return Err("end position is not inside a paragraph"),
+        };
+        let tail_bytes = tail_para_bytes.saturating_sub(end.offset);
+
+        let net_blocks = staged
+            .block_count()
+            .saturating_sub(removed_blocks)
+            .saturating_add(breaks);
+        if net_blocks > MAX_BLOCKS {
+            return Err("document block limit exceeded");
+        }
+        if document_text_bytes(&staged.doc)
+            .saturating_sub(removed_bytes)
+            .saturating_add(text.len() - breaks)
+            > MAX_DOC_BYTES
+        {
+            return Err("document text exceeds size limit");
+        }
+
+        let pos = if !has_removal && text.is_empty() {
+            start
+        } else if breaks == 0 {
+            if start
+                .offset
+                .saturating_add(text.len())
+                .saturating_add(tail_bytes)
+                > MAX_PARAGRAPH_BYTES
+            {
+                return Err("paragraph text exceeds 128 KiB layout limit");
+            }
+            let (head_fmt, mut left, mid_right) = {
+                let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
+                    return Err("position is not inside a paragraph");
+                };
+                let (left, mid_right) = split_runs_at(para, start.offset);
+                (para.format.clone(), left, mid_right)
+            };
+            let right = {
+                let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
+                    return Err("end position is not inside a paragraph");
+                };
+                split_runs_at(para, end.offset).1
+            };
+            if !text.is_empty() {
+                let mut fmt = format
+                    .cloned()
+                    .or_else(|| {
+                        has_removal
+                            .then(|| mid_right.first().map(|r| r.format.clone()))
+                            .flatten()
+                    })
+                    .or_else(|| left.last().map(|r| r.format.clone()))
+                    .or_else(|| mid_right.first().map(|r| r.format.clone()))
+                    .or_else(|| right.first().map(|r| r.format.clone()))
+                    .unwrap_or_else(|| head_fmt.clone());
+                fmt.generated_marker = false;
+                left.push(Run {
+                    text: text.clone(),
+                    format: fmt,
+                    picture: None,
+                });
+            }
+            left.extend(right);
+            let merged = Block::Paragraph(Box::new(Paragraph {
+                format: head_fmt,
+                runs: coalesce_runs(left),
+            }));
+            staged
+                .doc_mut()
+                .blocks
+                .splice(start.block..=end.block, std::iter::once(merged));
+            if removed_blocks > 0 {
+                rebase_sections_remove(
+                    &mut staged.doc_mut().sections,
+                    start.block + 1,
+                    removed_blocks,
+                );
+            }
+            staged.revision = staged.alloc_revision();
+            DocPos::new(start.block, start.offset + text.len())
+        } else {
+            let mut parts = text.split('\n');
+            let first = parts.next().unwrap_or_default();
+            let last = parts.next_back().unwrap_or_default();
+            if start.offset.saturating_add(first.len()) > MAX_PARAGRAPH_BYTES
+                || last.len().saturating_add(tail_bytes) > MAX_PARAGRAPH_BYTES
+            {
+                return Err("paragraph text exceeds 128 KiB layout limit");
+            }
+            // Split both boundary paragraphs against their original grapheme boundaries
+            // before constructing the replacement paragraphs so cross-paragraph and
+            // multiline edits never temporarily merge regional indicators or combining marks.
+            let (head_fmt, first_runs, mid_right) = {
+                let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
+                    return Err("position is not inside a paragraph");
+                };
+                let (left, mid_right) = split_runs_at(para, start.offset);
+                (para.format.clone(), left, mid_right)
+            };
+            let tail_runs = {
+                let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
+                    return Err("end position is not inside a paragraph");
+                };
+                split_runs_at(para, end.offset).1
+            };
+
+            let mut next_para_fmt = head_fmt.clone();
+            next_para_fmt.page_break = false;
+            if tail_runs.is_empty() && next_para_fmt.heading > 0 {
+                // Splitting at the end of a heading starts a body paragraph.
+                next_para_fmt.heading = 0;
+            }
+
+            let mut head_run_fmt = format
+                .cloned()
+                .or_else(|| {
+                    has_removal
+                        .then(|| mid_right.first().map(|r| r.format.clone()))
+                        .flatten()
+                })
+                .or_else(|| first_runs.last().map(|r| r.format.clone()))
+                .or_else(|| mid_right.first().map(|r| r.format.clone()))
+                .or_else(|| {
+                    (start.block == end.block)
+                        .then(|| tail_runs.first().map(|r| r.format.clone()))
+                        .flatten()
+                })
+                .unwrap_or_else(|| head_fmt.clone());
+            head_run_fmt.generated_marker = false;
+
+            let mut tail_run_fmt = match format {
+                Some(f) => {
+                    let mut fmt = f.clone();
+                    // Never propagate an inherited hyperlink from a pending typing format
+                    // across a paragraph break into a new paragraph.
+                    fmt.link = None;
+                    fmt
+                }
+                None => tail_runs
+                    .first()
+                    .map(|r| r.format.clone())
+                    .unwrap_or_else(|| next_para_fmt.clone()),
+            };
+            tail_run_fmt.generated_marker = false;
+
+            let mut mid_run_fmt = match format {
+                Some(f) => {
+                    let mut fmt = f.clone();
+                    fmt.link = None;
+                    fmt
+                }
+                None => next_para_fmt.clone(),
+            };
+            mid_run_fmt.generated_marker = false;
+
+            let mut head_runs = first_runs;
+            if !first.is_empty() {
+                head_runs.push(Run {
+                    text: first.to_string(),
+                    format: head_run_fmt,
+                    picture: None,
+                });
+            }
+            let mut new_blocks: Vec<Block> = Vec::with_capacity(breaks + 1);
+            new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                format: head_fmt,
+                runs: coalesce_runs(head_runs),
+            })));
+            for part in parts {
+                if part.len() > MAX_PARAGRAPH_BYTES {
+                    return Err("paragraph text exceeds 128 KiB layout limit");
+                }
+                let runs = if part.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Run {
+                        text: part.to_string(),
+                        format: mid_run_fmt.clone(),
+                        picture: None,
+                    }]
+                };
+                new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                    format: next_para_fmt.clone(),
+                    runs,
+                })));
+            }
+            let mut end_runs = Vec::new();
+            if !last.is_empty() {
+                end_runs.push(Run {
+                    text: last.to_string(),
+                    format: tail_run_fmt,
+                    picture: None,
+                });
+            }
+            end_runs.extend(tail_runs);
+            new_blocks.push(Block::Paragraph(Box::new(Paragraph {
+                format: next_para_fmt,
+                runs: coalesce_runs(end_runs),
+            })));
+            staged
+                .doc_mut()
+                .blocks
+                .splice(start.block..=end.block, new_blocks);
+            if removed_blocks > 0 {
+                rebase_sections_remove(
+                    &mut staged.doc_mut().sections,
+                    start.block + 1,
+                    removed_blocks,
+                );
+            }
+            rebase_sections_insert(&mut staged.doc_mut().sections, start.block + 1, breaks);
+            staged.revision = staged.alloc_revision();
+            DocPos::new(start.block + breaks, last.len())
+        };
+        if staged.revision != 0 {
+            self.push_undo_checkpoint();
+            self.last_typing_pos = None;
+            self.doc = staged.doc;
+        }
+        Ok(pos)
+    }
+
+    /// Add an editable paragraph immediately after a table.
+    pub fn exit_table(&mut self, block: usize) -> Result<DocPos> {
+        self.ensure_editable()?;
+        if !matches!(self.doc.blocks.get(block), Some(Block::Table(_))) {
+            return Err("expected table");
+        }
+        if self.doc.blocks.len() >= MAX_BLOCKS {
+            return Err("document block limit exceeded");
+        }
+        self.push_undo_checkpoint();
+        self.last_typing_pos = None;
+        let rtl = self.section_rtl_at(block);
+        let mut p = Paragraph::default();
+        p.format.bidi = Some(rtl);
+        p.format.rtl = rtl;
+        self.doc_mut()
+            .blocks
+            .insert(block + 1, Block::Paragraph(Box::new(p)));
+        rebase_sections_insert(&mut self.doc_mut().sections, block + 1, 1);
+        Ok(DocPos::new(block + 1, 0))
     }
 
     /// Delete all text and intermediate blocks spanned by `range`, returning the collapsed caret.
@@ -549,7 +860,9 @@ impl EditSession {
                 Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
                 _ => return Err("end position is not inside a paragraph"),
             };
-            let merged_len = start.offset.saturating_add(end_para_len.saturating_sub(end.offset));
+            let merged_len = start
+                .offset
+                .saturating_add(end_para_len.saturating_sub(end.offset));
             if merged_len > MAX_PARAGRAPH_BYTES {
                 return Err("merged paragraph exceeds 128 KiB layout limit");
             }
@@ -558,7 +871,7 @@ impl EditSession {
         self.last_typing_pos = None;
 
         if start.block == end.block {
-            let Block::Paragraph(ref mut para) = self.doc.blocks[start.block] else {
+            let Block::Paragraph(ref mut para) = self.doc_mut().blocks[start.block] else {
                 return Err("position is not inside a paragraph");
             };
             delete_in_paragraph(para, start.offset, end.offset);
@@ -566,7 +879,7 @@ impl EditSession {
         }
 
         // Cross-paragraph deletion: keep prefix of `start.block` + suffix of `end.block`, remove middle.
-        let tail_runs = match &mut self.doc.blocks[end.block] {
+        let tail_runs = match &self.doc.blocks[end.block] {
             Block::Paragraph(p) => {
                 let (_, right) = split_runs_at(p, end.offset);
                 right
@@ -574,7 +887,7 @@ impl EditSession {
             _ => return Err("end position is not inside a paragraph"),
         };
         {
-            let Block::Paragraph(ref mut p_start) = self.doc.blocks[start.block] else {
+            let Block::Paragraph(ref mut p_start) = self.doc_mut().blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
             let (mut left, _) = split_runs_at(p_start, start.offset);
@@ -583,8 +896,8 @@ impl EditSession {
         }
         let remove_start = start.block + 1;
         let remove_count = end.block - start.block;
-        self.doc.blocks.drain(remove_start..=end.block);
-        rebase_sections_remove(&mut self.doc.sections, remove_start, remove_count);
+        self.doc_mut().blocks.drain(remove_start..=end.block);
+        rebase_sections_remove(&mut self.doc_mut().sections, remove_start, remove_count);
         Ok(start)
     }
 
@@ -599,7 +912,7 @@ impl EditSession {
         self.last_typing_pos = None;
 
         let new_para = {
-            let Block::Paragraph(ref mut para) = self.doc.blocks[clamped.block] else {
+            let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
                 return Err("position is not inside a paragraph");
             };
             let (left, right) = split_runs_at(para, clamped.offset);
@@ -617,10 +930,10 @@ impl EditSession {
             }
         };
         let next_block = clamped.block + 1;
-        self.doc
+        self.doc_mut()
             .blocks
             .insert(next_block, Block::Paragraph(Box::new(new_para)));
-        rebase_sections_insert(&mut self.doc.sections, next_block, 1);
+        rebase_sections_insert(&mut self.doc_mut().sections, next_block, 1);
         Ok(DocPos::new(next_block, 0))
     }
 
@@ -642,8 +955,8 @@ impl EditSession {
                 // Backspace right after a page break deletes the page break.
                 self.push_undo_checkpoint();
                 self.last_typing_pos = None;
-                self.doc.blocks.remove(block - 1);
-                rebase_sections_remove(&mut self.doc.sections, block - 1, 1);
+                self.doc_mut().blocks.remove(block - 1);
+                rebase_sections_remove(&mut self.doc_mut().sections, block - 1, 1);
                 return Ok(DocPos::new(block - 1, 0));
             }
             _ => return Err("adjacent block is not mergeable"),
@@ -651,11 +964,11 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        let Block::Paragraph(removed) = self.doc.blocks.remove(block) else {
+        let Block::Paragraph(removed) = self.doc_mut().blocks.remove(block) else {
             return Err("target block is not a paragraph");
         };
-        rebase_sections_remove(&mut self.doc.sections, block, 1);
-        let Block::Paragraph(ref mut prev) = self.doc.blocks[block - 1] else {
+        rebase_sections_remove(&mut self.doc_mut().sections, block, 1);
+        let Block::Paragraph(ref mut prev) = self.doc_mut().blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
         let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
@@ -687,7 +1000,11 @@ impl EditSession {
                 continue;
             };
             let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
-            let seg_start = if b_idx == start.block { start.offset } else { 0 };
+            let seg_start = if b_idx == start.block {
+                start.offset
+            } else {
+                0
+            };
             let seg_end = if b_idx == end.block {
                 end.offset
             } else {
@@ -722,7 +1039,7 @@ impl EditSession {
         self.last_typing_explicit_fmt = None;
 
         for (b_idx, block) in self
-            .doc
+            .doc_mut()
             .blocks
             .iter_mut()
             .enumerate()
@@ -733,7 +1050,11 @@ impl EditSession {
                 continue;
             };
             let para_len: usize = para.runs.iter().map(|r| r.text.len()).sum();
-            let seg_start = if b_idx == start.block { start.offset } else { 0 };
+            let seg_start = if b_idx == start.block {
+                start.offset
+            } else {
+                0
+            };
             let seg_end = if b_idx == end.block {
                 end.offset
             } else {
@@ -823,11 +1144,13 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
-        for block in &mut self.doc.blocks[lo..=hi] {
+        for block in &mut self.doc_mut().blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
                 if let Some(ref list) = patch.list {
-                    if list.is_empty() || list.as_ref() == "0" {
+                    // Authored list styles get a live marker from the editor. An old
+                    // generated marker would otherwise show the imported style instead.
+                    if matches!(list.as_ref(), "" | "0" | "bullet" | "decimal") {
                         para.runs.retain(|r| !r.format.generated_marker);
                     }
                 }
@@ -860,15 +1183,15 @@ impl EditSession {
             ..Format::default()
         };
         let insert_at = after_block + 1;
-        self.doc.blocks.insert(insert_at, Block::Break);
-        self.doc.blocks.insert(
+        self.doc_mut().blocks.insert(insert_at, Block::Break);
+        self.doc_mut().blocks.insert(
             insert_at + 1,
             Block::Paragraph(Box::new(Paragraph {
                 format: p_fmt,
                 runs: Vec::new(),
             })),
         );
-        rebase_sections_insert(&mut self.doc.sections, insert_at, 2);
+        rebase_sections_insert(&mut self.doc_mut().sections, insert_at, 2);
         Ok(insert_at + 1)
     }
 
@@ -903,6 +1226,7 @@ impl EditSession {
                     span: 1,
                     rows: 1,
                     border: Some([180, 180, 180]),
+                    sides: [Some([180, 180, 180]); 4],
                     paragraphs: vec![Paragraph {
                         format: pf,
                         runs: Vec::new(),
@@ -913,13 +1237,19 @@ impl EditSession {
             table_rows.push(row);
         }
         let idx = after_block + 1;
-        self.doc.blocks.insert(idx, Block::Table(table_rows));
-        rebase_sections_insert(&mut self.doc.sections, idx, 1);
+        self.doc_mut().blocks.insert(idx, Block::Table(table_rows));
+        rebase_sections_insert(&mut self.doc_mut().sections, idx, 1);
         Ok(idx)
     }
 
     /// Replace the text of cell `(row, col)` inside table block `block`.
-    pub fn set_cell_text(&mut self, block: usize, row: usize, col: usize, text: &str) -> Result<()> {
+    pub fn set_cell_text(
+        &mut self,
+        block: usize,
+        row: usize,
+        col: usize,
+        text: &str,
+    ) -> Result<()> {
         self.ensure_editable()?;
         if text.len() > MAX_PARAGRAPH_BYTES {
             return Err("cell text exceeds 128 KiB layout limit");
@@ -944,7 +1274,7 @@ impl EditSession {
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        if let Some(Block::Table(rows)) = self.doc.blocks.get_mut(block) {
+        if let Some(Block::Table(rows)) = self.doc_mut().blocks.get_mut(block) {
             let cell = &mut rows[row][col];
             let mut fmt = cell
                 .paragraphs
@@ -957,7 +1287,16 @@ impl EditSession {
             } else {
                 vec![Run {
                     text: text.to_string(),
-                    format: fmt.clone(),
+                    format: cell
+                        .paragraphs
+                        .first()
+                        .and_then(|p| match p.runs.as_slice() {
+                            [r] if !r.format.generated_marker && r.picture.is_none() => {
+                                Some(r.format.clone())
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| fmt.clone()),
                     picture: None,
                 }]
             };
@@ -1014,8 +1353,8 @@ fn approx_format_heap_bytes(f: &Format) -> usize {
 }
 
 fn approx_para_bytes(p: &Paragraph) -> usize {
-    let mut bytes = std::mem::size_of::<Paragraph>()
-        .saturating_add(approx_format_heap_bytes(&p.format));
+    let mut bytes =
+        std::mem::size_of::<Paragraph>().saturating_add(approx_format_heap_bytes(&p.format));
     for r in &p.runs {
         bytes = bytes
             .saturating_add(std::mem::size_of::<Run>())
@@ -1039,13 +1378,15 @@ fn approx_section_bytes(s: &Section) -> usize {
 }
 
 pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
-    let mut total = std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
+    let mut total =
+        std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
     for b in &doc.blocks {
         total = total.saturating_add(std::mem::size_of::<Block>());
         match b {
             Block::Paragraph(p) => total = total.saturating_add(approx_para_bytes(p)),
             Block::Table(rows) => {
-                total = total.saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
+                total = total
+                    .saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
                 for r in rows {
                     for c in r {
                         total = total.saturating_add(std::mem::size_of::<Cell>());
@@ -1149,7 +1490,10 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
         } else if cursor >= offset {
             right.push(run.clone());
         } else {
-            let split_at = nosos_text::clamp_grapheme_boundary(&run.text, offset - cursor);
+            // `offset` is already validated against paragraph-wide grapheme boundaries.
+            // Do not re-run grapheme clamping on the isolated run substring (which could
+            // mis-pair regional indicators split across adjacent runs).
+            let split_at = run.text.floor_char_boundary(offset - cursor);
             if split_at > 0 {
                 left.push(Run {
                     text: run.text[..split_at].to_string(),
@@ -1203,7 +1547,9 @@ fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
             continue;
         }
         if let Some(prev) = out.last_mut() {
-            if prev.picture.is_none() && run.picture.is_none() && formats_match(&prev.format, &run.format)
+            if prev.picture.is_none()
+                && run.picture.is_none()
+                && formats_match(&prev.format, &run.format)
             {
                 prev.text.push_str(&run.text);
                 continue;
@@ -1284,6 +1630,25 @@ mod tests {
     }
 
     #[test]
+    fn multiline_replacement_is_a_single_checkpoint() {
+        let mut s = EditSession::new_blank(false);
+        s.insert_text(DocPos::default(), "abcdef", None, false)
+            .unwrap();
+        let range = DocRange::new(DocPos::new(0, 4), DocPos::new(0, 2));
+        let end = s.replace_selection(range, "X\r\nوسط\n\nY", None).unwrap();
+        assert_eq!(end, DocPos::new(3, 1));
+        assert_eq!(s.full_text(), "abX\nوسط\n\nYef");
+        assert!(s.undo());
+        assert_eq!(s.full_text(), "abcdef");
+        assert!(s
+            .replace_selection(range, &"x".repeat(MAX_INSERT_BYTES), None)
+            .is_err());
+        assert_eq!(s.full_text(), "abcdef");
+        assert!(s.redo());
+        assert_eq!(s.full_text(), "abX\nوسط\n\nYef");
+    }
+
+    #[test]
     fn truncated_document_rejects_all_mutations() {
         let doc = Document {
             truncated: true,
@@ -1311,11 +1676,16 @@ mod tests {
             },
         )
         .unwrap();
-        let end = s.insert_text(DocPos::new(0, 0), "Title", None, false).unwrap();
+        let end = s
+            .insert_text(DocPos::new(0, 0), "Title", None, false)
+            .unwrap();
         let body = s.split_paragraph(end).unwrap();
         assert_eq!(body, DocPos::new(1, 0));
         if let Block::Paragraph(p) = &s.document().blocks[1] {
-            assert_eq!(p.format.heading, 0, "Enter at end of Heading 1 starts normal paragraph");
+            assert_eq!(
+                p.format.heading, 0,
+                "Enter at end of Heading 1 starts normal paragraph"
+            );
         }
         let tbl = s.insert_table(1, 2, 2).unwrap();
         s.set_cell_text(tbl, 0, 1, "Cell B1").unwrap();
