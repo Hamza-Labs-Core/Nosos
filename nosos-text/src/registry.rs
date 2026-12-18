@@ -229,10 +229,12 @@ impl Font {
             .unwrap_or(false)
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
-        let id = self.base_id();
         #[cfg(feature = "bundled-fonts")]
-        if id < FIRST_EXTRA {
-            return FACES.get(id as usize);
+        {
+            let id = self.base_id();
+            if id < FIRST_EXTRA {
+                return FACES.get(id as usize);
+            }
         }
         let font = self.primary()?;
         EXTRA[(font.0 - FIRST_EXTRA) as usize].get()
