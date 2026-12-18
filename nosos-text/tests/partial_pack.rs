@@ -167,26 +167,28 @@ fn partial_pack_preserves_bold_weight_for_arabic_fallback() {
         .unwrap();
     assert_ne!(carlito_bold, carlito_regular);
     assert!(latin_glyphs.iter().all(|g| g.font == carlito_regular));
-    let updated = measure(
-        text,
-        &[Span {
-            range: 0..text.len(),
-            style: Style {
-                font: bold_calibri,
-                ..Style::default()
-            },
-        }],
-        Options::default(),
-    )
-    .unwrap();
-    assert!(updated
-        .glyphs
-        .iter()
-        .filter(|g| text[g.byte..].starts_with('A'))
-        .all(|g| g.font == carlito_bold));
-    assert!(updated
-        .glyphs
-        .iter()
-        .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
-        .all(|g| g.font == arabic_bold));
+    for bold_font in [bold_calibri, reg_bold] {
+        let updated = measure(
+            text,
+            &[Span {
+                range: 0..text.len(),
+                style: Style {
+                    font: bold_font,
+                    ..Style::default()
+                },
+            }],
+            Options::default(),
+        )
+        .unwrap();
+        assert!(updated
+            .glyphs
+            .iter()
+            .filter(|g| text[g.byte..].starts_with('A'))
+            .all(|g| g.font == carlito_bold));
+        assert!(updated
+            .glyphs
+            .iter()
+            .filter(|g| !text[g.byte..].starts_with(['A', ' ']))
+            .all(|g| g.font == arabic_bold));
+    }
 }

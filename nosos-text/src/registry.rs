@@ -146,10 +146,17 @@ impl FontRegistry {
                 }
             }
         }
-        best.map_or_else(
-            || Font::resolve(name, requested_bold, italic),
-            |(font, _)| font.with_requested_bold(requested_bold),
-        )
+        if let Some((font, _)) = best {
+            #[cfg(not(feature = "bundled-fonts"))]
+            if font.bold() != requested_bold && Font::family(name).is_some() {
+                let alias = Font::resolve(name, requested_bold, italic);
+                if alias.loaded() == Some(font) {
+                    return alias;
+                }
+            }
+            return font.with_requested_bold(requested_bold);
+        }
+        Font::resolve(name, requested_bold, italic)
     }
 }
 #[derive(Debug, Clone, Copy, Default)]
