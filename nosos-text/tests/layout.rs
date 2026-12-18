@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
+mod common;
 use nosos_text::*;
 #[test]
 fn joining() {
+    common::setup();
     let l = layout("سلام", &[], Options::default()).unwrap();
     assert!(l[0].glyphs.iter().all(|g| g.id != 0));
     assert!(l[0].carets.first().unwrap().byte > l[0].carets.last().unwrap().byte)
 }
 #[test]
 fn justify() {
+    common::setup();
     let s = "اللغة العربية جميلة والكتابة بها ممتعة في كل الأوقات";
     let l = layout(
         s,
@@ -28,6 +31,7 @@ fn justify() {
 }
 #[test]
 fn digits() {
+    common::setup();
     let a = layout(
         "123",
         &[],

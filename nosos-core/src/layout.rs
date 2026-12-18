@@ -258,7 +258,11 @@ fn lines(
     };
     let mut out = vec![];
     let mut page_break = false;
-    for mut line in nosos_text::layout(&text, &spans, options).map_err(|_| "paragraph limit")? {
+    let lines = nosos_text::layout(&text, &spans, options).map_err(|error| match error {
+        nosos_text::Error::Font => "no fonts registered",
+        _ => "paragraph limit",
+    })?;
+    for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
         }

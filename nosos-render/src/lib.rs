@@ -272,7 +272,7 @@ pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, _dark: bool) -
                     if drawn.is_multiple_of(512) && stopped() {
                         return Err("cancelled");
                     }
-                    let face = g.font.face();
+                    let face = g.font.try_face().ok_or("no fonts registered")?;
                     let key = (std::ptr::from_ref(face) as usize, g.id);
                     let outline = outlines.entry(key).or_insert_with(|| {
                         let mut outline = Outline(PathBuilder::new());

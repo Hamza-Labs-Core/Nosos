@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{classify_link, Block, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
+#[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
@@ -1080,6 +1082,7 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
 
 /// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
 /// fsync, rename, and source-file identity protection.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_bytes_atomic(
     bytes: &[u8],
     target: &Path,
@@ -1176,6 +1179,7 @@ pub fn write_bytes_atomic(
 /// Atomically save a [`Document`] as `.docx` to `target`, refusing to silently clobber
 /// `protected_input` (if provided) and refusing to overwrite an existing file unless
 /// `allow_overwrite` is `true`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn save_docx_atomic(
     doc: &Document,
     target: &Path,
@@ -1186,6 +1190,7 @@ pub fn save_docx_atomic(
     write_bytes_atomic(&bytes, target, protected_input, allow_overwrite)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn same_file_identity(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
@@ -1287,6 +1292,7 @@ mod tests {
         assert!(md.contains("***نص منسق مع رابط***"));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn save_docx_atomic_protects_input_existing_files_and_roundtrips() {
         let s = EditSession::new_blank(true);

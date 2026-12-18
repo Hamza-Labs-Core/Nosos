@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+mod common;
 use nosos_text::*;
 #[test]
 fn contextual_digits() {
+    common::setup();
     let text = "Room 10:30";
     let a = layout(
         text,
@@ -20,6 +22,7 @@ fn contextual_digits() {
 }
 #[test]
 fn one_per_word() {
+    common::setup();
     let s = "الشمس السلام السلام السلام السلام السلام السلام";
     for l in layout(
         s,
@@ -38,6 +41,7 @@ fn one_per_word() {
 
 #[test]
 fn measure_and_metrics() {
+    common::setup();
     let line = measure(
         "The quick brown fox",
         &[],
@@ -60,6 +64,7 @@ fn measure_and_metrics() {
 }
 #[test]
 fn persian_and_kashida_off() {
+    common::setup();
     let opts = Options {
         language: Some("fa"),
         eastern_digits: true,

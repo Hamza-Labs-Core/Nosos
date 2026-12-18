@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
+mod common;
 use nosos_text::*;
 
 #[test]
 fn logical_selection_survives_visual_reordering() {
+    common::setup();
     let text = "April أبريل 2026";
     let line = &layout(text, &[], Options::default()).unwrap()[0];
     let start = text.find('أ').unwrap();
@@ -19,6 +21,7 @@ fn logical_selection_survives_visual_reordering() {
 
 #[test]
 fn combining_marks_have_no_interior_caret() {
+    common::setup();
     let text = "مُهَنْدِس";
     let lines = layout(text, &[], Options::default()).unwrap();
     assert!(!lines[0].carets.iter().any(|c| c.byte == 'م'.len_utf8()));
@@ -26,6 +29,7 @@ fn combining_marks_have_no_interior_caret() {
 
 #[test]
 fn bad_spans_and_long_paragraphs_fail() {
+    common::setup();
     let span = Span {
         range: 0..1,
         style: Style::default(),
@@ -45,6 +49,7 @@ fn bad_spans_and_long_paragraphs_fail() {
 
 #[test]
 fn dictionary_breaks_keep_source_ranges() {
+    common::setup();
     let text = "representation";
     let lines = layout(
         text,
