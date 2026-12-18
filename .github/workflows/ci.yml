@@ -4,6 +4,31 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  wasm32-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify decoded font hashes and sizes
+        working-directory: nosos-text/fonts
+        run: |
+          jq -r '.packs[].faces[] | "\(.sha256)  \(.file)"' manifest.json | sha256sum --check
+          jq -r '.packs[].faces[] | "\(.byte_len) \(.file)"' manifest.json | while read -r expected file; do
+            actual=$(wc -c < "$file")
+            test "$actual" -eq "$expected" || { echo "size mismatch for $file: $actual != $expected" >&2; exit 1; }
+          done
+      - name: Check WASM without access to the font files
+        run: |
+          mv nosos-text/fonts "$RUNNER_TEMP/fonts"
+          trap 'mv "$RUNNER_TEMP/fonts" nosos-text/fonts' EXIT
+          cargo check -p nosos-text -p nosos-core -p nosos-render --target wasm32-unknown-unknown --no-default-features --locked
+      - run: cargo clippy -p nosos-text -p nosos-core -p nosos-render --target wasm32-unknown-unknown --no-default-features --locked -- -D warnings
+      - run: cargo test -p nosos-text --no-default-features --locked
+      - run: cargo test -p nosos-render --no-default-features --locked
   verify:
     strategy:
       fail-fast: false

@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "packs": [
+    {
+      "id": "base",
+      "version": 1,
+      "faces": [
+        {"file": "Carlito-Regular.ttf", "family": "Carlito", "weight": 400, "italic": false, "byte_len": 628032, "sha256": "f6418f708baede9789daef5d458c0f53d2a888af9820e8062934e504fedc6595"},
+        {"file": "NotoNaskhArabic.ttf", "family": "Noto Naskh Arabic", "weight": 400, "italic": false, "byte_len": 307592, "sha256": "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f"}
+      ]
+    },
+    {
+      "id": "extended",
+      "version": 1,
+      "faces": [
+        {"file": "NotoNaskhArabic.ttf", "family": "Noto Naskh Arabic", "weight": 700, "italic": false, "byte_len": 307592, "sha256": "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f"},
+        {"file": "Carlito-Bold.ttf", "family": "Carlito", "weight": 700, "italic": false, "byte_len": 682468, "sha256": "bb5d20f79b82599ec72983597437373a80f2d2085fa91fc144fd74e876a594db"},
+        {"file": "Carlito-Italic.ttf", "family": "Carlito", "weight": 400, "italic": true, "byte_len": 615236, "sha256": "0b019225e58d702bfedcbd35c21696769f8ee115cb6343f84c2f240312450d1c"},
+        {"file": "Carlito-BoldItalic.ttf", "family": "Carlito", "weight": 700, "italic": true, "byte_len": 808508, "sha256": "b32928186c119599e03ca6a1ffc680fdcb7fac95772f4b95d989cf6cd3861517"},
+        {"file": "Caladea-Regular.ttf", "family": "Caladea", "weight": 400, "italic": false, "byte_len": 81600, "sha256": "f1e899278b7b4491aba5b6a8253c4b04c050cc59b21865be5c37559a775153cd"},
+        {"file": "Caladea-Bold.ttf", "family": "Caladea", "weight": 700, "italic": false, "byte_len": 84492, "sha256": "ae3cb2dcbc925809dd29d2a44e9802211cab66be541bacbfc9c08c74b27c3742"},
+        {"file": "Caladea-Italic.ttf", "family": "Caladea", "weight": 400, "italic": true, "byte_len": 83780, "sha256": "4359a8e24f748b6447b1ff6d7a174febe70961d29f8bb8634b56dacd740a3deb"},
+        {"file": "Caladea-BoldItalic.ttf", "family": "Caladea", "weight": 700, "italic": true, "byte_len": 83356, "sha256": "ccabaa7b7e2fdf253d2b1a5fa699dd8a3df8d835a9eb285ad82631a677eb76c0"},
+        {"file": "LiberationSans-Regular.ttf", "family": "Liberation Sans", "weight": 400, "italic": false, "byte_len": 410712, "sha256": "8d91388f1d3604b3b8ae0e3ee2d140e50cd6122f9214514f4aca772540a4076d"},
+        {"file": "LiberationSans-Bold.ttf", "family": "Liberation Sans", "weight": 700, "italic": false, "byte_len": 414456, "sha256": "ba0e0dc3f7aca5b0afbc31e800531ee43be3aa79ae35b2ef1f6470a9547765c4"},
+        {"file": "LiberationSans-Italic.ttf", "family": "Liberation Sans", "weight": 400, "italic": true, "byte_len": 415816, "sha256": "01f559e5c501d3d5777647c6a92b3ff37a4523bcf4f3b6e97ae052af567618b1"},
+        {"file": "LiberationSans-BoldItalic.ttf", "family": "Liberation Sans", "weight": 700, "italic": true, "byte_len": 408996, "sha256": "15c1068175252e4adee6d3721bf74064ffe437f679d9dbaeacd03fa7711a041b"},
+        {"file": "LiberationSerif-Regular.ttf", "family": "Liberation Serif", "weight": 400, "italic": false, "byte_len": 393576, "sha256": "29d12439831b7f59194efec85872f24f54eff05738933f9a860220d2abff88ba"},
+        {"file": "LiberationSerif-Bold.ttf", "family": "Liberation Serif", "weight": 700, "italic": false, "byte_len": 370096, "sha256": "446a4421f297698427170fd7db20e59169a4188baaaf940e9bea58af6341a723"},
+        {"file": "LiberationSerif-Italic.ttf", "family": "Liberation Serif", "weight": 400, "italic": true, "byte_len": 375632, "sha256": "c1830c433ab41379f1139fac388989d37c9f08c81e1bd643efdcc7946db30753"},
+        {"file": "LiberationSerif-BoldItalic.ttf", "family": "Liberation Serif", "weight": 700, "italic": true, "byte_len": 376772, "sha256": "36dd6965be8915f6d7efb259757f1f7546a7c6f72c53a20bbe4ae7092f2cd558"},
+        {"file": "LiberationMono-Regular.ttf", "family": "Liberation Mono", "weight": 400, "italic": false, "byte_len": 319508, "sha256": "6b3809450cf6253b36d157198dc15004a5fbade9abad5543c377feb7bb29139c"},
+        {"file": "LiberationMono-Bold.ttf", "family": "Liberation Mono", "weight": 700, "italic": false, "byte_len": 307996, "sha256": "29534b0aad22fa386843365da6f04102df8d6a076e06a2a5ce270f83dd1bf351"},
+        {"file": "LiberationMono-Italic.ttf", "family": "Liberation Mono", "weight": 400, "italic": true, "byte_len": 281536, "sha256": "b35c3fc2f2d607782bcac01367f419a4a36d0fc48b2115ce6d17498343c3086e"},
+        {"file": "LiberationMono-BoldItalic.ttf", "family": "Liberation Mono", "weight": 700, "italic": true, "byte_len": 284068, "sha256": "f9f61b3d7f06f2f3f79faa961d77395cf35ade72cdec8521d7e60397194774da"},
+        {"file": "NotoSansSymbols2.ttf", "family": "Noto Sans Symbols 2", "weight": 400, "italic": false, "byte_len": 1233128, "sha256": "7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21"},
+        {"file": "NotoEmoji.ttf", "family": "Noto Emoji", "weight": 400, "italic": false, "byte_len": 1982596, "sha256": "de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551"}
+      ]
+    }
+  ]
+}

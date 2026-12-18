@@ -71,6 +71,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Font(u8);
+#[cfg(feature = "bundled-fonts")]
 macro_rules! family {
     ($n:literal) => {
         [
@@ -81,6 +82,14 @@ macro_rules! family {
         ]
     };
 }
+fn naskh_weight(mut face: Face<'_>, weight: f32) -> Face<'_> {
+    face.set_variations(&[rustybuzz::Variation {
+        tag: ttf_parser::Tag::from_bytes(b"wght"),
+        value: weight,
+    }]);
+    face
+}
+#[cfg(feature = "bundled-fonts")]
 static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     let mut faces: Vec<_> = [
         family!("Carlito"),
@@ -93,12 +102,8 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     .map(|bytes| Face::from_slice(bytes, 0).unwrap())
     .collect();
     for weight in [400., 700.] {
-        let mut f = Face::from_slice(include_bytes!("../fonts/NotoNaskhArabic.ttf"), 0).unwrap();
-        f.set_variations(&[rustybuzz::Variation {
-            tag: ttf_parser::Tag::from_bytes(b"wght"),
-            value: weight,
-        }]);
-        faces.push(f);
+        let face = Face::from_slice(include_bytes!("../fonts/NotoNaskhArabic.ttf"), 0).unwrap();
+        faces.push(naskh_weight(face, weight));
     }
     for data in family!("LiberationMono") {
         faces.push(Face::from_slice(data, 0).unwrap());
@@ -108,39 +113,52 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     faces
 });
 impl Font {
-    pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
-        let base = match name.to_ascii_lowercase().as_str() {
+    fn family(name: &str) -> Option<u8> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "calibri" | "carlito" => 0,
             "cambria" | "caladea" => 4,
             "arial" | "liberation sans" => 8,
             "times" | "times new roman" | "liberation serif" => 12,
             "noto naskh arabic" => 16,
             "courier new" | "liberation mono" | "monospace" => 18,
-            _ => 0,
-        };
+            #[cfg(not(feature = "bundled-fonts"))]
+            "noto sans symbols 2" => 22,
+            #[cfg(not(feature = "bundled-fonts"))]
+            "noto emoji" => 23,
+            _ => return None,
+        })
+    }
+    fn variant(base: u8, bold: bool, italic: bool) -> Self {
+        if base >= 22 {
+            return Self(base);
+        }
         Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
     }
-    pub fn face(self) -> &'static ttf_parser::Face<'static> {
-        self.buzz()
+    pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
+        Self::variant(Self::family(name).unwrap_or(0), bold, italic).with_requested_bold(bold)
     }
-    fn fallback(self, g: &str) -> Self {
+    #[cfg(feature = "bundled-fonts")]
+    pub fn face(self) -> &'static ttf_parser::Face<'static> {
+        self.try_face().expect("bundled font face")
+    }
+    fn fallback(self, g: &str) -> Result<Self, Error> {
         let covers = |font: Self| {
             g.chars().all(|c| {
                 c.is_control()
                     || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{fe0f}' | '\u{feff}')
-                    || font.face().glyph_index(c).is_some()
+                    || font.try_face().is_some_and(|f| f.glyph_index(c).is_some())
             })
         };
+        let primary = self.primary().ok_or(Error::Font)?;
+        if covers(primary) {
+            return Ok(primary);
+        }
         let weight = self.bold() as u8;
-        [
-            self,
-            Self(16 + weight),
-            Self(8 + weight),
-            Self(22),
-            Self(23),
-        ]
-        .into_iter()
-        .find(|&font| covers(font))
-        .unwrap_or(self)
+        Ok([Self(16 + weight), Self(8 + weight), Self(22), Self(23)]
+            .into_iter()
+            .filter_map(Self::loaded)
+            .find(|&font| covers(font))
+            .unwrap_or(primary))
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -440,7 +458,9 @@ impl Paragraph<'_> {
                 Direction::LeftToRight
             });
             buf.guess_segment_properties();
-            let face = u.font.buzz();
+            let Some(face) = u.font.try_buzz() else {
+                continue;
+            };
             grow(&mut line.metrics, u.font.metrics(u.style.size));
             let scale = u.style.size / face.units_per_em() as f32;
             let mut plans = self.plans.borrow_mut();
@@ -597,7 +617,9 @@ impl Paragraph<'_> {
         let mut stretch = HashSet::new();
         let mut remaining = extra * 0.75;
         for (_, a) in candidates {
-            let f = a.font.face();
+            let Some(f) = a.font.try_face() else {
+                continue;
+            };
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
@@ -898,7 +920,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
             span: matched.map(|_| index),
             style,
             level: Level::ltr(),
-            font: style.font.fallback(&display[offset..]),
+            font: style.font.fallback(&display[offset..])?,
         });
     }
     close(&mut display, &mut literal);
@@ -925,7 +947,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let mut full = p.shape(0..units.len(), &empty, false);
     if units.is_empty() {
         let style = spans.first().map_or_else(Style::default, |s| s.style);
-        full.metrics = style.font.metrics(style.size);
+        full.metrics = style.font.try_metrics(style.size).ok_or(Error::Font)?;
         return Ok(vec![full]);
     }
     let mut widths = vec![0.; text.len() + 1];
@@ -991,8 +1013,8 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
         if end < units.len() && lines.len() + 1 == options.max_lines {
             line.truncated = true;
             if options.ellipsis {
-                let font = units[start].style.font.fallback("…");
-                let face = font.face();
+                let font = units[start].style.font.fallback("…")?;
+                let face = font.try_face().ok_or(Error::Font)?;
                 if let Some(id) = face.glyph_index('…') {
                     let size = units[start].style.size;
                     let advance = face.glyph_hor_advance(id).unwrap_or_default() as f32 * size
@@ -1057,23 +1079,117 @@ pub fn measure(text: &str, spans: &[Span], mut options: Options) -> Result<Line,
     Ok(layout(text, spans, options)?.remove(0))
 }
 
-#[test]
-fn short_context() {
-    layout(&"aس".repeat(500), &[], Options::default()).unwrap();
-}
-#[test]
-fn registered_weight() {
-    let db = FontRegistry::default();
-    for i in 0..2 {
-        let font = db
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn font_bytes(file: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fonts")
+                .join(file),
+        )
+        .unwrap()
+    }
+
+    fn register_base() -> (Font, Font) {
+        let db = FontRegistry::default();
+        // Register in reverse order to exercise name-based fallback.
+        let arabic = db
             .register(
-                &format!("Test{i}"),
+                "Noto Naskh Arabic",
                 400,
                 false,
-                include_bytes!("../fonts/Carlito-Regular.ttf"),
+                &font_bytes("NotoNaskhArabic.ttf"),
                 0,
             )
             .unwrap();
-        assert_eq!(font.fallback("س"), Font(16))
+        let latin = db
+            .register("Carlito", 400, false, &font_bytes("Carlito-Regular.ttf"), 0)
+            .unwrap();
+        assert_eq!(db.resolve("carlito", 400, false), latin);
+        assert_eq!(db.resolve("Noto Naskh Arabic", 400, false), arabic);
+        (latin, arabic)
+    }
+
+    #[test]
+    fn runtime_pack_matches_default_shaping() {
+        let (latin, arabic) = register_base();
+        for (text, font) in [("A12", latin), ("سَلَام", arabic)] {
+            let span = Span {
+                range: 0..text.len(),
+                style: Style {
+                    font,
+                    ..Style::default()
+                },
+            };
+            let actual = measure(text, &[span], Options::default()).unwrap();
+            let default = measure(text, &[], Options::default()).unwrap();
+            let positions = |line: &Line| {
+                line.glyphs
+                    .iter()
+                    .map(|g| (g.id, g.byte, g.x, g.y, g.advance))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(positions(&actual), positions(&default));
+            assert_eq!(actual.metrics.ascent, default.metrics.ascent);
+            assert_eq!(actual.metrics.descent, default.metrics.descent);
+            assert!(actual.glyphs.iter().all(|g| g.font == font));
+            let ids: Vec<_> = actual.glyphs.iter().map(|g| g.id).collect();
+            if font == latin {
+                assert_eq!(ids, [3, 400, 401]);
+                assert_eq!(actual.width, (1185. + 2. * 1038.) * 12. / 2048.);
+            } else {
+                assert!(actual.rtl);
+                assert_eq!(ids, [72, 11, 380, 69, 380, 35]);
+                assert!((actual.width - 1757. * 12. / 1000.).abs() < 0.001);
+                assert_eq!(actual.glyphs.iter().filter(|g| g.advance == 0.).count(), 2);
+            }
+        }
+        #[cfg(not(feature = "bundled-fonts"))]
+        {
+            assert!(std::ptr::eq(
+                Font::resolve("Calibri", false, false).try_face().unwrap(),
+                latin.try_face().unwrap(),
+            ));
+            assert!(std::ptr::eq(
+                Font::resolve("Noto Naskh Arabic", false, false)
+                    .try_face()
+                    .unwrap(),
+                arabic.try_face().unwrap(),
+            ));
+            let mixed = measure("العَرَبِيَّة A12 ٣٤", &[], Options::default()).unwrap();
+            assert!(mixed.glyphs.iter().all(|g| g.id != 0));
+            assert!(mixed.glyphs.iter().any(|g| g.font == latin));
+            assert!(mixed.glyphs.iter().any(|g| g.font == arabic));
+        }
+    }
+
+    #[test]
+    fn short_context() {
+        register_base();
+        layout(&"aس".repeat(500), &[], Options::default()).unwrap();
+    }
+    #[test]
+    fn registered_weight() {
+        register_base();
+        let db = FontRegistry::default();
+        for i in 0..2 {
+            let font = db
+                .register(
+                    &format!("Test{i}"),
+                    400,
+                    false,
+                    &font_bytes("Carlito-Regular.ttf"),
+                    0,
+                )
+                .unwrap();
+            assert_eq!(
+                font.fallback("س").unwrap(),
+                Font::resolve("Noto Naskh Arabic", false, false)
+                    .primary()
+                    .unwrap()
+            )
+        }
     }
 }

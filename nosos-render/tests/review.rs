@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // These tests draw through the plain entry point, which is kept for hosts
 // that do not show the result to a reader.
+#![cfg(feature = "bundled-fonts")]
 #![allow(deprecated)]
 // Review reproductions. Each test asserts the CORRECT behaviour; a failure demonstrates a defect.
 use nosos_core::*;

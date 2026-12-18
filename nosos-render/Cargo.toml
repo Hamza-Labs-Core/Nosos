@@ -6,6 +6,10 @@ version="0.1.0"
 edition="2021"
 rust-version="1.95"
 
+[features]
+default=["bundled-fonts"]
+bundled-fonts=["nosos-core/bundled-fonts","nosos-text/bundled-fonts"]
+
 [dependencies]
 nosos-core.workspace=true
 nosos-text.workspace=true

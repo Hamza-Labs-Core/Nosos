@@ -6,7 +6,7 @@ resolver="2"
 
 [workspace.dependencies]
 slint={version="=1.19.1",default-features=false,features=["std","compat-1-2"]}
-nosos-text={path="nosos-text"}
-nosos-core={path="nosos-core"}
+nosos-text={path="nosos-text",default-features=false}
+nosos-core={path="nosos-core",default-features=false}
 nosos-render={path="nosos-render"}
 nosos-slint={path="nosos-slint"}

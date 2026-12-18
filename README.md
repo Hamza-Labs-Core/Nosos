@@ -66,7 +66,24 @@ Use one paragraph per call. Supply sorted, disjoint UTF-8 byte ranges. An empty 
 
 Use measure for one-line measurement and set Options::ellipsis to elide text. Options also supports first_line_indent, max_lines, limits, language, OpenType features, letter_spacing, tab_width and kashida. Supply a static Feature slice for settings such as tnum, liga, kern and locl. Errors are typed and non-exhaustive. Default text limits are 32 KiB, 4,096 spans and 256 bytes per grapheme. The viewer uses a larger bounded profile.
 
-FontRegistry::register accepts trusted embedded fonts, weights and italic flags. Call load_system_fonts before resolve for system discovery. The process retains up to 32 extra faces and 64 MiB of registered bytes so display lists keep stable font identifiers. Built-in aliases work without a system scan. Never register fonts from attachments.
+`FontRegistry::register` accepts trusted font bytes, weights and italic flags. On native targets, call `load_system_fonts` before `resolve` for system discovery. The process retains up to 32 extra faces and 64 MiB of registered bytes so display lists keep stable font identifiers. Built-in aliases work without a system scan. Never register fonts from attachments.
+
+### Using external fonts
+
+The default `bundled-fonts` feature embeds the desktop fonts. For a shared font pack, set `default-features = false` on every direct dependency on `nosos-text`, `nosos-core` and `nosos-render`. Cargo combines features across dependencies. WASM builds omit system font discovery and atomic disk saves. Byte-based `parse`, `write_docx` and `render_checked` remain available.
+
+The [font pack manifest](nosos-text/fonts/manifest.json) lists the base and optional extended faces. Verify each decoded TTF's length and SHA-256 against a trusted copy of the manifest before registration. Paths are relative to the manifest and every face uses index 0. Register both base faces before layout.
+
+```rust
+fn install_base(carlito: &[u8], naskh: &[u8]) -> Result<(), nosos_text::Error> {
+    let fonts = nosos_text::FontRegistry::default();
+    fonts.register("Carlito", 400, false, carlito, 0)?;
+    fonts.register("Noto Naskh Arabic", 400, false, naskh, 0)?;
+    Ok(())
+}
+```
+
+Before registration, `layout` and `measure` return `Error::Font`. Use `Font::try_face` to check availability before calling `face` or `metrics`. Register optional faces as needed and lay out the document again. The Arabic bold face reuses the base variable font at weight 700. Existing glyphs keep their original outlines.
 
 Ligature interiors use evenly divided grapheme advances. `Line::selection` returns visual x ranges for a logical byte range. Generated tatweels and displayed digits preserve source offsets.
 
@@ -107,6 +124,6 @@ Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered a
 
 ## License
 
-Nosos code is distributed under [MPL-2.0](LICENSE). The bundled fonts retain their own SIL Open Font Licenses in [nosos-text/fonts](nosos-text/fonts). Carlito and Caladea substitute for Calibri and Cambria. Liberation Sans and Serif substitute for Arial and Times New Roman. Noto Naskh Arabic provides Arabic shaping. Noto Emoji, Noto Sans Symbols 2 and Liberation Mono cover common symbols, monochrome emoji and monospace text. **Hosts must ship all bundled OFL texts and copyright notices because the fonts are compiled into the binary.** Carlito, Caladea and Noto Naskh Arabic come from Google Fonts. Liberation comes from Debian's fonts-liberation2 2.1.5-1 package.
+Nosos code is distributed under [MPL-2.0](LICENSE). The bundled fonts retain their own SIL Open Font Licenses in [nosos-text/fonts](nosos-text/fonts). Carlito and Caladea substitute for Calibri and Cambria. Liberation Sans and Serif substitute for Arial and Times New Roman. Noto Naskh Arabic provides Arabic shaping. Noto Emoji, Noto Sans Symbols 2 and Liberation Mono cover common symbols, monochrome emoji and monospace text. **Hosts must ship the OFL texts and copyright notices for all fonts they distribute, including those in external packs.** Carlito, Caladea and Noto Naskh Arabic come from Google Fonts. Liberation comes from Debian's fonts-liberation2 2.1.5-1 package.
 
 Slint is used under its royalty-free license. The standalone viewer includes the AboutSlint widget in its About dialog. The reusable nosos-slint component does not require a badge of its own. Applications embedding it must meet [Slint's license terms](https://slint.dev/pricing.html), including applicable attribution requirements.

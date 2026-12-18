@@ -30,7 +30,30 @@ fn odt(xml: &str) -> Vec<u8> {
         ),
     )])
 }
+fn ensure_fonts() {
+    #[cfg(all(not(feature = "bundled-fonts"), not(target_arch = "wasm32")))]
+    {
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| {
+            let registry = nosos_text::FontRegistry::default();
+            let fonts =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nosos-text/fonts");
+            for (name, weight, italic, file) in [
+                ("Carlito", 400, false, "Carlito-Regular.ttf"),
+                ("Carlito", 700, false, "Carlito-Bold.ttf"),
+                ("Carlito", 400, true, "Carlito-Italic.ttf"),
+                ("Carlito", 700, true, "Carlito-BoldItalic.ttf"),
+                ("Noto Naskh Arabic", 400, false, "NotoNaskhArabic.ttf"),
+                ("Noto Naskh Arabic", 700, false, "NotoNaskhArabic.ttf"),
+            ] {
+                let bytes = std::fs::read(fonts.join(file)).unwrap();
+                registry.register(name, weight, italic, &bytes, 0).unwrap();
+            }
+        });
+    }
+}
 fn golden(name: &str, bytes: Vec<u8>) {
+    ensure_fonts();
     let pages = layout(&parse(&bytes).unwrap()).unwrap();
     let pix = nosos_render::render(&pages[0], 2.).unwrap();
     let path = format!("{}/../docs/{name}.png", env!("CARGO_MANIFEST_DIR"));
@@ -73,6 +96,7 @@ fn arabic() {
 }
 #[test]
 fn mixed_break() {
+    ensure_fonts();
     let p = layout(
         &parse(&doc(
             "<w:p><w:r><w:t>hello مرحبا</w:t><w:br w:type=\"page\"/><w:t>world</w:t></w:r></w:p>",
@@ -86,6 +110,7 @@ fn mixed_break() {
 }
 #[test]
 fn odf_list_table_image() {
+    ensure_fonts();
     let d=parse(&odt(r#"<text:list><text:list-item><text:p>أهلا</text:p></text:list-item></text:list><table:table><table:table-row><table:table-cell><text:p>cell</text:p></table:table-cell></table:table-row></table:table><text:p><draw:image xlink:href="https://invalid.example/p"/></text:p>"#)).unwrap();
     assert_eq!(d.external.len(), 1);
     let p = layout(&d).unwrap();
@@ -123,6 +148,7 @@ fn forbidden() {
 
 #[test]
 fn inheritance_review_and_links() {
+    ensure_fonts();
     let xml = word(
         r#"<w:p><w:pPr><w:pStyle w:val="leaf"/></w:pPr><w:hyperlink r:id="a"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:del><w:r><w:delText>old</w:delText></w:r></w:del><w:ins><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:p><w:r><w:drawing><a:blip r:link="b"/></w:drawing><w:drawing><a:blip r:embed="bad"/></w:drawing></w:r></w:p>"#,
     );
@@ -175,6 +201,7 @@ fn inheritance_review_and_links() {
 }
 #[test]
 fn merged_paginated_table() {
+    ensure_fonts();
     let row="<w:tr><w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr><w:p><w:r><w:t>data</w:t></w:r></w:p></w:tc></w:tr>";
     let d = parse(&doc(&format!("<w:tbl>{}</w:tbl>", row.repeat(50)))).unwrap();
     let Block::Table(rows) = &d.blocks[0] else {
@@ -193,6 +220,7 @@ fn merged_paginated_table() {
 }
 #[test]
 fn inline_png() {
+    ensure_fonts();
     let mut w = ZipWriter::new(Cursor::new(vec![]));
     w.start_file("word/document.xml", SimpleFileOptions::default())
         .unwrap();
@@ -237,6 +265,7 @@ fn zip_limits() {
 }
 #[test]
 fn odt_styles_and_breaks() {
+    ensure_fonts();
     let data=pack(&[("content.xml",r#"<document-content><automatic-styles><style name="P" parent-style-name="Base"><paragraph-properties break-before="page" writing-mode="rl-tb"/></style></automatic-styles><body><text><p>page one</p><p style-name="P">نصوص</p></text></body></document-content>"#),("styles.xml","<styles><style name='Base'><text-properties font-weight='bold' font-size='16pt'/></style></styles>")]);
     let d = parse(&data).unwrap();
     let Block::Paragraph(p) = &d.blocks[1] else {
@@ -248,6 +277,7 @@ fn odt_styles_and_breaks() {
 }
 #[test]
 fn odf_revision_markers() {
+    ensure_fonts();
     let d=parse(&odt(r#"<text:tracked-changes><text:changed-region text:id="d"><text:deletion><text:p>old</text:p></text:deletion></text:changed-region><text:changed-region text:id="i"><text:insertion/></text:changed-region></text:tracked-changes><text:p><text:change text:change-id="d"/><text:change-start text:change-id="i"/>new<text:change-end text:change-id="i"/></text:p>"#)).unwrap();
     let Block::Paragraph(p) = &d.blocks[0] else {
         panic!()
