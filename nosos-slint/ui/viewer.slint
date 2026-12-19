@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { Button, LineEdit, ListView, Slider } from "std-widgets.slint";
+// Alexandria is the typeface of the interface, in Arabic and English. It is
+// embedded so the chrome does not depend on the fonts of the machine. Pages
+// are drawn by the document renderer with the fonts of nosos-text.
+import "../../assets/fonts/Alexandria.ttf";
 export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
 export component DocumentViewer inherits Rectangle {

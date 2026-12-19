@@ -23,6 +23,7 @@ slint::slint! {
         icon: @image-url("../assets/logo.png");
         title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
         preferred-width: 1360px; preferred-height: 840px;
+        default-font-family: "Alexandria";
         min-width: 900px; min-height: 530px;
         in property <EditorState> state <=> view.state;
         in property <image> paper <=> view.paper;
