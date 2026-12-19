@@ -1,16 +1,55 @@
 // SPDX-License-Identifier: MPL-2.0
-import { Button, LineEdit, ListView, Slider } from "std-widgets.slint";
+import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { TitleBar, CommandPalette, PaletteCommand } from "titlebar.slint";
 // Alexandria is the typeface of the interface, in Arabic and English. It is
 // embedded so the chrome does not depend on the fonts of the machine. Pages
 // are drawn by the document renderer with the fonts of nosos-text.
 import "../../assets/fonts/Alexandria.ttf";
 export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
+// A button of the ribbon, drawn with the tokens of the chrome.
+component Tool inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: label;
+    callback clicked();
+    horizontal-stretch: 0;
+    min-width: word.preferred-width + 20px;
+    height: 28px;
+    border-radius: Tokens.radius;
+    background: touch.has-hover ? Tokens.control : Tokens.base;
+    border-width: 1px;
+    border-color: touch.has-hover ? Tokens.border-strong : Tokens.border-card;
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-action-default => { root.clicked(); }
+    word := Text {
+        text: root.label;
+        color: Tokens.ink-secondary;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
 export component DocumentViewer inherits Rectangle {
     in property <int> pages;
     in property <float> paper-width;
     in property <float> paper-height;
-    in-out property <bool> dark: false;
+    in-out property <bool> dark <=> Tokens.dark;
+    // The name of the document, for the title bar.
+    in property <string> doc-title;
+    // The window is maximized. The host keeps this up to date.
+    in property <bool> maximized;
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+    callback start-drag();
+    callback switch-app(string);
+    pure callback app-installed(string) -> bool;
+    // The commands that match the words typed. The host adds the search of
+    // the document for them.
+    pure callback filter-commands([PaletteCommand], string) -> [PaletteCommand];
     in-out property <bool> rtl: true;
     in-out property <float> zoom: 0;
     in property <[SheetSize]> sizes;
@@ -62,7 +101,9 @@ export component DocumentViewer inherits Rectangle {
     changed view-top => { root.report(); }
     changed view-height => { root.report(); }
     changed scale => { root.report(); }
-    background: dark ? #202328 : #e8ebef;
+    background: Tokens.stage;
+    init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     function jump(page: int, y: float) {
         if page >= 0 {
             book.content-y = -min((page < sizes.length ? sizes[page].offset * root.scale * 1px + page * root.gap : page * stride) + max(0px, y * root.scale * 1px - book.height / 3), max(0px, book.content-height - book.height));
@@ -72,42 +113,111 @@ export component DocumentViewer inherits Rectangle {
         let i = root.find(query.text, back);
         root.jump(i, root.match-y);
     }
+    // Opens the command palette (Ctrl+K).
+    public function open-palette() { palette.show(); }
+    function zoom-in() { root.zoom = min(4, root.scale * 1.2); }
+    function zoom-out() { root.zoom = max(0.25, root.scale / 1.2); }
+    function run(id: string, value: string) {
+        if id == "find" { query.text = value; root.search(false); }
+        else if id == "find-next" { root.search(false); }
+        else if id == "find-previous" { root.search(true); }
+        else if id == "copy" { root.copy(); }
+        else if id == "zoom-in" { root.zoom-in(); }
+        else if id == "zoom-out" { root.zoom-out(); }
+        else if id == "fit" { root.zoom = 0; }
+        else if id == "theme" { root.dark = !root.dark; }
+        else if id == "about" { root.about(); }
+        else if id == "suite" { root.switch-app(value); }
+        else if id == "window-minimize" { root.minimize(); }
+        else if id == "window-maximize" { root.toggle-maximize(); }
+        else if id == "window-close" { root.close-window(); }
+    }
+    // Every command of the viewer, for the palette. The first is completed
+    // by the host with the words typed.
+    private property <[PaletteCommand]> commands: [
+        { id: "find", label: root.rtl ? "بحث في المستند: " : "Find in document: " },
+        { id: "find-next", label: root.rtl ? "النتيجة التالية" : "Next match" },
+        { id: "find-previous", label: root.rtl ? "النتيجة السابقة" : "Previous match" },
+        { id: "copy", label: root.rtl ? "نسخ النص المحدد" : "Copy the selected text", keys: "Ctrl+C" },
+        { id: "zoom-in", label: root.rtl ? "تكبير العرض" : "Zoom in" },
+        { id: "zoom-out", label: root.rtl ? "تصغير العرض" : "Zoom out" },
+        { id: "fit", label: root.rtl ? "ملاءمة العرض" : "Fit width" },
+        { id: "theme", label: root.dark ? (root.rtl ? "المظهر الفاتح" : "Light theme") : (root.rtl ? "المظهر الداكن" : "Dark theme") },
+        { id: "about", label: root.rtl ? "عن نصوص" : "About Nosos" },
+        { id: "suite", value: "maktab", label: root.rtl ? "فتح مكتب" : "Open Maktab" },
+        { id: "suite", value: "jadawel", label: root.rtl ? "فتح جداول" : "Open Jadawel" },
+        { id: "suite", value: "shara2e7", label: root.rtl ? "فتح شرائح" : "Open Shara2e7" },
+        { id: "suite", value: "wathaeq", label: root.rtl ? "فتح وثائق" : "Open Wathaeq" },
+        { id: "suite", value: "rosoom", label: root.rtl ? "فتح رسوم" : "Open Rosoom" },
+        { id: "suite", value: "bareed", label: root.rtl ? "فتح بريد" : "Open Bareed" },
+        { id: "window-minimize", label: root.rtl ? "تصغير النافذة" : "Minimize window" },
+        { id: "window-maximize", label: root.maximized ? (root.rtl ? "استعادة النافذة" : "Restore window") : (root.rtl ? "تكبير النافذة" : "Maximize window") },
+        { id: "window-close", label: root.rtl ? "إغلاق" : "Close", keys: "Alt+F4" },
+    ];
     keys := FocusScope {
         key-pressed(e) => {
+            if e.modifiers.control && (e.text == "k" || e.text == "K") { root.open-palette(); return accept; }
             if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
             if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
             return reject;
         }
     }
     VerticalLayout {
-        spacing: 8px;
-        padding: 8px;
-        HorizontalLayout {
-            spacing: 5px;
-            if root.rtl: Button { text: "عن"; clicked => { root.about(); } }
-            if root.rtl: Button { text: root.dark ? "☀" : "☾"; clicked => { root.dark = !root.dark; } }
-            if root.rtl: Button { text: "نسخ"; clicked => { root.copy(); } }
-            if root.rtl: Button { text: "−"; clicked => { root.zoom = max(0.25, root.scale / 1.2); } }
-            if root.rtl: Button { text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
-            if root.rtl: Button { text: "+"; clicked => { root.zoom = min(4, root.scale * 1.2); } }
-            if root.rtl: Button { text: "التالي"; clicked => { root.search(false); } }
-            if root.rtl: Button { text: "السابق"; clicked => { root.search(true); } }
-            Text { text: root.status; color: root.dark ? white : black; horizontal-stretch: 0; }
-            query := LineEdit {
-                placeholder-text: root.rtl ? "بحث في المستند" : "Find in document";
-                horizontal-stretch: 1;
-                accepted => { root.search(false); }
-            }
-            if !root.rtl: Button { text: "Previous"; clicked => { root.search(true); } }
-            if !root.rtl: Button { text: "Next"; clicked => { root.search(false); } }
-            if !root.rtl: Button { text: "+"; clicked => { root.zoom = min(4, root.scale * 1.2); } }
-            if !root.rtl: Button { text: "Fit width"; clicked => { root.zoom = 0; } }
-            if !root.rtl: Button { text: "−"; clicked => { root.zoom = max(0.25, root.scale / 1.2); } }
-            if !root.rtl: Button { text: "Copy"; clicked => { root.copy(); } }
-            if !root.rtl: Button { text: root.dark ? "☀" : "☾"; clicked => { root.dark = !root.dark; } }
-            if !root.rtl: Button { text: "About"; clicked => { root.about(); } }
+        spacing: 0px;
+        padding: 0px;
+        TitleBar {
+            rtl: root.rtl;
+            dark: root.dark;
+            doc-title: root.doc-title;
+            maximized: root.maximized;
+            app-installed(id) => { return root.app-installed(id); }
+            open-palette => { root.open-palette(); }
+            toggle-theme => { root.dark = !root.dark; }
+            minimize => { root.minimize(); }
+            toggle-maximize => { root.toggle-maximize(); }
+            close => { root.close-window(); }
+            start-drag => { root.start-drag(); }
+            switch-app(id) => { root.switch-app(id); }
         }
-        if root.error-text != "": Text { text: root.error-text; color: root.dark ? #ffc5c5 : #9b1b1b; }
+        // The ribbon: copy, zoom and the search of the document.
+        Rectangle {
+            background: Tokens.surface;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
+            HorizontalLayout {
+                spacing: 5px;
+                padding: 6px;
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: stretch;
+                if root.rtl: Tool { label: "عن"; hint: "عن نصوص"; clicked => { root.about(); } }
+                if root.rtl: Tool { label: "نسخ"; clicked => { root.copy(); } }
+                if root.rtl: Tool { label: "−"; hint: "تصغير العرض"; clicked => { root.zoom-out(); } }
+                if root.rtl: Tool { label: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
+                if root.rtl: Tool { label: "+"; hint: "تكبير العرض"; clicked => { root.zoom-in(); } }
+                if root.rtl: Tool { label: "التالي"; clicked => { root.search(false); } }
+                if root.rtl: Tool { label: "السابق"; clicked => { root.search(true); } }
+                Text { text: root.status; color: Tokens.ink-body; font-size: 12px; vertical-alignment: center; horizontal-stretch: 0; }
+                query := LineEdit {
+                    placeholder-text: root.rtl ? "بحث في المستند" : "Find in document";
+                    horizontal-stretch: 1;
+                    accepted => { root.search(false); }
+                }
+                if !root.rtl: Tool { label: "Previous"; clicked => { root.search(true); } }
+                if !root.rtl: Tool { label: "Next"; clicked => { root.search(false); } }
+                if !root.rtl: Tool { label: "+"; hint: "Zoom in"; clicked => { root.zoom-in(); } }
+                if !root.rtl: Tool { label: "Fit width"; clicked => { root.zoom = 0; } }
+                if !root.rtl: Tool { label: "−"; hint: "Zoom out"; clicked => { root.zoom-out(); } }
+                if !root.rtl: Tool { label: "Copy"; clicked => { root.copy(); } }
+                if !root.rtl: Tool { label: "About"; hint: "About Nosos"; clicked => { root.about(); } }
+            }
+        }
+        if root.error-text != "": Rectangle {
+            background: Tokens.err-bg;
+            HorizontalLayout {
+                padding: 8px;
+                Text { text: root.error-text; color: Tokens.err-ink; wrap: word-wrap; }
+            }
+        }
         VerticalLayout {
             spacing: 0px;
             vertical-stretch: 1;
@@ -205,7 +315,7 @@ export component DocumentViewer inherits Rectangle {
                         height: 26px;
                         width: parent.width;
                         horizontal-alignment: center;
-                        color: root.dark ? white : #24292e;
+                        color: Tokens.ink-body;
                         text: i + 1;
                     }
                     tap := TouchArea { clicked => { root.jump(i,0); } }
@@ -256,5 +366,14 @@ export component DocumentViewer inherits Rectangle {
         }
         }
         pan := Slider { minimum: 0; maximum: 1; value: root.rtl ? 1 : 0; visible: root.scale * root.paper-width * 1px > book.width; }
+    }
+    palette := CommandPalette {
+        y: 40px;
+        height: root.height - 40px;
+        rtl: root.rtl;
+        commands: root.commands;
+        filter(all, typed) => { return root.filter-commands(all, typed); }
+        run(id, value) => { root.run(id, value); }
+        dismissed => { keys.focus(); }
     }
 }

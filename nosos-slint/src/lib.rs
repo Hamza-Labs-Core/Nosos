@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Slint bridge. The embeddable component lives in ui/viewer.slint.
+pub mod chrome;
 mod editor;
 pub use editor::{EditorController, EditorState, EditorWindow, OutlineItem, PaperMark};
 use nosos_core::{Page, Rect, Result};
@@ -14,12 +15,34 @@ slint::slint! {
     #[edition = "1.19"]
     import { AboutSlint, Button } from "std-widgets.slint";
     import { DocumentViewer, Highlight, SheetSize } from "ui/viewer.slint";
+    import { Tokens } from "ui/tokens.slint";
+    import { ResizeFrame } from "ui/titlebar.slint";
+    export { PaletteCommand } from "ui/titlebar.slint";
     export component ViewerWindow inherits Window {
-        title: "نصوص  ·  Nosos";
+        title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
         default-font-family: "Alexandria";
         icon: @image-url("../assets/logo.png");
         preferred-width: 990px;
         preferred-height: 780px;
+        // The Maktab title bar takes the place of the frame of the system.
+        no-frame: true;
+        background: Tokens.base;
+        in property <string> doc-title <=> view.doc-title;
+        in property <bool> is-maximized;
+        callback minimize <=> view.minimize;
+        callback toggle-maximize <=> view.toggle-maximize;
+        callback close-window <=> view.close-window;
+        callback start-drag <=> view.start-drag;
+        callback switch-app <=> view.switch-app;
+        pure callback app-installed <=> view.app-installed;
+        pure callback filter-commands <=> view.filter-commands;
+        // Pressed on an edge or a corner: the host resizes the window from it.
+        callback start-resize(string);
+        // The size changed: the host reads again whether it is maximized.
+        callback resized();
+        changed width => { root.resized(); }
+        changed height => { root.resized(); }
+        public function open-palette() { view.open-palette(); }
         in property <int> pages <=> view.pages;
         in property <float> paper-width <=> view.paper-width;
         in property <float> paper-height <=> view.paper-height;
@@ -51,13 +74,25 @@ slint::slint! {
         forward-focus: view;
         callback activate <=> view.activate;
         callback link(string);
-        view := DocumentViewer { about => { about-popup.show(); } }
+        view := DocumentViewer { maximized: root.is-maximized; about => { about-popup.show(); } }
+        if !root.is-maximized: Rectangle {
+            border-width: 1px;
+            border-color: Tokens.border-control;
+        }
+        ResizeFrame {
+            enabled: !root.is-maximized;
+            resize(edge) => { root.start-resize(edge); }
+        }
         about-popup := PopupWindow {
             width: 360px; height: 210px;
             x: (root.width - self.width)/2; y: (root.height - self.height)/2;
-            Rectangle { background: white;
+            Rectangle {
+                background: Tokens.popover;
+                border-width: 1px;
+                border-color: Tokens.border-strong;
+                border-radius: 10px;
                 VerticalLayout { padding: 12px;
-                    Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: black; }
+                    Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: Tokens.ink-primary; }
                     AboutSlint {}
                     Button { text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
                 }
@@ -606,6 +641,56 @@ fn invalidate(model: &VecModel<i32>, i: usize) {
         model.set_row_data(i, old.wrapping_add(1))
     }
 }
+/// Connects the title bar of a viewer window: the command palette, the
+/// suite switcher and the window buttons. [`window`] does this; a window made
+/// with `ViewerWindow::new` to show an error needs it too.
+pub fn attach_chrome(win: &ViewerWindow) {
+    win.on_filter_commands(|all, query| {
+        let typed = query.trim();
+        let shown = all
+            .iter()
+            .filter_map(|command| {
+                if command.id == "find" {
+                    // The search of the document for the words typed.
+                    (!typed.is_empty()).then(|| PaletteCommand {
+                        value: typed.into(),
+                        label: format!("{}{typed}", command.label).into(),
+                        ..command
+                    })
+                } else {
+                    chrome::matches(&command.label, typed).then_some(command)
+                }
+            })
+            .collect::<Vec<_>>();
+        Rc::new(VecModel::from(shown)).into()
+    });
+    win.on_app_installed(|app| chrome::installed(&app).is_some());
+    win.on_switch_app(|app| chrome::switch_to(&app));
+    let weak = win.as_weak();
+    win.on_minimize(move || {
+        if let Some(win) = weak.upgrade() {
+            win.window().set_minimized(true);
+        }
+    });
+    let weak = win.as_weak();
+    win.on_toggle_maximize(move || {
+        if let Some(win) = weak.upgrade() {
+            win.set_is_maximized(chrome::toggle_maximized(win.window()));
+        }
+    });
+    let weak = win.as_weak();
+    win.on_resized(move || {
+        if let Some(win) = weak.upgrade() {
+            win.set_is_maximized(win.window().is_maximized());
+        }
+    });
+    let weak = win.as_weak();
+    win.on_close_window(move || {
+        if let Some(win) = weak.upgrade() {
+            chrome::request_close(win.window());
+        }
+    });
+}
 pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     open(session, Arc::new(Probe::default()))
 }
@@ -623,6 +708,7 @@ fn open(
     probe: Arc<Probe>,
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     let win = ViewerWindow::new()?;
+    attach_chrome(&win);
     win.set_pages(session.pages.len() as i32);
     win.set_paper_width(session.pages[0].width);
     win.set_paper_height(session.pages[0].height);

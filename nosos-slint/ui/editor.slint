@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { TitleBar, CommandPalette, PaletteCommand } from "titlebar.slint";
 // The interface typeface; see viewer.slint.
 import "../../assets/fonts/Alexandria.ttf";
 
 export struct EditorState {
-    name: string, dirty: bool, undo: bool, redo: bool,
+    name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
     page: int, pages: int, words: int, block: int, zoom: int, version: int,
     w: float, h: float, x: float, y: float, caret-height: float,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
@@ -25,6 +27,8 @@ component Action inherits Rectangle {
     in property <string> hint: label;
     in property <string> kind;
     in property <bool> active;
+    // An active toggle is filled with the accent, not tinted with it.
+    in property <bool> solid;
     in property <bool> enabled: true;
     in property <string> path;
     in property <bool> heavy;
@@ -36,21 +40,18 @@ component Action inherits Rectangle {
     accessible-enabled: enabled;
     Tooltip { text: @markdown("\{root.hint}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
-    private property <bool> rail: kind == "rail";
     private property <bool> primary: kind == "primary";
     private property <bool> segment: kind == "segment";
-    private property <color> ink: rail ? (active ? #fff : #ffffff9e) :
-        primary ? (p.page == #141414 ? #080808 : #fff) :
+    private property <color> ink: primary ? Tokens.on-accent :
         segment ? (active ? p.primary : p.muted) :
-        active ? p.accent : kind == "quiet" ? p.muted : p.icon;
+        active ? (solid ? Tokens.on-accent : Tokens.accent-ink) : kind == "quiet" ? p.muted : p.icon;
     opacity: enabled ? 1 : 0.42;
-    background: rail ? (active || touch.has-hover ? #ffffff29 : transparent) :
-        primary ? (p.page == #141414 ? #fff : #080808) :
-        segment && active ? p.page : touch.has-hover ? p.hover :
-        active || kind == "chip" ? p.chip : kind == "ghost" ? p.subtle : transparent;
-    border-color: p.divider;
+    background: primary ? (touch.has-hover ? Tokens.accent-hover : Tokens.accent) :
+        segment && active ? p.chip : active ? (solid ? Tokens.accent : Tokens.accent-soft) :
+        touch.has-hover ? p.hover : kind == "chip" ? p.chip : kind == "ghost" ? p.chip : transparent;
+    border-color: touch.has-hover ? Tokens.border-strong : p.divider;
     border-width: kind == "ghost" ? 1px : 0px;
-    border-radius: segment ? 4px : (rail || kind == "" || kind == "chip" ? 8px : 6px);
+    border-radius: segment ? 4px : Tokens.radius;
     if root.path != "": Path {
         width: 16px; height: 16px;
         x: root.label == "" ? (parent.width - self.width)/2 : root.mirror ? parent.width - 24px : 8px;
@@ -85,7 +86,7 @@ component Pick inherits Rectangle {
     callback before-open() -> bool;
     function open-menu() { if root.before-open() { popup.show(); } }
     background: tap.has-hover ? p.hover : chip ? p.chip : p.subtle;
-    border-color: p.divider; border-width: chip ? 0px : 1px; border-radius: 6px;
+    border-color: chip ? p.inner : p.divider; border-width: 1px; border-radius: Tokens.radius;
     accessible-role: button; accessible-label: hint; accessible-value: value;
     accessible-action-default => { root.open-menu(); }
     Tooltip { text: @markdown("\{root.hint}"); }
@@ -104,7 +105,7 @@ component Pick inherits Rectangle {
         x: 0px; y: root.height + 2px;
         width: root.width; height: 6px + root.choices.length * 30px;
         Rectangle {
-            background: root.p.page; border-color: root.p.inner; border-width: 1px; border-radius: 6px;
+            background: Tokens.popover; border-color: root.p.inner; border-width: 1px; border-radius: 8px;
             for choice[i] in root.choices: Action {
                 p: root.p; x: 3px; y: 3px + i * 30px; width: parent.width - 6px; height: 30px;
                 label: choice; active: choice == root.value;
@@ -129,11 +130,13 @@ export component DocumentEditor inherits Rectangle {
     in property <[OutlineItem]> outline;
     in property <string> notice;
     in-out property <bool> ui-rtl: true;
-    in-out property <bool> dark;
+    in-out property <bool> dark <=> Tokens.dark;
     in-out property <bool> nav-open: true;
     in-out property <bool> inspector-open: true;
     in-out property <string> dialog;
     in-out property <string> destination;
+    // The window is maximized. The host keeps this up to date.
+    in property <bool> maximized;
     private property <bool> thumbs;
     private property <bool> blink: true;
     private property <bool> composing: keys.preedit-text != "";
@@ -142,27 +145,37 @@ export component DocumentEditor inherits Rectangle {
     private property <length> panel-width: inspector-open ? 244px : 0px;
     private property <float> scale: state.zoom * 0.0124;
     private property <Palette> p: {
-        page: dark ? #141414 : #ffffff, subtle: dark ? #1a1a1a : #fafafa,
-        stage: dark ? #0d0d0d : #f5f5f5, hover: dark ? #222222 : #f5f3f5,
-        chip: dark ? #202020 : #f4f4f4, primary: dark ? #f2f2f2 : #080808,
-        strong: dark ? #ffffff : #000000, icon: dark ? #e5e5e5 : #111111,
-        muted: dark ? #9a9a9a : #777777, caption: dark ? #7a7a7a : #888888,
-        outer: dark ? #262626 : #e8e8e8, divider: dark ? #232323 : #eeeeee,
-        inner: dark ? #2e2e2e : #dddddd, accent: #2686eb, cursor: #2f6fe4,
-        green-bg: dark ? #1c2d20 : #e8f4e8, green: dark ? #6cbf86 : #3f8f52,
-        blue-bg: dark ? #17273b : #e7f0fd, blue: dark ? #6ea8f7 : #2768b6,
+        page: Tokens.panel, subtle: Tokens.surface,
+        stage: Tokens.stage, hover: Tokens.control,
+        chip: Tokens.base, primary: Tokens.ink-primary,
+        strong: Tokens.ink-primary, icon: Tokens.ink-secondary,
+        muted: Tokens.ink-body, caption: Tokens.ink-muted,
+        outer: Tokens.border-card, divider: Tokens.border-card,
+        inner: Tokens.border-control, accent: Tokens.accent, cursor: #2f6fe4,
+        green-bg: Tokens.valid-bg, green: Tokens.valid-ink,
+        blue-bg: Tokens.accent-soft, blue: Tokens.accent-ink,
     };
     callback command(string,string);
     callback input-edited(string,int);
     callback select-offsets(int,int);
+    // The window: the host moves, resizes, minimizes and closes it.
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+    callback start-drag();
+    callback switch-app(string);
+    pure callback app-installed(string) -> bool;
+    pure callback filter-commands([PaletteCommand], string) -> [PaletteCommand];
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
     callback hit(float,float,bool);
     pure callback thumbnail(int,bool,int) -> image;
-    background: p.page;
+    background: Tokens.panel;
     clip: true;
     forward-focus: keys;
+    init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
+    changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     public function focus-editor() { keys.focus(); root.blink = true; }
     public function sync-input(value: string, anchor: int, caret: int) {
         keys.text = value;
@@ -185,79 +198,100 @@ export component DocumentEditor inherits Rectangle {
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
         else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
+        else if name == "window-minimize" { root.minimize(); }
+        else if name == "window-maximize" { root.toggle-maximize(); }
+        else if name == "window-close" { root.close-window(); }
+        else if name == "suite" { root.switch-app(value); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog != "close" { filename.focus(); }
     }
-    pure function at(offset: length, span: length) -> length {
-        return root.ar ? root.width - 48px - offset - span : offset;
+    // Opens the command palette (Ctrl+K).
+    public function open-palette() {
+        if root.dialog != "" || !root.flush-composition() { return; }
+        palette.show();
     }
+    pure function at(offset: length, span: length) -> length {
+        return root.ar ? root.width - offset - span : offset;
+    }
+    // Every command of the editor, for the palette.
+    private property <[PaletteCommand]> commands: [
+        { id: "save", label: root.ar ? "حفظ باسم…" : "Save as…", keys: "Ctrl+S" },
+        { id: "export", label: root.ar ? "تصدير…" : "Export…" },
+        { id: "undo", label: root.ar ? "تراجع" : "Undo", keys: "Ctrl+Z" },
+        { id: "redo", label: root.ar ? "إعادة" : "Redo", keys: "Ctrl+Y" },
+        { id: "cut", label: root.ar ? "قص" : "Cut", keys: "Ctrl+X" },
+        { id: "copy", label: root.ar ? "نسخ" : "Copy", keys: "Ctrl+C" },
+        { id: "paste", label: root.ar ? "لصق" : "Paste", keys: "Ctrl+V" },
+        { id: "all", label: root.ar ? "تحديد الكل" : "Select all", keys: "Ctrl+A" },
+        { id: "bold", label: root.ar ? "غامق" : "Bold", keys: "Ctrl+B" },
+        { id: "italic", label: root.ar ? "مائل" : "Italic", keys: "Ctrl+I" },
+        { id: "underline", label: root.ar ? "تسطير" : "Underline", keys: "Ctrl+U" },
+        { id: "strike", label: root.ar ? "يتوسطه خط" : "Strikethrough" },
+        { id: "heading", value: "0", label: root.ar ? "نمط الفقرة: نص عادي" : "Paragraph style: Body text" },
+        { id: "heading", value: "1", label: root.ar ? "نمط الفقرة: عنوان 1" : "Paragraph style: Heading 1" },
+        { id: "heading", value: "2", label: root.ar ? "نمط الفقرة: عنوان 2" : "Paragraph style: Heading 2" },
+        { id: "heading", value: "3", label: root.ar ? "نمط الفقرة: عنوان 3" : "Paragraph style: Heading 3" },
+        { id: "heading", value: "4", label: root.ar ? "نمط الفقرة: عنوان 4" : "Paragraph style: Heading 4" },
+        { id: "heading", value: "5", label: root.ar ? "نمط الفقرة: عنوان 5" : "Paragraph style: Heading 5" },
+        { id: "heading", value: "6", label: root.ar ? "نمط الفقرة: عنوان 6" : "Paragraph style: Heading 6" },
+        { id: "start", label: root.ar ? "محاذاة إلى البداية" : "Align start" },
+        { id: "center", label: root.ar ? "توسيط" : "Center" },
+        { id: "end-align", label: root.ar ? "محاذاة إلى النهاية" : "Align end" },
+        { id: "justify", label: root.ar ? "ضبط النص" : "Justify" },
+        { id: "rtl", label: root.ar ? "اتجاه الفقرة: من اليمين إلى اليسار" : "Paragraph direction: right to left" },
+        { id: "ltr", label: root.ar ? "اتجاه الفقرة: من اليسار إلى اليمين" : "Paragraph direction: left to right" },
+        { id: "bullet", label: root.ar ? "قائمة نقطية" : "Bulleted list" },
+        { id: "decimal", label: root.ar ? "قائمة مرقمة" : "Numbered list" },
+        { id: "table", label: root.ar ? "إدراج جدول" : "Insert table" },
+        { id: "break", label: root.ar ? "فاصل صفحة" : "Page break", keys: "Ctrl+Enter" },
+        { id: "nav", label: root.ar ? "إظهار المخطط أو إخفاؤه" : "Show or hide the outline" },
+        { id: "thumbs", label: root.ar ? "الصفحات المصغرة" : "Page thumbnails" },
+        { id: "inspector", label: root.ar ? "إظهار لوحة التنسيق أو إخفاؤها" : "Show or hide the format panel" },
+        { id: "zoom", value: "10", label: root.ar ? "تكبير العرض" : "Zoom in" },
+        { id: "zoom", value: "-10", label: root.ar ? "تصغير العرض" : "Zoom out" },
+        { id: "theme", label: root.dark ? (root.ar ? "المظهر الفاتح" : "Light theme") : (root.ar ? "المظهر الداكن" : "Dark theme") },
+        { id: "language", label: root.ar ? "English · التبديل إلى الإنجليزية" : "العربية · Switch to Arabic" },
+        { id: "suite", value: "maktab", label: root.ar ? "فتح مكتب" : "Open Maktab" },
+        { id: "suite", value: "jadawel", label: root.ar ? "فتح جداول" : "Open Jadawel" },
+        { id: "suite", value: "shara2e7", label: root.ar ? "فتح شرائح" : "Open Shara2e7" },
+        { id: "suite", value: "wathaeq", label: root.ar ? "فتح وثائق" : "Open Wathaeq" },
+        { id: "suite", value: "rosoom", label: root.ar ? "فتح رسوم" : "Open Rosoom" },
+        { id: "suite", value: "bareed", label: root.ar ? "فتح بريد" : "Open Bareed" },
+        { id: "window-minimize", label: root.ar ? "تصغير النافذة" : "Minimize window" },
+        { id: "window-maximize", label: root.maximized ? (root.ar ? "استعادة النافذة" : "Restore window") : (root.ar ? "تكبير النافذة" : "Maximize window") },
+        { id: "window-close", label: root.ar ? "إغلاق" : "Close", keys: "Alt+F4" },
+    ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
-    rail := Rectangle {
-        x: root.ar ? root.width - 48px : 0px; width: 48px; background: #000000;
-        Rectangle {
-            x: 8px; y: 12px; width: 32px; height: 32px; border-radius: 8px;
-            Image { x: 1px; y: 1px; width: 30px; height: 30px; source: @image-url("../../assets/logo.png"); }
-        }
-        for item[i] in [
-            {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open, icon:"M2 2 H14 V14 H2 Z M10 2 V14"},
-            {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:"M2 2 H14 V14 H2 Z M2 7 H14 M7 2 V14"},
-            {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:"M1 4 H15 M1 8 H15 M1 12 H15 M5 2 V6 M11 6 V10 M6 10 V14"}
-        ]: Action {
-            x: 7px; y: 62px + i * 42px; width: 34px; height: 34px;
-            p: root.p; path: item.icon; hint: item.title; kind: "rail"; active: item.on;
-            if item.on: Rectangle {
-                width: 3px; height: 18px; x: root.ar ? 38px : -7px; y: 8px;
-                background: root.p.accent;
-            }
-            clicked => { root.dispatch(item.id,""); }
-        }
-        Rectangle { x: 14px; y: parent.height - 59px; width: 20px; height: 1px; background: #ffffff24; }
-        Action {
-            p: root.p; x: 7px; y: parent.height - 46px; width: 34px; height: 34px; kind: "rail";
-            path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; hint: root.ar ? "تصدير" : "Export";
-            clicked => { root.dispatch("export",""); }
-        }
+    titlebar := TitleBar {
+        y: 0px;
+        width: root.width;
+        rtl: root.ar;
+        dark: root.dark;
+        doc-title: root.state.name;
+        saved: root.state.stored;
+        can-save: true;
+        save-enabled: root.state.dirty || root.composing;
+        language-toggle: true;
+        maximized: root.maximized;
+        app-installed(id) => { return root.app-installed(id); }
+        save => { root.dispatch("save",""); }
+        open-palette => { root.open-palette(); }
+        toggle-theme => { root.dispatch("theme",""); }
+        toggle-language => { root.dispatch("language",""); }
+        minimize => { root.minimize(); }
+        toggle-maximize => { root.toggle-maximize(); }
+        close => { root.close-window(); }
+        start-drag => { root.start-drag(); }
+        switch-app(id) => { root.switch-app(id); }
     }
     main := Rectangle {
-        x: root.ar ? 0px : 48px; width: root.width - 48px;
-        header := Rectangle {
-            height: 46px; y: 0px;
-            Rectangle {
-                x: root.at(16px,self.width); y: 7px; width: 104px; height: 31px;
-                background: root.p.subtle; border-color: root.p.divider; border-width: 1px; border-radius: 6px;
-                Text { text: "مكتب  Maktab"; color: root.p.primary; font-size: 13px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            Text {
-                x: root.at(140px,self.width); width: min(300px, header.width - 465px);
-                text: root.state.name; color: root.p.primary; font-weight: 600; font-size: 13.5px;
-                horizontal-alignment: root.ar ? right : left; vertical-alignment: center; overflow: elide;
-            }
-            Rectangle {
-                x: root.at(455px,self.width); width: 92px; height: 24px; y: 11px; border-radius: 6px;
-                Rectangle { x: root.ar ? 81px : 5px; y: 9px; width: 6px; height: 6px; border-radius: 3px; background: root.state.dirty ? #e37435 : #6cbf86; }
-                Text {
-                    x: root.ar ? 0px : 16px; width: 76px;
-                    text: root.state.dirty ? (root.ar ? "غير محفوظ" : "Unsaved") : (root.ar ? "محفوظ" : "Saved");
-                    color: root.p.muted; font-size: 11.5px; vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
-                }
-            }
-            Action {
-                p: root.p; kind: "ghost"; x: root.ar ? 130px : parent.width - 198px; y: 8px; width: 68px; height: 30px;
-                path: "M2 2 H11 L14 5 V14 H2 Z M5 2 V6 H11 V2 M5 14 V9 H11 V14"; mirror: root.ar;
-                label: root.ar ? "حفظ" : "Save"; enabled: root.state.dirty || root.composing;
-                clicked => { root.dispatch("save",""); }
-            }
-            Action {
-                p: root.p; kind: "primary"; x: root.ar ? 16px : parent.width - 122px; y: 8px; width: 106px; height: 30px;
-                path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; mirror: root.ar;
-                label: root.ar ? "تصدير" : "Export"; clicked => { root.dispatch("export",""); }
-            }
-            Rectangle { y: 45px; height: 1px; background: root.p.outer; }
-        }
+        y: 40px; height: root.height - 40px;
+        x: 0px; width: root.width;
 
+        // The ribbon: every format and insert command, under the title bar.
         toolbar := Rectangle {
-            y: 46px; height: 44px;
+            y: 0px; height: 44px; background: Tokens.surface;
             for pos in [86,218,364,510,620,696]: Rectangle {
                 x: root.at(pos * 1px,1px); y: 12px; height: 20px; width: 1px; background: root.p.inner;
             }
@@ -284,7 +318,7 @@ export component DocumentEditor inherits Rectangle {
                 {id:"strike",label:"S̶",on:root.state.strike}
             ]: Action {
                 p: root.p; x: root.at(226px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                active: tool.on; label: tool.label; slant: tool.id == "italic"; heavy: true;
+                active: tool.on; solid: true; label: tool.label; slant: tool.id == "italic"; heavy: true;
                 hint: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
@@ -317,15 +351,26 @@ export component DocumentEditor inherits Rectangle {
                 label: root.ar ? "فاصل" : "Break"; hint: root.ar ? "فاصل صفحة" : "Page break";
                 clicked => { root.dispatch("break",""); }
             }
-            Rectangle { y: 43px; height: 1px; background: root.p.inner; }
+            // Export sits at the end of the ribbon; a narrow window keeps its icon.
+            Action {
+                p: root.p; kind: "ghost"; y: 7px; height: 30px;
+                width: root.width >= 1000px ? 92px : 30px;
+                x: root.ar ? 14px : parent.width - 14px - self.width;
+                path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; mirror: root.ar;
+                label: root.width >= 1000px ? (root.ar ? "تصدير" : "Export") : "";
+                hint: root.ar ? "تصدير" : "Export";
+                clicked => { root.dispatch("export",""); }
+            }
+            Rectangle { y: 43px; height: 1px; background: Tokens.border-card; }
         }
         workspace := Rectangle {
-            y: 90px; height: parent.height - 122px;
+            y: 44px; height: parent.height - 76px;
             if root.nav-open: Rectangle {
                 width: 224px; x: root.ar ? parent.width - self.width : 0px;
+                background: Tokens.base;
                 Rectangle { x: root.ar ? 0px : 223px; width: 1px; background: root.p.outer; }
                 Rectangle {
-                    x: 12px; y: 12px; height: 28px; width: 200px; border-radius: 6px; background: root.p.chip;
+                    x: 12px; y: 12px; height: 28px; width: 200px; border-radius: 6px; background: Tokens.surface;
                     for tab[i] in [root.ar ? "المخطط" : "Outline",root.ar ? "الصفحات" : "Pages"]: Action {
                         p: root.p; kind: "segment"; width: 98px; height: 24px; y: 2px;
                         x: (i == 0) == root.ar ? 100px : 2px; active: root.thumbs == (i == 1);
@@ -338,7 +383,12 @@ export component DocumentEditor inherits Rectangle {
                     for entry[i] in root.outline: Rectangle {
                         height: 36px; width: 204px; border-radius: 6px;
                         private property <bool> current: entry.block <= root.state.block && (i+1 >= root.outline.length || root.outline[i+1].block > root.state.block);
-                        background: current || tap.has-hover ? root.p.hover : transparent;
+                        background: current || tap.has-hover ? Tokens.surface : transparent;
+                        Rectangle {
+                            visible: parent.current;
+                            x: root.ar ? parent.width - 2px : 0px; width: 2px; y: 6px; height: parent.height - 12px;
+                            background: Tokens.accent;
+                        }
                         Text {
                             x: 9px; width: parent.width - 18px; text: entry.title == "" ? (root.ar ? "بداية المستند" : "Document start") : entry.title;
                             font-size: 12px; font-weight: parent.current ? 600 : 400;
@@ -434,6 +484,7 @@ export component DocumentEditor inherits Rectangle {
                                     else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
                                     else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
                                     else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
+                                    else if e.text == "k" || e.text == "K" { root.open-palette(); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -572,8 +623,9 @@ export component DocumentEditor inherits Rectangle {
             }
         }
 
+        // The status bar: where the caret is, the panes and the zoom.
         Rectangle {
-            y: parent.height - 32px; height: 32px;
+            y: parent.height - 32px; height: 32px; background: Tokens.base;
             Rectangle { y: 0px; height: 1px; background: root.p.outer; }
             Text {
                 x: root.at(14px,self.width); width: 178px;
@@ -582,17 +634,17 @@ export component DocumentEditor inherits Rectangle {
                 color: root.p.muted; font-size: 11.5px;
                 horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
             }
-            Action {
-                p: root.p; kind: "quiet"; x: root.at(196px,self.width); y: 4px; height: 24px; width: 104px;
-                label: root.ar ? "العربية · RTL" : "English · LTR"; clicked => { root.dispatch("language",""); }
-            }
-            Action {
-                p: root.p; kind: "quiet"; x: root.ar ? 14px : parent.width - 82px; y: 4px; width: 68px; height: 24px;
-                label: root.dark ? (root.ar ? "فاتح ☀" : "☀ Light") : (root.ar ? "داكن ☾" : "☾ Dark");
-                clicked => { root.dispatch("theme",""); }
+            for item[i] in [
+                {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:"M2 2 H14 V14 H2 Z M6 2 V14 M8.5 5.5 H12 M8.5 8 H12 M8.5 10.5 H12"},
+                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:"M2 2 H14 V14 H2 Z M2 8 H14 M8 2 V14"},
+                {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:"M1 4 H15 M1 8 H15 M1 12 H15 M5 2 V6 M11 6 V10 M6 10 V14"}
+            ]: Action {
+                p: root.p; kind: "quiet"; x: root.at(200px + i * 30px,self.width); y: 4px; width: 26px; height: 24px;
+                path: item.icon; hint: item.title; active: item.on;
+                clicked => { root.dispatch(item.id,""); }
             }
             Rectangle {
-                x: root.ar ? 88px : parent.width - 192px; width: 104px;
+                x: root.ar ? 14px : parent.width - 118px; width: 104px;
                 Text { text: root.state.zoom + "%"; font-size: 11.5px; font-weight: 500; color: root.p.primary; vertical-alignment: center; horizontal-alignment: center; }
                 for step[i] in ["−","+"]: Action {
                     p: root.p; kind: "quiet"; x: (i == 0) == root.ar ? 76px : 0px; y: 4px; width: 28px; height: 24px;
@@ -613,12 +665,14 @@ export component DocumentEditor inherits Rectangle {
             clamp(clamp(scroll.content-y,32px - y,scroll.height - y - 60px),scroll.height - scroll.content-height,0px);
     }
     Rectangle {
-        visible: root.dialog != ""; background: #00000055;
+        // Under the title bar, so the window can still be moved and closed.
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog != ""; background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         Rectangle {
             width: 520px; height: root.dialog == "close" ? 144px : 236px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-            border-radius: 12px; border-width: 1px; border-color: root.p.outer; background: root.p.page;
+            border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             TouchArea {}
             Text {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
@@ -633,7 +687,7 @@ export component DocumentEditor inherits Rectangle {
             }
             Rectangle {
                 visible: root.dialog != "close"; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
-                background: root.p.subtle; border-color: filename.has-focus ? root.p.cursor : root.p.inner;
+                background: root.p.subtle; border-color: filename.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
                 filename := TextInput {
                     x: 8px; width: parent.width - 16px; text <=> root.destination;
@@ -663,5 +717,13 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(root.dialog == "close" ? "discard" : "write",root.destination); }
             }
         }
+    }
+    palette := CommandPalette {
+        y: 40px; height: root.height - 40px;
+        rtl: root.ar;
+        commands: root.commands;
+        filter(all, query) => { return root.filter-commands(all, query); }
+        run(id, value) => { root.dispatch(id, value); }
+        dismissed => { root.focus-editor(); }
     }
 }

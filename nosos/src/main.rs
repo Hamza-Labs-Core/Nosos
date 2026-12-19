@@ -63,6 +63,45 @@ fn interface_is_arabic(flag: Option<&str>) -> bool {
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).ok());
     choose(flag, [0, 1, 2].map(|i| locale[i].as_deref()), desktop())
 }
+/// The window has no system frame: the Maktab title bar moves it and its
+/// edges resize it, through the system, so snapping and the maximized bounds
+/// stay those of the desktop.
+mod frame {
+    use slint::winit_030::{winit::window::ResizeDirection, WinitWindowAccessor};
+    pub fn drag(window: &slint::Window) {
+        window.with_winit_window(|w| w.drag_window().ok());
+    }
+    pub fn resize(window: &slint::Window, edge: &str) {
+        let direction = match edge {
+            "n" => ResizeDirection::North,
+            "s" => ResizeDirection::South,
+            "e" => ResizeDirection::East,
+            "w" => ResizeDirection::West,
+            "ne" => ResizeDirection::NorthEast,
+            "nw" => ResizeDirection::NorthWest,
+            "se" => ResizeDirection::SouthEast,
+            "sw" => ResizeDirection::SouthWest,
+            _ => return,
+        };
+        window.with_winit_window(|w| w.drag_resize_window(direction).ok());
+    }
+    /// Keeps the shadow of the system around the frameless window. The
+    /// system window exists once the event loop runs.
+    pub fn shadow<C: slint::ComponentHandle + 'static>(ui: &C) {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                #[cfg(windows)]
+                ui.window().with_winit_window(|w| {
+                    use slint::winit_030::winit::platform::windows::WindowExtWindows;
+                    w.set_undecorated_shadow(true);
+                });
+                #[cfg(not(windows))]
+                let _ = ui;
+            }
+        });
+    }
+}
 fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     File::open(path)?
@@ -203,12 +242,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let window = nosos_slint::EditorWindow::new()?;
         window.set_ui_rtl(rtl);
         controller.attach(&window);
+        let weak = window.as_weak();
+        window.on_start_drag(move || {
+            if let Some(w) = weak.upgrade() {
+                frame::drag(w.window());
+            }
+        });
+        let weak = window.as_weak();
+        window.on_start_resize(move |edge| {
+            if let Some(w) = weak.upgrade() {
+                frame::resize(w.window(), &edge);
+            }
+        });
+        frame::shadow(&window);
         window.invoke_focus_editor();
         window.run()?;
         return Ok(());
     }
     let path = path.ok_or("usage: nosos edit [--lang=ar|en] [file] | nosos [--lang=ar|en] <document.docx|document.odt> | nosos new [--rtl] <out.docx> | nosos export [--format=md|html|txt] <in> [-o <out>]")?;
     let bytes = read_bounded(&path)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let result = std::thread::spawn(move || nosos_slint::Session::open(&bytes))
         .join()
         .map_err(|_| "document worker failed")?;
@@ -216,11 +272,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(session) => nosos_slint::window(session)?,
         Err(e) => {
             let w = nosos_slint::ViewerWindow::new()?;
+            nosos_slint::attach_chrome(&w);
             w.set_error_text(e.into());
             w
         }
     };
     win.set_rtl(rtl);
+    win.set_doc_title(name.into());
+    let weak = win.as_weak();
+    win.on_start_drag(move || {
+        if let Some(w) = weak.upgrade() {
+            frame::drag(w.window());
+        }
+    });
+    let weak = win.as_weak();
+    win.on_start_resize(move |edge| {
+        if let Some(w) = weak.upgrade() {
+            frame::resize(w.window(), &edge);
+        }
+    });
+    frame::shadow(&win);
     win.on_link(|url| println!("Link selected: {url:?}"));
     win.run()?;
     Ok(())

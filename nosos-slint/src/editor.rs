@@ -6,7 +6,7 @@ use nosos_core::{
     write::{export_text, save_docx_atomic, write_bytes_atomic, ExportFormat},
     Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
 };
-use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -19,12 +19,33 @@ use unicode_segmentation::UnicodeSegmentation;
 slint::slint! {
     #[edition = "1.19"]
     import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "ui/editor.slint";
+    import { Tokens } from "ui/tokens.slint";
+    import { ResizeFrame } from "ui/titlebar.slint";
+    export { PaletteCommand } from "ui/titlebar.slint";
     export component EditorWindow inherits Window {
         icon: @image-url("../assets/logo.png");
         title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
         preferred-width: 1360px; preferred-height: 840px;
         default-font-family: "Alexandria";
         min-width: 900px; min-height: 530px;
+        // The Maktab title bar takes the place of the frame of the system.
+        no-frame: true;
+        background: Tokens.base;
+        in property <bool> is-maximized;
+        callback minimize <=> view.minimize;
+        callback toggle-maximize <=> view.toggle-maximize;
+        callback close-window <=> view.close-window;
+        callback start-drag <=> view.start-drag;
+        callback switch-app <=> view.switch-app;
+        pure callback app-installed <=> view.app-installed;
+        pure callback filter-commands <=> view.filter-commands;
+        // Pressed on an edge or a corner: the host resizes the window from it.
+        callback start-resize(string);
+        // The size changed: the host reads again whether it is maximized.
+        callback resized();
+        changed width => { root.resized(); }
+        changed height => { root.resized(); }
+        public function open-palette() { view.open-palette(); }
         in property <EditorState> state <=> view.state;
         in property <image> paper <=> view.paper;
         in property <[PaperMark]> marks <=> view.marks;
@@ -48,7 +69,15 @@ slint::slint! {
         public function dispatch(name: string, value: string) { view.dispatch(name, value); }
         public function focus-editor() { view.focus-editor(); }
         forward-focus: view;
-        view := DocumentEditor {}
+        view := DocumentEditor { maximized: root.is-maximized; }
+        if !root.is-maximized: Rectangle {
+            border-width: 1px;
+            border-color: Tokens.border-control;
+        }
+        ResizeFrame {
+            enabled: !root.is-maximized;
+            resize(edge) => { root.start-resize(edge); }
+        }
     }
 }
 
@@ -181,6 +210,39 @@ impl EditorController {
                     (!partial).then_some(image)
                 })
                 .unwrap_or_default()
+        });
+        ui.on_filter_commands(|all, query| {
+            model(
+                all.iter()
+                    .filter(|c| super::chrome::matches(&c.label, &query))
+                    .collect(),
+            )
+        });
+        ui.on_app_installed(|app| super::chrome::installed(&app).is_some());
+        ui.on_switch_app(|app| super::chrome::switch_to(&app));
+        let weak = ui.as_weak();
+        ui.on_minimize(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().set_minimized(true);
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_toggle_maximize(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_is_maximized(super::chrome::toggle_maximized(ui.window()));
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_resized(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_is_maximized(ui.window().is_maximized());
+            }
+        });
+        let weak = ui.as_weak();
+        ui.on_close_window(move || {
+            if let Some(ui) = weak.upgrade() {
+                super::chrome::request_close(ui.window());
+            }
         });
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
@@ -1112,6 +1174,8 @@ impl EditorController {
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
         let mut state = ui.get_state();
         state.dirty = self.edit.is_dirty();
+        // The document is the same as a file on this device.
+        state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
         state.undo = self.edit.can_undo();
         state.redo = self.edit.can_redo();
         state.name = self
