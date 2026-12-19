@@ -4,33 +4,13 @@ import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint
 // the interface, in Arabic and English, so the chrome does not depend on the
 // fonts of the machine. Pages are drawn by the document renderer with the
 // fonts of nosos-text.
-import { Tokens, TitleBar, PaletteItem } from "@maktab-kit/kit.slint";
+import {
+    Tokens, TitleBar, PaletteItem, IconButton, StateIcon, StateKind, Icon,
+    AppIcons, EditIcons,
+} from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
 export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
-// A button of the ribbon, drawn with the tokens of the chrome.
-component Tool inherits Rectangle {
-    in property <string> label;
-    in property <string> hint: label;
-    callback clicked();
-    horizontal-stretch: 0;
-    min-width: word.preferred-width + 20px;
-    height: 28px;
-    border-radius: Tokens.radius;
-    background: touch.has-hover ? Tokens.control : Tokens.card;
-    border-width: 1px;
-    border-color: touch.has-hover ? Tokens.border-strong : Tokens.border-card;
-    accessible-role: button;
-    accessible-label: hint;
-    accessible-action-default => { root.clicked(); }
-    word := Text {
-        text: root.label;
-        color: Tokens.ink-secondary;
-        font-size: 12px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    touch := TouchArea { clicked => { root.clicked(); } }
-}
 export component DocumentViewer inherits Rectangle {
     in property <int> pages;
     in property <float> paper-width;
@@ -224,33 +204,35 @@ export component DocumentViewer inherits Rectangle {
                 padding-left: 10px;
                 padding-right: 10px;
                 alignment: stretch;
-                if root.rtl: Tool { label: "عن"; hint: "عن نصوص"; clicked => { root.about(); } }
-                if root.rtl: Tool { label: "نسخ"; clicked => { root.copy(); } }
-                if root.rtl: Tool { label: "−"; hint: "تصغير العرض"; clicked => { root.zoom-out(); } }
-                if root.rtl: Tool { label: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
-                if root.rtl: Tool { label: "+"; hint: "تكبير العرض"; clicked => { root.zoom-in(); } }
-                if root.rtl: Tool { label: "التالي"; clicked => { root.search(false); } }
-                if root.rtl: Tool { label: "السابق"; clicked => { root.search(true); } }
+                if root.rtl: IconButton { icon: AppIcons.info; text: "عن نصوص"; clicked => { root.about(); } }
+                if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if root.rtl: IconButton { icon: AppIcons.zoom-out; text: "تصغير العرض"; clicked => { root.zoom-out(); } }
+                if root.rtl: IconButton { icon: NososIcons.fit-width; text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
+                if root.rtl: IconButton { icon: AppIcons.zoom-in; text: "تكبير العرض"; clicked => { root.zoom-in(); } }
+                if root.rtl: IconButton { icon: EditIcons.move-down; text: "النتيجة التالية"; clicked => { root.search(false); } }
+                if root.rtl: IconButton { icon: EditIcons.move-up; text: "النتيجة السابقة"; clicked => { root.search(true); } }
                 Text { text: root.status; color: Tokens.ink-body; font-size: 12px; vertical-alignment: center; horizontal-stretch: 0; }
                 query := LineEdit {
                     placeholder-text: root.rtl ? "بحث في المستند" : "Find in document";
                     horizontal-stretch: 1;
                     accepted => { root.search(false); }
                 }
-                if !root.rtl: Tool { label: "Previous"; clicked => { root.search(true); } }
-                if !root.rtl: Tool { label: "Next"; clicked => { root.search(false); } }
-                if !root.rtl: Tool { label: "+"; hint: "Zoom in"; clicked => { root.zoom-in(); } }
-                if !root.rtl: Tool { label: "Fit width"; clicked => { root.zoom = 0; } }
-                if !root.rtl: Tool { label: "−"; hint: "Zoom out"; clicked => { root.zoom-out(); } }
-                if !root.rtl: Tool { label: "Copy"; clicked => { root.copy(); } }
-                if !root.rtl: Tool { label: "About"; hint: "About Nosos"; clicked => { root.about(); } }
+                if !root.rtl: IconButton { icon: EditIcons.move-up; text: "Previous match"; clicked => { root.search(true); } }
+                if !root.rtl: IconButton { icon: EditIcons.move-down; text: "Next match"; clicked => { root.search(false); } }
+                if !root.rtl: IconButton { icon: AppIcons.zoom-in; text: "Zoom in"; clicked => { root.zoom-in(); } }
+                if !root.rtl: IconButton { icon: NososIcons.fit-width; text: "Fit width"; clicked => { root.zoom = 0; } }
+                if !root.rtl: IconButton { icon: AppIcons.zoom-out; text: "Zoom out"; clicked => { root.zoom-out(); } }
+                if !root.rtl: IconButton { icon: EditIcons.copy; text: "Copy"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if !root.rtl: IconButton { icon: AppIcons.info; text: "About Nosos"; clicked => { root.about(); } }
             }
         }
         if root.error-text != "": Rectangle {
             background: Tokens.err-bg;
             HorizontalLayout {
                 padding: 8px;
-                Text { text: root.error-text; color: Tokens.err-ink; wrap: word-wrap; }
+                spacing: 8px;
+                StateIcon { state: StateKind.error; text: root.error-text; y: 2px; }
+                Text { text: root.error-text; color: Tokens.err-ink; wrap: word-wrap; accessible-role: none; }
             }
         }
         VerticalLayout {
@@ -366,14 +348,11 @@ export component DocumentViewer inherits Rectangle {
                         border-color: #b98900;
                         accessible-role: text;
                         accessible-label: root.incomplete-text(i);
-                        Text {
+                        Icon {
                             width: parent.width;
                             height: parent.height;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                            icon: NososIcons.exclaim;
                             color: #4a3500;
-                            text: "!";
-                            accessible-role: none;
                         }
                     }
                     // The same in words, while the pointer is on the small page.

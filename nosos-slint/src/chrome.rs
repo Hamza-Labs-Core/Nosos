@@ -30,6 +30,8 @@ pub trait Chrome: ComponentHandle + 'static {
     fn invoke_chrome_action(&self, action: SharedString);
     fn maximize_rect(&self) -> snap::ButtonRect;
     fn show_maximize(&self, hovered: bool, pressed: bool);
+    /// Follow the system's reduce-motion setting (the loading spinner).
+    fn follow_reduced_motion(&self);
 }
 
 macro_rules! chrome {
@@ -59,6 +61,10 @@ macro_rules! chrome {
                 self.set_maximize_hovered(hovered);
                 self.set_maximize_pressed(pressed);
             }
+            fn follow_reduced_motion(&self) {
+                self.global::<crate::Tokens>()
+                    .set_reduced_motion(maktab_kit::motion::reduced());
+            }
         }
     };
 }
@@ -68,6 +74,7 @@ chrome!(EditorWindow);
 /// Connects the title bar and the resize frame of a window to the kit.
 pub fn attach<W: Chrome>(ui: &W) {
     ui.set_installed_apps(suite::installed_model(APP));
+    ui.follow_reduced_motion();
     let weak = ui.as_weak();
     ui.on_chrome_action(move |action| {
         if let Some(ui) = weak.upgrade() {

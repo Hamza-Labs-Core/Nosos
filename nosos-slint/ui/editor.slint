@@ -2,7 +2,11 @@
 import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
-import { Tokens, TitleBar, PaletteItem, IconPaths } from "@maktab-kit/kit.slint";
+import {
+    Tokens, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip,
+    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons,
+} from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -20,60 +24,30 @@ struct Palette {
     green-bg: color, green: color, blue-bg: color, blue: color,
 }
 
+// A labelled choice: a row of a drop-down menu, or a file type in the
+// export dialog. Commands of the ribbon, panes and status bar are icons.
 component Action inherits Rectangle {
     in property <Palette> p;
     in property <string> label;
-    in property <string> hint: label;
     in property <string> kind;
     in property <bool> active;
-    // An active toggle is filled with the accent, not tinted with it.
-    in property <bool> solid;
-    in property <bool> enabled: true;
-    in property <string> path;
-    // A line icon of the kit (`IconPaths`), drawn on its 24-unit grid.
-    in property <string> glyph;
-    in property <bool> heavy;
-    in property <bool> slant;
-    in property <bool> mirror;
     callback clicked();
     accessible-role: button;
-    accessible-label: hint;
-    accessible-enabled: enabled;
-    Tooltip { text: @markdown("\{root.hint}"); }
-    accessible-action-default => { if root.enabled { root.clicked(); } }
-    private property <bool> primary: kind == "primary";
-    private property <bool> segment: kind == "segment";
-    private property <color> ink: primary ? #ffffff :
-        segment ? (active ? p.primary : p.muted) :
-        active ? (solid ? #ffffff : Tokens.accent-ink) : kind == "quiet" ? p.muted : p.icon;
-    opacity: enabled ? 1 : 0.42;
-    background: primary ? (touch.has-hover ? Tokens.accent-hover : Tokens.accent) :
-        segment && active ? p.chip : active ? (solid ? Tokens.accent : Tokens.accent-soft) :
-        touch.has-hover ? p.hover : kind == "chip" ? p.chip : kind == "ghost" ? p.chip : transparent;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
+    private property <color> ink: active ? Tokens.accent-ink : p.icon;
+    background: active ? Tokens.accent-soft : touch.has-hover ? p.hover : kind == "ghost" ? p.chip : transparent;
     border-color: touch.has-hover ? Tokens.border-strong : p.divider;
     border-width: kind == "ghost" ? 1px : 0px;
-    border-radius: segment ? 4px : Tokens.radius;
-    private property <bool> iconic: root.path != "" || root.glyph != "";
-    if root.iconic: Path {
-        width: 16px; height: 16px;
-        x: root.label == "" ? (parent.width - self.width)/2 : root.mirror ? parent.width - 24px : 8px;
-        y: (parent.height - self.height)/2;
-        viewbox-width: root.glyph != "" ? 24 : 16; viewbox-height: root.glyph != "" ? 24 : 16;
-        stroke-width: root.glyph != "" ? 1.5px : 1.25px; stroke: root.ink; fill: transparent;
-        stroke-line-cap: root.glyph != "" ? round : butt;
-        stroke-line-join: root.glyph != "" ? round : miter;
-        commands: root.glyph != "" ? root.glyph : root.path;
-    }
-    if root.label != "": Text {
-        x: !root.iconic || root.mirror ? 0px : 19px;
-        width: parent.width - (!root.iconic ? 0px : 19px);
-        text: root.label; color: root.ink; font-italic: root.slant;
-        font-size: root.segment || root.kind == "quiet" ? 11.5px : 12.5px;
-        font-weight: root.primary || root.heavy || root.active ? 600 : 500;
+    border-radius: Tokens.radius;
+    Text {
+        width: parent.width;
+        text: root.label; color: root.ink;
+        font-size: 12.5px;
+        font-weight: root.active ? 600 : 500;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
     }
     touch := TouchArea {
-        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -93,7 +67,6 @@ component Pick inherits Rectangle {
     border-color: chip ? p.inner : p.divider; border-width: 1px; border-radius: Tokens.radius;
     accessible-role: button; accessible-label: hint; accessible-value: value;
     accessible-action-default => { root.open-menu(); }
-    Tooltip { text: @markdown("\{root.hint}"); }
     Text {
         x: root.rtl ? 20px : 9px; width: parent.width - 29px;
         horizontal-alignment: root.rtl ? right : left;
@@ -105,6 +78,7 @@ component Pick inherits Rectangle {
         commands: "M1 1 L4.5 4.5 L8 1"; stroke: root.p.icon; stroke-width: 1.4px;
     }
     tap := TouchArea { mouse-cursor: pointer; clicked => { root.open-menu(); } }
+    Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; }
     popup := PopupWindow {
         x: 0px; y: root.height + 2px;
         width: root.width; height: 6px + root.choices.length * 30px;
@@ -356,11 +330,12 @@ export component DocumentEditor inherits Rectangle {
             for pos in [86,218,364,510,620,696]: Rectangle {
                 x: root.at(pos * 1px,1px); y: 12px; height: 20px; width: 1px; background: root.p.inner;
             }
-            for tool[i] in ["undo","redo"]: Action {
-                p: root.p; x: root.at(14px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                glyph: i == 0 ? IconPaths.undo : IconPaths.redo;
+            for tool[i] in ["undo","redo"]: IconButton {
+                x: root.at(15px + i * 34px,self.width); y: 8px;
+                icon: i == 0 ? EditIcons.undo : EditIcons.redo; directional: true;
                 enabled: i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing;
-                hint: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
+                text: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
+                shortcut: i == 0 ? "Ctrl+Z" : "Ctrl+Y";
                 clicked => { root.dispatch(tool,""); }
             }
             Pick {
@@ -373,53 +348,55 @@ export component DocumentEditor inherits Rectangle {
                 value: self.choices[root.state.heading]; picked(i,v) => { root.dispatch("heading",i + ""); }
             }
             for tool[i] in [
-                {id:"bold",label:"B",on:root.state.bold},
-                {id:"italic",label:"I",on:root.state.italic},
-                {id:"underline",label:"U̲",on:root.state.underline},
-                {id:"strike",label:"S̶",on:root.state.strike}
-            ]: Action {
-                p: root.p; x: root.at(226px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                active: tool.on; solid: true; label: tool.label; slant: tool.id == "italic"; heavy: true;
-                hint: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
+                {id:"bold",on:root.state.bold,icon:FormatIcons.bold,keys:"Ctrl+B"},
+                {id:"italic",on:root.state.italic,icon:FormatIcons.italic,keys:"Ctrl+I"},
+                {id:"underline",on:root.state.underline,icon:FormatIcons.underline,keys:"Ctrl+U"},
+                {id:"strike",on:root.state.strike,icon:FormatIcons.strikethrough,keys:""}
+            ]: IconButton {
+                x: root.at(227px + i * 34px,self.width); y: 8px;
+                icon: tool.icon; checked: tool.on; shortcut: tool.keys;
+                text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
-            for tool[i] in ["start","center","end-align","justify"]: Action {
-                p: root.p; x: root.at(372px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                active: root.state.align == tool;
-                hint: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
-                path: i == 3 ? "M2 3 H14 M2 8 H14 M2 13 H14" : i == 1 ? "M2 3 H14 M4 8 H12 M2 13 H14" :
-                    (i == 0) == root.state.rtl ? "M2 3 H14 M6 8 H14 M4 13 H14" : "M2 3 H14 M2 8 H10 M2 13 H12";
+            // Start and end follow the direction of the paragraph, as before.
+            for tool[i] in [
+                {id:"start",icon:root.state.rtl ? {path:FormatIcons.align-start.mirrored} : FormatIcons.align-start},
+                {id:"center",icon:FormatIcons.align-center},
+                {id:"end-align",icon:root.state.rtl ? {path:FormatIcons.align-end.mirrored} : FormatIcons.align-end},
+                {id:"justify",icon:FormatIcons.justify}
+            ]: IconButton {
+                x: root.at(373px + i * 34px,self.width); y: 8px;
+                icon: tool.icon; checked: root.state.align == tool.id;
+                text: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
+                clicked => { root.dispatch(tool.id,""); }
+            }
+            for tool[i] in ["rtl","ltr"]: IconButton {
+                x: root.at(523px + i * 34px,self.width); y: 8px;
+                icon: i == 0 ? FormatIcons.paragraph-rtl : FormatIcons.paragraph-ltr;
+                text: root.direction-label(i); checked: root.state.rtl == (i == 0);
                 clicked => { root.dispatch(tool,""); }
             }
-            for tool[i] in ["rtl","ltr"]: Action {
-                p: root.p; x: root.at(517px + i * 50px,self.width); y: 7px; width: 46px; height: 30px;
-                hint: root.direction-label(i);
-                label: root.ar ? (i == 0 ? "¶ ←" : "→ ¶") : (i == 0 ? "RTL ¶" : "LTR ¶"); active: root.state.rtl == (i == 0);
+            for tool[i] in ["bullet","decimal"]: IconButton {
+                x: root.at(627px + i * 34px,self.width); y: 8px;
+                icon: i == 0 ? FormatIcons.bullets : FormatIcons.numbering; directional: true;
+                checked: root.state.list == tool;
+                text: root.ar ? ["قائمة نقطية","قائمة مرقمة"][i] : ["Bulleted list","Numbered list"][i];
                 clicked => { root.dispatch(tool,""); }
             }
-            for tool[i] in ["bullet","decimal"]: Action {
-                p: root.p; x: root.at(626px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                label: i == 0 ? "• ≡" : "1 ≡"; active: root.state.list == tool;
-                hint: root.ar ? ["قائمة نقطية","قائمة مرقمة"][i] : ["Bulleted list","Numbered list"][i];
-                clicked => { root.dispatch(tool,""); }
+            IconButton {
+                x: root.at(705px,self.width); y: 8px;
+                icon: InsertIcons.table; text: root.ar ? "إدراج جدول" : "Insert table";
+                clicked => { root.dispatch("table",""); }
             }
-            Action {
-                p: root.p; x: root.at(704px,self.width); y: 7px; width: 68px; height: 30px;
-                label: root.ar ? "جدول  ⊞" : "⊞  Table"; clicked => { root.dispatch("table",""); }
-            }
-            Action {
-                p: root.p; x: root.at(776px,self.width); y: 7px; width: 70px; height: 30px;
-                label: root.ar ? "فاصل" : "Break"; hint: root.ar ? "فاصل صفحة" : "Page break";
+            IconButton {
+                x: root.at(739px,self.width); y: 8px;
+                icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break"; shortcut: "Ctrl+Enter";
                 clicked => { root.dispatch("break",""); }
             }
-            // Export sits at the end of the ribbon; a narrow window keeps its icon.
-            Action {
-                p: root.p; kind: "ghost"; y: 7px; height: 30px;
-                width: root.width >= 1000px ? 92px : 30px;
-                x: root.ar ? 14px : parent.width - 14px - self.width;
-                glyph: IconPaths.export; mirror: root.ar;
-                label: root.width >= 1000px ? (root.ar ? "تصدير" : "Export") : "";
-                hint: root.ar ? "تصدير" : "Export";
+            // Export sits at the end of the ribbon.
+            IconButton {
+                x: root.ar ? 14px : parent.width - 14px - self.width; y: 8px;
+                icon: AppIcons.export; text: root.ar ? "تصدير" : "Export";
                 clicked => { root.dispatch("export",""); }
             }
             Rectangle { y: 43px; height: 1px; background: Tokens.border-card; }
@@ -432,10 +409,11 @@ export component DocumentEditor inherits Rectangle {
                 Rectangle { x: root.ar ? 0px : 223px; width: 1px; background: root.p.outer; }
                 Rectangle {
                     x: 12px; y: 12px; height: 28px; width: 200px; border-radius: 6px; background: Tokens.surface;
-                    for tab[i] in [root.ar ? "المخطط" : "Outline",root.ar ? "الصفحات" : "Pages"]: Action {
-                        p: root.p; kind: "segment"; width: 98px; height: 24px; y: 2px;
-                        x: (i == 0) == root.ar ? 100px : 2px; active: root.thumbs == (i == 1);
-                        label: tab; clicked => { root.thumbs = i == 1; root.focus-editor(); }
+                    for tab[i] in [root.ar ? "المخطط" : "Outline",root.ar ? "الصفحات" : "Pages"]: IconButton {
+                        width: 98px; height: 24px; y: 2px;
+                        x: (i == 0) == root.ar ? 100px : 2px; checked: root.thumbs == (i == 1);
+                        icon: i == 0 ? AppIcons.sidebar : NavIcons.thumbnails; directional: i == 0;
+                        text: tab; clicked => { root.thumbs = i == 1; root.focus-editor(); }
                     }
                 }
                 Rectangle { y: 50px; height: 1px; background: root.p.divider; }
@@ -644,21 +622,28 @@ export component DocumentEditor inherits Rectangle {
                         Rectangle {
                             x: 14px; y: 164px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
-                            for lang[i] in [root.ar ? "يمين إلى يسار" : "Right to left",root.ar ? "يسار إلى يمين" : "Left to right"]: Action {
-                                hint: root.direction-label(i);
-                                p: root.p; kind: "segment"; x: (i == 0) == root.ar ? 108px : 3px;
-                                y: 3px; width: 104px; height: 24px; label: lang; active: (i == 0) == root.state.rtl;
+                            for lang[i] in [0,1]: IconButton {
+                                text: root.direction-label(i);
+                                icon: i == 0 ? FormatIcons.paragraph-rtl : FormatIcons.paragraph-ltr;
+                                x: (i == 0) == root.ar ? 108px : 3px;
+                                y: 3px; width: 104px; height: 24px; checked: (i == 0) == root.state.rtl;
                                 clicked => { root.dispatch(i == 0 ? "rtl" : "ltr",""); }
                             }
                         }
                         Rectangle {
                             x: 14px; y: 202px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
-                            for align[i] in ["start","center","end-align","justify"]: Action {
-                                p: root.p; kind: "segment"; x: 3px + (root.ar ? 3 - i : i) * 52px;
-                                y: 3px; width: 52px; height: 24px; active: root.state.align == align;
-                                label: root.ar ? ["بداية","وسط","نهاية","ضبط"][i] : ["Start","Center","End","Justify"][i];
-                                clicked => { root.dispatch(align,""); }
+                            for align[i] in [
+                                {id:"start",icon:root.state.rtl ? {path:FormatIcons.align-start.mirrored} : FormatIcons.align-start},
+                                {id:"center",icon:FormatIcons.align-center},
+                                {id:"end-align",icon:root.state.rtl ? {path:FormatIcons.align-end.mirrored} : FormatIcons.align-end},
+                                {id:"justify",icon:FormatIcons.justify}
+                            ]: IconButton {
+                                x: 3px + (root.ar ? 3 - i : i) * 52px;
+                                y: 3px; width: 52px; height: 24px; checked: root.state.align == align.id;
+                                icon: align.icon;
+                                text: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
+                                clicked => { root.dispatch(align.id,""); }
                             }
                         }
                         Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 260px; en: "Ink"; ar: "لون النص"; }
@@ -671,12 +656,12 @@ export component DocumentEditor inherits Rectangle {
                             private property <string> color-name: root.ar ? ["أسود","رمادي","أزرق","بنفسجي","أخضر"][i] : ["Black","Gray","Blue","Purple","Green"][i];
                             accessible-action-default => { root.dispatch("ink",swatch.hex); }
                             accessible-label: color-name;
-                            Tooltip { text: @markdown("\{color-name}"); }
                             width: 27px; height: 27px; border-radius: 14px; border-width: 2px;
                             border-color: root.state.ink == swatch.hex ? root.p.accent : transparent;
                             Rectangle { x: 3.5px; y: 3.5px; width: 20px; height: 20px; border-radius: 10px;
                                 border-width: 1.5px; border-color: root.p.inner; background: swatch.ink; }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.dispatch("ink",swatch.hex); } }
+                            pick := TouchArea { mouse-cursor: pointer; clicked => { root.dispatch("ink",swatch.hex); } }
+                            Tooltip { width: 100%; height: 100%; text: color-name; hovered: pick.has-hover; }
                         }
                     }
                 }
@@ -695,20 +680,22 @@ export component DocumentEditor inherits Rectangle {
                 horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
             }
             for item[i] in [
-                {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:"M2 2 H14 V14 H2 Z M6 2 V14 M8.5 5.5 H12 M8.5 8 H12 M8.5 10.5 H12"},
-                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:"M2 2 H14 V14 H2 Z M2 8 H14 M8 2 V14"},
-                {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:"M1 4 H15 M1 8 H15 M1 12 H15 M5 2 V6 M11 6 V10 M6 10 V14"}
-            ]: Action {
-                p: root.p; kind: "quiet"; x: root.at(200px + i * 30px,self.width); y: 4px; width: 26px; height: 24px;
-                path: item.icon; hint: item.title; active: item.on;
+                {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:AppIcons.sidebar},
+                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:NavIcons.thumbnails},
+                {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:AppIcons.inspector}
+            ]: IconButton {
+                x: root.at(200px + i * 30px,self.width); y: 2px;
+                icon: item.icon; directional: item.id == "nav"; text: item.title; checked: item.on;
                 clicked => { root.dispatch(item.id,""); }
             }
             Rectangle {
                 x: root.ar ? 14px : parent.width - 118px; width: 104px;
                 Text { text: root.state.zoom + "%"; font-size: 11.5px; font-weight: 500; color: root.p.primary; vertical-alignment: center; horizontal-alignment: center; }
-                for step[i] in ["−","+"]: Action {
-                    p: root.p; kind: "quiet"; x: (i == 0) == root.ar ? 76px : 0px; y: 4px; width: 28px; height: 24px;
-                    label: step; clicked => { root.dispatch("zoom",i == 0 ? "-10" : "10"); }
+                for step[i] in [0,1]: IconButton {
+                    x: (i == 0) == root.ar ? 76px : 0px; y: 2px;
+                    icon: i == 0 ? AppIcons.zoom-out : AppIcons.zoom-in;
+                    text: i == 0 ? (root.ar ? "تصغير العرض" : "Zoom out") : (root.ar ? "تكبير العرض" : "Zoom in");
+                    clicked => { root.dispatch("zoom",i == 0 ? "-10" : "10"); }
                 }
             }
         }
@@ -766,15 +753,21 @@ export component DocumentEditor inherits Rectangle {
                 x: 18px; y: 143px; width: parent.width - 36px; height: 38px; wrap: word-wrap;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
-            Action {
-                p: root.p; kind: "ghost"; x: 278px; y: parent.height - 48px; height: 30px; width: 96px;
-                label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.dispatch("cancel",""); }
-            }
-            Action {
-                p: root.p; kind: "primary"; x: 382px; y: parent.height - 48px; height: 30px; width: 120px;
+            // The main action keeps its label; Cancel is an icon.
+            confirm := IconLabelButton {
+                primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
+                icon: root.dialog == "close" ? EditIcons.delete : root.dialog == "save" ? AppIcons.save : AppIcons.export;
                 label: root.dialog == "close" ? (root.ar ? "تجاهل" : "Discard") :
                     root.dialog == "save" ? (root.ar ? "حفظ" : "Save") : (root.ar ? "تصدير" : "Export");
+                shortcut: root.dialog == "close" ? "" : "Enter";
                 clicked => { root.dispatch(root.dialog == "close" ? "discard" : "write",root.destination); }
+            }
+            IconButton {
+                size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
+                icon: AppIcons.close; text: root.ar ? "إلغاء" : "Cancel";
+                // Esc reaches the dialog while the document has the focus.
+                shortcut: root.dialog == "close" ? "Esc" : "";
+                clicked => { root.dispatch("cancel",""); }
             }
         }
     }
