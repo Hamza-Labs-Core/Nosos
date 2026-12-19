@@ -1,128 +1,103 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What the title bar asks of the host: the command palette's matching, the
-//! apps of the Maktab suite, and the window buttons.
-use std::path::PathBuf;
-use unicode_casefold::UnicodeCaseFold;
+//! What the Maktab title bar asks of Nosos, answered by the kit: window
+//! actions, the suite switcher, the command field's filter and Snap Layouts.
+//! The viewer and the editor are wired the same way.
+use crate::{EditorWindow, PaletteItem, ViewerWindow};
+use maktab_kit::{commands, snap, suite, window, App};
+use slint::{ComponentHandle, ModelRc, SharedString};
 
-/// Where the apps of the suite can be had.
-pub const SUITE_SITE: &str = "https://maktab.hamzalabs.dev";
+/// This app, in the suite switcher.
+pub const APP: App = App::Nosos;
 
-/// The app this is, as the suite switcher names it.
-pub const CURRENT_APP: &str = "nosos";
-
-fn fold(text: &str) -> String {
-    text.chars().case_fold().collect()
+/// Whether a palette row matches the words typed, in either language or by
+/// its shortcut.
+pub fn matches(item: &PaletteItem, query: &str) -> bool {
+    commands::matches(query, &[&item.ar, &item.en, &item.keys])
 }
 
-/// Whether a command's label matches what was typed: every word typed is in
-/// the label, without regard to case.
-pub fn matches(label: &str, query: &str) -> bool {
-    let label = fold(label);
-    fold(query)
-        .split_whitespace()
-        .all(|word| label.contains(word))
-}
-
-/// The names the executable of an app of the suite goes by.
-fn executables(app: &str) -> &'static [&'static str] {
-    match app {
-        "maktab" => &["Maktab", "maktab"],
-        "nosos" => &["Nosos", "nosos"],
-        "jadawel" => &["Jadawel", "jadawel"],
-        "shara2e7" => &["Shara2e7", "shara2e7"],
-        "wathaeq" => &["Wathaeq", "wathaeq"],
-        "rosoom" => &["Rosoom", "rosoom"],
-        "bareed" => &["Bareed", "bareed", "bareed-desktop"],
-        _ => &[],
-    }
-}
-
-/// The folders an app of the suite is looked for in: next to this app, then
-/// where the per-user installer puts it.
-fn folders(app: &str) -> Vec<PathBuf> {
-    let mut out = vec![];
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from))
-    {
-        out.push(dir);
-    }
-    let title = executables(app).first().copied().unwrap_or_default();
-    if cfg!(windows) {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let programs = PathBuf::from(local).join("Programs").join(title);
-            out.push(programs.join("current"));
-            out.push(programs);
-        }
-    }
-    out
-}
-
-/// The executable of an app of the suite, if it is on this device.
-pub fn installed(app: &str) -> Option<PathBuf> {
-    if app == CURRENT_APP {
-        return std::env::current_exe().ok();
-    }
-    folders(app).into_iter().find_map(|dir| {
-        executables(app)
-            .iter()
-            .map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-            .find(|path| path.is_file())
+/// The palette rows that match the words typed.
+pub fn filter(items: &ModelRc<PaletteItem>, query: &str) -> ModelRc<PaletteItem> {
+    commands::filter(items, query, |c: &PaletteItem| {
+        [c.ar.clone(), c.en.clone(), c.keys.clone()]
     })
 }
 
-/// Opens a web page in the browser of the user.
-fn open_site(url: &str) {
-    let mut command = if cfg!(windows) {
-        std::process::Command::new("explorer")
-    } else if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    // A failure leaves the switcher as it was; there is nothing else to do.
-    let _ = command.arg(url).spawn();
+/// A window of Nosos with the kit's title bar in it.
+pub trait Chrome: ComponentHandle + 'static {
+    fn set_installed_apps(&self, apps: ModelRc<bool>);
+    fn on_chrome_action(&self, f: impl FnMut(SharedString) + 'static);
+    fn on_launch_app(&self, f: impl FnMut(i32) + 'static);
+    fn invoke_chrome_action(&self, action: SharedString);
+    fn maximize_rect(&self) -> snap::ButtonRect;
+    fn show_maximize(&self, hovered: bool, pressed: bool);
 }
 
-/// Starts another app of the suite, or, when it is not on this device, opens
-/// the page where it can be had. Nothing happens for this app.
-pub fn switch_to(app: &str) {
-    if app == CURRENT_APP {
-        return;
-    }
-    match installed(app) {
-        Some(path) => {
-            if std::process::Command::new(&path).spawn().is_err() {
-                open_site(SUITE_SITE);
+macro_rules! chrome {
+    ($window:ty) => {
+        impl Chrome for $window {
+            fn set_installed_apps(&self, apps: ModelRc<bool>) {
+                self.set_installed(apps);
+            }
+            fn on_chrome_action(&self, f: impl FnMut(SharedString) + 'static) {
+                self.on_chrome(f);
+            }
+            fn on_launch_app(&self, f: impl FnMut(i32) + 'static) {
+                self.on_launch(f);
+            }
+            fn invoke_chrome_action(&self, action: SharedString) {
+                self.invoke_chrome(action);
+            }
+            fn maximize_rect(&self) -> snap::ButtonRect {
+                snap::ButtonRect {
+                    x: self.get_maximize_x(),
+                    y: self.get_maximize_y(),
+                    width: self.get_maximize_width(),
+                    height: self.get_maximize_height(),
+                }
+            }
+            fn show_maximize(&self, hovered: bool, pressed: bool) {
+                self.set_maximize_hovered(hovered);
+                self.set_maximize_pressed(pressed);
             }
         }
-        None => open_site(SUITE_SITE),
-    }
+    };
 }
+chrome!(ViewerWindow);
+chrome!(EditorWindow);
 
-/// Maximizes the window, or restores it when it is maximized.
-pub fn toggle_maximized(window: &slint::Window) -> bool {
-    let maximized = !window.is_maximized();
-    window.set_maximized(maximized);
-    maximized
-}
-
-/// Asks the window to close, as the close button of a system frame does.
-pub fn request_close(window: &slint::Window) {
-    window.dispatch_event(slint::platform::WindowEvent::CloseRequested);
+/// Connects the title bar and the resize frame of a window to the kit.
+pub fn attach<W: Chrome>(ui: &W) {
+    ui.set_installed_apps(suite::installed_model(APP));
+    let weak = ui.as_weak();
+    ui.on_chrome_action(move |action| {
+        if let Some(ui) = weak.upgrade() {
+            window::act(&ui, &action);
+        }
+    });
+    ui.on_launch_app(|index| suite::launch(APP, index));
+    snap::install(
+        ui,
+        snap::Hooks {
+            rect: |ui: &W| ui.maximize_rect(),
+            state: |ui: &W, hovered, pressed| ui.show_maximize(hovered, pressed),
+            toggle: |ui: &W| ui.invoke_chrome_action("maximize".into()),
+            // Dialogs open under the title bar, never over it.
+            covered: |_| false,
+        },
+    );
 }
 
 #[test]
-fn commands_match_every_word() {
-    assert!(matches("Paragraph style: Heading 1", "head 1"));
-    assert!(matches("Save as…", "SAVE"));
-    assert!(matches("محاذاة إلى البداية", "محاذاة"));
-    assert!(matches("Anything", ""));
-    assert!(!matches("Bold", "italic"));
-}
-
-#[test]
-fn only_known_apps_are_found() {
-    assert!(installed("nosos").is_some());
-    assert_eq!(installed("unknown"), None);
+fn commands_match_either_language_and_shortcut() {
+    let item = PaletteItem {
+        id: 0,
+        ar: "نمط الفقرة: عنوان 1".into(),
+        en: "Paragraph style: Heading 1".into(),
+        keys: "Ctrl+S".into(),
+    };
+    assert!(matches(&item, "heading 1"));
+    assert!(matches(&item, "عنوان"));
+    assert!(matches(&item, "ctrl+s"));
+    assert!(matches(&item, ""));
+    assert!(!matches(&item, "italic"));
 }

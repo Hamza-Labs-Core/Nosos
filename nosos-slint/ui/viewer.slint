@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint";
-import { Tokens } from "tokens.slint";
-import { TitleBar, CommandPalette, PaletteCommand } from "titlebar.slint";
-// Alexandria is the typeface of the interface, in Arabic and English. It is
-// embedded so the chrome does not depend on the fonts of the machine. Pages
-// are drawn by the document renderer with the fonts of nosos-text.
-import "../../assets/fonts/Alexandria.ttf";
+// The chrome is the shared Maktab kit. Importing it registers the typeface of
+// the interface, in Arabic and English, so the chrome does not depend on the
+// fonts of the machine. Pages are drawn by the document renderer with the
+// fonts of nosos-text.
+import { Tokens, TitleBar, PaletteItem } from "@maktab-kit/kit.slint";
 export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
 // A button of the ribbon, drawn with the tokens of the chrome.
@@ -17,7 +16,7 @@ component Tool inherits Rectangle {
     min-width: word.preferred-width + 20px;
     height: 28px;
     border-radius: Tokens.radius;
-    background: touch.has-hover ? Tokens.control : Tokens.base;
+    background: touch.has-hover ? Tokens.control : Tokens.card;
     border-width: 1px;
     border-color: touch.has-hover ? Tokens.border-strong : Tokens.border-card;
     accessible-role: button;
@@ -39,18 +38,26 @@ export component DocumentViewer inherits Rectangle {
     in-out property <bool> dark <=> Tokens.dark;
     // The name of the document, for the title bar.
     in property <string> doc-title;
-    // The window is maximized. The host keeps this up to date.
+    // The window is maximized.
     in property <bool> maximized;
-    callback minimize();
-    callback toggle-maximize();
-    callback close-window();
-    callback start-drag();
-    callback switch-app(string);
-    pure callback app-installed(string) -> bool;
+    // The title bar of the kit: a window action for `maktab_kit::window`,
+    // a pick in the suite switcher, the apps found and a row of the palette.
+    callback chrome(string);
+    callback launch(int);
+    callback command(int);
+    in property <[bool]> installed;
     // The commands that match the words typed. The host adds the search of
     // the document for them.
-    pure callback filter-commands([PaletteCommand], string) -> [PaletteCommand];
-    in-out property <bool> rtl: true;
+    pure callback filter-commands([PaletteItem], string) -> [PaletteItem];
+    // Hover and press of the maximize button, from the Snap Layouts handler.
+    in-out property <bool> maximize-hovered;
+    in-out property <bool> maximize-pressed;
+    out property <length> maximize-x: bar.maximize-x;
+    out property <length> maximize-y: bar.maximize-y;
+    out property <length> maximize-width: bar.maximize-width;
+    out property <length> maximize-height: bar.maximize-height;
+    // The language of the interface is that of the whole chrome.
+    in-out property <bool> rtl <=> Tokens.rtl;
     in-out property <float> zoom: 0;
     in property <[SheetSize]> sizes;
     in property <[int]> versions;
@@ -101,7 +108,7 @@ export component DocumentViewer inherits Rectangle {
     changed view-top => { root.report(); }
     changed view-height => { root.report(); }
     changed scale => { root.report(); }
-    background: Tokens.stage;
+    background: Tokens.canvas;
     init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     function jump(page: int, y: float) {
@@ -114,10 +121,10 @@ export component DocumentViewer inherits Rectangle {
         root.jump(i, root.match-y);
     }
     // Opens the command palette (Ctrl+K).
-    public function open-palette() { palette.show(); }
+    public function open-palette() { bar.open-palette(); }
     function zoom-in() { root.zoom = min(4, root.scale * 1.2); }
     function zoom-out() { root.zoom = max(0.25, root.scale / 1.2); }
-    function run(id: string, value: string) {
+    public function run(id: string, value: string) {
         if id == "find" { query.text = value; root.search(false); }
         else if id == "find-next" { root.search(false); }
         else if id == "find-previous" { root.search(true); }
@@ -127,36 +134,60 @@ export component DocumentViewer inherits Rectangle {
         else if id == "fit" { root.zoom = 0; }
         else if id == "theme" { root.dark = !root.dark; }
         else if id == "about" { root.about(); }
-        else if id == "suite" { root.switch-app(value); }
-        else if id == "window-minimize" { root.minimize(); }
-        else if id == "window-maximize" { root.toggle-maximize(); }
-        else if id == "window-close" { root.close-window(); }
+        else if id == "suite" { root.launch(value.to-float()); }
+        else if id == "window-minimize" { root.chrome("minimize"); }
+        else if id == "window-maximize" { root.chrome("maximize"); }
+        else if id == "window-close" { root.chrome("close"); }
+        keys.focus();
     }
-    // Every command of the viewer, for the palette. The first is completed
-    // by the host with the words typed.
-    private property <[PaletteCommand]> commands: [
-        { id: "find", label: root.rtl ? "بحث في المستند: " : "Find in document: " },
-        { id: "find-next", label: root.rtl ? "النتيجة التالية" : "Next match" },
-        { id: "find-previous", label: root.rtl ? "النتيجة السابقة" : "Previous match" },
-        { id: "copy", label: root.rtl ? "نسخ النص المحدد" : "Copy the selected text", keys: "Ctrl+C" },
-        { id: "zoom-in", label: root.rtl ? "تكبير العرض" : "Zoom in" },
-        { id: "zoom-out", label: root.rtl ? "تصغير العرض" : "Zoom out" },
-        { id: "fit", label: root.rtl ? "ملاءمة العرض" : "Fit width" },
-        { id: "theme", label: root.dark ? (root.rtl ? "المظهر الفاتح" : "Light theme") : (root.rtl ? "المظهر الداكن" : "Dark theme") },
-        { id: "about", label: root.rtl ? "عن نصوص" : "About Nosos" },
-        { id: "suite", value: "maktab", label: root.rtl ? "فتح مكتب" : "Open Maktab" },
-        { id: "suite", value: "jadawel", label: root.rtl ? "فتح جداول" : "Open Jadawel" },
-        { id: "suite", value: "shara2e7", label: root.rtl ? "فتح شرائح" : "Open Shara2e7" },
-        { id: "suite", value: "wathaeq", label: root.rtl ? "فتح وثائق" : "Open Wathaeq" },
-        { id: "suite", value: "rosoom", label: root.rtl ? "فتح رسوم" : "Open Rosoom" },
-        { id: "suite", value: "bareed", label: root.rtl ? "فتح بريد" : "Open Bareed" },
-        { id: "window-minimize", label: root.rtl ? "تصغير النافذة" : "Minimize window" },
-        { id: "window-maximize", label: root.maximized ? (root.rtl ? "استعادة النافذة" : "Restore window") : (root.rtl ? "تكبير النافذة" : "Maximize window") },
-        { id: "window-close", label: root.rtl ? "إغلاق" : "Close", keys: "Alt+F4" },
+    // Runs the command at this row of `commands`.
+    public function run-command(index: int) { root.run(root.actions[index].id, root.actions[index].value); }
+    // Every command of the viewer, for the palette, in both languages. The
+    // row of each is its `id`; `actions` says what the row runs. The first
+    // is completed by the host with the words typed, and run by the host.
+    private property <[PaletteItem]> commands: [
+        { id: 0, ar: "بحث في المستند: ", en: "Find in document: " },
+        { id: 1, ar: "النتيجة التالية", en: "Next match" },
+        { id: 2, ar: "النتيجة السابقة", en: "Previous match" },
+        { id: 3, ar: "نسخ النص المحدد", en: "Copy the selected text", keys: "Ctrl+C" },
+        { id: 4, ar: "تكبير العرض", en: "Zoom in" },
+        { id: 5, ar: "تصغير العرض", en: "Zoom out" },
+        { id: 6, ar: "ملاءمة العرض", en: "Fit width" },
+        { id: 7, ar: root.dark ? "المظهر الفاتح" : "المظهر الداكن", en: root.dark ? "Light theme" : "Dark theme" },
+        { id: 8, ar: "عن نصوص", en: "About Nosos" },
+        { id: 9, ar: "فتح مكتب", en: "Open Maktab" },
+        { id: 10, ar: "فتح جداول", en: "Open Jadawel" },
+        { id: 11, ar: "فتح شرائح", en: "Open Shara2e7" },
+        { id: 12, ar: "فتح وثائق", en: "Open Wathaeq" },
+        { id: 13, ar: "فتح رسوم", en: "Open Rosoom" },
+        { id: 14, ar: "فتح بريد", en: "Open Bareed" },
+        { id: 15, ar: "تصغير النافذة", en: "Minimize window" },
+        { id: 16, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
+        { id: 17, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
+    ];
+    // What each row of `commands` runs, in the same order.
+    private property <[{ id: string, value: string }]> actions: [
+        { id: "find", value: "" },
+        { id: "find-next", value: "" },
+        { id: "find-previous", value: "" },
+        { id: "copy", value: "" },
+        { id: "zoom-in", value: "" },
+        { id: "zoom-out", value: "" },
+        { id: "fit", value: "" },
+        { id: "theme", value: "" },
+        { id: "about", value: "" },
+        { id: "suite", value: "0" },
+        { id: "suite", value: "2" },
+        { id: "suite", value: "3" },
+        { id: "suite", value: "4" },
+        { id: "suite", value: "5" },
+        { id: "suite", value: "6" },
+        { id: "window-minimize", value: "" },
+        { id: "window-maximize", value: "" },
+        { id: "window-close", value: "" },
     ];
     keys := FocusScope {
         key-pressed(e) => {
-            if e.modifiers.control && (e.text == "k" || e.text == "K") { root.open-palette(); return accept; }
             if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
             if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
             return reject;
@@ -165,19 +196,23 @@ export component DocumentViewer inherits Rectangle {
     VerticalLayout {
         spacing: 0px;
         padding: 0px;
-        TitleBar {
-            rtl: root.rtl;
-            dark: root.dark;
-            doc-title: root.doc-title;
+        bar := TitleBar {
+            app: 1;
+            document: root.doc-title;
+            // The viewer does not save, rename or switch language.
+            show-save: false;
+            show-language: false;
+            can-rename: false;
             maximized: root.maximized;
-            app-installed(id) => { return root.app-installed(id); }
-            open-palette => { root.open-palette(); }
+            commands: root.commands;
+            installed: root.installed;
+            maximize-hovered: root.maximize-hovered;
+            maximize-pressed: root.maximize-pressed;
+            chrome(action) => { root.chrome(action); }
+            command(i) => { root.command(i); }
+            launch(index) => { root.launch(index); }
+            filter(items, query) => { return root.filter-commands(items, query); }
             toggle-theme => { root.dark = !root.dark; }
-            minimize => { root.minimize(); }
-            toggle-maximize => { root.toggle-maximize(); }
-            close => { root.close-window(); }
-            start-drag => { root.start-drag(); }
-            switch-app(id) => { root.switch-app(id); }
         }
         // The ribbon: copy, zoom and the search of the document.
         Rectangle {
@@ -366,14 +401,5 @@ export component DocumentViewer inherits Rectangle {
         }
         }
         pan := Slider { minimum: 0; maximum: 1; value: root.rtl ? 1 : 0; visible: root.scale * root.paper-width * 1px > book.width; }
-    }
-    palette := CommandPalette {
-        y: 40px;
-        height: root.height - 40px;
-        rtl: root.rtl;
-        commands: root.commands;
-        filter(all, typed) => { return root.filter-commands(all, typed); }
-        run(id, value) => { root.run(id, value); }
-        dismissed => { keys.focus(); }
     }
 }

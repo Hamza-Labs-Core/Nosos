@@ -335,7 +335,7 @@ fn native_composition_commits_once_and_flushes_before_commands() {
     };
     let text = || editor.borrow().session().full_text();
     input("first", "");
-    for label in ["حفظ", "تراجع"] {
+    for label in ["حفظ (Ctrl+S)", "تراجع"] {
         let button = accessible(&ui, label, AccessibleRole::Button);
         assert_eq!(
             button
