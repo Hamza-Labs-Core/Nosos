@@ -16,6 +16,7 @@ slint::slint! {
     import { DocumentViewer, Highlight, SheetSize } from "ui/viewer.slint";
     export component ViewerWindow inherits Window {
         title: "نصوص  ·  Nosos";
+        default-font-family: "Alexandria";
         icon: @image-url("../assets/logo.png");
         preferred-width: 990px;
         preferred-height: 780px;
