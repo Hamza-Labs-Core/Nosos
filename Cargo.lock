@@ -2638,7 +2638,7 @@ dependencies = [
 
 [[package]]
 name = "nosos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nosos-slint",
  "slint",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "nosos-text",
  "quick-xml 0.38.4",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "image",
  "nosos-core",
@@ -2667,7 +2667,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-slint"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "arboard",
  "i-slint-backend-testing",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-text"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontdb",
  "hyphenation",
@@ -3925,6 +3925,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
