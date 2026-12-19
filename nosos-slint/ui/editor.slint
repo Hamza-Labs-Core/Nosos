@@ -4,7 +4,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
     Tokens, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip,
-    FormatIcons, InsertIcons, AppIcons, EditIcons,
+    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
@@ -332,7 +332,7 @@ export component DocumentEditor inherits Rectangle {
             }
             for tool[i] in ["undo","redo"]: IconButton {
                 x: root.at(15px + i * 34px,self.width); y: 8px;
-                icon: i == 0 ? NososIcons.undo : NososIcons.redo; directional: true;
+                icon: i == 0 ? EditIcons.undo : EditIcons.redo; directional: true;
                 enabled: i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing;
                 text: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
                 shortcut: i == 0 ? "Ctrl+Z" : "Ctrl+Y";
@@ -412,7 +412,7 @@ export component DocumentEditor inherits Rectangle {
                     for tab[i] in [root.ar ? "المخطط" : "Outline",root.ar ? "الصفحات" : "Pages"]: IconButton {
                         width: 98px; height: 24px; y: 2px;
                         x: (i == 0) == root.ar ? 100px : 2px; checked: root.thumbs == (i == 1);
-                        icon: i == 0 ? NososIcons.outline : NososIcons.pages; directional: i == 0;
+                        icon: i == 0 ? AppIcons.sidebar : NavIcons.thumbnails; directional: i == 0;
                         text: tab; clicked => { root.thumbs = i == 1; root.focus-editor(); }
                     }
                 }
@@ -680,9 +680,9 @@ export component DocumentEditor inherits Rectangle {
                 horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
             }
             for item[i] in [
-                {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:NososIcons.outline},
-                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:NososIcons.pages},
-                {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:NososIcons.format-panel}
+                {id:"nav", title:root.ar ? "المخطط" : "Outline", on:root.nav-open && !root.thumbs, icon:AppIcons.sidebar},
+                {id:"thumbs", title:root.ar ? "الصفحات" : "Thumbnails", on:root.thumbs && root.nav-open, icon:NavIcons.thumbnails},
+                {id:"inspector", title:root.ar ? "تنسيق" : "Inspector", on:root.inspector-open, icon:AppIcons.inspector}
             ]: IconButton {
                 x: root.at(200px + i * 30px,self.width); y: 2px;
                 icon: item.icon; directional: item.id == "nav"; text: item.title; checked: item.on;
@@ -756,7 +756,7 @@ export component DocumentEditor inherits Rectangle {
             // The main action keeps its label; Cancel is an icon.
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-                icon: root.dialog == "close" ? EditIcons.delete : root.dialog == "save" ? NososIcons.save : AppIcons.export;
+                icon: root.dialog == "close" ? EditIcons.delete : root.dialog == "save" ? AppIcons.save : AppIcons.export;
                 label: root.dialog == "close" ? (root.ar ? "تجاهل" : "Discard") :
                     root.dialog == "save" ? (root.ar ? "حفظ" : "Save") : (root.ar ? "تصدير" : "Export");
                 shortcut: root.dialog == "close" ? "" : "Enter";
@@ -764,7 +764,7 @@ export component DocumentEditor inherits Rectangle {
             }
             IconButton {
                 size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-                icon: NososIcons.close; text: root.ar ? "إلغاء" : "Cancel";
+                icon: AppIcons.close; text: root.ar ? "إلغاء" : "Cancel";
                 // Esc reaches the dialog while the document has the focus.
                 shortcut: root.dialog == "close" ? "Esc" : "";
                 clicked => { root.dispatch("cancel",""); }

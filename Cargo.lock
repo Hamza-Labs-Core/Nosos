@@ -2501,8 +2501,8 @@ dependencies = [
 
 [[package]]
 name = "maktab-kit"
-version = "0.2.0"
-source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?tag=v0.2.0#651e567302242a04d11e4a99f76ea8a668b22737"
+version = "0.3.0"
+source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?tag=v0.3.0#efc7a91e69b1c82fedcae53f0a4e0c00b3c00d36"
 dependencies = [
  "slint",
  "windows-sys 0.61.2",
