@@ -2,11 +2,12 @@
 // The two windows of Nosos: the viewer and the editor. Their chrome (title
 // bar, tokens, window behaviour, suite switcher, command field) is the
 // shared Maktab kit; the documents are drawn by the app.
-import { AboutSlint, Button } from "std-widgets.slint";
-import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem } from "@maktab-kit/kit.slint";
+import { AboutSlint } from "std-widgets.slint";
+import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
 import { DocumentViewer, Highlight, SheetSize } from "viewer.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
-export { Tokens, Accents, KitText, PaletteItem, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
+export { Tokens, Accents, KitText, TooltipState, PaletteItem, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
 
 export component ViewerWindow inherits Window {
     title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
@@ -86,6 +87,8 @@ export component ViewerWindow inherits Window {
         enabled: !root.maximized;
         chrome(action) => { root.chrome(action); }
     }
+    // The window's one tooltip bubble, above everything.
+    TooltipLayer { width: 100%; height: 100%; }
     about-popup := PopupWindow {
         width: 360px; height: 210px;
         x: (root.width - self.width)/2; y: (root.height - self.height)/2;
@@ -97,7 +100,10 @@ export component ViewerWindow inherits Window {
             VerticalLayout { padding: 12px;
                 Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: Tokens.ink; }
                 AboutSlint {}
-                Button { text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
+                HorizontalLayout {
+                    alignment: center;
+                    IconButton { icon: NososIcons.close; text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
+                }
             }
         }
     }
@@ -164,4 +170,6 @@ export component EditorWindow inherits Window {
         enabled: !root.maximized;
         chrome(action) => { root.chrome(action); }
     }
+    // The window's one tooltip bubble, above everything.
+    TooltipLayer { width: 100%; height: 100%; }
 }

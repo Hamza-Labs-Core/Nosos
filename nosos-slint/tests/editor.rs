@@ -335,7 +335,7 @@ fn native_composition_commits_once_and_flushes_before_commands() {
     };
     let text = || editor.borrow().session().full_text();
     input("first", "");
-    for label in ["حفظ (Ctrl+S)", "تراجع"] {
+    for label in ["حفظ (Ctrl+S)", "تراجع (Ctrl+Z)"] {
         let button = accessible(&ui, label, AccessibleRole::Button);
         assert_eq!(
             button
@@ -408,9 +408,9 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     key(&ui, "Y");
     assert_eq!(value(), "aYc");
     for label in [
-        "غامق",
-        "مائل",
-        "تسطير",
+        "غامق (Ctrl+B)",
+        "مائل (Ctrl+I)",
+        "تسطير (Ctrl+U)",
         "يتوسطه خط",
         "محاذاة إلى البداية",
         "توسيط",
@@ -428,7 +428,7 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     }
     ui.invoke_dispatch("language".into(), "".into());
     find("Document text", AccessibleRole::TextInput);
-    find("Bold", AccessibleRole::Button);
+    find("Bold (Ctrl+B)", AccessibleRole::Button);
     let style = find("Paragraph style", AccessibleRole::Button);
     assert_eq!(
         style

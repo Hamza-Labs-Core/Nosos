@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MPL-2.0
+// Icons Nosos needs that the Maktab-Kit set does not have yet, drawn like the
+// kit's: a 20×20 grid with a 1.5px round stroke. Directional icons carry
+// `mirrored`, the exact left-right flip, used in Arabic.
+import { IconShape } from "@maktab-kit/kit.slint";
+
+export global NososIcons {
+    out property <IconShape> undo: {
+        path: "M7.5 11.5 L3.5 7.5 L7.5 3.5 M3.5 7.5 H12 A4.5 4.5 0 0 1 12 16.5 H9",
+        mirrored: "M12.5 11.5 L16.5 7.5 L12.5 3.5 M16.5 7.5 H8 A4.5 4.5 0 0 0 8 16.5 H11",
+    };
+    out property <IconShape> redo: {
+        path: "M12.5 11.5 L16.5 7.5 L12.5 3.5 M16.5 7.5 H8 A4.5 4.5 0 0 0 8 16.5 H11",
+        mirrored: "M7.5 11.5 L3.5 7.5 L7.5 3.5 M3.5 7.5 H12 A4.5 4.5 0 0 1 12 16.5 H9",
+    };
+    /// The end of one page, a dashed cut, the top of the next.
+    out property <IconShape> page-break: {
+        path: "M5 2.5 V6.5 H15 V2.5 M5 17.5 V13.5 H15 V17.5 M2.5 10 H4.5 M7.5 10 H8.5 M11.5 10 H12.5 M15.5 10 H17.5",
+    };
+    /// The outline pane: a side column beside lines of headings.
+    out property <IconShape> outline: {
+        path: "M4 4 H16 V16 H4 Z M8 4 V16 M10.5 7.5 H13.5 M10.5 10 H13.5 M10.5 12.5 H13.5",
+        mirrored: "M16 4 H4 V16 H16 Z M12 4 V16 M9.5 7.5 H6.5 M9.5 10 H6.5 M9.5 12.5 H6.5",
+    };
+    /// Page thumbnails: four small pages.
+    out property <IconShape> pages: { path: "M4 4 H16 V16 H4 Z M4 10 H16 M10 4 V16" };
+    /// The format panel: three sliders.
+    out property <IconShape> format-panel: { path: "M3 6 H17 M3 10 H17 M3 14 H17 M7 4 V8 M13 8 V12 M8 12 V16" };
+    /// Fit the page to the width of the window.
+    out property <IconShape> fit-width: { path: "M3 4 V16 M17 4 V16 M6 10 H14 M8.5 7.5 L6 10 L8.5 12.5 M11.5 7.5 L14 10 L11.5 12.5" };
+    /// Save, the floppy of the title bar's quick save.
+    out property <IconShape> save: {
+        path: "M15.75 17.5 H4.25 A1.75 1.75 0 0 1 2.5 15.75 V4.25 A1.75 1.75 0 0 1 4.25 2.5 H13.25 L17.5 6.75 V15.75 A1.75 1.75 0 0 1 15.75 17.5 Z M14 17.5 V11 H6 V17.5",
+    };
+    /// Cancel or close.
+    out property <IconShape> close: { path: "M5 5 L15 15 M15 5 L5 15" };
+    /// The "!" of an incomplete page, on a 16×16 disc.
+    out property <IconShape> exclaim: { path: "M10 5.5 V11 M10 14 V14.25" };
+}

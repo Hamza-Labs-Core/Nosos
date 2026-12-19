@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The ribbon, pane, status-bar and dialog buttons of the editor and the
+//! viewer are icons with tooltips: each has its tooltip text as accessible
+//! name, in Arabic and English, and the tooltip shows on hover (after the
+//! delay) and at once on keyboard focus. Pointer and key events go to the
+//! window (never the system cursor), with the testing backend's mock clock.
+use i_slint_core::{
+    accessibility::AccessibleStringProperty,
+    input::FocusReason,
+    items::{AccessibleRole, ItemRc},
+    window::WindowInner,
+};
+use nosos_core::edit::EditSession;
+use nosos_slint::{EditorController, EditorWindow, TooltipState, ViewerWindow};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle, LogicalPosition, LogicalSize, Rgb8Pixel, SharedPixelBuffer,
+};
+use std::{ops::ControlFlow, time::Duration};
+
+/// The button with exactly this accessible name.
+fn button(window: &slint::Window, label: &str) -> ItemRc {
+    let inner = WindowInner::from_pub(window);
+    ItemRc::new_root(inner.component())
+        .visit_descendants(|item| {
+            let named = item.accessible_role() == AccessibleRole::Button
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|s| s == label);
+            if named && item.is_visible() {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .unwrap_or_else(|| panic!("no button named {label:?}"))
+}
+
+fn center(item: &ItemRc) -> LogicalPosition {
+    let middle = item.map_to_native_window(item.geometry().center());
+    LogicalPosition::new(middle.x, middle.y)
+}
+
+fn wait(ms: u64) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+}
+
+fn tip<C: ComponentHandle>(ui: &C) -> Option<String>
+where
+    for<'a> TooltipState<'a>: slint::Global<'a, C>,
+{
+    let state = ui.global::<TooltipState>();
+    state.get_visible().then(|| state.get_text().to_string())
+}
+
+fn hover<C: ComponentHandle>(ui: &C, label: &str) {
+    let at = center(&button(ui.window(), label));
+    ui.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: at });
+}
+
+/// Give keyboard focus to the button, as Tab would.
+fn focus(window: &slint::Window, label: &str) {
+    let scope = button(window, label)
+        .visit_descendants(|item| {
+            if item.downcast::<i_slint_core::items::FocusScope>().is_some() {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+        .expect("a focus scope in the button");
+    WindowInner::from_pub(window).set_focus_item(&scope, true, FocusReason::TabNavigation);
+    // Let the change handlers run.
+    wait(1);
+}
+
+/// The path the button's icon draws now, as parsed by the renderer.
+fn drawn(window: &slint::Window, label: &str) -> String {
+    button(window, label)
+        .visit_descendants(|item| match item.downcast::<i_slint_core::items::Path>() {
+            Some(path) => ControlFlow::Break(format!("{:?}", path.as_pin_ref().elements())),
+            None => ControlFlow::Continue(()),
+        })
+        .expect("an icon in the button")
+}
+
+fn editor() -> EditorWindow {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    // Leaked on purpose: the controller lives as long as the test.
+    std::mem::forget(
+        EditorController::new(EditSession::new_blank(true), None)
+            .unwrap()
+            .attach(&ui),
+    );
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(1360., 840.));
+    ui
+}
+
+const EDITOR_EN: &[&str] = &[
+    "Undo (Ctrl+Z)",
+    "Redo (Ctrl+Y)",
+    "Bold (Ctrl+B)",
+    "Italic (Ctrl+I)",
+    "Underline (Ctrl+U)",
+    "Strikethrough",
+    "Align start",
+    "Center",
+    "Align end",
+    "Justify",
+    "Right to left",
+    "Left to right",
+    "Bulleted list",
+    "Numbered list",
+    "Insert table",
+    "Page break (Ctrl+Enter)",
+    "Export",
+    "Outline",
+    "Pages",
+    "Thumbnails",
+    "Inspector",
+    "Zoom out",
+    "Zoom in",
+];
+
+const EDITOR_AR: &[&str] = &[
+    "تراجع (Ctrl+Z)",
+    "إعادة (Ctrl+Y)",
+    "غامق (Ctrl+B)",
+    "مائل (Ctrl+I)",
+    "تسطير (Ctrl+U)",
+    "يتوسطه خط",
+    "محاذاة إلى البداية",
+    "توسيط",
+    "محاذاة إلى النهاية",
+    "ضبط النص",
+    "من اليمين إلى اليسار",
+    "من اليسار إلى اليمين",
+    "قائمة نقطية",
+    "قائمة مرقمة",
+    "إدراج جدول",
+    "فاصل صفحة (Ctrl+Enter)",
+    "تصدير",
+    "المخطط",
+    "الصفحات",
+    "تنسيق",
+    "تصغير العرض",
+    "تكبير العرض",
+];
+
+#[test]
+fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
+    let ui = editor();
+    for (rtl, labels) in [(true, EDITOR_AR), (false, EDITOR_EN)] {
+        ui.set_ui_rtl(rtl);
+        for label in labels {
+            button(ui.window(), label);
+        }
+    }
+    // The dialogs: Cancel is an icon, the main action keeps its label.
+    ui.invoke_dispatch("export".into(), "".into());
+    button(ui.window(), "Cancel");
+    button(ui.window(), "Export");
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.set_ui_rtl(true);
+    ui.invoke_dispatch("save".into(), "".into());
+    button(ui.window(), "إلغاء");
+    button(ui.window(), "حفظ");
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    let delay = ui.global::<TooltipState>().get_delay() as u64;
+
+    hover(&ui, "Bold (Ctrl+B)");
+    wait(delay / 2);
+    assert_eq!(tip(&ui), None, "no tooltip before the delay");
+    wait(delay);
+    assert_eq!(tip(&ui).as_deref(), Some("Bold (Ctrl+B)"));
+    // On to the next button: one bubble, now for that button.
+    hover(&ui, "Italic (Ctrl+I)");
+    wait(delay + 50);
+    assert_eq!(tip(&ui).as_deref(), Some("Italic (Ctrl+I)"));
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    wait(delay * 2);
+    assert_eq!(tip(&ui), None, "the tooltip leaves with the pointer");
+
+    // A disabled button still explains itself.
+    hover(&ui, "Redo (Ctrl+Y)");
+    wait(delay + 50);
+    assert_eq!(tip(&ui).as_deref(), Some("Redo (Ctrl+Y)"));
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    wait(delay);
+
+    // Keyboard focus shows it at once; Esc hides it.
+    focus(ui.window(), "Insert table");
+    assert_eq!(tip(&ui).as_deref(), Some("Insert table"));
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    wait(1);
+    assert_eq!(tip(&ui), None, "Esc hides the tooltip");
+
+    // In Arabic, the same in Arabic.
+    ui.set_ui_rtl(true);
+    focus(ui.window(), "فاصل صفحة (Ctrl+Enter)");
+    assert_eq!(tip(&ui).as_deref(), Some("فاصل صفحة (Ctrl+Enter)"));
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_click_on_an_icon_button_runs_its_command() {
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    assert!(ui.get_inspector_open());
+    let at = center(&button(ui.window(), "Inspector"));
+    for event in [
+        WindowEvent::PointerMoved { position: at },
+        WindowEvent::PointerPressed {
+            position: at,
+            button: slint::platform::PointerEventButton::Left,
+        },
+        WindowEvent::PointerReleased {
+            position: at,
+            button: slint::platform::PointerEventButton::Left,
+        },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+    assert!(!ui.get_inspector_open(), "the format panel closed");
+    ui.hide().unwrap();
+}
+
+#[test]
+fn directional_icons_mirror_in_arabic_only() {
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    let undo = drawn(ui.window(), "Undo (Ctrl+Z)");
+    let list = drawn(ui.window(), "Bulleted list");
+    let bold = drawn(ui.window(), "Bold (Ctrl+B)");
+    ui.set_ui_rtl(true);
+    assert_ne!(drawn(ui.window(), "تراجع (Ctrl+Z)"), undo);
+    assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
+    assert_eq!(drawn(ui.window(), "غامق (Ctrl+B)"), bold);
+    // Undo in Arabic is the English redo, pointing the other way.
+    ui.set_ui_rtl(false);
+    let redo = drawn(ui.window(), "Redo (Ctrl+Y)");
+    ui.set_ui_rtl(true);
+    assert_eq!(drawn(ui.window(), "تراجع (Ctrl+Z)"), redo);
+    ui.hide().unwrap();
+}
+
+fn viewer() -> ViewerWindow {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = ViewerWindow::new().unwrap();
+    nosos_slint::attach_chrome(&ui);
+    ui.set_pages(1);
+    ui.set_paper_width(595.);
+    ui.set_paper_height(842.);
+    ui.on_raster(|_, _, _, _| slint::Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::new(2, 2)));
+    ui.show().unwrap();
+    ui.window().set_size(LogicalSize::new(990., 780.));
+    ui
+}
+
+#[test]
+fn viewer_buttons_are_icons_with_tooltips() {
+    let ui = viewer();
+    for (rtl, labels) in [
+        (
+            true,
+            [
+                "عن نصوص",
+                "نسخ (Ctrl+C)",
+                "تصغير العرض",
+                "ملاءمة العرض",
+                "تكبير العرض",
+                "النتيجة التالية",
+                "النتيجة السابقة",
+            ],
+        ),
+        (
+            false,
+            [
+                "About Nosos",
+                "Copy (Ctrl+C)",
+                "Zoom out",
+                "Fit width",
+                "Zoom in",
+                "Next match",
+                "Previous match",
+            ],
+        ),
+    ] {
+        ui.set_rtl(rtl);
+        for label in labels {
+            button(ui.window(), label);
+        }
+    }
+    let delay = ui.global::<TooltipState>().get_delay() as u64;
+    hover(&ui, "Zoom in");
+    wait(delay + 50);
+    assert_eq!(tip(&ui).as_deref(), Some("Zoom in"));
+    // The button still does its work.
+    ui.set_zoom(1.);
+    button(ui.window(), "Zoom in")
+        .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
+    assert!(ui.get_zoom() > 1.);
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    wait(delay);
+    focus(ui.window(), "Fit width");
+    assert_eq!(tip(&ui).as_deref(), Some("Fit width"));
+    ui.hide().unwrap();
+}
+
+#[test]
+fn the_viewer_error_is_a_state_icon_named_by_the_error() {
+    let ui = viewer();
+    ui.set_error_text("The file could not be read".into());
+    let inner = WindowInner::from_pub(ui.window());
+    let found = ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        if item.accessible_role() == AccessibleRole::Image
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .is_some_and(|s| s == "The file could not be read")
+        {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert!(found.is_some(), "an error icon named by the error");
+    ui.hide().unwrap();
+}
