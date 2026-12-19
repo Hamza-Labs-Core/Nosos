@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
-import { Tokens } from "tokens.slint";
-import { TitleBar, CommandPalette, PaletteCommand } from "titlebar.slint";
-// The interface typeface; see viewer.slint.
-import "../../assets/fonts/Alexandria.ttf";
+// The chrome is the shared Maktab kit, which also registers the interface
+// typeface. Pages are drawn by the document renderer with their own fonts.
+import { Tokens, TitleBar, PaletteItem, IconPaths } from "@maktab-kit/kit.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -31,6 +30,8 @@ component Action inherits Rectangle {
     in property <bool> solid;
     in property <bool> enabled: true;
     in property <string> path;
+    // A line icon of the kit (`IconPaths`), drawn on its 24-unit grid.
+    in property <string> glyph;
     in property <bool> heavy;
     in property <bool> slant;
     in property <bool> mirror;
@@ -42,9 +43,9 @@ component Action inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
     private property <bool> primary: kind == "primary";
     private property <bool> segment: kind == "segment";
-    private property <color> ink: primary ? Tokens.on-accent :
+    private property <color> ink: primary ? #ffffff :
         segment ? (active ? p.primary : p.muted) :
-        active ? (solid ? Tokens.on-accent : Tokens.accent-ink) : kind == "quiet" ? p.muted : p.icon;
+        active ? (solid ? #ffffff : Tokens.accent-ink) : kind == "quiet" ? p.muted : p.icon;
     opacity: enabled ? 1 : 0.42;
     background: primary ? (touch.has-hover ? Tokens.accent-hover : Tokens.accent) :
         segment && active ? p.chip : active ? (solid ? Tokens.accent : Tokens.accent-soft) :
@@ -52,17 +53,20 @@ component Action inherits Rectangle {
     border-color: touch.has-hover ? Tokens.border-strong : p.divider;
     border-width: kind == "ghost" ? 1px : 0px;
     border-radius: segment ? 4px : Tokens.radius;
-    if root.path != "": Path {
+    private property <bool> iconic: root.path != "" || root.glyph != "";
+    if root.iconic: Path {
         width: 16px; height: 16px;
         x: root.label == "" ? (parent.width - self.width)/2 : root.mirror ? parent.width - 24px : 8px;
         y: (parent.height - self.height)/2;
-        viewbox-width: 16; viewbox-height: 16;
-        stroke-width: 1.25px; stroke: root.ink; fill: transparent;
-        commands: root.path;
+        viewbox-width: root.glyph != "" ? 24 : 16; viewbox-height: root.glyph != "" ? 24 : 16;
+        stroke-width: root.glyph != "" ? 1.5px : 1.25px; stroke: root.ink; fill: transparent;
+        stroke-line-cap: root.glyph != "" ? round : butt;
+        stroke-line-join: root.glyph != "" ? round : miter;
+        commands: root.glyph != "" ? root.glyph : root.path;
     }
     if root.label != "": Text {
-        x: root.path == "" || root.mirror ? 0px : 19px;
-        width: parent.width - (root.path == "" ? 0px : 19px);
+        x: !root.iconic || root.mirror ? 0px : 19px;
+        width: parent.width - (!root.iconic ? 0px : 19px);
         text: root.label; color: root.ink; font-italic: root.slant;
         font-size: root.segment || root.kind == "quiet" ? 11.5px : 12.5px;
         font-weight: root.primary || root.heavy || root.active ? 600 : 500;
@@ -129,7 +133,8 @@ export component DocumentEditor inherits Rectangle {
     in property <[PaperMark]> marks;
     in property <[OutlineItem]> outline;
     in property <string> notice;
-    in-out property <bool> ui-rtl: true;
+    // The language of the interface is that of the whole chrome.
+    in-out property <bool> ui-rtl <=> Tokens.rtl;
     in-out property <bool> dark <=> Tokens.dark;
     in-out property <bool> nav-open: true;
     in-out property <bool> inspector-open: true;
@@ -146,9 +151,9 @@ export component DocumentEditor inherits Rectangle {
     private property <float> scale: state.zoom * 0.0124;
     private property <Palette> p: {
         page: Tokens.panel, subtle: Tokens.surface,
-        stage: Tokens.stage, hover: Tokens.control,
-        chip: Tokens.base, primary: Tokens.ink-primary,
-        strong: Tokens.ink-primary, icon: Tokens.ink-secondary,
+        stage: Tokens.canvas, hover: Tokens.control,
+        chip: Tokens.card, primary: Tokens.ink,
+        strong: Tokens.ink, icon: Tokens.ink-secondary,
         muted: Tokens.ink-body, caption: Tokens.ink-muted,
         outer: Tokens.border-card, divider: Tokens.border-card,
         inner: Tokens.border-control, accent: Tokens.accent, cursor: #2f6fe4,
@@ -158,14 +163,19 @@ export component DocumentEditor inherits Rectangle {
     callback command(string,string);
     callback input-edited(string,int);
     callback select-offsets(int,int);
-    // The window: the host moves, resizes, minimizes and closes it.
-    callback minimize();
-    callback toggle-maximize();
-    callback close-window();
-    callback start-drag();
-    callback switch-app(string);
-    pure callback app-installed(string) -> bool;
-    pure callback filter-commands([PaletteCommand], string) -> [PaletteCommand];
+    // The title bar of the kit: a window action for `maktab_kit::window`,
+    // a pick in the suite switcher, the apps found and the palette's filter.
+    callback chrome(string);
+    callback launch(int);
+    in property <[bool]> installed;
+    pure callback filter-commands([PaletteItem], string) -> [PaletteItem];
+    // Hover and press of the maximize button, from the Snap Layouts handler.
+    in-out property <bool> maximize-hovered;
+    in-out property <bool> maximize-pressed;
+    out property <length> maximize-x: titlebar.maximize-x;
+    out property <length> maximize-y: titlebar.maximize-y;
+    out property <length> maximize-width: titlebar.maximize-width;
+    out property <length> maximize-height: titlebar.maximize-height;
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
@@ -198,10 +208,10 @@ export component DocumentEditor inherits Rectangle {
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
         else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
-        else if name == "window-minimize" { root.minimize(); }
-        else if name == "window-maximize" { root.toggle-maximize(); }
-        else if name == "window-close" { root.close-window(); }
-        else if name == "suite" { root.switch-app(value); }
+        else if name == "window-minimize" { root.chrome("minimize"); }
+        else if name == "window-maximize" { root.chrome("maximize"); }
+        else if name == "window-close" { root.chrome("close"); }
+        else if name == "suite" { root.launch(value.to-float()); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog != "close" { filename.focus(); }
@@ -209,81 +219,132 @@ export component DocumentEditor inherits Rectangle {
     // Opens the command palette (Ctrl+K).
     public function open-palette() {
         if root.dialog != "" || !root.flush-composition() { return; }
-        palette.show();
+        titlebar.open-palette();
     }
     pure function at(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
     }
-    // Every command of the editor, for the palette.
-    private property <[PaletteCommand]> commands: [
-        { id: "save", label: root.ar ? "حفظ باسم…" : "Save as…", keys: "Ctrl+S" },
-        { id: "export", label: root.ar ? "تصدير…" : "Export…" },
-        { id: "undo", label: root.ar ? "تراجع" : "Undo", keys: "Ctrl+Z" },
-        { id: "redo", label: root.ar ? "إعادة" : "Redo", keys: "Ctrl+Y" },
-        { id: "cut", label: root.ar ? "قص" : "Cut", keys: "Ctrl+X" },
-        { id: "copy", label: root.ar ? "نسخ" : "Copy", keys: "Ctrl+C" },
-        { id: "paste", label: root.ar ? "لصق" : "Paste", keys: "Ctrl+V" },
-        { id: "all", label: root.ar ? "تحديد الكل" : "Select all", keys: "Ctrl+A" },
-        { id: "bold", label: root.ar ? "غامق" : "Bold", keys: "Ctrl+B" },
-        { id: "italic", label: root.ar ? "مائل" : "Italic", keys: "Ctrl+I" },
-        { id: "underline", label: root.ar ? "تسطير" : "Underline", keys: "Ctrl+U" },
-        { id: "strike", label: root.ar ? "يتوسطه خط" : "Strikethrough" },
-        { id: "heading", value: "0", label: root.ar ? "نمط الفقرة: نص عادي" : "Paragraph style: Body text" },
-        { id: "heading", value: "1", label: root.ar ? "نمط الفقرة: عنوان 1" : "Paragraph style: Heading 1" },
-        { id: "heading", value: "2", label: root.ar ? "نمط الفقرة: عنوان 2" : "Paragraph style: Heading 2" },
-        { id: "heading", value: "3", label: root.ar ? "نمط الفقرة: عنوان 3" : "Paragraph style: Heading 3" },
-        { id: "heading", value: "4", label: root.ar ? "نمط الفقرة: عنوان 4" : "Paragraph style: Heading 4" },
-        { id: "heading", value: "5", label: root.ar ? "نمط الفقرة: عنوان 5" : "Paragraph style: Heading 5" },
-        { id: "heading", value: "6", label: root.ar ? "نمط الفقرة: عنوان 6" : "Paragraph style: Heading 6" },
-        { id: "start", label: root.ar ? "محاذاة إلى البداية" : "Align start" },
-        { id: "center", label: root.ar ? "توسيط" : "Center" },
-        { id: "end-align", label: root.ar ? "محاذاة إلى النهاية" : "Align end" },
-        { id: "justify", label: root.ar ? "ضبط النص" : "Justify" },
-        { id: "rtl", label: root.ar ? "اتجاه الفقرة: من اليمين إلى اليسار" : "Paragraph direction: right to left" },
-        { id: "ltr", label: root.ar ? "اتجاه الفقرة: من اليسار إلى اليمين" : "Paragraph direction: left to right" },
-        { id: "bullet", label: root.ar ? "قائمة نقطية" : "Bulleted list" },
-        { id: "decimal", label: root.ar ? "قائمة مرقمة" : "Numbered list" },
-        { id: "table", label: root.ar ? "إدراج جدول" : "Insert table" },
-        { id: "break", label: root.ar ? "فاصل صفحة" : "Page break", keys: "Ctrl+Enter" },
-        { id: "nav", label: root.ar ? "إظهار المخطط أو إخفاؤه" : "Show or hide the outline" },
-        { id: "thumbs", label: root.ar ? "الصفحات المصغرة" : "Page thumbnails" },
-        { id: "inspector", label: root.ar ? "إظهار لوحة التنسيق أو إخفاؤها" : "Show or hide the format panel" },
-        { id: "zoom", value: "10", label: root.ar ? "تكبير العرض" : "Zoom in" },
-        { id: "zoom", value: "-10", label: root.ar ? "تصغير العرض" : "Zoom out" },
-        { id: "theme", label: root.dark ? (root.ar ? "المظهر الفاتح" : "Light theme") : (root.ar ? "المظهر الداكن" : "Dark theme") },
-        { id: "language", label: root.ar ? "English · التبديل إلى الإنجليزية" : "العربية · Switch to Arabic" },
-        { id: "suite", value: "maktab", label: root.ar ? "فتح مكتب" : "Open Maktab" },
-        { id: "suite", value: "jadawel", label: root.ar ? "فتح جداول" : "Open Jadawel" },
-        { id: "suite", value: "shara2e7", label: root.ar ? "فتح شرائح" : "Open Shara2e7" },
-        { id: "suite", value: "wathaeq", label: root.ar ? "فتح وثائق" : "Open Wathaeq" },
-        { id: "suite", value: "rosoom", label: root.ar ? "فتح رسوم" : "Open Rosoom" },
-        { id: "suite", value: "bareed", label: root.ar ? "فتح بريد" : "Open Bareed" },
-        { id: "window-minimize", label: root.ar ? "تصغير النافذة" : "Minimize window" },
-        { id: "window-maximize", label: root.maximized ? (root.ar ? "استعادة النافذة" : "Restore window") : (root.ar ? "تكبير النافذة" : "Maximize window") },
-        { id: "window-close", label: root.ar ? "إغلاق" : "Close", keys: "Alt+F4" },
+    // Every command of the editor, for the palette, in both languages. The
+    // row of each is its `id`; `actions` says what the row runs.
+    private property <[PaletteItem]> commands: [
+        { id: 0, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+S" },
+        { id: 1, ar: "تصدير…", en: "Export…" },
+        { id: 2, ar: "تراجع", en: "Undo", keys: "Ctrl+Z" },
+        { id: 3, ar: "إعادة", en: "Redo", keys: "Ctrl+Y" },
+        { id: 4, ar: "قص", en: "Cut", keys: "Ctrl+X" },
+        { id: 5, ar: "نسخ", en: "Copy", keys: "Ctrl+C" },
+        { id: 6, ar: "لصق", en: "Paste", keys: "Ctrl+V" },
+        { id: 7, ar: "تحديد الكل", en: "Select all", keys: "Ctrl+A" },
+        { id: 8, ar: "غامق", en: "Bold", keys: "Ctrl+B" },
+        { id: 9, ar: "مائل", en: "Italic", keys: "Ctrl+I" },
+        { id: 10, ar: "تسطير", en: "Underline", keys: "Ctrl+U" },
+        { id: 11, ar: "يتوسطه خط", en: "Strikethrough" },
+        { id: 12, ar: "نمط الفقرة: نص عادي", en: "Paragraph style: Body text" },
+        { id: 13, ar: "نمط الفقرة: عنوان 1", en: "Paragraph style: Heading 1" },
+        { id: 14, ar: "نمط الفقرة: عنوان 2", en: "Paragraph style: Heading 2" },
+        { id: 15, ar: "نمط الفقرة: عنوان 3", en: "Paragraph style: Heading 3" },
+        { id: 16, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4" },
+        { id: 17, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5" },
+        { id: 18, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6" },
+        { id: 19, ar: "محاذاة إلى البداية", en: "Align start" },
+        { id: 20, ar: "توسيط", en: "Center" },
+        { id: 21, ar: "محاذاة إلى النهاية", en: "Align end" },
+        { id: 22, ar: "ضبط النص", en: "Justify" },
+        { id: 23, ar: "اتجاه الفقرة: من اليمين إلى اليسار", en: "Paragraph direction: right to left" },
+        { id: 24, ar: "اتجاه الفقرة: من اليسار إلى اليمين", en: "Paragraph direction: left to right" },
+        { id: 25, ar: "قائمة نقطية", en: "Bulleted list" },
+        { id: 26, ar: "قائمة مرقمة", en: "Numbered list" },
+        { id: 27, ar: "إدراج جدول", en: "Insert table" },
+        { id: 28, ar: "فاصل صفحة", en: "Page break", keys: "Ctrl+Enter" },
+        { id: 29, ar: "إظهار المخطط أو إخفاؤه", en: "Show or hide the outline" },
+        { id: 30, ar: "الصفحات المصغرة", en: "Page thumbnails" },
+        { id: 31, ar: "إظهار لوحة التنسيق أو إخفاؤها", en: "Show or hide the format panel" },
+        { id: 32, ar: "تكبير العرض", en: "Zoom in" },
+        { id: 33, ar: "تصغير العرض", en: "Zoom out" },
+        { id: 34, ar: root.dark ? "المظهر الفاتح" : "المظهر الداكن", en: root.dark ? "Light theme" : "Dark theme" },
+        { id: 35, ar: "English · التبديل إلى الإنجليزية", en: "العربية · Switch to Arabic" },
+        { id: 36, ar: "فتح مكتب", en: "Open Maktab" },
+        { id: 37, ar: "فتح جداول", en: "Open Jadawel" },
+        { id: 38, ar: "فتح شرائح", en: "Open Shara2e7" },
+        { id: 39, ar: "فتح وثائق", en: "Open Wathaeq" },
+        { id: 40, ar: "فتح رسوم", en: "Open Rosoom" },
+        { id: 41, ar: "فتح بريد", en: "Open Bareed" },
+        { id: 42, ar: "تصغير النافذة", en: "Minimize window" },
+        { id: 43, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
+        { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
+    ];
+    // What each row of `commands` dispatches, in the same order.
+    private property <[{ id: string, value: string }]> actions: [
+        { id: "save", value: "" },
+        { id: "export", value: "" },
+        { id: "undo", value: "" },
+        { id: "redo", value: "" },
+        { id: "cut", value: "" },
+        { id: "copy", value: "" },
+        { id: "paste", value: "" },
+        { id: "all", value: "" },
+        { id: "bold", value: "" },
+        { id: "italic", value: "" },
+        { id: "underline", value: "" },
+        { id: "strike", value: "" },
+        { id: "heading", value: "0" },
+        { id: "heading", value: "1" },
+        { id: "heading", value: "2" },
+        { id: "heading", value: "3" },
+        { id: "heading", value: "4" },
+        { id: "heading", value: "5" },
+        { id: "heading", value: "6" },
+        { id: "start", value: "" },
+        { id: "center", value: "" },
+        { id: "end-align", value: "" },
+        { id: "justify", value: "" },
+        { id: "rtl", value: "" },
+        { id: "ltr", value: "" },
+        { id: "bullet", value: "" },
+        { id: "decimal", value: "" },
+        { id: "table", value: "" },
+        { id: "break", value: "" },
+        { id: "nav", value: "" },
+        { id: "thumbs", value: "" },
+        { id: "inspector", value: "" },
+        { id: "zoom", value: "10" },
+        { id: "zoom", value: "-10" },
+        { id: "theme", value: "" },
+        { id: "language", value: "" },
+        { id: "suite", value: "0" },
+        { id: "suite", value: "2" },
+        { id: "suite", value: "3" },
+        { id: "suite", value: "4" },
+        { id: "suite", value: "5" },
+        { id: "suite", value: "6" },
+        { id: "window-minimize", value: "" },
+        { id: "window-maximize", value: "" },
+        { id: "window-close", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
         y: 0px;
         width: root.width;
-        rtl: root.ar;
-        dark: root.dark;
-        doc-title: root.state.name;
+        app: 1;
+        document: root.state.name;
         saved: root.state.stored;
-        can-save: true;
-        save-enabled: root.state.dirty || root.composing;
-        language-toggle: true;
+        unsaved: root.state.dirty;
+        show-save: true;
+        show-language: true;
+        can-rename: false;
         maximized: root.maximized;
-        app-installed(id) => { return root.app-installed(id); }
+        // A dialog is open: it answers first, so the palette has nothing to run.
+        commands: root.dialog == "" ? root.commands : [];
+        installed: root.installed;
+        maximize-hovered: root.maximize-hovered;
+        maximize-pressed: root.maximize-pressed;
+        chrome(action) => { root.chrome(action); }
+        command(i) => { root.dispatch(root.actions[i].id, root.actions[i].value); }
+        launch(index) => { root.launch(index); }
+        filter(items, query) => { return root.filter-commands(items, query); }
         save => { root.dispatch("save",""); }
-        open-palette => { root.open-palette(); }
         toggle-theme => { root.dispatch("theme",""); }
         toggle-language => { root.dispatch("language",""); }
-        minimize => { root.minimize(); }
-        toggle-maximize => { root.toggle-maximize(); }
-        close => { root.close-window(); }
-        start-drag => { root.start-drag(); }
-        switch-app(id) => { root.switch-app(id); }
     }
     main := Rectangle {
         y: 40px; height: root.height - 40px;
@@ -297,7 +358,7 @@ export component DocumentEditor inherits Rectangle {
             }
             for tool[i] in ["undo","redo"]: Action {
                 p: root.p; x: root.at(14px + i * 34px,self.width); y: 7px; width: 30px; height: 30px;
-                path: i == 0 ? "M5 2 L2 5 L5 8 M2 5 H10 Q14 5 14 9 V13" : "M11 2 L14 5 L11 8 M14 5 H6 Q2 5 2 9 V13";
+                glyph: i == 0 ? IconPaths.undo : IconPaths.redo;
                 enabled: i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing;
                 hint: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
                 clicked => { root.dispatch(tool,""); }
@@ -356,7 +417,7 @@ export component DocumentEditor inherits Rectangle {
                 p: root.p; kind: "ghost"; y: 7px; height: 30px;
                 width: root.width >= 1000px ? 92px : 30px;
                 x: root.ar ? 14px : parent.width - 14px - self.width;
-                path: "M8 1 V10 M4 6 L8 10 L12 6 M2 9 V14 H14 V9"; mirror: root.ar;
+                glyph: IconPaths.export; mirror: root.ar;
                 label: root.width >= 1000px ? (root.ar ? "تصدير" : "Export") : "";
                 hint: root.ar ? "تصدير" : "Export";
                 clicked => { root.dispatch("export",""); }
@@ -367,7 +428,7 @@ export component DocumentEditor inherits Rectangle {
             y: 44px; height: parent.height - 76px;
             if root.nav-open: Rectangle {
                 width: 224px; x: root.ar ? parent.width - self.width : 0px;
-                background: Tokens.base;
+                background: Tokens.card;
                 Rectangle { x: root.ar ? 0px : 223px; width: 1px; background: root.p.outer; }
                 Rectangle {
                     x: 12px; y: 12px; height: 28px; width: 200px; border-radius: 6px; background: Tokens.surface;
@@ -484,7 +545,6 @@ export component DocumentEditor inherits Rectangle {
                                     else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
                                     else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
                                     else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
-                                    else if e.text == "k" || e.text == "K" { root.open-palette(); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -625,7 +685,7 @@ export component DocumentEditor inherits Rectangle {
 
         // The status bar: where the caret is, the panes and the zoom.
         Rectangle {
-            y: parent.height - 32px; height: 32px; background: Tokens.base;
+            y: parent.height - 32px; height: 32px; background: Tokens.card;
             Rectangle { y: 0px; height: 1px; background: root.p.outer; }
             Text {
                 x: root.at(14px,self.width); width: 178px;
@@ -717,13 +777,5 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(root.dialog == "close" ? "discard" : "write",root.destination); }
             }
         }
-    }
-    palette := CommandPalette {
-        y: 40px; height: root.height - 40px;
-        rtl: root.ar;
-        commands: root.commands;
-        filter(all, query) => { return root.filter-commands(all, query); }
-        run(id, value) => { root.dispatch(id, value); }
-        dismissed => { root.focus-editor(); }
     }
 }

@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
-version="0.1.1"
+version="0.1.2"
 edition="2021"
 rust-version="1.95"
 
@@ -10,10 +10,18 @@ rust-version="1.95"
 nosos-core.workspace=true
 unicode-segmentation="1"
 nosos-render.workspace=true
-slint.workspace=true
+# The kit enables the native window behaviour, which needs a renderer: the
+# app's own, the software one.
+slint={workspace=true,features=["renderer-software"]}
+# The Maktab chrome shared by every suite app: title bar, tokens, window
+# behaviour, suite switcher, command field and Snap Layouts.
+maktab-kit={git="https://github.com/Hamza-Labs-Core/Maktab-Kit",tag="v0.1.0"}
 arboard={version="3",default-features=false}
 
 unicode-casefold="0.2"
+
+[build-dependencies]
+slint-build="=1.19.1"
 
 [features]
 # Makes the worker probe public for the tests of the workspace. Not for hosts.

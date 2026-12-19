@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: MPL-2.0
+// The two windows of Nosos: the viewer and the editor. Their chrome (title
+// bar, tokens, window behaviour, suite switcher, command field) is the
+// shared Maktab kit; the documents are drawn by the app.
+import { AboutSlint, Button } from "std-widgets.slint";
+import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem } from "@maktab-kit/kit.slint";
+import { DocumentViewer, Highlight, SheetSize } from "viewer.slint";
+import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
+export { Tokens, Accents, KitText, PaletteItem, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
+
+export component ViewerWindow inherits Window {
+    title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
+    default-font-family: Tokens.font;
+    icon: @image-url("../../assets/logo.png");
+    preferred-width: 990px;
+    preferred-height: 780px;
+    // The Maktab title bar takes the place of the frame of the system.
+    no-frame: true;
+    background: Tokens.card;
+    init => {
+        Tokens.accent = Accents.nosos;
+        Tokens.dark = false;
+    }
+    in property <string> doc-title <=> view.doc-title;
+    // The title bar: window actions, the suite and the command field.
+    callback chrome <=> view.chrome;
+    callback launch <=> view.launch;
+    callback command <=> view.command;
+    in property <[bool]> installed <=> view.installed;
+    pure callback filter-commands <=> view.filter-commands;
+    in-out property <bool> maximize-hovered <=> view.maximize-hovered;
+    in-out property <bool> maximize-pressed <=> view.maximize-pressed;
+    out property <length> maximize-x: view.maximize-x;
+    out property <length> maximize-y: view.maximize-y;
+    out property <length> maximize-width: view.maximize-width;
+    out property <length> maximize-height: view.maximize-height;
+    public function open-palette() { view.open-palette(); }
+    // Runs a command of the viewer by its name, with the words for "find".
+    public function run(id: string, value: string) { view.run(id, value); }
+    // Runs the command at this row of the palette's list.
+    public function run-command(index: int) { view.run-command(index); }
+    in property <int> pages <=> view.pages;
+    in property <float> paper-width <=> view.paper-width;
+    in property <float> paper-height <=> view.paper-height;
+    in-out property <bool> dark <=> view.dark;
+    // The interface is Arabic and laid out from the right, or English.
+    in-out property <bool> rtl <=> view.rtl;
+    // Pixels per point. Zero fits the page to the width of the window.
+    in-out property <float> zoom <=> view.zoom;
+    in property <bool> partial-notice <=> view.partial-notice;
+    out property <string> partial-text: view.partial-text;
+    // What the mark on a small page says, for a page counted from zero.
+    public pure function incomplete-text(page: int) -> string {
+        return view.incomplete-text(page);
+    }
+    pure callback raster <=> view.raster;
+    pure callback partial <=> view.partial;
+    callback scrolled <=> view.scrolled;
+    pure callback highlights <=> view.highlights;
+    callback select <=> view.select;
+    callback copy <=> view.copy;
+    callback find <=> view.find;
+    callback refresh();
+    in property <[SheetSize]> sizes <=> view.sizes;
+    in property <[int]> versions <=> view.versions;
+    in property <[int]> marks <=> view.marks;
+    in property <string> status <=> view.status;
+    in property <float> match-y <=> view.match-y;
+    in property <string> error-text <=> view.error-text;
+    forward-focus: view;
+    callback activate <=> view.activate;
+    callback link(string);
+    ChromeKeys {
+        open-palette => { view.open-palette(); }
+        view := DocumentViewer {
+            maximized: root.maximized;
+            about => { about-popup.show(); }
+        }
+    }
+    if !root.maximized: Rectangle {
+        border-width: 1px;
+        border-color: Tokens.border-control;
+    }
+    // Last, so the edges lie above the content.
+    ResizeFrame {
+        enabled: !root.maximized;
+        chrome(action) => { root.chrome(action); }
+    }
+    about-popup := PopupWindow {
+        width: 360px; height: 210px;
+        x: (root.width - self.width)/2; y: (root.height - self.height)/2;
+        Rectangle {
+            background: Tokens.popover;
+            border-width: 1px;
+            border-color: Tokens.border-strong;
+            border-radius: 10px;
+            VerticalLayout { padding: 12px;
+                Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: Tokens.ink; }
+                AboutSlint {}
+                Button { text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
+            }
+        }
+    }
+}
+
+export component EditorWindow inherits Window {
+    icon: @image-url("../../assets/logo.png");
+    title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
+    preferred-width: 1360px; preferred-height: 840px;
+    default-font-family: Tokens.font;
+    min-width: 900px; min-height: 530px;
+    // The Maktab title bar takes the place of the frame of the system.
+    no-frame: true;
+    background: Tokens.card;
+    init => {
+        Tokens.accent = Accents.nosos;
+        Tokens.dark = false;
+    }
+    // The title bar: window actions, the suite and the command field.
+    callback chrome <=> view.chrome;
+    callback launch <=> view.launch;
+    in property <[bool]> installed <=> view.installed;
+    pure callback filter-commands <=> view.filter-commands;
+    in-out property <bool> maximize-hovered <=> view.maximize-hovered;
+    in-out property <bool> maximize-pressed <=> view.maximize-pressed;
+    out property <length> maximize-x: view.maximize-x;
+    out property <length> maximize-y: view.maximize-y;
+    out property <length> maximize-width: view.maximize-width;
+    out property <length> maximize-height: view.maximize-height;
+    public function open-palette() { view.open-palette(); }
+    in property <EditorState> state <=> view.state;
+    in property <image> paper <=> view.paper;
+    in property <[PaperMark]> marks <=> view.marks;
+    in property <[OutlineItem]> outline <=> view.outline;
+    in property <string> notice <=> view.notice;
+    in-out property <bool> ui-rtl <=> view.ui-rtl;
+    in-out property <bool> dark <=> view.dark;
+    in-out property <bool> nav-open <=> view.nav-open;
+    in-out property <bool> inspector-open <=> view.inspector-open;
+    in-out property <string> dialog <=> view.dialog;
+    in-out property <string> destination <=> view.destination;
+    callback command <=> view.command;
+    callback hit <=> view.hit;
+    callback input-edited <=> view.input-edited;
+    callback select-offsets <=> view.select-offsets;
+    public function sync-input(value: string, anchor: int, caret: int) {
+        view.sync-input(value, anchor, caret);
+    }
+    public function flush-composition() -> bool { return view.flush-composition(); }
+    pure callback thumbnail <=> view.thumbnail;
+    public function dispatch(name: string, value: string) { view.dispatch(name, value); }
+    public function focus-editor() { view.focus-editor(); }
+    forward-focus: view;
+    ChromeKeys {
+        open-palette => { view.open-palette(); }
+        view := DocumentEditor { maximized: root.maximized; }
+    }
+    if !root.maximized: Rectangle {
+        border-width: 1px;
+        border-color: Tokens.border-control;
+    }
+    // Last, so the edges lie above the content.
+    ResizeFrame {
+        enabled: !root.maximized;
+        chrome(action) => { root.chrome(action); }
+    }
+}

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Slint bridge. The embeddable component lives in ui/viewer.slint.
-pub mod chrome;
+//! Slint bridge. The embeddable component lives in ui/viewer.slint; the
+//! windows in ui/app.slint wrap it, and the editor, in the Maktab chrome.
+mod chrome;
 mod editor;
-pub use editor::{EditorController, EditorState, EditorWindow, OutlineItem, PaperMark};
+pub use editor::EditorController;
 use nosos_core::{Page, Rect, Result};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
@@ -11,95 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use unicode_casefold::UnicodeCaseFold;
 
-slint::slint! {
-    #[edition = "1.19"]
-    import { AboutSlint, Button } from "std-widgets.slint";
-    import { DocumentViewer, Highlight, SheetSize } from "ui/viewer.slint";
-    import { Tokens } from "ui/tokens.slint";
-    import { ResizeFrame } from "ui/titlebar.slint";
-    export { PaletteCommand } from "ui/titlebar.slint";
-    export component ViewerWindow inherits Window {
-        title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
-        default-font-family: "Alexandria";
-        icon: @image-url("../assets/logo.png");
-        preferred-width: 990px;
-        preferred-height: 780px;
-        // The Maktab title bar takes the place of the frame of the system.
-        no-frame: true;
-        background: Tokens.base;
-        in property <string> doc-title <=> view.doc-title;
-        in property <bool> is-maximized;
-        callback minimize <=> view.minimize;
-        callback toggle-maximize <=> view.toggle-maximize;
-        callback close-window <=> view.close-window;
-        callback start-drag <=> view.start-drag;
-        callback switch-app <=> view.switch-app;
-        pure callback app-installed <=> view.app-installed;
-        pure callback filter-commands <=> view.filter-commands;
-        // Pressed on an edge or a corner: the host resizes the window from it.
-        callback start-resize(string);
-        // The size changed: the host reads again whether it is maximized.
-        callback resized();
-        changed width => { root.resized(); }
-        changed height => { root.resized(); }
-        public function open-palette() { view.open-palette(); }
-        in property <int> pages <=> view.pages;
-        in property <float> paper-width <=> view.paper-width;
-        in property <float> paper-height <=> view.paper-height;
-        in-out property <bool> dark <=> view.dark;
-        // The interface is Arabic and laid out from the right, or English.
-        in-out property <bool> rtl <=> view.rtl;
-        // Pixels per point. Zero fits the page to the width of the window.
-        in-out property <float> zoom <=> view.zoom;
-        in property <bool> partial-notice <=> view.partial-notice;
-        out property <string> partial-text: view.partial-text;
-        // What the mark on a small page says, for a page counted from zero.
-        public pure function incomplete-text(page: int) -> string {
-            return view.incomplete-text(page);
-        }
-        pure callback raster <=> view.raster;
-        pure callback partial <=> view.partial;
-        callback scrolled <=> view.scrolled;
-        pure callback highlights <=> view.highlights;
-        callback select <=> view.select;
-        callback copy <=> view.copy;
-        callback find <=> view.find;
-        callback refresh();
-        in property <[SheetSize]> sizes <=> view.sizes;
-        in property <[int]> versions <=> view.versions;
-        in property <[int]> marks <=> view.marks;
-        in property <string> status <=> view.status;
-        in property <float> match-y <=> view.match-y;
-        in property <string> error-text <=> view.error-text;
-        forward-focus: view;
-        callback activate <=> view.activate;
-        callback link(string);
-        view := DocumentViewer { maximized: root.is-maximized; about => { about-popup.show(); } }
-        if !root.is-maximized: Rectangle {
-            border-width: 1px;
-            border-color: Tokens.border-control;
-        }
-        ResizeFrame {
-            enabled: !root.is-maximized;
-            resize(edge) => { root.start-resize(edge); }
-        }
-        about-popup := PopupWindow {
-            width: 360px; height: 210px;
-            x: (root.width - self.width)/2; y: (root.height - self.height)/2;
-            Rectangle {
-                background: Tokens.popover;
-                border-width: 1px;
-                border-color: Tokens.border-strong;
-                border-radius: 10px;
-                VerticalLayout { padding: 12px;
-                    Text { text: "نصوص · Nosos"; horizontal-alignment: center; color: Tokens.ink-primary; }
-                    AboutSlint {}
-                    Button { text: root.rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); } }
-                }
-            }
-        }
-    }
-}
+// The windows, compiled by the build script with the Maktab kit.
+slint::include_modules!();
 pub use nosos_core;
 pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
@@ -645,52 +559,43 @@ fn invalidate(model: &VecModel<i32>, i: usize) {
 /// suite switcher and the window buttons. [`window`] does this; a window made
 /// with `ViewerWindow::new` to show an error needs it too.
 pub fn attach_chrome(win: &ViewerWindow) {
-    win.on_filter_commands(|all, query| {
-        let typed = query.trim();
+    // The words typed in the palette, for its first row: find them.
+    let typed = Rc::new(RefCell::new(String::new()));
+    let words = typed.clone();
+    win.on_filter_commands(move |all, query| {
+        let query = query.trim();
+        *words.borrow_mut() = query.to_owned();
         let shown = all
             .iter()
             .filter_map(|command| {
-                if command.id == "find" {
+                if command.id == FIND_ROW {
                     // The search of the document for the words typed.
-                    (!typed.is_empty()).then(|| PaletteCommand {
-                        value: typed.into(),
-                        label: format!("{}{typed}", command.label).into(),
+                    (!query.is_empty()).then(|| PaletteItem {
+                        ar: format!("{}{query}", command.ar).into(),
+                        en: format!("{}{query}", command.en).into(),
                         ..command
                     })
                 } else {
-                    chrome::matches(&command.label, typed).then_some(command)
+                    chrome::matches(&command, query).then_some(command)
                 }
             })
             .collect::<Vec<_>>();
         Rc::new(VecModel::from(shown)).into()
     });
-    win.on_app_installed(|app| chrome::installed(&app).is_some());
-    win.on_switch_app(|app| chrome::switch_to(&app));
     let weak = win.as_weak();
-    win.on_minimize(move || {
+    win.on_command(move |row| {
         if let Some(win) = weak.upgrade() {
-            win.window().set_minimized(true);
+            if row == FIND_ROW {
+                win.invoke_run("find".into(), typed.borrow().as_str().into());
+            } else {
+                win.invoke_run_command(row);
+            }
         }
     });
-    let weak = win.as_weak();
-    win.on_toggle_maximize(move || {
-        if let Some(win) = weak.upgrade() {
-            win.set_is_maximized(chrome::toggle_maximized(win.window()));
-        }
-    });
-    let weak = win.as_weak();
-    win.on_resized(move || {
-        if let Some(win) = weak.upgrade() {
-            win.set_is_maximized(win.window().is_maximized());
-        }
-    });
-    let weak = win.as_weak();
-    win.on_close_window(move || {
-        if let Some(win) = weak.upgrade() {
-            chrome::request_close(win.window());
-        }
-    });
+    chrome::attach(win);
 }
+/// The row of the palette that finds the words typed in the document.
+const FIND_ROW: i32 = 0;
 pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     open(session, Arc::new(Probe::default()))
 }
