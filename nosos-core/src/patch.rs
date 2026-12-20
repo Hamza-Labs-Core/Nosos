@@ -2207,9 +2207,9 @@ fn insert_numbering(data: &[u8], abstracts: &str, numbers: &str) -> Result<Strin
     let root = tree.root_element();
     let mut edits = vec![];
     let children = || root.children().filter(|n| n.is_element());
-    let Some(last) = children().filter(|n| name(*n) == "num").last() else {
+    let Some(last) = children().rfind(|n| name(*n) == "num") else {
         // Definitions come before instances, and both before what may follow.
-        return match children().filter(|n| name(*n) == "abstractNum").last() {
+        return match children().rfind(|n| name(*n) == "abstractNum") {
             Some(n) => {
                 let at = n.range().end;
                 Ok(format!("{}{abstracts}{numbers}{}", &raw[..at], &raw[at..]))
