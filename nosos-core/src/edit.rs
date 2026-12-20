@@ -1624,17 +1624,22 @@ fn relabel_list_markers(doc: &mut Document, lists: &[Arc<str>]) {
         lists: styles,
         ..
     } = doc;
+    // Lists that share a count with a changed one are numbered again with it.
+    let counters: Vec<Arc<str>> = lists
+        .iter()
+        .filter_map(|list| styles.get(list))
+        .map(|style| style.counter.clone())
+        .collect();
     let mut counts: std::collections::HashMap<Arc<str>, [usize; 9]> =
         std::collections::HashMap::new();
     let mut relabel = |para: &mut Paragraph| {
-        let list = &para.format.list;
-        if !lists.contains(list) {
-            return;
-        }
-        let Some(style) = styles.get(list) else {
+        let Some(style) = styles.get(&para.format.list) else {
             return;
         };
-        let count = counts.entry(list.clone()).or_default();
+        if !counters.contains(&style.counter) {
+            return;
+        }
+        let count = counts.entry(style.counter.clone()).or_default();
         let (label, _) = style.next_label(count, para.format.level);
         if let Some(marker) = para.runs.iter_mut().find(|r| r.format.generated_marker) {
             if marker.text != label {

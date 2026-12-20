@@ -80,6 +80,74 @@ fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
+const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+/// The properties of a list level worth saving as they are, as XML with the `w`
+/// prefix: those that go before `w:lvlText` and those after it. Start, number
+/// format and label text are saved from the model; picture bullets and paragraph
+/// styles refer to parts the writer does not save. A property written with other
+/// prefixes or namespaces is left out rather than saved wrong.
+fn kept_level_xml(lvl: Node<'_>) -> (String, String) {
+    let input = lvl.document().input_text();
+    let plain = |node: Node<'_>| {
+        node.lookup_prefix(W_NS) == Some("w")
+            && node.descendants().filter(|d| d.is_element()).all(|d| {
+                d.tag_name().namespace() == Some(W_NS)
+                    && d.attributes()
+                        .all(|a| a.namespace().is_none_or(|n| n == W_NS))
+            })
+    };
+    let (mut before, mut after) = (String::new(), String::new());
+    for c in lvl.children().filter(|c| c.is_element() && plain(*c)) {
+        match tag(c) {
+            "lvlRestart" | "isLgl" | "suff" => before.push_str(&input[c.range()]),
+            "lvlJc" | "pPr" | "rPr" => after.push_str(&input[c.range()]),
+            _ => {}
+        }
+    }
+    (before, after)
+}
+
+/// The character a bullet level draws. Symbol and Wingdings bullets are stored as
+/// characters of the font's own code page, often in the private use area: they are
+/// drawn as the Unicode characters they look like.
+fn bullet_text(text: &str, font: &str) -> String {
+    let font = font.to_ascii_lowercase();
+    let symbol = font == "symbol";
+    let wingdings = font.starts_with("wingdings");
+    text.chars()
+        .map(|c| {
+            let code = c as u32;
+            let private = (0xF000..=0xF0FF).contains(&code);
+            let low = if private { code - 0xF000 } else { code };
+            if wingdings && (private || low < 0x100) {
+                match low {
+                    0xA7 => '▪',
+                    0xD8 => '➢',
+                    0xFC => '✓',
+                    0x76 => '❖',
+                    0x6E => '■',
+                    0x71 => '❑',
+                    0xA8 => '◻',
+                    0x77 => '⬥',
+                    _ => '•',
+                }
+            } else if symbol && (private || low < 0x100) {
+                match low {
+                    0xB7 => '•',
+                    0x2D => '−',
+                    0xAE => '→',
+                    _ => '•',
+                }
+            } else if private {
+                '•'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 impl crate::ListStyle {
     /// Count one more item at `level` and label it, as Word does: numbers of
     /// deeper levels start again, and the pattern takes the number of each
@@ -94,10 +162,31 @@ impl crate::ListStyle {
         } else {
             counts[i].saturating_add(1)
         };
-        counts[i + 1..].fill(0);
+        // Deeper levels start again, unless they restart only after a level
+        // shallower than this one, or never.
+        for (j, count) in counts.iter_mut().enumerate().skip(i + 1) {
+            let restarts = match self.levels[j].restart {
+                None => true,
+                Some(level) => i < level,
+            };
+            if restarts {
+                *count = 0;
+            }
+        }
         match &*this.format {
             "none" => return (String::new(), false),
-            "bullet" => return ("•  ".into(), false),
+            "bullet" => {
+                let text = bullet_text(&this.text, &this.font);
+                // A bullet is a character or two, not a sentence.
+                if text.chars().count() > 64 {
+                    return ("•  ".into(), false);
+                }
+                return if text.is_empty() {
+                    (String::new(), false)
+                } else {
+                    (format!("{text}  "), false)
+                };
+            }
             _ => {}
         }
         let mut label = if this.text.is_empty() {
@@ -109,7 +198,11 @@ impl crate::ListStyle {
             let base = &self.levels[j];
             label = label.replace(
                 &format!("%{}", j + 1),
-                &number(count.checked_sub(1).unwrap_or(base.start), &base.format),
+                &number(
+                    count.checked_sub(1).unwrap_or(base.start),
+                    // A legal level numbers every level in decimals.
+                    if this.legal { "decimal" } else { &base.format },
+                ),
             );
             if label.len() > 4096 {
                 return ("•  ".into(), true);
@@ -804,21 +897,64 @@ impl<'a> Reader<'a> {
             });
         }
         let i = f.level.min(8);
-        if let Some(style) = self.doc.lists.get(&*f.list) {
-            let counts = self.counters.entry(f.list.to_string()).or_default();
-            let (label, absurd) = style.next_label(counts, i);
-            self.doc.truncated |= absurd;
-            self.charge(label.len())?;
-            return Ok(label);
+        if !self.doc.lists.contains_key(&*f.list) {
+            let style = self.list_style(&f.list)?;
+            self.doc.lists.insert(f.list.clone(), style);
         }
-        let num = self.numbering.get(&*f.list).copied();
-        let abstract_num = num.and_then(|a| self.abstracts.get(value(a, "abstractNumId")).copied());
+        let style = &self.doc.lists[&*f.list];
+        let counts = self.counters.entry(style.counter.to_string()).or_default();
+        let (label, absurd) = style.next_label(counts, i);
+        // One absurd label costs its own marker, not the document.
+        self.doc.truncated |= absurd;
+        self.charge(label.len())?;
+        Ok(label)
+    }
+    /// The levels of a DOCX list, read once and kept: editors label markers again
+    /// from them, and the writer saves them.
+    fn list_style(&mut self, list: &str) -> Result<ListStyle> {
+        let num = self.numbering.get(list).copied();
+        let mut abstract_id = num.map_or("", |a| value(a, "abstractNumId"));
+        let mut abstract_num = self.abstracts.get(abstract_id).copied();
+        // A list style keeps its levels in the abstract list that links to it.
+        let link = abstract_num.map_or("", |a| value(a, "numStyleLink"));
+        if !link.is_empty() {
+            let linked = self
+                .abstracts
+                .iter()
+                .find(|(_, a)| value(**a, "styleLink") == link)
+                .map(|(id, a)| (*id, *a))
+                .or_else(|| {
+                    // Or the style names a numbering instance of its own.
+                    let style = self.styles.get(link)?;
+                    let num_id = child(*style, "pPr")
+                        .and_then(|p| child(p, "numPr"))
+                        .map_or("", |n| value(n, "numId"));
+                    let id = value(*self.numbering.get(num_id)?, "abstractNumId");
+                    Some((id, *self.abstracts.get(id)?))
+                });
+            if let Some((id, linked)) = linked {
+                if value(linked, "numStyleLink").is_empty() {
+                    abstract_id = id;
+                    abstract_num = Some(linked);
+                }
+            }
+        }
         for node in [num, abstract_num].into_iter().flatten() {
             for d in node.descendants() {
                 self.charge(1 + d.attributes().len())?
             }
         }
-        let level = |j: usize| {
+        let overrides = num.is_some_and(|a| a.children().any(|c| tag(c) == "lvlOverride"));
+        let counter = if overrides || abstract_num.is_none() {
+            format!("n{list}")
+        } else {
+            format!("a{abstract_id}")
+        };
+        let mut style = ListStyle {
+            counter: counter.into(),
+            ..ListStyle::default()
+        };
+        for (j, slot) in style.levels.iter_mut().enumerate() {
             let matches = |v: Node<'a>| attr(v, "ilvl").parse::<usize>().unwrap_or(0) == j;
             let over = num.and_then(|a| {
                 a.children()
@@ -831,33 +967,34 @@ impl<'a> Reader<'a> {
                 custom
                     .and_then(|a| child(a, k))
                     .or_else(|| def.and_then(|a| child(a, k)))
-                    .map_or("", |a| attr(a, "val"))
             };
+            let val = |k: &str| field(k).map_or("", |a| attr(a, "val"));
             let start = over
                 .and_then(|a| value(a, "startOverride").parse::<usize>().ok())
-                .or_else(|| field("start").parse().ok())
+                .or_else(|| val("start").parse().ok())
                 .unwrap_or(1)
                 .min(1_000_000);
-            (start, field("numFmt"), field("lvlText"))
-        };
-        // The list's levels are read once and kept: editors label markers again
-        // from them, and the writer saves them.
-        let mut style = crate::ListStyle::default();
-        for (j, slot) in style.levels.iter_mut().enumerate() {
-            let (start, format, text) = level(j);
-            *slot = crate::ListLevel {
+            let fonts = field("rPr").and_then(|r| child(r, "rFonts"));
+            let font = fonts.map_or("", |r| {
+                [attr(r, "ascii"), attr(r, "hAnsi"), attr(r, "cs")]
+                    .into_iter()
+                    .find(|f| !f.is_empty())
+                    .unwrap_or("")
+            });
+            let (before_text, after_text) =
+                custom.or(def).map_or_else(Default::default, kept_level_xml);
+            *slot = ListLevel {
                 start,
-                format: format.into(),
-                text: text.into(),
+                format: val("numFmt").into(),
+                text: val("lvlText").into(),
+                restart: field("lvlRestart").and_then(|r| attr(r, "val").parse().ok()),
+                legal: field("isLgl").is_some_and(|v| on(attr(v, "val"))),
+                font: font.into(),
+                before_text: before_text.into(),
+                after_text: after_text.into(),
             };
         }
-        let counts = self.counters.entry(f.list.to_string()).or_default();
-        let (label, absurd) = style.next_label(counts, i);
-        self.doc.lists.insert(f.list.clone(), style);
-        // One absurd label costs its own marker, not the document.
-        self.doc.truncated |= absurd;
-        self.charge(label.len())?;
-        Ok(label)
+        Ok(style)
     }
     fn section(&mut self, n: Node<'_>) -> Section {
         let old = std::mem::take(&mut self.doc.section);

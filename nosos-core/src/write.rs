@@ -234,7 +234,24 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
         if let Some(first) = trimmed.chars().next() {
             if matches!(
                 first,
-                '•' | '◦' | '▪' | '-' | '–' | '—' | '*' | '○' | '■' | '➢' | '✓' | '‣'
+                '•' | '◦'
+                    | '▪'
+                    | '-'
+                    | '–'
+                    | '—'
+                    | '*'
+                    | '○'
+                    | '■'
+                    | '➢'
+                    | '✓'
+                    | '‣'
+                    | 'o'
+                    | '❖'
+                    | '❑'
+                    | '◻'
+                    | '⬥'
+                    | '−'
+                    | '→'
             ) {
                 return 0;
             }
@@ -307,6 +324,57 @@ fn resolve_num_id(
     num_defs.push((chosen.clone(), abs_kind));
     authored_ids[abs_kind as usize] = Some(chosen.clone());
     chosen
+}
+
+/// One level of a list: start, number format and label from the model, with the
+/// source's other properties (indents, label font, justification, suffix, restart,
+/// legal numbering) as they were. A level the source did not define numbers in
+/// decimals. A bullet or unnumbered level with no label keeps none.
+fn write_list_level(ilvl: usize, level: &crate::ListLevel, out: &mut String) {
+    let format: &str = if level.format.is_empty() {
+        "decimal"
+    } else {
+        &level.format
+    };
+    let text = if level.text.is_empty() && !matches!(format, "none" | "bullet") {
+        format!("%{}.", ilvl + 1)
+    } else {
+        level.text.to_string()
+    };
+    out.push_str(&format!(
+        "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
+        level.start
+    ));
+    escape_xml_attr(format, out);
+    out.push_str("\"/>");
+    out.push_str(kept_xml(&level.before_text));
+    out.push_str("<w:lvlText w:val=\"");
+    escape_xml_attr(&text, out);
+    out.push_str("\"/>");
+    out.push_str(kept_xml(&level.after_text));
+    out.push_str("</w:lvl>");
+}
+
+/// Level properties kept from the source, only while they are still well-formed
+/// WordprocessingML: a model built by hand cannot put arbitrary text in the file.
+fn kept_xml(xml: &str) -> &str {
+    if xml.is_empty() {
+        return "";
+    }
+    let wrapped = format!("<w:lvl xmlns:w=\"{W_NS}\">{xml}</w:lvl>");
+    let ok = roxmltree::Document::parse(&wrapped).is_ok_and(|tree| {
+        tree.root_element().children().all(|c| c.is_element())
+            && tree.descendants().filter(|d| d.is_element()).all(|d| {
+                d.tag_name().namespace() == Some(W_NS)
+                    && d.attributes()
+                        .all(|a| a.namespace().is_none_or(|n| n == W_NS))
+            })
+    });
+    if ok {
+        xml
+    } else {
+        ""
+    }
 }
 
 fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
@@ -737,10 +805,12 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         }
         numbering.push_str("</w:abstractNum>");
     }
-    // An imported list keeps its own levels: what it numbers with, from where, and
-    // how its labels read, so the file opens again looking as it did.
+    // An imported list keeps its own levels: what it numbers with, from where, how
+    // its labels read and look, so the file opens again looking as it did. Lists
+    // that share a count share one abstract list, so they go on sharing it.
     let mut custom: Vec<(&str, usize)> = Vec::new();
-    for (k, (id, _)) in num_defs.iter().enumerate() {
+    let mut shared: Vec<(&str, usize)> = Vec::new();
+    for (id, _) in &num_defs {
         let Some(style) = doc
             .lists
             .iter()
@@ -749,30 +819,21 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         else {
             continue;
         };
-        let abs_id = 3 + k;
+        if let Some((_, abs_id)) = shared
+            .iter()
+            .find(|(counter, _)| *counter == &*style.counter)
+        {
+            custom.push((id, *abs_id));
+            continue;
+        }
+        let abs_id = 3 + shared.len();
+        shared.push((&style.counter, abs_id));
+        custom.push((id, abs_id));
         numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
         for (ilvl, level) in style.levels.iter().enumerate() {
-            let format: &str = if level.format.is_empty() {
-                "decimal"
-            } else {
-                &level.format
-            };
-            let text = if level.text.is_empty() {
-                format!("%{}.", ilvl + 1)
-            } else {
-                level.text.to_string()
-            };
-            numbering.push_str(&format!(
-                "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
-                level.start
-            ));
-            escape_xml_attr(format, &mut numbering);
-            numbering.push_str("\"/><w:lvlText w:val=\"");
-            escape_xml_attr(&text, &mut numbering);
-            numbering.push_str("\"/></w:lvl>");
+            write_list_level(ilvl, level, &mut numbering);
         }
         numbering.push_str("</w:abstractNum>");
-        custom.push((id, abs_id));
     }
     if num_defs.is_empty() {
         numbering.push_str(
@@ -1394,8 +1455,8 @@ mod tests {
             ),
             (
                 &bullet,
-                ["•  A", "•  B", "•  C", "•  D"],
-                ["•  A", "•  B", "•  C", "•  D"],
+                ["o  A", "o  B", "o  C", "o  D"],
+                ["o  A", "-  B", "-  C", "o  D"],
             ),
         ] {
             let body = ["A", "B", "C", "D"].map(|t| item("1", 0, t)).concat();
@@ -1409,6 +1470,147 @@ mod tests {
             assert!(s.undo());
             assert_eq!(reads(&s), before);
         }
+    }
+
+    fn saved_numbering(s: &EditSession) -> String {
+        let bytes = write_docx(s.document()).unwrap();
+        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/numbering.xml").unwrap(), &mut xml)
+            .unwrap();
+        xml
+    }
+
+    fn lvl(ilvl: usize, format: &str, text: &str, more: &str) -> String {
+        format!(
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{format}\"/>\
+             {more}<w:lvlText w:val=\"{text}\"/></w:lvl>"
+        )
+    }
+
+    #[test]
+    fn symbol_and_wingdings_bullets_are_drawn_and_saved_with_their_fonts_and_indents() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"\u{F0B7}\"/><w:lvlJc w:val=\"left\"/>\
+               <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\
+               <w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/></w:rPr></w:lvl>"
+            + "<w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"o\"/><w:pPr><w:ind w:left=\"1440\" w:hanging=\"360\"/></w:pPr>\
+               <w:rPr><w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\"/></w:rPr></w:lvl>"
+            + "<w:lvl w:ilvl=\"2\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"\u{F0A7}\"/>\
+               <w:rPr><w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\"/></w:rPr></w:lvl>"
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let body = item("1", 0, "A") + &item("1", 1, "B") + &item("1", 2, "C");
+        let mut s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["•  A", "o  B", "▪  C"]);
+        level(&mut s, 0, 1);
+        assert_eq!(reads(&s), ["o  A", "o  B", "▪  C"]);
+        // Word draws the saved bullets in their own fonts, where they were.
+        let xml = saved_numbering(&s);
+        for kept in [
+            "<w:lvlText w:val=\"\u{F0B7}\"/>",
+            "<w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/>",
+            "<w:ind w:left=\"720\" w:hanging=\"360\"/>",
+            "<w:lvlJc w:val=\"left\"/>",
+            "<w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\"/>",
+            "<w:ind w:left=\"1440\" w:hanging=\"360\"/>",
+        ] {
+            assert!(xml.contains(kept), "{kept} in {xml}");
+        }
+    }
+
+    #[test]
+    fn a_level_without_a_number_saves_without_one() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + &lvl(0, "decimal", "%1.", "")
+            + &lvl(1, "none", "", "")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let body = item("1", 0, "A") + &item("1", 1, "B") + &item("1", 0, "C");
+        let mut s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["1.  A", "B", "2.  C"]);
+        level(&mut s, 2, 1);
+        assert_eq!(reads(&s), ["1.  A", "B", "C"]);
+        let xml = saved_numbering(&s);
+        assert!(
+            xml.contains("<w:numFmt w:val=\"none\"/><w:lvlText w:val=\"\"/>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn legal_numbering_and_level_restarts_read_as_in_word() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + &lvl(0, "upperRoman", "%1.", "")
+            + &lvl(1, "decimal", "%1.%2.", "<w:isLgl/>")
+            + &lvl(2, "decimal", "%3)", "<w:lvlRestart w:val=\"0\"/>")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let body = item("1", 0, "A")
+            + &item("1", 1, "B")
+            + &item("1", 2, "C")
+            + &item("1", 0, "D")
+            + &item("1", 1, "E")
+            + &item("1", 2, "F");
+        let mut s = open(&numbering, &body);
+        // A legal level shows the roman first level in decimals; the third level
+        // never starts again.
+        assert_eq!(
+            reads(&s),
+            ["I.  A", "1.1.  B", "1)  C", "II.  D", "2.1.  E", "2)  F"]
+        );
+        level(&mut s, 3, 1);
+        assert_eq!(
+            reads(&s),
+            ["I.  A", "1.1.  B", "1)  C", "1.2.  D", "1.3.  E", "2)  F"]
+        );
+        let xml = saved_numbering(&s);
+        assert!(xml.contains("<w:isLgl/>") && xml.contains("<w:lvlRestart w:val=\"0\"/>"));
+    }
+
+    #[test]
+    fn a_list_style_link_reads_the_levels_of_the_list_it_names() {
+        let numbering = String::from(
+            "<w:abstractNum w:abstractNumId=\"1\"><w:numStyleLink w:val=\"Outline\"/></w:abstractNum>\
+             <w:abstractNum w:abstractNumId=\"2\"><w:styleLink w:val=\"Outline\"/>",
+        ) + &lvl(0, "lowerLetter", "%1)", "")
+            + &lvl(1, "lowerRoman", "(%2)", "")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let body = item("1", 0, "A") + &item("1", 0, "B") + &item("1", 0, "C");
+        let mut s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["a)  A", "b)  B", "c)  C"]);
+        level(&mut s, 1, 1);
+        assert_eq!(reads(&s), ["a)  A", "(i)  B", "b)  C"]);
+    }
+
+    #[test]
+    fn lists_of_one_abstract_list_continue_each_other_unless_one_starts_again() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + &lvl(0, "decimal", "%1.", "")
+            + "</w:abstractNum>\
+               <w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>\
+               <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
+               <w:num w:numId=\"3\"><w:abstractNumId w:val=\"1\"/>\
+               <w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>";
+        let body = item("1", 0, "A")
+            + &item("2", 0, "B")
+            + &item("1", 0, "C")
+            + &item("3", 0, "D")
+            + &item("3", 0, "E");
+        let mut s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["1.  A", "2.  B", "3.  C", "1.  D", "2.  E"]);
+        // B leaving its list renumbers the list it shares a count with.
+        s.apply_paragraph_format(
+            1,
+            1,
+            &ParaFormatPatch {
+                list: Some("".into()),
+                level: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(reads(&s), ["1.  A", "B", "2.  C", "1.  D", "2.  E"]);
     }
 
     #[test]

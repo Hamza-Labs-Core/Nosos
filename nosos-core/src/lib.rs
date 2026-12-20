@@ -162,12 +162,27 @@ pub struct ListLevel {
     pub start: usize,
     pub format: Arc<str>,
     pub text: Arc<str>,
+    /// `w:lvlRestart`: the level is numbered afresh only after a level up to
+    /// this one-based level; zero never. `None` restarts after any shallower one.
+    pub restart: Option<usize>,
+    /// `w:isLgl`: every number in the label is a decimal one.
+    pub legal: bool,
+    /// The font the label is drawn in, which decides what a symbol bullet is.
+    pub font: Arc<str>,
+    /// The source level's other properties, as WordprocessingML with the `w`
+    /// prefix, kept for saving: those before `w:lvlText` (restart, legal,
+    /// suffix) and those after it (justification, indents, label font).
+    pub before_text: Arc<str>,
+    pub after_text: Arc<str>,
 }
 
-/// The nine levels of a list.
+/// The nine levels of a list, and the count it shares with other lists:
+/// numbering instances of one abstract list continue each other's numbers,
+/// unless one overrides a level.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListStyle {
     pub levels: [ListLevel; 9],
+    pub counter: Arc<str>,
 }
 
 impl Document {
