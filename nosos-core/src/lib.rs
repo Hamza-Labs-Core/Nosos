@@ -77,6 +77,9 @@ pub struct Format {
     /// lines, or a field. When false, as in a date or a list, Enter does
     /// nothing there.
     pub control_lines: bool,
+    /// The form field sits inside a link. The file writes the link around
+    /// all of the field, so the link can change only on all of its text.
+    pub control_in_link: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

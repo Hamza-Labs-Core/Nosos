@@ -125,7 +125,10 @@ pub fn replace_file(path: &Path, bytes: &[u8], expected: &FileStamp) -> Result<F
 /// memory and virtual ones, cannot tell the full name of a file: there a file
 /// that is no link is itself, and a link is followed by hand.
 fn resolve(path: &Path) -> Result<PathBuf> {
-    let error = match fs::canonicalize(path) {
+    resolve_after(path, fs::canonicalize(path))
+}
+fn resolve_after(path: &Path, full: std::io::Result<PathBuf>) -> Result<PathBuf> {
+    let error = match full {
         Ok(full) => return Ok(full),
         Err(error) if error.kind() == ErrorKind::NotFound => return Err(GONE_ERROR),
         Err(error) => error,
@@ -193,7 +196,10 @@ pub fn sweep_folder(folder: &Path, owner: impl Fn(&str) -> Option<u32>) -> usize
             continue;
         };
         let plain = entry.file_type().is_ok_and(|t| t.is_file());
-        if plain && pid != std::process::id() && !running(pid) && fs::remove_file(entry.path()).is_ok()
+        if plain
+            && pid != std::process::id()
+            && !running(pid)
+            && fs::remove_file(entry.path()).is_ok()
         {
             removed += 1
         }
@@ -237,11 +243,27 @@ pub fn running(pid: u32) -> bool {
     };
     // SAFETY: signal 0 only asks whether the process is there.
     unsafe { kill(pid, 0) == 0 }
-        || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_PROCESS)
+    || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_PROCESS)
 }
 #[cfg(not(any(windows, unix)))]
 pub fn running(_: u32) -> bool {
     true
+}
+
+/// A replacement stopped between its two steps: the old file is the backup
+/// and the new one is not in its place. The new file takes the place, or else
+/// the old one goes back. When neither can, the old one is left as the
+/// backup, and the error says so.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn halfway(new: &Path, old: &Path, backup: &Path) -> Result<()> {
+    if fs::rename(new, old).is_ok() {
+        let _ = fs::remove_file(backup);
+        return Ok(());
+    }
+    if backup.exists() && fs::rename(backup, old).is_err() && !old.exists() {
+        return Err(STRANDED_ERROR);
+    }
+    Err("failed to commit saved file")
 }
 
 #[cfg(not(windows))]
@@ -289,16 +311,7 @@ fn swap(new: &Path, old: &Path) -> Result<()> {
     }
     let error = std::io::Error::last_os_error();
     if !old.exists() {
-        // It stopped between its two steps. The new file takes the place, or
-        // else the old one goes back.
-        if fs::rename(new, old).is_ok() {
-            let _ = fs::remove_file(&backup);
-            return Ok(());
-        }
-        if backup.exists() && fs::rename(&backup, old).is_err() && !old.exists() {
-            return Err(STRANDED_ERROR);
-        }
-        return Err("failed to commit saved file");
+        return halfway(new, old, &backup);
     }
     if matches!(error.raw_os_error(), Some(32 | 33)) {
         return Err(IN_USE_ERROR);
@@ -432,6 +445,137 @@ mod tests {
             assert_eq!(fs::read(&path).unwrap(), b"new");
             let mode = fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o640);
+        }
+    }
+
+    /// A process that has ended.
+    fn gone() -> u32 {
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/c", "exit"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn a_name_near_the_limit_still_saves() {
+        let folder = Folder::new("long");
+        // 250 characters: the temporary name the save used to make was
+        // longer than any file system takes.
+        for name in [
+            format!("{}.docx", "a".repeat(245)),
+            format!("{}.docx", "ت".repeat(120)),
+        ] {
+            let path = folder.0.join(&name);
+            fs::write(&path, "old").unwrap();
+            let stamp = replace_file(&path, b"new", &FileStamp::of(b"old")).unwrap();
+            replace_file(&path, b"newer", &stamp).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), b"newer");
+            assert_eq!(folder.names(), std::slice::from_ref(&name));
+            fs::remove_file(&path).unwrap();
+            let temporary = crate::write::temporary_name(&name, u32::MAX, 63);
+            assert!(temporary.len() + ".old".len() <= 244, "{temporary}");
+            assert_eq!(temporary_of(&temporary, &name), Some(u32::MAX));
+            assert_eq!(temporary_of(&temporary, "other.docx"), None);
+        }
+        let short = crate::write::temporary_name("a.docx", 7, 2);
+        assert_eq!(short, ".a.docx.tmp.7.2");
+        assert_eq!(temporary_of(&short, "a.docx"), Some(7));
+        assert_eq!(temporary_of(&short, "b.docx"), None);
+        assert_eq!(temporary_of(".a.docx.tmp.7.2.old", "a.docx"), None);
+        assert_eq!(temporary_writer(".anything.tmp.12.0"), Some(12));
+        assert_eq!(temporary_writer("a.docx"), None);
+    }
+
+    #[test]
+    fn leftovers_of_saves_that_ended_with_their_program_are_swept() {
+        let folder = Folder::new("sweep");
+        let path = folder.0.join("a.docx");
+        fs::write(&path, "doc").unwrap();
+        let (dead, own) = (gone(), std::process::id());
+        assert!(!running(dead));
+        assert!(running(own));
+        let stray = format!(".a.docx.tmp.{dead}.0");
+        let kept = [
+            "a.docx".to_owned(),
+            // A save of this process, under way.
+            format!(".a.docx.tmp.{own}.1"),
+            // Another document's.
+            format!(".b.docx.tmp.{dead}.0"),
+            // The old file a failed save left: it may be all there is.
+            format!(".a.docx.tmp.{dead}.3.old"),
+        ];
+        for name in kept.iter().skip(1).chain([&stray]) {
+            fs::write(folder.0.join(name), "x").unwrap();
+        }
+        assert_eq!(sweep(&path), 1);
+        let mut names = folder.names();
+        names.sort();
+        let mut kept = kept;
+        kept.sort();
+        assert_eq!(names, kept);
+        assert_eq!(
+            stranded(&path),
+            Some(folder.0.join(format!(".a.docx.tmp.{dead}.3.old")))
+        );
+    }
+
+    #[test]
+    fn a_save_that_stops_halfway_ends_whole_or_says_where_the_old_file_is() {
+        let folder = Folder::new("halfway");
+        let (old, new, backup) = (
+            folder.0.join("a.docx"),
+            folder.0.join(".a.docx.tmp.1.0"),
+            folder.0.join(".a.docx.tmp.1.0.old"),
+        );
+        // The new file can still take the place.
+        fs::write(&new, "new").unwrap();
+        fs::write(&backup, "old").unwrap();
+        assert_eq!(halfway(&new, &old, &backup), Ok(()));
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        assert_eq!(folder.names(), ["a.docx"]);
+        // It cannot: the old one goes back.
+        fs::remove_file(&old).unwrap();
+        fs::write(&backup, "old").unwrap();
+        assert_eq!(
+            halfway(&new, &old, &backup),
+            Err("failed to commit saved file")
+        );
+        assert_eq!(fs::read(&old).unwrap(), b"old");
+        // Neither can: the old one stays where it is, and the error says so.
+        let gone_folder = folder.0.join("gone").join("a.docx");
+        fs::remove_file(&old).unwrap();
+        fs::write(&backup, "old").unwrap();
+        assert_eq!(halfway(&new, &gone_folder, &backup), Err(STRANDED_ERROR));
+        assert_eq!(fs::read(&backup).unwrap(), b"old");
+        assert_eq!(stranded(&old), Some(backup));
+    }
+
+    #[test]
+    fn a_drive_that_cannot_tell_full_names_still_saves() {
+        let folder = Folder::new("names");
+        let path = folder.0.join("a.docx");
+        fs::write(&path, "old").unwrap();
+        let unknown = || Err(std::io::Error::other("no full name"));
+        assert_eq!(
+            resolve_after(&path, unknown()),
+            Ok(std::path::absolute(&path).unwrap())
+        );
+        assert_eq!(
+            resolve_after(&folder.0.join("missing.docx"), unknown()),
+            Err(GONE_ERROR)
+        );
+        #[cfg(unix)]
+        {
+            let link = folder.0.join("link.docx");
+            std::os::unix::fs::symlink("a.docx", &link).unwrap();
+            assert_eq!(resolve_after(&link, unknown()), Ok(path.clone()));
         }
     }
 

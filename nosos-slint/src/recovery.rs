@@ -163,10 +163,11 @@ impl Recovery {
                 Err(reason) => Some(Failure::Document(reason)),
                 Ok(_) if !current() => None,
                 Ok(bytes) => {
-                    let written = write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
-                        .and_then(|()| {
-                            write_bytes_atomic(&bytes, &place.file("docx"), None, true)
-                        });
+                    let written =
+                        write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
+                            .and_then(|()| {
+                                write_bytes_atomic(&bytes, &place.file("docx"), None, true)
+                            });
                     // The work was saved or discarded while this was written.
                     // The copy goes, as the save took it away before it came.
                     if !current() {
@@ -200,7 +201,6 @@ impl Recovery {
     pub fn failed(&self) -> Option<Failure> {
         *self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
-
 
     #[cfg(test)]
     fn wait(&self) {

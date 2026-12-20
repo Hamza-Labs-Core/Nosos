@@ -429,8 +429,15 @@ fn typing_in_one_paragraph_changes_that_paragraph_only() {
                 // A spelling mark or a tab beside the text may go or move.
                 s.retain(|l| !l.starts_with("proofErr"));
                 // Text typed into deleted text is not deleted, so it stands
-                // between two halves of the mark.
-                s.dedup_by(|a, b| a == b && a.starts_with("moveFrom "));
+                // between two halves of the mark. Each half is a change with
+                // a number of its own.
+                let unnumbered = |l: &str| {
+                    l.split(' ')
+                        .filter(|w| !w.starts_with("id="))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                s.dedup_by(|a, b| a.starts_with("moveFrom ") && unnumbered(a) == unnumbered(b));
                 s
             };
             assert_eq!(kept(&before[i]), kept(&after[i]), "{what}");
@@ -760,12 +767,17 @@ fn an_edit_in_a_content_control_stays_in_it() {
     let xml = main_xml(&write_docx(session.document()).unwrap());
     check_schema("control", &xml);
     assert!(xml.contains("w:dataBinding"), "{xml}");
-    // Cutting one in two would leave two controls for one value.
+    // Cutting one in two would leave two controls for one value. Enter in
+    // a field of one line does nothing, as in Word, and it still saves.
     let mut session = open(&bytes);
     let at = find(&session, "and B");
-    session.split_paragraph(at).unwrap();
-    let error = write_docx(session.document()).unwrap_err();
-    assert!(error.contains("content control"), "{error}");
+    let revision = session.revision();
+    assert_eq!(session.split_paragraph(at).unwrap(), at);
+    assert_eq!(session.revision(), revision);
+    session.insert_text(at, "x", None, false).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("control", &xml);
+    assert_eq!(xml.matches("<w:sdt>").count(), 2, "{xml}");
 }
 
 /// A small generator with a fixed seed, so a failure can be repeated.
@@ -832,7 +844,7 @@ fn many_edits_save_and_read_back_4() {
 }
 fn many_edits(seeds: std::ops::RangeInclusive<u64>) {
     let corpus = corpus();
-    let (mut saves, mut refused) = (0, 0);
+    let mut saves = 0;
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (name, bytes) = &corpus[seed as usize % corpus.len()];
@@ -925,14 +937,9 @@ fn many_edits(seeds: std::ops::RangeInclusive<u64>) {
                     assert!(part(&saved, name) == part(bytes, name), "{what}")
                 }
             }
-            Err(error) => {
-                refused += 1;
-                assert!(
-                    error.contains("field") || error.contains("content control"),
-                    "{what}: {error}"
-                )
-            }
+            // An edit the session took is one the file can hold.
+            Err(error) => panic!("{what}: the save failed: {error}"),
         }
     }
-    assert!(saves > 75, "{saves} saved and {refused} refused");
+    assert!(saves > 75, "{saves} saved");
 }

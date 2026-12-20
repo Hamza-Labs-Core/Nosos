@@ -1316,6 +1316,31 @@ impl<'a> Saver<'a> {
                 }
                 .unwrap_or(0)
             };
+            // Marks inside a control or a simple field stay with its text, on
+            // the side of new text or a new paragraph that the text is on:
+            // it cannot be opened twice.
+            let open: Vec<usize> = state.line.last().map_or(vec![], |o| {
+                o.around
+                    .iter()
+                    .filter_map(|a| match a {
+                        Around::Source(w) => Some(*w),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let next: &[usize] = item_of
+                .get(to)
+                .filter(|i| k < new.len() && **i != usize::MAX)
+                .map_or(&[], |i| &items[*i].path);
+            let bound = |i: usize, side: &[usize]| {
+                items[i]
+                    .path
+                    .iter()
+                    .any(|w| !reopens(wrappers[*w].tag) && side.contains(w))
+            };
+            let lead = gap.iter().take_while(|i| bound(**i, &open)).count();
+            let trail = gap.iter().rev().take_while(|i| bound(**i, next)).count();
+            let spot = spot.min(gap.len() - trail).max(lead);
             for i in &gap[..spot] {
                 state.keep(self, *i)
             }
@@ -1727,9 +1752,7 @@ impl<'a> Saver<'a> {
                                     let id = self.fresh_id();
                                     out.push_str(&with_id(wrapper.open, id))
                                 }
-                                "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" => {
-                                    out.push_str(wrapper.open)
-                                }
+                                tag if reopens(tag) => out.push_str(wrapper.open),
                                 "fldSimple" => return Err(
                                     "this edit would split a field, such as a table of contents",
                                 ),
@@ -2163,7 +2186,15 @@ impl<'a> Placing<'_, 'a> {
         };
         // Typed text that reads as inserted is an insertion of its own: of
         // the one who typed it, not of whoever inserted the text around it.
-        let mine = new.format.change == Some(Change::Insertion);
+        // Inside a control inside the insertion, it stays in that insertion:
+        // the control cannot be written twice.
+        let mut mine = new.format.change == Some(Change::Insertion);
+        if let Some(at) = path
+            .iter()
+            .position(|w| matches!(self.wrappers[*w].tag, "ins" | "moveTo"))
+        {
+            mine &= path[at..].iter().all(|w| reopens(self.wrappers[*w].tag));
+        }
         if let Some(cut) = path.iter().enumerate().position(|(i, w)| {
             match self.wrappers[*w].tag {
                 // A field would take it away, and it was not deleted.
@@ -2335,9 +2366,13 @@ pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
 /// the relationship that leads to them and their content types.
 fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     for (part, keep) in [
-        ("_rels/.rels", (|n: roxmltree::Node<'_, '_>| {
-            name(n) != "Relationship" || !attribute(n, "Type").ends_with("/digital-signature/origin")
-        }) as fn(roxmltree::Node<'_, '_>) -> bool),
+        (
+            "_rels/.rels",
+            (|n: roxmltree::Node<'_, '_>| {
+                name(n) != "Relationship"
+                    || !attribute(n, "Type").ends_with("/digital-signature/origin")
+            }) as fn(roxmltree::Node<'_, '_>) -> bool,
+        ),
         (TYPES, |n| match name(n) {
             "Override" => !attribute(n, "PartName")
                 .to_ascii_lowercase()
@@ -2369,11 +2404,14 @@ fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> 
 }
 
 /// The time now, as tracked changes record it. None where the system has no
-/// clock to ask.
+/// clock to ask, as in a browser.
+#[cfg(target_arch = "wasm32")]
 fn now() -> Option<String> {
-    #[cfg(target_arch = "wasm32")]
-    return None;
-    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+/// The time now, as tracked changes record it.
+#[cfg(not(target_arch = "wasm32"))]
+fn now() -> Option<String> {
     {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2397,6 +2435,24 @@ fn now() -> Option<String> {
             rest % 60
         ))
     }
+}
+
+/// An element around text that may be written as two, one on each side of
+/// something new: a link, a tracked change. A content control or a simple
+/// field may not: they would be two fields.
+fn reopens(tag: &str) -> bool {
+    matches!(
+        tag,
+        "hyperlink"
+            | "ins"
+            | "del"
+            | "moveFrom"
+            | "moveTo"
+            | "smartTag"
+            | "customXml"
+            | "dir"
+            | "bdo"
+    )
 }
 
 /// The start tag of a tracked change with another number.

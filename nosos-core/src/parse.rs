@@ -840,7 +840,12 @@ impl<'a> Reader<'a> {
                     if f.control == 0 {
                         self.control += 1;
                         f.control = self.control;
-                        f.control_lines = lines
+                        f.control_lines = lines;
+                        f.control_in_link = n
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|a| tag(*a) != "p")
+                            .any(|a| tag(a) == "hyperlink");
                     } else {
                         f.control_lines &= lines
                     }

@@ -236,6 +236,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
             "Some objects, such as charts and shapes, are not shown here. They stay in the file when you save.",
         ),
+        nosos_core::edit::PART_OF_LINKED_FIELD => (
+            "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
+            "This form field is inside a link, which the file writes around the whole field. Select all of the field to change its link.",
+        ),
         SIGNED => (
             "المستند موقّع رقميًا. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
             "This document is digitally signed. If you edit it, the signature is removed when you save, as Word does.",
@@ -424,7 +428,9 @@ impl EditorController {
         if arabic {
             format!("لا يمكن الاحتفاظ بنسخة احتياطية من هذا المستند، {because}. احفظ عملك كثيرًا.")
         } else {
-            format!("No recovery copy can be kept of this document, {because}. Save your work often.")
+            format!(
+                "No recovery copy can be kept of this document, {because}. Save your work often."
+            )
         }
     }
 
@@ -1925,6 +1931,54 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_mail_programs_and_archives_hand_out_passing_copies() {
+        let temp = std::env::temp_dir();
+        let home = temp.join(format!("nosos-home-{}", std::process::id()));
+        let cases = [
+            // Right in the temporary folder, as Thunderbird leaves them.
+            (temp.join(format!("nosos-loose-{}.docx", std::process::id())), true),
+            // Taken out of a zip by Windows, 7-Zip or WinRAR.
+            (temp.join("Temp1_report.zip").join("a.docx"), true),
+            (temp.join("7zO1A2B3C").join("a.docx"), true),
+            (temp.join("Rar$EXa1234.5678").join("a.docx"), true),
+            // The user's own work kept under the temporary folder.
+            (temp.join(format!("nosos-work-{}", std::process::id())).join("a.docx"), false),
+            (temp.join("Template_1").join("a.docx"), false),
+            // The folders of mail programs.
+            (home.join("AppData/Local/Microsoft/Windows/INetCache/Content.Outlook/X1/a.docx"), true),
+            (home.join("AppData/Local/Microsoft/Olk/Attachments/ooa-1/a.docx"), true),
+            (home.join("AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/a.docx"), true),
+            (home.join("AppData/Roaming/Microsoft/Teams/a.docx"), true),
+            (
+                home.join("AppData/Local/Packages/microsoft.windowscommunicationsapps_8wekyb3d8bbwe/LocalState/a.docx"),
+                true,
+            ),
+            (home.join("Library/Containers/com.apple.mail/Data/Library/Mail Downloads/X/a.docx"), true),
+            (home.join("Documents/a.docx"), false),
+            (home.join("Documents/Olk/a.docx"), false),
+        ];
+        for (path, expected) in &cases {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+            assert_eq!(passing(path), *expected, "{path:?}");
+        }
+        for (path, _) in &cases {
+            let _ = std::fs::remove_file(path);
+            if path.parent() != Some(&*temp) {
+                let top = path
+                    .strip_prefix(&temp)
+                    .ok()
+                    .and_then(|rest| rest.components().next())
+                    .map(|first| temp.join(first));
+                if let Some(top) = top {
+                    let _ = std::fs::remove_dir_all(top);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn coalesced_typing_preserves_checkpoint_selection_and_redo_caret() {

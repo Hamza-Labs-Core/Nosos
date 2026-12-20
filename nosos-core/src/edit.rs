@@ -234,6 +234,9 @@ struct UndoEntry {
     approx_bytes: usize,
 }
 
+/// A link change covers part of a form field that sits inside a link.
+pub const PART_OF_LINKED_FIELD: &str = "the link can change only on all of a form field inside it";
+
 /// The name tracked changes made here are recorded under, as Word records
 /// its user's name. The host sets it once, before any edit is saved.
 static AUTHOR: std::sync::RwLock<Option<Arc<str>>> = std::sync::RwLock::new(None);
@@ -243,7 +246,9 @@ static AUTHOR: std::sync::RwLock<Option<Arc<str>>> = std::sync::RwLock::new(None
 pub fn set_author(name: &str) {
     let name = name.trim();
     let name = (!name.is_empty()).then(|| Arc::from(name));
-    *AUTHOR.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+    *AUTHOR
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
 }
 
 /// The name tracked changes made here are recorded under.
@@ -609,11 +614,35 @@ impl EditSession {
         // field holds one line: a paragraph break cannot be written there.
         let mut in_field = false;
         if text.contains('\n') {
-            if let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
-                (staged.doc.blocks.get(start.block), staged.doc.blocks.get(end.block))
-            {
-                let left = split_runs_at(head, start.offset).0;
+            if let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) = (
+                staged.doc.blocks.get(start.block),
+                staged.doc.blocks.get(end.block),
+            ) {
+                let (mut left, mid_right) = split_runs_at(head, start.offset);
                 let right = split_runs_at(tail, end.offset).1;
+                // The first line takes a format as the rest of this does,
+                // and with it the field it is typed in.
+                if !text.starts_with('\n') {
+                    let typed = format
+                        .cloned()
+                        .map(|f| authored(f, &head.format))
+                        .unwrap_or_else(|| {
+                            inherited(
+                                [
+                                    (start != end).then(|| mid_right.first()).flatten(),
+                                    left.last(),
+                                    mid_right.first(),
+                                    (start.block == end.block).then(|| right.first()).flatten(),
+                                ],
+                                &head.format,
+                            )
+                        });
+                    left.push(Run {
+                        text: "x".into(),
+                        format: typed,
+                        picture: None,
+                    })
+                }
                 if let Some(lines) = control_across(&left, &right) {
                     in_field = true;
                     if !lines {
@@ -1090,6 +1119,9 @@ impl EditSession {
         if start == end {
             return Ok(());
         }
+        if patch.link.is_some() {
+            self.check_linked_fields(start, end)?
+        }
         // Skip checkpoint & dirtying when applying `patch` produces zero observable change.
         let mut any_change = false;
         for (b_idx, block) in self
@@ -1430,6 +1462,45 @@ impl EditSession {
         Ok(())
     }
 
+    /// A link around a form field is written around all of the field, so a
+    /// link change is refused where it covers part of one.
+    fn check_linked_fields(&self, start: DocPos, end: DocPos) -> Result<()> {
+        for block in start.block..=end.block {
+            let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
+                continue;
+            };
+            let from = if block == start.block {
+                start.offset
+            } else {
+                0
+            };
+            let to = if block == end.block {
+                end.offset
+            } else {
+                usize::MAX
+            };
+            let (mut covered, mut left) = (vec![], vec![]);
+            let mut at = 0;
+            for run in &para.runs {
+                let next = at + run.text.len();
+                let f = &run.format;
+                if f.control != 0 && f.control_in_link {
+                    if next > from && at < to {
+                        covered.push(f.control)
+                    }
+                    if at < from || next > to {
+                        left.push(f.control)
+                    }
+                }
+                at = next;
+            }
+            if covered.iter().any(|c| left.contains(c)) {
+                return Err(PART_OF_LINKED_FIELD);
+            }
+        }
+        Ok(())
+    }
+
     /// Move a position inside an object, such as a note mark, to its end or
     /// its start, so that no edit leaves half of one.
     fn clear_of_objects(&self, pos: DocPos, end: bool) -> DocPos {
@@ -1675,6 +1746,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             // Text typed in a form field stays in it.
             control: f.control,
             control_lines: f.control_lines,
+            control_in_link: f.control_in_link,
             size: if deleted { f.size } else { plain.size },
             ..plain
         };

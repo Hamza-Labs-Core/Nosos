@@ -1401,11 +1401,13 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
 
 /// The longest name a temporary file gets, in bytes, with room for the
 /// `.old` a replacement on Windows adds to it. File systems take 255.
+#[cfg(not(target_arch = "wasm32"))]
 const TEMPORARY_NAME: usize = 240;
 
 /// The name of a temporary file for the file named `name`, written by the
 /// process `pid`: `.name.tmp.pid.attempt`. A long name is cut short, so that
 /// a file whose name is near the limit can still be saved.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn temporary_name(name: &str, pid: u32, attempt: u32) -> String {
     let tail = format!(".tmp.{pid}.{attempt}");
     let room = TEMPORARY_NAME.saturating_sub(tail.len() + 1);
@@ -1418,6 +1420,7 @@ pub(crate) fn temporary_name(name: &str, pid: u32, attempt: u32) -> String {
 
 /// The process that wrote a temporary file for the file named `name`, when
 /// `file` is one: what [`temporary_name`] gives, by any process.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn temporary_of(file: &str, name: &str) -> Option<u32> {
     let (stem, pid) = temporary_parts(file)?;
     let ours = stem == name
@@ -1431,6 +1434,7 @@ pub(crate) fn temporary_of(file: &str, name: &str) -> Option<u32> {
 
 /// The name a temporary file is for and the process that wrote it, when
 /// `file` is the name of one.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn temporary_parts(file: &str) -> Option<(&str, u32)> {
     let rest = file.strip_prefix('.')?;
     let mut parts = rest.rsplitn(4, '.');

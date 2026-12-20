@@ -381,3 +381,173 @@ fn a_start_with_no_document_offers_all_work_that_was_left() {
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
     fs::remove_dir_all(folder).unwrap();
 }
+
+/// The package in `bytes`, with its parts changed.
+fn rezip(bytes: &[u8], change: impl FnOnce(&mut Vec<(String, String)>)) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut parts: Vec<(String, String)> = (0..archive.len())
+        .map(|i| {
+            let mut file = archive.by_index(i).unwrap();
+            let mut data = String::new();
+            file.read_to_string(&mut data).unwrap();
+            (file.name().unwrap().into_owned(), data)
+        })
+        .collect();
+    change(&mut parts);
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn edit_part(parts: &mut [(String, String)], name: &str, change: impl FnOnce(&str) -> String) {
+    let part = parts.iter_mut().find(|(n, _)| n == name).unwrap();
+    part.1 = change(&part.1);
+}
+
+#[test]
+fn undone_back_to_the_saved_state_leaves_no_copy() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("undone");
+    let kept = folder.join("recovery");
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let edit = EditSession::open(&bytes).unwrap();
+    let (ui, editor) = show(
+        EditorController::for_file(edit, path.clone(), &bytes, false)
+            .unwrap()
+            .with_recovery(&kept),
+    );
+    key(&ui, "A");
+    until(|| copies(&kept) == 1);
+    // Undone, and the window closes at once: no round of copies comes first.
+    held(&ui, &[Key::Control], "z");
+    assert!(!ui.get_state().dirty);
+    assert_eq!(copies(&kept), 0);
+    ui.hide().unwrap();
+    drop((ui, editor));
+    assert!(recovered(&kept).is_empty());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_recovery_copy_that_cannot_be_kept_says_why() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("no-copy");
+    // The place of the folder is taken by a file.
+    let kept = folder.join("recovery");
+    fs::write(&kept, "not a folder").unwrap();
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let edit = EditSession::open(&bytes).unwrap();
+    let (ui, _editor) = show(
+        EditorController::for_file(edit, path.clone(), &bytes, false)
+            .unwrap()
+            .with_recovery(&kept),
+    );
+    let notice = ui.get_notice().to_string();
+    assert!(
+        notice.starts_with("No recovery copy can be kept"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("because the recovery folder cannot be written to"),
+        "{notice}"
+    );
+    assert!(notice.contains(kept.to_str().unwrap()), "{notice}");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_signed_document_warns_before_the_first_edit_and_saves_without_its_signature() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("signed");
+    let path = folder.join("signed.docx");
+    let signature =
+        "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature";
+    let signed = rezip(&document("text"), |parts| {
+        edit_part(parts, "_rels/.rels", |rels| {
+            rels.replace(
+                "</Relationships>",
+                &format!(r#"<Relationship Id="rIdSig" Type="{signature}/origin" Target="_xmlsignatures/origin.sigs"/></Relationships>"#),
+            )
+        });
+        edit_part(parts, "[Content_Types].xml", |types| {
+            types.replace(
+                "</Types>",
+                r#"<Default Extension="sigs" ContentType="application/vnd.openxmlformats-package.digital-signature-origin"/><Override PartName="/_xmlsignatures/sig1.xml" ContentType="application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"/></Types>"#,
+            )
+        });
+        parts.push(("_xmlsignatures/origin.sigs".into(), String::new()));
+        parts.push(("_xmlsignatures/sig1.xml".into(), "<Signature/>".into()));
+    });
+    fs::write(&path, &signed).unwrap();
+    let (ui, editor) = open(&path, false);
+    assert!(
+        ui.get_notice().contains("digitally signed"),
+        "{}",
+        ui.get_notice()
+    );
+    // The first edit is not made: the user is told what it does.
+    key(&ui, "A");
+    assert!(!ui.get_state().dirty);
+    assert!(
+        ui.get_notice().contains("make it again"),
+        "{}",
+        ui.get_notice()
+    );
+    assert_eq!(editor.borrow().session().full_text(), "text");
+    // Made again, it is.
+    key(&ui, "A");
+    assert!(ui.get_state().dirty);
+    save(&ui);
+    assert_eq!(ui.get_dialog(), "");
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(text(&saved), "Atext");
+    assert!(!nosos_core::is_signed(&saved));
+    assert!(
+        ui.get_notice().contains("signature was removed"),
+        "{}",
+        ui.get_notice()
+    );
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn restricted_editing_opens_read_only() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("restricted");
+    let path = folder.join("form.docx");
+    let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let restricted = rezip(&document("text"), |parts| {
+        let settings = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{w}"><w:documentProtection w:edit="forms" w:enforcement="1"/></w:settings>"#
+        );
+        match parts.iter_mut().find(|(n, _)| n == "word/settings.xml") {
+            Some(part) => part.1 = settings,
+            None => parts.push(("word/settings.xml".into(), settings)),
+        }
+    });
+    fs::write(&path, &restricted).unwrap();
+    let (ui, editor) = open(&path, false);
+    assert!(
+        ui.get_notice().contains("Restrict editing"),
+        "{}",
+        ui.get_notice()
+    );
+    key(&ui, "A");
+    assert!(!ui.get_state().dirty);
+    assert_eq!(editor.borrow().session().full_text(), "text");
+    assert!(ui.get_notice().contains("read-only"), "{}", ui.get_notice());
+    save(&ui);
+    assert!(fs::read(&path).unwrap() == restricted);
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
