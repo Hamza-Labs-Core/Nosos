@@ -656,17 +656,20 @@ impl EditSession {
                 split_runs_at(para, end.offset).1
             };
             if !text.is_empty() {
-                let fmt = format.cloned().map(|f| authored(f, &head_fmt)).unwrap_or_else(|| {
-                    inherited(
-                        [
-                            has_removal.then(|| mid_right.first()).flatten(),
-                            left.last(),
-                            mid_right.first(),
-                            right.first(),
-                        ],
-                        &head_fmt,
-                    )
-                });
+                let fmt = format
+                    .cloned()
+                    .map(|f| authored(f, &head_fmt))
+                    .unwrap_or_else(|| {
+                        inherited(
+                            [
+                                has_removal.then(|| mid_right.first()).flatten(),
+                                left.last(),
+                                mid_right.first(),
+                                right.first(),
+                            ],
+                            &head_fmt,
+                        )
+                    });
                 left.push(Run {
                     text: text.clone(),
                     format: fmt,
@@ -1404,7 +1407,11 @@ impl EditSession {
             let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
                 continue;
             };
-            let from = if block == start.block { start.offset } else { 0 };
+            let from = if block == start.block {
+                start.offset
+            } else {
+                0
+            };
             let to = if block == end.block {
                 end.offset
             } else {

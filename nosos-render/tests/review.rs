@@ -1045,36 +1045,56 @@ fn style_parts_are_bounded() {
 }
 
 #[test]
-fn floating_picture_between_runs_is_view_only() {
-    use nosos_core::edit::{DocPos, DocRange, EditSession, FLOATING_PICTURE_ERROR};
-    let bytes = doc(
-        r#"<w:p><w:r><w:t>A</w:t></w:r><w:r><w:drawing><wp:anchor xmlns:wp="urn:wp"><wp:extent cx="10000" cy="10000"/><a:blip r:embed="missing"/></wp:anchor></w:drawing></w:r><w:r><w:t>B</w:t></w:r></w:p>"#,
-    );
-    let d = parse(&bytes).unwrap();
-    assert_eq!(layout_for_editing(&d).unwrap_err(), FLOATING_PICTURE_ERROR);
-    let mut edit = EditSession::from_document(d);
-    let before = edit.full_text();
-    let end = DocPos::new(0, 2);
-    assert_eq!(
-        edit.insert_text(end, "x", None, true),
-        Err(FLOATING_PICTURE_ERROR)
-    );
-    assert_eq!(
-        edit.delete_range(DocRange::new(DocPos::new(0, 1), end)),
-        Err(FLOATING_PICTURE_ERROR)
-    );
-    assert_eq!(edit.full_text(), before);
-    assert!(!edit.is_dirty());
+fn floating_picture_between_runs_stays_through_edits_and_saves() {
+    use nosos_core::edit::{DocPos, DocRange, EditSession};
+    let anchor = r#"<w:drawing><wp:anchor xmlns:wp="urn:wp"><wp:extent cx="10000" cy="10000"/><a:blip r:embed="missing"/></wp:anchor></w:drawing>"#;
+    let bytes = doc(&format!(
+        "<w:p><w:r><w:t>A</w:t></w:r><w:r>{anchor}</w:r><w:r><w:t>B</w:t></w:r></w:p>"
+    ));
+    let saved = |edit: &EditSession| {
+        let bytes = write::write_docx(edit.document()).unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("word/document.xml").unwrap(), &mut xml)
+            .unwrap();
+        xml
+    };
+    let mut edit = EditSession::from_document(parse(&bytes).unwrap());
+    layout_for_editing(edit.document()).unwrap();
+    let end = edit.full_text().len();
+    assert_eq!(edit.full_text(), "A\u{FFFC}B");
+    edit.insert_text(DocPos::new(0, end), "x", None, true)
+        .unwrap();
+    edit.delete_range(DocRange::new(DocPos::new(0, 0), DocPos::new(0, 1)))
+        .unwrap();
+    assert_eq!(edit.full_text(), "\u{FFFC}Bx");
+    layout_for_editing(edit.document()).unwrap();
+    assert!(saved(&edit).contains(anchor));
+    // A selection that reaches into the picture's place takes all of it.
+    edit.delete_range(DocRange::new(DocPos::new(0, 1), DocPos::new(0, 4)))
+        .unwrap();
+    assert_eq!(edit.full_text(), "x");
+    assert!(!saved(&edit).contains("anchor"));
 }
 
 #[test]
-fn tracked_changes_even_without_text_cannot_be_flattened_on_save() {
+fn tracked_changes_even_without_text_are_not_flattened_on_save() {
+    use nosos_core::edit::{DocPos, EditSession};
     for revision in [
         "<w:ins><w:r><w:t>new</w:t></w:r></w:ins>",
         "<w:del><w:r><w:delText>old</w:delText></w:r></w:del>",
         "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>",
     ] {
-        let d = parse(&doc(&format!("<w:p>{revision}</w:p>"))).unwrap();
+        let mut d = parse(&doc(&format!("<w:p>{revision}</w:p>"))).unwrap();
+        // Saved into its own file, the change stays beside new text.
+        let mut edit = EditSession::from_document(d.clone());
+        let end = edit.full_text().len();
+        edit.insert_text(DocPos::new(0, end), "x", None, false)
+            .unwrap();
+        let saved = parse(&write::write_docx(edit.document()).unwrap()).unwrap();
+        assert!(saved.has_revisions, "{revision}");
+        // A file of its own cannot hold it, and is refused.
+        d.origin = None;
         assert_eq!(write::write_docx(&d), Err(write::REVISION_SAVE_ERROR));
     }
 }

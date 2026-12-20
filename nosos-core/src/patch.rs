@@ -12,9 +12,10 @@ use crate::{
     package::{unpack, xml, Parts},
     parse::{directory, main_part, parse_traced, part_rels, Trace},
     write::{
-        abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr, escape_xml_text,
-        heading_style_xml, highlight_name, infer_list_abstract_kind, is_safe_external_link,
-        is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
+        abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
+        escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind,
+        is_safe_external_link, is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
+        MAX_XML_NODES,
     },
     Block, Cell, Document, Format, Origin, Paragraph, Result, Section,
 };
@@ -32,6 +33,7 @@ type Rows = [Vec<Cell>];
 
 const TRANSITIONAL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+const TYPES: &str = "[Content_Types].xml";
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 /// Paragraph properties in schema order.
@@ -686,10 +688,7 @@ impl<'a> Saver<'a> {
                 .iter()
                 .position(|s| s.unwrap_or(first) == base)
                 .unwrap_or(0);
-            let count = slots
-                .iter()
-                .filter(|s| s.unwrap_or(first) == base)
-                .count();
+            let count = slots.iter().filter(|s| s.unwrap_or(first) == base).count();
             let blocks = blocks..blocks + count;
             let unit = &units[base];
             let sections = |b: usize| ends.get(b).map_or(&[][..], |v| v);
@@ -711,9 +710,14 @@ impl<'a> Saver<'a> {
                     }
                 });
             if !unchanged {
-                self.bucket(units, from..to, base, &new[blocks.clone()], &own[blocks.clone()], |b| {
-                    sections(blocks.start + b).to_vec()
-                })?
+                self.bucket(
+                    units,
+                    from..to,
+                    base,
+                    &new[blocks.clone()],
+                    &own[blocks.clone()],
+                    |b| sections(blocks.start + b).to_vec(),
+                )?
             }
         }
         Ok(())
@@ -740,10 +744,7 @@ impl<'a> Saver<'a> {
                             && own[i]
                             && g.id == p.format.source
                             && !tokens.is_empty()
-                            && same_paragraph_format(
-                                g.format.unwrap_or(self.base(g.id)),
-                                &p.format,
-                            )
+                            && same_paragraph_format(g.format.unwrap_or(self.base(g.id)), &p.format)
                         {
                             g.open = false;
                             g.format.get_or_insert(&p.format);
@@ -844,9 +845,7 @@ impl<'a> Saver<'a> {
             // What was not deleted goes with the last paragraph that is left.
             match contents.last_mut() {
                 Some(last) => last.append(&mut rest),
-                None => {
-                    return Err("this edit would delete an object the page does not show")
-                }
+                None => return Err("this edit would delete an object the page does not show"),
             }
         }
         let mut contents = contents.into_iter();
@@ -892,7 +891,8 @@ impl<'a> Saver<'a> {
         match (before, table) {
             (Some(before), Some(rows)) => {
                 if !before.is_empty() {
-                    self.edits.push((unit.range.start..unit.range.start, before))
+                    self.edits
+                        .push((unit.range.start..unit.range.start, before))
                 }
                 let Some(Piece::Table(read)) = unit.read.first().copied() else {
                     return Err("the document uses markup that cannot be edited safely");
@@ -956,7 +956,10 @@ impl<'a> Saver<'a> {
                     let nested = self.elements.get(&u.range.start).is_some_and(|p| {
                         p.ancestors().skip(1).find(|a| name(*a) == "tbl") != Some(table)
                     });
-                    let kept = new.paragraphs.iter().any(|p| p.format.source == u.paragraph);
+                    let kept = new
+                        .paragraphs
+                        .iter()
+                        .any(|p| p.format.source == u.paragraph);
                     if nested && !kept {
                         return Err("this edit would break a table inside a table cell");
                     }
@@ -1003,7 +1006,15 @@ impl<'a> Saver<'a> {
         let node = self
             .paragraph_node(paragraph)
             .ok_or("the document uses markup that cannot be edited safely")?;
-        self.walk(node, &Rc::new(vec![]), None, paragraph, items, tokens, wrappers)
+        self.walk(
+            node,
+            &Rc::new(vec![]),
+            None,
+            paragraph,
+            items,
+            tokens,
+            wrappers,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1108,7 +1119,15 @@ impl<'a> Saver<'a> {
                 let mut inner_path = (**path).clone();
                 inner_path.push(wrappers.len() - 1);
                 let inner_path = Rc::new(inner_path);
-                self.walk(content, &inner_path, None, paragraph, items, tokens, wrappers)?;
+                self.walk(
+                    content,
+                    &inner_path,
+                    None,
+                    paragraph,
+                    items,
+                    tokens,
+                    wrappers,
+                )?;
                 if tag == "sdt" {
                     item.path = inner_path;
                     item.kind = Kind::Holder;
@@ -1345,7 +1364,12 @@ impl<'a> Saver<'a> {
         let mut gone = vec![];
         for (changed, font, key, theme) in [
             (set!(font), &want.font, "ascii", "asciiTheme"),
-            (set!(western_font), &want.western_font, "hAnsi", "hAnsiTheme"),
+            (
+                set!(western_font),
+                &want.western_font,
+                "hAnsi",
+                "hAnsiTheme",
+            ),
             (set!(cs_font), &want.cs_font, "cs", "cstheme"),
         ] {
             if changed && !font.is_empty() {
@@ -1671,7 +1695,8 @@ impl<'a> Saver<'a> {
         };
         out.push_str(&properties);
         let mut stack: Vec<Around> = vec![];
-        for group in content.chunk_by(|a, b| a.around == b.around && a.run.is_some() && a.run == b.run)
+        for group in
+            content.chunk_by(|a, b| a.around == b.around && a.run.is_some() && a.run == b.run)
         {
             let around = &group[0].around;
             let shared = stack.iter().zip(around).take_while(|(a, b)| a == b).count();
@@ -1690,16 +1715,12 @@ impl<'a> Saver<'a> {
                             match wrapper.tag {
                                 "hyperlink" | "ins" | "del" | "moveFrom" | "moveTo"
                                 | "smartTag" | "customXml" | "dir" | "bdo" => (),
-                                "fldSimple" => {
-                                    return Err(
-                                        "this edit would split a field, such as a table of contents",
-                                    )
-                                }
-                                _ => {
-                                    return Err(
-                                        "this edit would split a content control, such as a form field",
-                                    )
-                                }
+                                "fldSimple" => return Err(
+                                    "this edit would split a field, such as a table of contents",
+                                ),
+                                _ => return Err(
+                                    "this edit would split a content control, such as a form field",
+                                ),
                             }
                         }
                         out.push_str(wrapper.open)
@@ -1725,9 +1746,7 @@ impl<'a> Saver<'a> {
                         && siblings
                             .clone()
                             .zip(group)
-                            .all(|(i, piece)| {
-                                piece.item == Some(i) && piece.count == items[i].len
-                            })
+                            .all(|(i, piece)| piece.item == Some(i) && piece.count == items[i].len)
                 }) && find(*r, "rPr").map_or("", |p| self.slice(p)) == properties.as_str()
             });
             if let Some(run) = whole {
@@ -1738,9 +1757,9 @@ impl<'a> Saver<'a> {
             out.push_str(properties);
             for part in group.chunk_by(|a, b| a.text && b.text) {
                 if part[0].text {
-                    let deleted = around.iter().any(
-                        |a| matches!(a, Around::Source(i) if wrappers[*i].tag == "del"),
-                    );
+                    let deleted = around
+                        .iter()
+                        .any(|a| matches!(a, Around::Source(i) if wrappers[*i].tag == "del"));
                     let tag = if deleted { "w:delText" } else { "w:t" };
                     let _ = write!(out, "<{tag} xml:space=\"preserve\">");
                     for piece in part {
@@ -1943,7 +1962,9 @@ impl<'a> Placing<'_, 'a> {
     }
     /// The wrappers for text that has this link, starting from a path.
     fn around(&self, saver: &mut Saver<'a>, path: &[usize], link: Option<&str>) -> Vec<Around> {
-        let linked = path.iter().position(|i| self.wrappers[*i].tag == "hyperlink");
+        let linked = path
+            .iter()
+            .position(|i| self.wrappers[*i].tag == "hyperlink");
         let has = linked.and_then(|at| self.wrappers[path[at]].link.as_deref());
         if has == link {
             return Self::source(path);
@@ -2005,7 +2026,11 @@ impl<'a> Placing<'_, 'a> {
         let mut text = String::new();
         escape_xml_text(c.encode_utf8(&mut [0; 4]), &mut text);
         if let Some(last) = self.line.last_mut() {
-            if offset > 0 && last.text && last.item == Some(i) && last.run == run && last.around == around
+            if offset > 0
+                && last.text
+                && last.item == Some(i)
+                && last.run == run
+                && last.around == around
             {
                 last.xml.push_str(&text);
                 last.count += 1;
@@ -2023,7 +2048,12 @@ impl<'a> Placing<'_, 'a> {
         Ok(())
     }
     /// New text. It takes the run of the text it was typed beside.
-    fn insert(&mut self, saver: &mut Saver<'a>, new: &NewToken<'a>, next: Option<usize>) -> Result<()> {
+    fn insert(
+        &mut self,
+        saver: &mut Saver<'a>,
+        new: &NewToken<'a>,
+        next: Option<usize>,
+    ) -> Result<()> {
         let c = match new.token {
             Token::End(_) => {
                 self.end();
@@ -2112,7 +2142,8 @@ impl<'a> Placing<'_, 'a> {
             }
         };
         if let Some(last) = self.line.last_mut() {
-            if text && last.text && last.item.is_none() && last.run == run && last.around == around {
+            if text && last.text && last.item.is_none() && last.run == run && last.around == around
+            {
                 last.xml.push_str(&xml);
                 return Ok(());
             }
@@ -2187,7 +2218,10 @@ fn insert_numbering(data: &[u8], abstracts: &str, numbers: &str) -> Result<Strin
         };
     };
     if let Some(first) = children().find(|n| name(*n) == "num") {
-        edits.push((first.range().start..first.range().start, abstracts.to_owned()))
+        edits.push((
+            first.range().start..first.range().start,
+            abstracts.to_owned(),
+        ))
     }
     edits.push((last.range().end..last.range().end, numbers.to_owned()));
     Ok(splice(raw, edits))
@@ -2202,6 +2236,32 @@ fn splice(raw: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
         at = range.end
     }
     out + &raw[at..]
+}
+
+/// Whether the package holds macros.
+pub(crate) fn has_macros(bytes: &[u8]) -> bool {
+    zip::ZipArchive::new(Cursor::new(bytes)).is_ok_and(|archive| {
+        archive
+            .file_names()
+            .flatten()
+            .any(|name| name.to_ascii_lowercase().ends_with("vbaproject.bin"))
+    })
+}
+
+/// The content types of a document, for a package that was a template. What is
+/// made from a template is not one.
+fn no_template(parts: &Parts) -> Option<String> {
+    let types = std::str::from_utf8(parts.get(TYPES)?).ok()?;
+    let out = types
+        .replace(
+            "wordprocessingml.template.main+xml",
+            "wordprocessingml.document.main+xml",
+        )
+        .replace(
+            "ms-word.template.macroEnabledTemplate.main+xml",
+            "ms-word.document.macroEnabled.main+xml",
+        );
+    (out != types).then_some(out)
 }
 
 /// Write `doc` back into the package it came from.
@@ -2340,8 +2400,15 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     } else {
         saver.blocks(&units, &new, &ends)?
     }
+    let types = no_template(&parts);
     if saver.edits.is_empty() {
-        return Ok(origin.0.to_vec());
+        return match types {
+            None => Ok(origin.0.to_vec()),
+            Some(types) => repack(
+                &origin.0,
+                BTreeMap::from([(TYPES.to_owned(), types.into_bytes())]),
+            ),
+        };
     }
     let mut declared = String::new();
     let relationships = if strict { STRICT } else { TRANSITIONAL };
@@ -2468,10 +2535,15 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         changed.insert(rels_path.clone(), append(data, &new_rels)?.into_bytes());
     }
     if !new_types.is_empty() {
-        let name = "[Content_Types].xml";
-        if let Some(data) = parts.get(name) {
-            changed.insert(name.into(), append(data, &new_types)?.into_bytes());
+        let now = types
+            .as_deref()
+            .map(str::as_bytes)
+            .or(parts.get(TYPES).map(|d| &**d));
+        if let Some(data) = now {
+            changed.insert(TYPES.into(), append(data, &new_types)?.into_bytes());
         }
+    } else if let Some(types) = types {
+        changed.insert(TYPES.into(), types.into_bytes());
     }
     let bytes = repack(&origin.0, changed)?;
     // Read the result back. It must say what the edited document says.
@@ -2599,11 +2671,13 @@ fn repack(source: &[u8], mut changed: BTreeMap<String, Vec<u8>>) -> Result<Vec<u
             .map_err(|_| "failed to finish zip archive")?
             .into_inner()
             .len() as u64;
-        Ok(if data.len() as u64 > packed.saturating_mul(MAX_SAFE_RATIO) / 2 {
-            SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
-        } else {
-            deflated
-        })
+        Ok(
+            if data.len() as u64 > packed.saturating_mul(MAX_SAFE_RATIO) / 2 {
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
+            } else {
+                deflated
+            },
+        )
     };
     for i in 0..archive.len() {
         let entry = archive
@@ -2611,7 +2685,11 @@ fn repack(source: &[u8], mut changed: BTreeMap<String, Vec<u8>>) -> Result<Vec<u
             .map_err(|_| "failed to inspect docx zip entry")?;
         let name = entry.name().map_err(|_| "invalid entry name")?.into_owned();
         let key = match name.len().checked_sub(5) {
-            Some(at) if name.get(at..).is_some_and(|e| e.eq_ignore_ascii_case(".rels")) => {
+            Some(at)
+                if name
+                    .get(at..)
+                    .is_some_and(|e| e.eq_ignore_ascii_case(".rels")) =>
+            {
                 format!("{}.rels", &name[..at])
             }
             _ => name.clone(),

@@ -1039,7 +1039,14 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
     })();
     let truncated = match result {
         // An editor says itself that objects are left out of the view.
-        Ok(()) => pager.clipped || if editing { doc.incomplete() } else { doc.truncated },
+        Ok(()) => {
+            pager.clipped
+                || if editing {
+                    doc.incomplete()
+                } else {
+                    doc.truncated
+                }
+        }
         Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
         Err(e) => return Err(e),
     };

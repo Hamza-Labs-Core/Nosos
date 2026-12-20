@@ -284,6 +284,14 @@ impl Document {
             .any(test)
     }
 
+    /// The file this was read from holds macros. Only a macro-enabled file
+    /// can keep them.
+    pub fn has_macros(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::has_macros(&origin.0))
+    }
+
     /// Part of the text is missing, so an edit or a save could lose it.
     pub(crate) fn incomplete(&self) -> bool {
         self.truncated && !(self.undrawn && self.origin.is_some())

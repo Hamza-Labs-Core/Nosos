@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
-use crate::{classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
+use crate::{
+    classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Result,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
@@ -703,9 +705,7 @@ pub(crate) fn table_xml<'p>(
         out.push_str("<w:bidiVisual/>");
     }
     out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>");
-    if let Some(first_row) =
-        rows.first().filter(|r| r.iter().any(|c| c.width.is_some()))
-    {
+    if let Some(first_row) = rows.first().filter(|r| r.iter().any(|c| c.width.is_some())) {
         out.push_str("<w:tblGrid>");
         for cell in first_row {
             let span = cell.span.max(1);
@@ -742,8 +742,7 @@ pub(crate) fn table_xml<'p>(
             } else if cell.rows > 1 {
                 out.push_str("<w:vMerge w:val=\"restart\"/>");
             }
-            let has_any_border =
-                cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
+            let has_any_border = cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
             if has_any_border {
                 out.push_str("<w:tcBorders>");
                 for (tag, idx) in sides {

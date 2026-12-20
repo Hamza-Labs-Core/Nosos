@@ -169,7 +169,10 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         "this edit would break a table inside a table cell",
         ErrorKind::Other,
     ),
-    ("this edit would damage an object in the text", ErrorKind::Other),
+    (
+        "this edit would damage an object in the text",
+        ErrorKind::Other,
+    ),
     (
         "this edit would delete an object the page does not show",
         ErrorKind::Other,
