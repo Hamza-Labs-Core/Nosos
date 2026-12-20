@@ -608,12 +608,32 @@ pub fn window_probed(
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     open(session, probe)
 }
+/// A viewer window with no document: the welcome state, with its Open
+/// action. The host answers `open-file` and hands the document to [`show`].
+pub fn welcome() -> std::result::Result<ViewerWindow, slint::PlatformError> {
+    let win = ViewerWindow::new()?;
+    attach_chrome(&win);
+    win.set_welcome(true);
+    Ok(win)
+}
+/// Shows the document in a viewer window that has none: one from
+/// [`welcome`]. The welcome state goes.
+pub fn show(win: &ViewerWindow, session: Session) {
+    bind(win, session, Arc::new(Probe::default()))
+}
 fn open(
     session: Session,
     probe: Arc<Probe>,
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     let win = ViewerWindow::new()?;
     attach_chrome(&win);
+    bind(&win, session, probe);
+    Ok(win)
+}
+/// Connects the pages of the document to the window, and starts the worker
+/// that draws them.
+fn bind(win: &ViewerWindow, session: Session, probe: Arc<Probe>) {
+    win.set_welcome(false);
     win.set_pages(session.pages.len() as i32);
     win.set_paper_width(session.pages[0].width);
     win.set_paper_height(session.pages[0].height);
@@ -836,7 +856,6 @@ fn open(
             w.invoke_link(url)
         }
     });
-    Ok(win)
 }
 
 #[cfg(test)]

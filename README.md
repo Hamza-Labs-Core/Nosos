@@ -15,6 +15,8 @@ cargo run --release --locked -p nosos -- notes.odt
 
 Run `nosos edit` for a blank document or `nosos edit --lang=ar report.docx` to edit a DOCX or ODT. The equivalent flag is `--edit`. Plain file opens still launch the viewer. The language control mirrors the interface independently of paragraph direction.
 
+Started with no document, as from the Start menu, `nosos` opens the viewer on a welcome state with an Open action. On Windows it is a GUI program and opens no console window; from a terminal, the commands still write to it, and an error that keeps the window from opening is shown in a message box when there is no terminal.
+
 - Click the paper to move the caret. Drag or hold Shift with the arrow keys to select. Ctrl+B, Ctrl+I and Ctrl+U apply to the selection or to subsequent typing. Ctrl+Z undoes an edit. Ctrl+Y and Ctrl+Shift+Z redo it.
 - Input methods show preedit text at the caret. Escape cancels a composition. Save, Undo and selection changes commit pending text first. Screen readers can read, select and edit the active paragraph.
 - Insert a 2×2 table after the active block. Click or Tab between cells. Enter creates a paragraph after the table. Cell editing is plain text. The editor rejects complex cell replacements.
