@@ -5,8 +5,8 @@ import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint
 // fonts of the machine. Pages are drawn by the document renderer with the
 // fonts of nosos-text.
 import {
-    Tokens, TitleBar, PaletteItem, IconButton, StateIcon, StateKind, Icon,
-    AppIcons, EditIcons,
+    Tokens, TitleBar, PaletteItem, IconButton, IconLabelButton, StateIcon,
+    StateKind, Icon, AppIcons, EditIcons,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 export struct SheetSize { w: float, h: float, offset: float }
@@ -18,6 +18,18 @@ export component DocumentViewer inherits Rectangle {
     in-out property <bool> dark <=> Tokens.dark;
     // The name of the document, for the title bar.
     in property <string> doc-title;
+    // No document is open. The place of the pages is the welcome state: the
+    // name of the app and the Open action.
+    in property <bool> welcome;
+    // The host is reading and laying out the document picked. The welcome
+    // state says so, and its actions wait.
+    in property <bool> opening;
+    // The host has a file picker of the system to show. Without one the user
+    // types the path of the document.
+    in property <bool> can-browse;
+    // Open the document at this path. With no path, the user picks one in
+    // the file picker of the host.
+    callback open-file(string);
     // The window is maximized.
     in property <bool> maximized;
     // The title bar of the kit: a window action for `maktab_kit::window`,
@@ -170,6 +182,7 @@ export component DocumentViewer inherits Rectangle {
         key-pressed(e) => {
             if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
             if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
+            if e.modifiers.control && (e.text == "o" || e.text == "O") && root.welcome && root.can-browse && !root.opening { root.open-file(""); return accept; }
             return reject;
         }
     }
@@ -373,6 +386,65 @@ export component DocumentViewer inherits Rectangle {
                                 text: root.incomplete-text(i);
                                 accessible-role: none;
                             }
+                        }
+                    }
+                }
+            }
+            // The welcome state, in the place of the pages.
+            if root.welcome: Rectangle {
+                background: Tokens.canvas;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 14px;
+                    padding: 24px;
+                    Text {
+                        text: root.rtl ? "نصوص" : "Nosos";
+                        font-size: 28px;
+                        font-weight: 600;
+                        color: Tokens.ink;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.opening ? (root.rtl ? "جارٍ فتح المستند…" : "Opening the document…")
+                            : root.rtl ? "افتح مستند Word أو OpenDocument لقراءته." : "Open a Word or OpenDocument file to read it.";
+                        color: Tokens.ink-body;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    if root.can-browse: HorizontalLayout {
+                        alignment: center;
+                        IconLabelButton {
+                            icon: NososIcons.open;
+                            label: root.rtl ? "فتح مستند…" : "Open a document…";
+                            shortcut: "Ctrl+O";
+                            primary: true;
+                            size: 32px;
+                            enabled: !root.opening;
+                            clicked => { root.open-file(""); }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        if root.rtl: IconLabelButton {
+                            icon: NososIcons.open;
+                            label: "فتح";
+                            primary: !root.can-browse;
+                            enabled: location.text != "" && !root.opening;
+                            clicked => { root.open-file(location.text); }
+                        }
+                        location := LineEdit {
+                            width: 420px;
+                            enabled: !root.opening;
+                            placeholder-text: root.rtl ? "أو اكتب مسار الملف" : "Or type the path of the file";
+                            accepted => { if self.text != "" && !root.opening { root.open-file(self.text); } }
+                        }
+                        if !root.rtl: IconLabelButton {
+                            icon: NososIcons.open;
+                            label: "Open";
+                            primary: !root.can-browse;
+                            enabled: location.text != "" && !root.opening;
+                            clicked => { root.open-file(location.text); }
                         }
                     }
                 }

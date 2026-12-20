@@ -15,3 +15,5 @@ slint={workspace=true,features=["backend-winit","renderer-software","accessibili
 
 [dev-dependencies]
 nosos-slint={workspace=true,features=["test-probe"]}
+# Runs the event loop for the test of the welcome state's Open action.
+i-slint-backend-testing="=1.19.1"

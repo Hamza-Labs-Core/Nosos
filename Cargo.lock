@@ -2686,6 +2686,7 @@ dependencies = [
 name = "nosos"
 version = "0.1.4"
 dependencies = [
+ "i-slint-backend-testing",
  "nosos-slint",
  "slint",
 ]
