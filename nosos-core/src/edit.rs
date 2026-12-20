@@ -344,6 +344,11 @@ impl EditSession {
         self.last_typing_pos = None;
     }
 
+    /// The document is not in any file as it is, such as one restored after a crash.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = u64::MAX;
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }

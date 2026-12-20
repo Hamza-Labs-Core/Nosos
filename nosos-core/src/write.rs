@@ -1400,21 +1400,13 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
     out.push_str(&format!("</{tag}>"));
 }
 
-/// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
-/// fsync, rename, and source-file identity protection.
+/// A new file beside `target` that holds `bytes`, written through to the disk.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn write_bytes_atomic(
+pub(crate) fn write_temporary(
     bytes: &[u8],
     target: &Path,
-    protected_input: Option<&Path>,
-    allow_overwrite: bool,
-) -> Result<()> {
-    if protected_input.is_some_and(|src| same_file_identity(src, target)) {
-        return Err("refusing to overwrite protected input document");
-    }
-    if !allow_overwrite && target.exists() {
-        return Err("destination file already exists (pass --force to overwrite)");
-    }
+    permissions: Option<fs::Permissions>,
+) -> Result<PathBuf> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1424,11 +1416,6 @@ pub fn write_bytes_atomic(
         .and_then(|s| s.to_str())
         .unwrap_or("document.docx");
     let pid = std::process::id();
-    let existing_perms = if allow_overwrite {
-        fs::metadata(target).ok().map(|m| m.permissions())
-    } else {
-        None
-    };
     let mut created: Option<(PathBuf, fs::File)> = None;
     for attempt in 0u32..64 {
         let candidate = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
@@ -1454,7 +1441,7 @@ pub fn write_bytes_atomic(
     let write_res = file
         .write_all(bytes)
         .and_then(|_| {
-            if let Some(perms) = existing_perms {
+            if let Some(perms) = permissions {
                 file.set_permissions(perms)?;
             }
             Ok(())
@@ -1466,6 +1453,30 @@ pub fn write_bytes_atomic(
         return Err("failed to write temporary file");
     }
     drop(file);
+    Ok(temp)
+}
+
+/// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
+/// fsync, rename, and source-file identity protection.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_bytes_atomic(
+    bytes: &[u8],
+    target: &Path,
+    protected_input: Option<&Path>,
+    allow_overwrite: bool,
+) -> Result<()> {
+    if protected_input.is_some_and(|src| same_file_identity(src, target)) {
+        return Err("refusing to overwrite protected input document");
+    }
+    if !allow_overwrite && target.exists() {
+        return Err("destination file already exists (pass --force to overwrite)");
+    }
+    let permissions = if allow_overwrite {
+        fs::metadata(target).ok().map(|m| m.permissions())
+    } else {
+        None
+    };
+    let temp = write_temporary(bytes, target, permissions)?;
     if allow_overwrite {
         if fs::rename(&temp, target).is_err() {
             let _ = fs::remove_file(&temp);
@@ -1489,6 +1500,10 @@ pub fn write_bytes_atomic(
     }
     #[cfg(unix)]
     {
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         fs::File::open(parent)
             .and_then(|dir| dir.sync_all())
             .map_err(|_| "failed to sync parent directory")?;

@@ -635,7 +635,7 @@ fn look(doc: &Document) -> Vec<String> {
     for block in &doc.blocks {
         let Block::Paragraph(p) = block else { continue };
         // An empty paragraph may only be there to end a section.
-        if p.runs.is_empty() {
+        if p.runs.iter().all(|r| r.format.generated_marker) {
             continue;
         }
         let f = &p.format;

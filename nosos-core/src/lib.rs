@@ -7,6 +7,8 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod store;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
