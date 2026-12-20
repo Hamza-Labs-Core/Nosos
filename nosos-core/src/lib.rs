@@ -3,6 +3,7 @@
 pub mod edit;
 mod error;
 mod layout;
+mod numbering;
 mod package;
 mod parse;
 pub mod write;
@@ -148,6 +149,84 @@ pub struct Document {
     /// without it that holds only Latin text or numbers then stays a
     /// left-to-right unit inside a right-to-left paragraph. False for ODF.
     pub directed_runs: bool,
+    /// How each DOCX list numbers its items, by numbering instance (`w:numId`),
+    /// with level overrides applied. Editors label list markers from it again
+    /// when items move, and the writer saves it.
+    pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
+    /// DOCX picture bullets (`w:numPicBullet`), which list levels name by id.
+    pub picture_bullets: Vec<PictureBullet>,
+}
+
+/// A picture a list draws in place of a bullet character, kept for saving as
+/// the `w:numPicBullet` element it was, with the images it shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PictureBullet {
+    /// `w:numPicBulletId`, the id list levels name in `w:lvlPicBulletId`.
+    pub id: Arc<str>,
+    /// The element as written, with the `w` prefix for WordprocessingML.
+    pub xml: Arc<str>,
+    /// The namespaces declared around the element, by prefix (empty for the
+    /// default namespace), that its XML uses without declaring.
+    pub namespaces: Vec<(Arc<str>, Arc<str>)>,
+    /// The images it shows.
+    pub images: Vec<PictureImage>,
+}
+
+/// An image a picture bullet shows, by the relationship id its XML names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureImage {
+    pub rel: Arc<str>,
+    /// Where it is in the package, as `word/media/image1.png`.
+    pub path: Arc<str>,
+    pub bytes: Arc<[u8]>,
+}
+
+/// How one level of a list labels its items: the first number, the number
+/// format (`decimal`, `lowerLetter`, `bullet`, ...) and the label pattern, with
+/// `%1` to `%9` standing for the numbers of the levels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListLevel {
+    pub start: usize,
+    pub format: Arc<str>,
+    pub text: Arc<str>,
+    /// `w:lvlRestart`: the level is numbered afresh only after a level up to
+    /// this one-based level; zero never. `None` restarts after any shallower one.
+    pub restart: Option<usize>,
+    /// `w:isLgl`: every number in the label is a decimal one.
+    pub legal: bool,
+    /// The font the label is drawn in, which decides what a symbol bullet is.
+    pub font: Arc<str>,
+    /// The source level's other properties, as WordprocessingML with the `w`
+    /// prefix, kept for saving: those before `w:lvlText` (paragraph style,
+    /// suffix) and those after it (picture bullet, justification, indents,
+    /// label font). Only known level properties are saved, in schema order.
+    pub before_text: Arc<str>,
+    pub after_text: Arc<str>,
+}
+
+/// The nine levels of a list, and the count it shares with other lists:
+/// numbering instances of one abstract list continue each other's numbers,
+/// unless one overrides a level.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListStyle {
+    pub levels: [ListLevel; 9],
+    /// The key of the count; lists with an empty one are counted each alone.
+    pub counter: Arc<str>,
+    /// The abstract list's own properties before its levels (`w:nsid`,
+    /// `w:multiLevelType`, `w:tmpl`, `w:name`, `w:styleLink`), kept for saving.
+    pub head: Arc<str>,
+}
+
+impl ListStyle {
+    /// The count `list` numbers its items on: the one it shares with other
+    /// lists, or its own when it shares none, as a list built by hand.
+    pub fn count_key(&self, list: &str) -> Arc<str> {
+        if self.counter.is_empty() {
+            format!("n{list}").into()
+        } else {
+            self.counter.clone()
+        }
+    }
 }
 
 impl Document {

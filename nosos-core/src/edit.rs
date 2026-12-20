@@ -907,14 +907,17 @@ impl EditSession {
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        let clamped = self.clamp_pos(pos)?;
+        let mut clamped = self.clamp_pos(pos)?;
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
-        let new_para = {
+        let (new_para, list) = {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
                 return Err("position is not inside a paragraph");
             };
+            // The marker is not text: a split inside it splits after it.
+            let marker = marker_len(para);
+            clamped.offset = clamped.offset.max(marker);
             let (left, right) = split_runs_at(para, clamped.offset);
             let at_end = right.is_empty();
             para.runs = coalesce_runs(left);
@@ -924,17 +927,35 @@ impl EditSession {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
             }
-            Paragraph {
-                format: next_fmt,
-                runs: coalesce_runs(right),
+            let mut runs = coalesce_runs(right);
+            // Enter in a list item starts the next item, numbered, as in Word.
+            let list = (marker > 0).then(|| para.format.list.clone());
+            if list.is_some() {
+                if let Some(first) = para.runs.iter().find(|r| r.format.generated_marker) {
+                    runs.insert(0, first.clone());
+                }
             }
+            (
+                Paragraph {
+                    format: next_fmt,
+                    runs,
+                },
+                list,
+            )
         };
         let next_block = clamped.block + 1;
         self.doc_mut()
             .blocks
             .insert(next_block, Block::Paragraph(Box::new(new_para)));
         rebase_sections_insert(&mut self.doc_mut().sections, next_block, 1);
-        Ok(DocPos::new(next_block, 0))
+        let mut offset = 0;
+        if let Some(list) = list {
+            relabel_list_markers(self.doc_mut(), &[list]);
+            if let Block::Paragraph(ref para) = self.doc.blocks[next_block] {
+                offset = marker_len(para);
+            }
+        }
+        Ok(DocPos::new(next_block, offset))
     }
 
     /// Merge paragraph `block` onto the end of paragraph `block - 1` (Backspace at paragraph start).
@@ -972,8 +993,17 @@ impl EditSession {
             return Err("previous block is not a paragraph");
         };
         let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
-        prev.runs.extend(removed.runs);
+        // The joined paragraph's marker goes with it: its text is the item's now.
+        let lists = [prev.format.list.clone(), removed.format.list.clone()];
+        prev.runs.extend(
+            removed
+                .runs
+                .into_iter()
+                .filter(|r| !r.format.generated_marker),
+        );
         prev.runs = coalesce_runs(std::mem::take(&mut prev.runs));
+        // Items after it count one fewer.
+        relabel_list_markers(self.doc_mut(), &lists);
         Ok(DocPos::new(block - 1, join_offset))
     }
 
@@ -1144,6 +1174,18 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
+        // A list item that changes level, or leaves its list, renumbers the items
+        // around it: the lists before and after the change are labelled again.
+        let mut lists: Vec<Arc<str>> = Vec::new();
+        if patch.level.is_some() || patch.list.is_some() {
+            for block in &self.doc.blocks[lo..=hi] {
+                if let Block::Paragraph(para) = block {
+                    lists.push(para.format.list.clone());
+                }
+            }
+            lists.extend(patch.list.clone());
+        }
+
         for block in &mut self.doc_mut().blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
@@ -1160,6 +1202,9 @@ impl EditSession {
                     }
                 }
             }
+        }
+        if !lists.is_empty() {
+            relabel_list_markers(self.doc_mut(), &lists);
         }
         Ok(())
     }
@@ -1558,6 +1603,63 @@ fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
         out.push(run);
     }
     out
+}
+
+/// Bytes of the list marker the reader drew at the start of a paragraph.
+fn marker_len(para: &Paragraph) -> usize {
+    para.runs
+        .iter()
+        .take_while(|r| r.format.generated_marker)
+        .map(|r| r.text.len())
+        .sum()
+}
+
+/// Label the list markers the reader drew for `lists` again, in document order,
+/// from each list's own levels, exactly as the reader labels them on open: an
+/// item's number counts on at its level and starts again under each item of a
+/// shallower one. Lists the document does not define keep their markers.
+fn relabel_list_markers(doc: &mut Document, lists: &[Arc<str>]) {
+    let Document {
+        blocks,
+        lists: styles,
+        ..
+    } = doc;
+    // Lists that share a count with a changed one are numbered again with it.
+    let counters: Vec<Arc<str>> = lists
+        .iter()
+        .filter_map(|list| styles.get(list).map(|style| style.count_key(list)))
+        .collect();
+    let mut counts: std::collections::HashMap<Arc<str>, [usize; 9]> =
+        std::collections::HashMap::new();
+    let mut relabel = |para: &mut Paragraph| {
+        let Some(style) = styles.get(&para.format.list) else {
+            return;
+        };
+        let key = style.count_key(&para.format.list);
+        if !counters.contains(&key) {
+            return;
+        }
+        let count = counts.entry(key).or_default();
+        let (label, _) = style.next_label(count, para.format.level);
+        if let Some(marker) = para.runs.iter_mut().find(|r| r.format.generated_marker) {
+            if marker.text != label {
+                marker.text = label;
+            }
+        }
+    };
+    for block in blocks.iter_mut() {
+        match block {
+            Block::Paragraph(para) => relabel(para),
+            Block::Table(rows) => {
+                for cell in rows.iter_mut().flatten() {
+                    for para in &mut cell.paragraphs {
+                        relabel(para);
+                    }
+                }
+            }
+            Block::Break => {}
+        }
+    }
 }
 
 #[cfg(test)]
