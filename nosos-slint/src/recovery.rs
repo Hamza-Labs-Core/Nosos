@@ -8,7 +8,7 @@
 //! on its copy, which the system lets go of however the window ends.
 use nosos_core::{
     edit::EditSession,
-    store::FileStamp,
+    store::{sweep_folder, temporary_writer, FileStamp},
     write::{write_bytes_atomic, write_docx},
 };
 use std::{
@@ -16,10 +16,19 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, PoisonError,
     },
     time::SystemTime,
 };
+
+/// Why no recovery copy could be made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Failure {
+    /// The document cannot be written as a Word file, for this reason.
+    Document(&'static str),
+    /// The recovery folder cannot be written.
+    Folder,
+}
 
 /// The folder the app keeps its recovery copies in, for this user only.
 pub fn recovery_folder() -> Option<PathBuf> {
@@ -44,9 +53,6 @@ struct Place {
     id: String,
     /// Held for as long as the window lives.
     _lock: File,
-    /// Goes up when the copy is removed, so that a worker which started
-    /// before does not put it back.
-    round: u32,
 }
 impl Place {
     fn file(&self, extension: &str) -> PathBuf {
@@ -68,15 +74,15 @@ impl Drop for Place {
 
 /// The recovery copy of one window.
 pub(crate) struct Recovery {
-    place: Arc<Mutex<Place>>,
+    place: Arc<Place>,
+    /// Goes up when the copy is removed, so that a worker which started
+    /// before takes away what it wrote. Nothing waits on a worker: the
+    /// window never stops for a copy being written.
+    round: Arc<AtomicU32>,
     busy: Arc<AtomicBool>,
-    failed: Arc<AtomicBool>,
+    failed: Arc<Mutex<Option<Failure>>>,
     /// The revision of the last copy.
     copied: Option<u64>,
-}
-
-fn held(place: &Mutex<Place>) -> MutexGuard<'_, Place> {
-    place.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn lock(folder: &Path, id: &str) -> Option<File> {
@@ -117,13 +123,13 @@ impl Recovery {
             folder: folder.to_owned(),
             id,
             _lock: lock,
-            round: 0,
         }))
     }
 
     fn at(place: Place) -> Self {
         Self {
-            place: Arc::new(Mutex::new(place)),
+            place: Arc::new(place),
+            round: Arc::default(),
             busy: Arc::default(),
             failed: Arc::default(),
             copied: None,
@@ -137,8 +143,13 @@ impl Recovery {
             return;
         }
         self.copied = Some(edit.revision());
-        let round = held(&self.place).round;
-        let (place, busy, failed) = (self.place.clone(), self.busy.clone(), self.failed.clone());
+        let round = self.round.load(Ordering::Acquire);
+        let (place, rounds, busy, failed) = (
+            self.place.clone(),
+            self.round.clone(),
+            self.busy.clone(),
+            self.failed.clone(),
+        );
         // The session shares the document, so this copies no text.
         let edit = edit.clone();
         let note = format!(
@@ -147,15 +158,24 @@ impl Recovery {
             path.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
         );
         let work = move || {
-            let written = write_docx(edit.document()).and_then(|bytes| {
-                let place = held(&place);
-                if place.round == round {
-                    write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)?;
-                    write_bytes_atomic(&bytes, &place.file("docx"), None, true)?;
+            let current = || rounds.load(Ordering::Acquire) == round;
+            let failure = match write_docx(edit.document()) {
+                Err(reason) => Some(Failure::Document(reason)),
+                Ok(_) if !current() => None,
+                Ok(bytes) => {
+                    let written = write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
+                        .and_then(|()| {
+                            write_bytes_atomic(&bytes, &place.file("docx"), None, true)
+                        });
+                    // The work was saved or discarded while this was written.
+                    // The copy goes, as the save took it away before it came.
+                    if !current() {
+                        place.remove()
+                    }
+                    written.err().map(|_| Failure::Folder)
                 }
-                Ok(())
-            });
-            failed.store(written.is_err(), Ordering::Release);
+            };
+            *failed.lock().unwrap_or_else(PoisonError::into_inner) = failure;
             busy.store(false, Ordering::Release);
         };
         if std::thread::Builder::new().spawn(work).is_err() {
@@ -167,15 +187,20 @@ impl Recovery {
     /// The work is saved, or not wanted.
     pub fn clear(&mut self) {
         self.copied = None;
-        let mut place = held(&self.place);
-        place.round = place.round.wrapping_add(1);
-        place.remove();
+        self.round.fetch_add(1, Ordering::AcqRel);
+        self.place.remove();
     }
 
-    /// The last copy could not be made.
-    pub fn failed(&self) -> bool {
-        self.failed.load(Ordering::Acquire)
+    /// A copy may be there, or on its way.
+    pub fn kept(&self) -> bool {
+        self.copied.is_some()
     }
+
+    /// Why the last copy could not be made.
+    pub fn failed(&self) -> Option<Failure> {
+        *self.failed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
 
     #[cfg(test)]
     fn wait(&self) {
@@ -207,9 +232,43 @@ impl Recovered {
     }
 }
 
+/// Remove what windows that are gone left in `folder` besides their copies:
+/// notes and locks without a copy, and files that were being written.
+fn sweep(folder: &Path) {
+    sweep_folder(folder, temporary_writer);
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".lock").or_else(|| n.strip_suffix(".txt")))
+            .filter(|id| !id.starts_with('.'))
+        else {
+            continue;
+        };
+        if folder.join(format!("{id}.docx")).exists() {
+            continue;
+        }
+        // A window that is open holds its lock.
+        if let Some(lock) = lock(folder, id) {
+            let place = Place {
+                folder: folder.to_owned(),
+                id: id.to_owned(),
+                _lock: lock,
+            };
+            place.remove();
+            // Dropping it takes the lock away, as there is no copy.
+        }
+    }
+}
+
 /// The unsaved work left in `folder`, the latest first. Work of a window that
 /// is still open is not listed.
 pub fn recovered(folder: &Path) -> Vec<Recovered> {
+    sweep(folder);
     let Ok(entries) = fs::read_dir(folder) else {
         return vec![];
     };
@@ -231,7 +290,6 @@ pub fn recovered(folder: &Path) -> Vec<Recovered> {
             folder: folder.to_owned(),
             id: id.to_owned(),
             _lock: lock,
-            round: 0,
         };
         let note = fs::read_to_string(place.file("txt")).unwrap_or_default();
         let (stamp, name) = note.split_once('\n').unwrap_or_default();
@@ -310,7 +368,7 @@ mod tests {
         let path = Path::new("/documents/تقرير.docx");
         window.copy(&typed("عمل لم يحفظ"), Some(path), Some(stamp));
         window.wait();
-        assert!(!window.failed());
+        assert_eq!(window.failed(), None);
         // The window is open: the copy is its own.
         assert!(recovered(&folder).is_empty());
         // It ends without saving or discarding, as in a crash.
@@ -339,18 +397,108 @@ mod tests {
     fn a_copy_that_comes_after_the_save_is_not_kept() {
         let folder = folder("late");
         let mut window = Recovery::start(&folder).unwrap();
-        // The worker waits for the place, which the save takes first.
-        let place = window.place.clone();
-        let guard = held(&place);
-        let round = guard.round;
-        drop(guard);
-        window.copy(&typed("late"), None, None);
-        window.clear();
-        window.wait();
-        assert_ne!(held(&place).round, round);
-        assert!(!held(&place).file("docx").exists());
-        drop((window, place));
+        for _ in 0..20 {
+            // The save comes while the worker writes. It does not wait for
+            // the worker, and the copy does not outlive it.
+            window.copy(&typed("late"), None, None);
+            window.clear();
+            window.wait();
+            assert!(!window.place.file("docx").exists());
+            assert!(!window.kept());
+        }
+        drop(window);
         assert!(recovered(&folder).is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// A process that has ended.
+    fn gone() -> u32 {
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/c", "exit"])
+                .spawn()
+                .unwrap()
+        } else {
+            std::process::Command::new("true").spawn().unwrap()
+        };
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn what_windows_that_are_gone_left_is_swept_away() {
+        let folder = folder("sweep");
+        fs::create_dir_all(&folder).unwrap();
+        let dead = gone();
+        let own = std::process::id();
+        let stray = [
+            "a1.txt".to_owned(),
+            "a1.lock".to_owned(),
+            "b2.txt".to_owned(),
+            format!(".c3.docx.tmp.{dead}.0"),
+            format!(".c3.txt.tmp.{dead}.4"),
+        ];
+        for name in &stray {
+            fs::write(folder.join(name), "x").unwrap();
+        }
+        // A save of this process that is under way, and a window that is open.
+        let busy = format!(".d4.docx.tmp.{own}.0");
+        fs::write(folder.join(&busy), "x").unwrap();
+        let mut open = Recovery::start(&folder).unwrap();
+        open.copy(&typed("open"), None, None);
+        open.wait();
+        // Work of a window that ended is kept to be offered.
+        let mut ended = Recovery::start(&folder).unwrap();
+        ended.copy(&typed("ended"), None, None);
+        ended.wait();
+        drop(ended);
+        let found = recovered(&folder);
+        assert_eq!(found.len(), 1);
+        let names: Vec<String> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        for name in &stray {
+            assert!(!names.contains(name), "{name} was left in {names:?}");
+        }
+        assert!(names.contains(&busy));
+        for extension in ["docx", "txt", "lock"] {
+            assert!(open.place.file(extension).exists());
+        }
+        assert_eq!(names.len(), 1 + 3 + 3, "{names:?}");
+        drop((found, open));
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_made_says_why() {
+        let folder = folder("why");
+        let mut window = Recovery::start(&folder).unwrap();
+        // The document cannot be written as a Word file.
+        let mut doc = typed("cut short").document().clone();
+        doc.truncated = true;
+        window.copy(&EditSession::from_document(doc), None, None);
+        window.wait();
+        assert!(matches!(window.failed(), Some(Failure::Document(_))));
+        // The folder cannot be written: it is a file now.
+        let lock = window.place.file("lock");
+        let moved = folder.with_extension("moved");
+        let _ = fs::remove_dir_all(&moved);
+        let blocked = fs::rename(&folder, &moved).is_ok() && fs::write(&folder, "x").is_ok();
+        if blocked {
+            window.copy(&typed("text"), None, None);
+            window.wait();
+            assert_eq!(window.failed(), Some(Failure::Folder));
+            fs::remove_file(&folder).unwrap();
+            fs::rename(&moved, &folder).unwrap();
+        }
+        // A copy that is made again clears the failure.
+        window.copy(&typed("text again"), None, None);
+        window.wait();
+        assert_eq!(window.failed(), None);
+        assert!(lock.exists());
+        drop(window);
         fs::remove_dir_all(folder).unwrap();
     }
 

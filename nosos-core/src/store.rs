@@ -5,11 +5,14 @@
 //! place, so the old one is whole until the new one is. A file that is
 //! read-only, open in another program, or changed since it was read is left
 //! alone.
-use crate::{write::write_temporary, Result};
+use crate::{
+    write::{temporary_of, temporary_parts, write_temporary},
+    Result,
+};
 use std::{
     fs::{self, OpenOptions},
     io::ErrorKind,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// The file is not the one that was opened: something else wrote it since.
@@ -20,6 +23,9 @@ pub const READ_ONLY_ERROR: &str = "the file is read-only";
 pub const IN_USE_ERROR: &str = "the file is open in another program";
 /// The file was moved or deleted.
 pub const GONE_ERROR: &str = "the file is no longer there";
+/// The save stopped halfway and the old file could not be put back: it is
+/// beside the document under another name, which [`stranded`] finds.
+pub const STRANDED_ERROR: &str = "the old file was left under another name";
 
 /// What a file held when it was last read or written, to tell whether
 /// something else changed it since.
@@ -95,7 +101,7 @@ pub fn writable(path: &Path) -> Result<()> {
 /// stamp of the new one.
 pub fn replace_file(path: &Path, bytes: &[u8], expected: &FileStamp) -> Result<FileStamp> {
     // Through a link, the file it leads to is replaced and not the link.
-    let path = fs::canonicalize(path).map_err(|e| reason(&e))?;
+    let path = resolve(path)?;
     writable(&path)?;
     check(&path, expected)?;
     let permissions = fs::metadata(&path).map_err(|e| reason(&e))?.permissions();
@@ -113,6 +119,129 @@ pub fn replace_file(path: &Path, bytes: &[u8], expected: &FileStamp) -> Result<F
         let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
     }
     Ok(FileStamp::of(bytes))
+}
+
+/// The file a path leads to, through any links. Some drives, such as some
+/// memory and virtual ones, cannot tell the full name of a file: there a file
+/// that is no link is itself, and a link is followed by hand.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    let error = match fs::canonicalize(path) {
+        Ok(full) => return Ok(full),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Err(GONE_ERROR),
+        Err(error) => error,
+    };
+    let mut at = std::path::absolute(path).map_err(|_| reason(&error))?;
+    for _ in 0..40 {
+        let meta = fs::symlink_metadata(&at).map_err(|e| reason(&e))?;
+        if !meta.file_type().is_symlink() {
+            return Ok(at);
+        }
+        let target = fs::read_link(&at).map_err(|e| reason(&e))?;
+        at = match at.parent() {
+            Some(folder) if target.is_relative() => folder.join(target),
+            _ => target,
+        };
+    }
+    Err(reason(&error))
+}
+
+/// Where the old file is after a save that failed with [`STRANDED_ERROR`].
+pub fn stranded(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty())?;
+    fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|file| {
+                file.strip_suffix(".old")
+                    .is_some_and(|t| temporary_of(t, name).is_some())
+            })
+        })
+        .max_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok())
+        .map(|entry| entry.path())
+}
+
+/// Remove what saves of the file at `path` left beside it when their program
+/// ended before they did: temporary files of processes that are gone. The
+/// old file a failed save left under another name stays.
+pub fn sweep(path: &Path) -> usize {
+    let (Some(name), Some(folder)) = (
+        path.file_name().and_then(|n| n.to_str()),
+        path.parent().filter(|p| !p.as_os_str().is_empty()),
+    ) else {
+        return 0;
+    };
+    sweep_folder(folder, |file| temporary_of(file, name))
+}
+
+/// The process that wrote a temporary file of a save, when `file` is the name
+/// of one, whatever file it was for.
+pub fn temporary_writer(file: &str) -> Option<u32> {
+    temporary_parts(file).map(|(_, pid)| pid)
+}
+
+/// Remove the files in `folder` that `owner` says a process wrote, when that
+/// process is gone.
+pub fn sweep_folder(folder: &Path, owner: impl Fn(&str) -> Option<u32>) -> usize {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(&owner) else {
+            continue;
+        };
+        let plain = entry.file_type().is_ok_and(|t| t.is_file());
+        if plain && pid != std::process::id() && !running(pid) && fs::remove_file(entry.path()).is_ok()
+        {
+            removed += 1
+        }
+    }
+    removed
+}
+
+/// The process is still there. When the system will not say, it is.
+#[cfg(windows)]
+pub fn running(pid: u32) -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn GetExitCodeProcess(process: *mut std::ffi::c_void, code: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const QUERY_LIMITED: u32 = 0x1000;
+    const STILL_ACTIVE: u32 = 259;
+    const INVALID_PARAMETER: i32 = 87;
+    // SAFETY: plain calls with no pointers but the handle, which is closed.
+    unsafe {
+        let process = OpenProcess(QUERY_LIMITED, 0, pid);
+        if process.is_null() {
+            // No such process. Denied access means there is one.
+            return std::io::Error::last_os_error().raw_os_error() != Some(INVALID_PARAMETER);
+        }
+        let mut code = 0;
+        let known = GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        !known || code == STILL_ACTIVE
+    }
+}
+#[cfg(unix)]
+pub fn running(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    const NO_SUCH_PROCESS: i32 = 3;
+    let Ok(pid) = i32::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal 0 only asks whether the process is there.
+    unsafe { kill(pid, 0) == 0 }
+        || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_PROCESS)
+}
+#[cfg(not(any(windows, unix)))]
+pub fn running(_: u32) -> bool {
+    true
 }
 
 #[cfg(not(windows))]
@@ -160,9 +289,14 @@ fn swap(new: &Path, old: &Path) -> Result<()> {
     }
     let error = std::io::Error::last_os_error();
     if !old.exists() {
-        // It stopped between its two steps: put the old file back.
-        if backup.exists() {
-            let _ = fs::rename(&backup, old);
+        // It stopped between its two steps. The new file takes the place, or
+        // else the old one goes back.
+        if fs::rename(new, old).is_ok() {
+            let _ = fs::remove_file(&backup);
+            return Ok(());
+        }
+        if backup.exists() && fs::rename(&backup, old).is_err() && !old.exists() {
+            return Err(STRANDED_ERROR);
         }
         return Err("failed to commit saved file");
     }

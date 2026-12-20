@@ -67,6 +67,16 @@ pub struct Format {
     /// same number are one object, which edits keep or delete whole. Zero for
     /// ordinary text.
     pub object: u32,
+    /// The form field this text is inside, numbered from one: an inline
+    /// content control or a simple field of a DOCX file. A paragraph break
+    /// cannot fall inside one, since the file has no way to write that. Zero
+    /// outside one.
+    pub control: u32,
+    /// Enter inside [`control`](Self::control) adds a line break, as Word
+    /// does in a rich text control, a plain text one that allows several
+    /// lines, or a field. When false, as in a date or a list, Enter does
+    /// nothing there.
+    pub control_lines: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -292,10 +302,33 @@ impl Document {
             .is_some_and(|origin| patch::has_macros(&origin.0))
     }
 
+    /// The file this was read from is digitally signed. Saving an edit into
+    /// it takes the signature away, as Word does, since it would no longer
+    /// match.
+    pub fn is_signed(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::has_signature(&origin.0))
+    }
+
+    /// The file this was read from has Word's "Restrict editing" turned on:
+    /// its author lets it be read, or only filled in, commented on or changed
+    /// with tracking.
+    pub fn editing_restricted(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::editing_restricted(&origin.0))
+    }
+
     /// Part of the text is missing, so an edit or a save could lose it.
     pub(crate) fn incomplete(&self) -> bool {
         self.truncated && !(self.undrawn && self.origin.is_some())
     }
+}
+
+/// The package in `bytes` is digitally signed.
+pub fn is_signed(bytes: &[u8]) -> bool {
+    patch::has_signature(bytes)
 }
 
 /// Only explicit network and mail schemes are candidates for host approval.

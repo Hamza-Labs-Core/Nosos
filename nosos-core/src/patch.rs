@@ -17,7 +17,7 @@ use crate::{
         is_safe_external_link, is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
         MAX_XML_NODES,
     },
-    Block, Cell, Document, Format, Origin, Paragraph, Result, Section,
+    Block, Cell, Change, Document, Format, Origin, Paragraph, Result, Section,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -232,6 +232,9 @@ struct Wrapper<'a> {
 enum Around {
     Source(usize),
     Link(String),
+    /// Text typed here, inside a tracked insertion of the source: it is an
+    /// insertion of the one who typed it.
+    Mine,
 }
 
 /// Content on its way out, in the order it is written.
@@ -290,6 +293,8 @@ struct Saver<'a> {
     numbers: String,
     headings: [Option<String>; 7],
     styles: String,
+    /// The next free number for a tracked change; zero until it is needed.
+    next_id: u64,
 }
 
 /// The format of text that asks for nothing.
@@ -1704,6 +1709,7 @@ impl<'a> Saver<'a> {
                 out.push_str(match &open {
                     Around::Source(i) => &wrappers[*i].close,
                     Around::Link(_) => "</w:hyperlink>",
+                    Around::Mine => "</w:ins>",
                 })
             }
             for open in &around[shared..] {
@@ -1711,10 +1717,19 @@ impl<'a> Saver<'a> {
                     Around::Source(i) => {
                         let wrapper = &wrappers[*i];
                         let key = wrapper.open.as_ptr() as usize;
-                        if !self.reopened.insert(key) {
+                        if self.reopened.insert(key) {
+                            out.push_str(wrapper.open)
+                        } else {
                             match wrapper.tag {
-                                "hyperlink" | "ins" | "del" | "moveFrom" | "moveTo"
-                                | "smartTag" | "customXml" | "dir" | "bdo" => (),
+                                // Each part of a tracked change is a change
+                                // of its own, with a number of its own.
+                                "ins" | "del" | "moveFrom" | "moveTo" => {
+                                    let id = self.fresh_id();
+                                    out.push_str(&with_id(wrapper.open, id))
+                                }
+                                "hyperlink" | "smartTag" | "customXml" | "dir" | "bdo" => {
+                                    out.push_str(wrapper.open)
+                                }
                                 "fldSimple" => return Err(
                                     "this edit would split a field, such as a table of contents",
                                 ),
@@ -1723,10 +1738,19 @@ impl<'a> Saver<'a> {
                                 ),
                             }
                         }
-                        out.push_str(wrapper.open)
                     }
                     Around::Link(rel) => {
                         let _ = write!(out, "<w:hyperlink r:id=\"{rel}\">");
+                    }
+                    Around::Mine => {
+                        let id = self.fresh_id();
+                        let mut author = String::new();
+                        escape_xml_attr(&crate::edit::author(), &mut author);
+                        let _ = write!(out, "<w:ins w:id=\"{id}\" w:author=\"{author}\"");
+                        if let Some(date) = now() {
+                            let _ = write!(out, " w:date=\"{date}\"");
+                        }
+                        out.push('>')
                     }
                 }
                 stack.push(open.clone())
@@ -1776,10 +1800,29 @@ impl<'a> Saver<'a> {
             out.push_str(match &open {
                 Around::Source(i) => &wrappers[*i].close,
                 Around::Link(_) => "</w:hyperlink>",
+                Around::Mine => "</w:ins>",
             })
         }
         out.push_str(&close);
         Ok(())
+    }
+
+    /// A number no tracked change, comment or bookmark of the part has yet.
+    fn fresh_id(&mut self) -> u64 {
+        if self.next_id == 0 {
+            let namespace = self.namespace;
+            self.next_id = self
+                .tree
+                .descendants()
+                .flat_map(|n| n.attributes())
+                .filter(|a| a.name() == "id" && a.namespace() == Some(namespace))
+                .filter_map(|a| a.value().parse::<u64>().ok())
+                .max()
+                .map_or(1, |max| max.saturating_add(1));
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
     }
 
     /// The id of a heading style, adding the style when the file has none.
@@ -2107,7 +2150,7 @@ impl<'a> Placing<'_, 'a> {
                     .iter()
                     .filter_map(|a| match a {
                         Around::Source(i) => Some(*i),
-                        Around::Link(_) => None,
+                        Around::Link(_) | Around::Mine => None,
                     })
                     .collect()
             })
@@ -2118,17 +2161,24 @@ impl<'a> Placing<'_, 'a> {
             Some(h) if *h.path == before || *h.path == after => (*h.path).clone(),
             _ => before[..shared].to_vec(),
         };
+        // Typed text that reads as inserted is an insertion of its own: of
+        // the one who typed it, not of whoever inserted the text around it.
+        let mine = new.format.change == Some(Change::Insertion);
         if let Some(cut) = path.iter().enumerate().position(|(i, w)| {
             match self.wrappers[*w].tag {
                 // A field would take it away, and it was not deleted.
                 "fldSimple" => i >= shared,
                 "del" | "moveFrom" => true,
+                "ins" | "moveTo" => mine,
                 _ => false,
             }
         }) {
             path.truncate(cut)
         }
-        let around = self.around(saver, &path, new.format.link.as_deref());
+        let mut around = self.around(saver, &path, new.format.link.as_deref());
+        if mine {
+            around.push(Around::Mine)
+        }
         let start = home.and_then(|h| h.run).map(|r| r.range().start);
         let run = Some((start, properties));
         let (text, xml) = match c {
@@ -2248,6 +2298,130 @@ pub(crate) fn has_macros(bytes: &[u8]) -> bool {
     })
 }
 
+/// The package carries a digital signature, which any change makes void.
+pub(crate) fn has_signature(bytes: &[u8]) -> bool {
+    zip::ZipArchive::new(Cursor::new(bytes)).is_ok_and(|archive| {
+        archive
+            .file_names()
+            .flatten()
+            .any(|name| name.to_ascii_lowercase().starts_with(SIGNATURES))
+    })
+}
+const SIGNATURES: &str = "_xmlsignatures/";
+
+/// Word's "Restrict editing" is on: the document may be read, or only filled
+/// in, commented or changed with tracking, which this editor cannot do.
+pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
+    let Ok(parts) = unpack(bytes) else {
+        return false;
+    };
+    let Some(settings) = parts
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("word/settings.xml"))
+        .and_then(|(_, data)| xml(data).ok())
+    else {
+        return false;
+    };
+    settings
+        .descendants()
+        .filter(|n| name(*n) == "documentProtection")
+        .any(|n| {
+            let on = |v: &str| matches!(v, "1" | "true" | "on");
+            on(attribute(n, "enforcement")) && !matches!(attribute(n, "edit"), "" | "none")
+        })
+}
+
+/// The package without its digital signature: the parts of the signature,
+/// the relationship that leads to them and their content types.
+fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+    for (part, keep) in [
+        ("_rels/.rels", (|n: roxmltree::Node<'_, '_>| {
+            name(n) != "Relationship" || !attribute(n, "Type").ends_with("/digital-signature/origin")
+        }) as fn(roxmltree::Node<'_, '_>) -> bool),
+        (TYPES, |n| match name(n) {
+            "Override" => !attribute(n, "PartName")
+                .to_ascii_lowercase()
+                .starts_with("/_xmlsignatures/"),
+            "Default" => !attribute(n, "Extension").eq_ignore_ascii_case("sigs"),
+            _ => true,
+        }),
+    ] {
+        let data: Vec<u8> = match changed.get(part) {
+            Some(data) => data.clone(),
+            None => match parts.get(part) {
+                Some(data) => data.to_vec(),
+                None => continue,
+            },
+        };
+        let text = std::str::from_utf8(&data).map_err(|_| "XML encoding")?;
+        let tree = xml(&data)?;
+        let gone: Vec<(Range<usize>, String)> = tree
+            .root_element()
+            .children()
+            .filter(|n| n.is_element() && !keep(*n))
+            .map(|n| (n.range(), String::new()))
+            .collect();
+        if !gone.is_empty() {
+            changed.insert(part.to_owned(), splice(text, gone).into_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// The time now, as tracked changes record it. None where the system has no
+/// clock to ask.
+fn now() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return None;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+        // Days to a civil date, after Howard Hinnant.
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        Some(format!(
+            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+            rest / 3600,
+            rest / 60 % 60,
+            rest % 60
+        ))
+    }
+}
+
+/// The start tag of a tracked change with another number.
+fn with_id(open: &str, id: u64) -> String {
+    let mut from = 0;
+    while let Some(found) = open[from..].find("id=") {
+        let at = from + found;
+        let name_start = open[..at]
+            .rfind(|c: char| c.is_whitespace())
+            .map_or(0, |p| p + 1);
+        let prefix = &open[name_start..at];
+        let quote = open[at + 3..].chars().next();
+        if (prefix.is_empty() || prefix.ends_with(':') && !prefix.contains(['"', '\'', '=']))
+            && matches!(quote, Some('"' | '\''))
+        {
+            let value = at + 4;
+            if let Some(len) = open[value..].find(quote.unwrap_or('"')) {
+                return format!("{}{id}{}", &open[..value], &open[value + len..]);
+            }
+        }
+        from = at + 3;
+    }
+    open.to_owned()
+}
+
 /// The content types of a document, for a package that was a template. What is
 /// made from a template is not one.
 fn no_template(parts: &Parts) -> Option<String> {
@@ -2355,6 +2529,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         numbers: String::new(),
         headings: Default::default(),
         styles: String::new(),
+        next_id: 0,
     };
     let blocks = pieces(&read.blocks);
     let units: Vec<Unit<'_>> = trace
@@ -2407,6 +2582,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
             Some(types) => repack(
                 &origin.0,
                 BTreeMap::from([(TYPES.to_owned(), types.into_bytes())]),
+                false,
             ),
         };
     }
@@ -2545,7 +2721,12 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     } else if let Some(types) = types {
         changed.insert(TYPES.into(), types.into_bytes());
     }
-    let bytes = repack(&origin.0, changed)?;
+    // The signature was of the file as it was. Word takes it away on an edit.
+    let unsigned = has_signature(&origin.0);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let bytes = repack(&origin.0, changed, unsigned)?;
     // Read the result back. It must say what the edited document says.
     let reopened = crate::parse(&bytes)?;
     if reopened.incomplete() {
@@ -2652,7 +2833,11 @@ impl<'a> Saver<'a> {
 
 /// The package with some parts replaced or added. The others keep their
 /// compressed bytes, names, order and dates.
-fn repack(source: &[u8], mut changed: BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+fn repack(
+    source: &[u8],
+    mut changed: BTreeMap<String, Vec<u8>>,
+    unsigned: bool,
+) -> Result<Vec<u8>> {
     use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
     let mut archive = ZipArchive::new(Cursor::new(source)).map_err(|_| "invalid zip")?;
     let mut zip = ZipWriter::new(Cursor::new(Vec::with_capacity(source.len() + 4096)));
@@ -2684,6 +2869,9 @@ fn repack(source: &[u8], mut changed: BTreeMap<String, Vec<u8>>) -> Result<Vec<u
             .by_index_raw(i)
             .map_err(|_| "failed to inspect docx zip entry")?;
         let name = entry.name().map_err(|_| "invalid entry name")?.into_owned();
+        if unsigned && name.to_ascii_lowercase().starts_with(SIGNATURES) {
+            continue;
+        }
         let key = match name.len().checked_sub(5) {
             Some(at)
                 if name

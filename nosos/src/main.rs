@@ -363,6 +363,13 @@ fn edit(
     rtl: bool,
     recovery: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    // Tracked changes made here are recorded under the user's name, as Word does.
+    if let Some(name) = ["USERNAME", "USER", "LOGNAME"]
+        .iter()
+        .find_map(|var| std::env::var(var).ok().filter(|n| !n.trim().is_empty()))
+    {
+        nosos_core::edit::set_author(&name)
+    }
     let mut controller = match path {
         Some(path) => {
             let bytes = read_bounded(&path)?;

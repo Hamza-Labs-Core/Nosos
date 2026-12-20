@@ -4,7 +4,7 @@ use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     layout_for_editing,
     store::{self, replace_file, FileStamp},
-    write::{export_text, save_docx_atomic, write_bytes_atomic, write_docx, ExportFormat},
+    write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -19,7 +19,7 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    recovery::{ago, recovered, Recovered, Recovery},
+    recovery::{ago, recovered, Failure, Recovered, Recovery},
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
@@ -61,16 +61,59 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
         .and_then(|e| e.to_str())
         .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
-/// The file is in a folder that mail programs and browsers open files from,
-/// and that is emptied later.
-fn passing(path: &Path) -> bool {
+/// The file is in a folder that mail programs open attachments from, or that
+/// the system takes files out of an archive to, and that is emptied later.
+/// Other files in the temporary folder are the user's own.
+pub(crate) fn passing(path: &Path) -> bool {
     let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
     let path = full(path);
-    path.starts_with(full(&std::env::temp_dir()))
-        || path.components().any(|part| {
-            let part = part.as_os_str().to_string_lossy().to_lowercase();
-            part == "content.outlook" || part == "inetcache"
-        })
+    let parts: Vec<String> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    let has = |run: &[&str]| {
+        parts
+            .windows(run.len())
+            .any(|w| w.iter().zip(run).all(|(a, b)| a == b))
+    };
+    let begins = |start: &str| parts.iter().any(|p| p.starts_with(start));
+    // Classic Outlook and the browser cache it uses, the new Outlook, Teams,
+    // Windows Mail and Apple Mail.
+    if has(&["content.outlook"])
+        || has(&["inetcache"])
+        || has(&["olk", "attachments"])
+        || has(&["microsoft", "teams"])
+        || begins("msteams_")
+        || begins("microsoft.windowscommunicationsapps_")
+        || has(&["com.apple.mail"])
+        || has(&["mail downloads"])
+    {
+        return true;
+    }
+    let Ok(rest) = path.strip_prefix(full(&std::env::temp_dir())) else {
+        return false;
+    };
+    let mut inside = rest.components();
+    let top = inside
+        .next()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if inside.next().is_none() {
+        // Right in the temporary folder, where Thunderbird and others put
+        // the attachments they open.
+        return true;
+    }
+    // What the system took out of an archive (Temp1_name.zip), what 7-Zip,
+    // WinRAR and WinZip took out, and Thunderbird's own folder.
+    let numbered = top.strip_prefix("temp").is_some_and(|tail| {
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && tail.as_bytes().get(digits) == Some(&b'_')
+    });
+    numbered
+        || top.starts_with("7zo")
+        || top.starts_with("rar$ex")
+        || top.starts_with("wz")
+        || top.starts_with("mozilla_")
 }
 /// Where a document with no folder of its own is saved at first.
 fn documents() -> Option<PathBuf> {
@@ -127,9 +170,31 @@ pub struct EditorController {
     recovery: Option<Recovery>,
     /// The user knows that no recovery copy can be made.
     warned: bool,
+    /// Why no recovery copy can be made, when none can.
+    copy_failure: Option<Failure>,
+    /// The folder recovery copies are kept in.
+    copy_folder: Option<PathBuf>,
+    /// The old file a save left under another name.
+    stranded: Option<PathBuf>,
+    /// The document is signed, and the user was told what an edit does.
+    signature_told: bool,
+    /// The user was told that a save took the signature away.
+    signature_removed: bool,
+    /// Word's "Restrict editing" is on: the document is read only.
+    restricted: bool,
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
 }
+
+/// No recovery copy can be kept. The notice says why.
+const NO_COPY: &str = "no recovery copy";
+/// The document is signed: an edit removes the signature.
+const SIGNED: &str = "the document is signed";
+/// The first edit of a signed document is not made until the user knows.
+const SIGN_FIRST: &str = "an edit removes the signature";
+const SIGNATURE_REMOVED: &str = "the signature was removed";
+/// Word's "Restrict editing" is on.
+const RESTRICTED: &str = "editing is restricted";
 
 fn untitled(arabic: bool) -> &'static str {
     if arabic {
@@ -171,9 +236,21 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
             "Some objects, such as charts and shapes, are not shown here. They stay in the file when you save.",
         ),
-        "no recovery copy" => (
-            "لا يمكن الاحتفاظ بنسخة احتياطية من هذا المستند. احفظ عملك كثيرًا.",
-            "No recovery copy can be kept of this document. Save your work often.",
+        SIGNED => (
+            "المستند موقّع رقميًا. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
+            "This document is digitally signed. If you edit it, the signature is removed when you save, as Word does.",
+        ),
+        SIGN_FIRST => (
+            "المستند موقّع رقميًا، وأي تعديل يزيل التوقيع عند الحفظ. لم يُطبَّق هذا التعديل: كرّره للمتابعة.",
+            "This document is digitally signed, and any edit removes the signature when you save. This edit was not made: make it again to go on.",
+        ),
+        SIGNATURE_REMOVED => (
+            "حُفظ المستند وأُزيل توقيعه الرقمي، لأن المستند تغيّر بعد التوقيع.",
+            "Saved. The digital signature was removed, because the document changed after it was signed.",
+        ),
+        RESTRICTED => (
+            "فعّل كاتب المستند «تقييد التحرير» في Word، فيُفتح للقراءة فقط. يمكنك حفظ نسخة منه.",
+            "The author turned on \"Restrict editing\" in Word, so this document opens read-only. You can save a copy of it.",
         ),
         "the recovered copy cannot be opened" => (
             "تعذر فتح النسخة المستعادة. بقيت في مكانها.",
@@ -257,6 +334,12 @@ impl EditorController {
             hint: None,
             recovery: None,
             warned: false,
+            copy_failure: None,
+            copy_folder: None,
+            stranded: None,
+            signature_told: false,
+            signature_removed: false,
+            restricted: false,
             offers: vec![],
             timer: None,
         };
@@ -273,6 +356,10 @@ impl EditorController {
         let mut editor = Self::new(edit, Some(path.clone()))?;
         editor.protection = Protection::of(&path, copy);
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
+        if editor.protection.is_none() {
+            // Saves of this file that ended with their program left these.
+            store::sweep(&path);
+        }
         Ok(editor)
     }
 
@@ -288,12 +375,70 @@ impl EditorController {
                 .retain(|found| found.path.as_deref().is_some_and(|p| full(p) == source));
         }
         self.recovery = Recovery::start(folder);
+        self.copy_folder = Some(folder.to_owned());
+        if self.recovery.is_none() {
+            self.warned = true;
+            self.copy_failure = Some(Failure::Folder);
+            self.hint = Some(NO_COPY);
+        }
         self
     }
 
     fn introduce(&mut self) {
-        if self.edit.document().undrawn {
+        let doc = self.edit.document();
+        self.restricted = doc.editing_restricted();
+        self.signature_told = false;
+        self.signature_removed = false;
+        if self.restricted {
+            self.hint = Some(RESTRICTED);
+        } else if doc.is_signed() {
+            self.hint = Some(SIGNED);
+        } else if doc.undrawn {
             self.hint = Some("some objects are not shown");
+        }
+    }
+
+    /// What to tell when no recovery copy can be kept, with the reason.
+    fn no_copy(&self, arabic: bool) -> String {
+        let folder = self
+            .copy_folder
+            .as_deref()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        let because = match self.copy_failure {
+            Some(Failure::Document(reason)) => {
+                let why = explained(reason, arabic).map_or(reason, |text| text);
+                if arabic {
+                    format!("لأن المستند لا يمكن كتابته الآن كملف Word: {why}")
+                } else {
+                    format!("because it cannot be written as a Word file now: {why}")
+                }
+            }
+            Some(Failure::Folder) | None => {
+                if arabic {
+                    format!("لأن مجلد النسخ الاحتياطية لا يقبل الكتابة: {folder}")
+                } else {
+                    format!("because the recovery folder cannot be written to: {folder}")
+                }
+            }
+        };
+        if arabic {
+            format!("لا يمكن الاحتفاظ بنسخة احتياطية من هذا المستند، {because}. احفظ عملك كثيرًا.")
+        } else {
+            format!("No recovery copy can be kept of this document, {because}. Save your work often.")
+        }
+    }
+
+    /// What to tell when a save stopped halfway and the old file could not
+    /// be put back.
+    fn stranded_text(&self, arabic: bool) -> String {
+        let at = self
+            .stranded
+            .as_deref()
+            .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        if arabic {
+            format!("توقف الحفظ في منتصفه، وتعذرت إعادة الملف السابق إلى مكانه. نسخته السابقة محفوظة باسم: {at} . تعديلاتك ما زالت هنا: احفظها باسم جديد.")
+        } else {
+            format!("The save stopped halfway, and the previous file could not be put back. Your previous version is kept as: {at} . Your changes are still here: save them under a new name.")
         }
     }
 
@@ -314,10 +459,12 @@ impl EditorController {
         } else {
             recovery.clear();
         }
-        let warn = recovery.failed() && !self.warned;
+        let failure = recovery.failed();
+        let warn = failure.is_some() && !self.warned;
         if warn {
             self.warned = true;
-            self.hint = Some("no recovery copy");
+            self.copy_failure = failure;
+            self.hint = Some(NO_COPY);
         }
         warn
     }
@@ -479,6 +626,15 @@ impl EditorController {
         let result = apply(self).and_then(|()| {
             if self.edit.revision() == previous.revision() {
                 return Ok(());
+            }
+            if self.restricted {
+                return Err(RESTRICTED);
+            }
+            // As Word does, a signed document is edited only once the user
+            // knows that the signature goes.
+            if !self.signature_told && self.edit.document().is_signed() {
+                self.signature_told = true;
+                return Err(SIGN_FIRST);
             }
             let (pages, lines) = layout_for_editing(self.edit.document())?;
             if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
@@ -1254,7 +1410,9 @@ impl EditorController {
                         "save as .docx"
                     });
                 }
-                save_docx_atomic(self.edit.document(), path, source, false)?;
+                let bytes = write_docx(self.edit.document())?;
+                write_bytes_atomic(&bytes, path, source, false)?;
+                self.unsigned(&bytes);
                 self.saved = Some(path.to_owned());
                 self.protection = None;
                 // From here on it is the file being edited.
@@ -1300,13 +1458,31 @@ impl EditorController {
         match replace_file(path, &bytes, &stamp) {
             Ok(stamp) => {
                 self.stamp = Some(stamp);
+                self.unsigned(&bytes);
                 self.settled();
                 Ok(())
             }
             Err(error) => {
+                if error == store::STRANDED_ERROR {
+                    // The file is not at its name now: the next save is
+                    // under a new one.
+                    self.stranded = store::stranded(path);
+                    self.stamp = None;
+                }
                 self.ask_for_name(ui, "save")?;
                 Err(error)
             }
+        }
+    }
+
+    /// Tell, once, that a save took the signature of the document away.
+    fn unsigned(&mut self, bytes: &[u8]) {
+        if self.edit.document().is_signed()
+            && !nosos_core::is_signed(bytes)
+            && !self.signature_removed
+        {
+            self.signature_removed = true;
+            self.hint = Some(SIGNATURE_REMOVED);
         }
     }
 
@@ -1513,6 +1689,13 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        // Undone back to what is saved: the copy has no use, even if the
+        // window closes before the next round of copies.
+        if !self.edit.is_dirty() {
+            if let Some(recovery) = self.recovery.as_mut().filter(|r| r.kept()) {
+                recovery.clear()
+            }
+        }
         let mut state = ui.get_state();
         state.dirty = self.edit.is_dirty();
         // The document is the same as a file on this device.
@@ -1552,6 +1735,18 @@ impl EditorController {
             .or(self.hint)
             .unwrap_or_default();
         let ar = ui.get_ui_rtl();
+        let told;
+        let message = match message {
+            NO_COPY => {
+                told = self.no_copy(ar);
+                told.as_str()
+            }
+            store::STRANDED_ERROR => {
+                told = self.stranded_text(ar);
+                told.as_str()
+            }
+            m => m,
+        };
         let message = match message {
             m if m.starts_with("destination file already exists")
                 || m.contains("protected input") =>

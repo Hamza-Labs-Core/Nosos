@@ -1399,6 +1399,47 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
     out.push_str(&format!("</{tag}>"));
 }
 
+/// The longest name a temporary file gets, in bytes, with room for the
+/// `.old` a replacement on Windows adds to it. File systems take 255.
+const TEMPORARY_NAME: usize = 240;
+
+/// The name of a temporary file for the file named `name`, written by the
+/// process `pid`: `.name.tmp.pid.attempt`. A long name is cut short, so that
+/// a file whose name is near the limit can still be saved.
+pub(crate) fn temporary_name(name: &str, pid: u32, attempt: u32) -> String {
+    let tail = format!(".tmp.{pid}.{attempt}");
+    let room = TEMPORARY_NAME.saturating_sub(tail.len() + 1);
+    let mut cut = name.len().min(room);
+    while !name.is_char_boundary(cut) {
+        cut -= 1
+    }
+    format!(".{}{tail}", &name[..cut])
+}
+
+/// The process that wrote a temporary file for the file named `name`, when
+/// `file` is one: what [`temporary_name`] gives, by any process.
+pub(crate) fn temporary_of(file: &str, name: &str) -> Option<u32> {
+    let (stem, pid) = temporary_parts(file)?;
+    let ours = stem == name
+        || (stem.len() < name.len()
+            && name.starts_with(stem)
+            // A name is cut only to fit, and at most three bytes short of it.
+            && file.len() + 3 >= TEMPORARY_NAME
+            && !stem.is_empty());
+    ours.then_some(pid)
+}
+
+/// The name a temporary file is for and the process that wrote it, when
+/// `file` is the name of one.
+pub(crate) fn temporary_parts(file: &str) -> Option<(&str, u32)> {
+    let rest = file.strip_prefix('.')?;
+    let mut parts = rest.rsplitn(4, '.');
+    let _attempt: u32 = parts.next()?.parse().ok()?;
+    let pid: u32 = parts.next()?.parse().ok()?;
+    (parts.next()? == "tmp").then_some(())?;
+    Some((parts.next().filter(|stem| !stem.is_empty())?, pid))
+}
+
 /// A new file beside `target` that holds `bytes`, written through to the disk.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn write_temporary(
@@ -1417,7 +1458,7 @@ pub(crate) fn write_temporary(
     let pid = std::process::id();
     let mut created: Option<(PathBuf, fs::File)> = None;
     for attempt in 0u32..64 {
-        let candidate = parent.join(format!(".{stem}.tmp.{pid}.{attempt}"));
+        let candidate = parent.join(temporary_name(stem, pid, attempt));
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]

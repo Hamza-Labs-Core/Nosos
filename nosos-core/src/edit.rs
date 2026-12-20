@@ -234,6 +234,27 @@ struct UndoEntry {
     approx_bytes: usize,
 }
 
+/// The name tracked changes made here are recorded under, as Word records
+/// its user's name. The host sets it once, before any edit is saved.
+static AUTHOR: std::sync::RwLock<Option<Arc<str>>> = std::sync::RwLock::new(None);
+
+/// Record tracked changes made from now on under `name`, such as the name of
+/// the user of the computer.
+pub fn set_author(name: &str) {
+    let name = name.trim();
+    let name = (!name.is_empty()).then(|| Arc::from(name));
+    *AUTHOR.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+}
+
+/// The name tracked changes made here are recorded under.
+pub fn author() -> Arc<str> {
+    AUTHOR
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(|| Arc::from("Nosos"))
+}
+
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
 /// Clones share immutable document snapshots, including the current revision. This
 /// allows a caller to validate an edit before committing it even with no undo budget.
@@ -577,14 +598,36 @@ impl EditSession {
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
         }
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut staged = Self::from_document((*self.doc).clone());
-        let breaks = text.matches('\n').count();
         let (raw_start, raw_end) = range.ordered();
         let mut start = staged.clamp_pos(raw_start)?;
         let end = staged.clear_of_objects(staged.clamp_pos(raw_end)?, true);
         // An object is replaced whole. A caret inside one moves past it.
         start = staged.clear_of_objects(start, raw_start == raw_end);
+        // Inside a form field, lines become line breaks, or spaces where the
+        // field holds one line: a paragraph break cannot be written there.
+        let mut in_field = false;
+        if text.contains('\n') {
+            if let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) =
+                (staged.doc.blocks.get(start.block), staged.doc.blocks.get(end.block))
+            {
+                let left = split_runs_at(head, start.offset).0;
+                let right = split_runs_at(tail, end.offset).1;
+                if let Some(lines) = control_across(&left, &right) {
+                    in_field = true;
+                    if !lines {
+                        text = text.replace('\n', " ")
+                    }
+                }
+            }
+        }
+        // A line break in the text of a run is a line break, not a paragraph.
+        let breaks = if in_field {
+            0
+        } else {
+            text.matches('\n').count()
+        };
         let deletions = staged.kept_deletions(start, end);
         let removed_blocks = end.block - start.block;
         let has_removal = start != end;
@@ -926,6 +969,16 @@ impl EditSession {
             return Err("document block limit exceeded");
         }
         let mut clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
+        // A paragraph break cannot be written inside a form field. Enter there
+        // adds a line break, or does nothing in a field of one line, as in Word.
+        if let Some(Block::Paragraph(para)) = self.doc.blocks.get(clamped.block) {
+            let (left, right) = split_runs_at(para, clamped.offset.max(marker_len(para)));
+            match control_across(&left, &right) {
+                Some(true) => return self.insert_text(clamped, "\n", None, false),
+                Some(false) => return Ok(clamped),
+                None => (),
+            }
+        }
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
@@ -1619,6 +1672,9 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             western_font: f.western_font,
             cs_font: f.cs_font,
             rtl: f.rtl,
+            // Text typed in a form field stays in it.
+            control: f.control,
+            control_lines: f.control_lines,
             size: if deleted { f.size } else { plain.size },
             ..plain
         };
@@ -1639,6 +1695,20 @@ fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) 
         .clone();
     f.generated_marker = false;
     f
+}
+
+/// The form field that text on both sides of a paragraph break would belong
+/// to, and whether Enter adds a line break in it.
+fn control_across(left: &[Run], right: &[Run]) -> Option<bool> {
+    let before: Vec<u32> = left
+        .iter()
+        .map(|r| r.format.control)
+        .filter(|c| *c != 0)
+        .collect();
+    right
+        .iter()
+        .find(|r| r.format.control != 0 && before.contains(&r.format.control))
+        .map(|r| r.format.control_lines)
 }
 
 fn delete_in_paragraph(para: &mut Paragraph, start: usize, end: usize, kept: Vec<Run>) {
@@ -1709,6 +1779,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.language == b.language
         && a.note == b.note
         && a.run == b.run
+        && a.control == b.control
         && a.generated_marker == b.generated_marker
 }
 

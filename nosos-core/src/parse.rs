@@ -437,6 +437,8 @@ struct Reader<'a> {
     run: u32,
     /// The number of the last object met.
     object: u32,
+    /// The number of the last form field met.
+    control: u32,
     /// The main part is being read, not a header, a note or a comment.
     main: bool,
     /// An object was left out of the view.
@@ -808,6 +810,39 @@ impl<'a> Reader<'a> {
                         self.doc.footnotes.push(note);
                         f.note = Some(self.doc.footnotes.len().to_string().into());
                         text = format!("[{}]", self.doc.footnotes.len())
+                    }
+                }
+                // A paragraph break cannot be written inside these.
+                "sdt" | "fldSimple" if self.word => {
+                    let lines = tag(n) == "fldSimple"
+                        || child(n, "sdtPr").is_none_or(|pr| match child(pr, "text") {
+                            Some(plain) => {
+                                let multi = attr(plain, "multiLine");
+                                !multi.is_empty() && on(multi)
+                            }
+                            None => !pr.children().any(|c| {
+                                matches!(
+                                    tag(c),
+                                    "date"
+                                        | "dropDownList"
+                                        | "comboBox"
+                                        | "picture"
+                                        | "checkbox"
+                                        | "docPartObj"
+                                        | "docPartList"
+                                        | "citation"
+                                        | "bibliography"
+                                        | "equation"
+                                        | "group"
+                                )
+                            }),
+                        });
+                    if f.control == 0 {
+                        self.control += 1;
+                        f.control = self.control;
+                        f.control_lines = lines
+                    } else {
+                        f.control_lines &= lines
                     }
                 }
                 "hyperlink" | "a" => {
