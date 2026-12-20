@@ -117,7 +117,9 @@ fn a_hostile_part_is_refused_as_a_limit() {
         "</w:p>".repeat(100)
     );
     for document in [wide, deep] {
-        let error = parse(&package(&document)).err().expect("refused");
+        let Err(error) = parse(&package(&document)) else {
+            panic!("a hostile part was read");
+        };
         assert_eq!(error_kind(error), ErrorKind::Limit, "{error}");
     }
 }
