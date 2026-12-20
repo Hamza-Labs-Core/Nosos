@@ -748,6 +748,27 @@ fn rewind_width() {
     assert_eq!(line.range, 0..2)
 }
 #[test]
+fn a_point_past_the_text_lands_on_the_nearest_row() {
+    let pp = pages(&doc(concat!(
+        "<w:p><w:r><w:t>first</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>a much longer line than the last one on this page</w:t></w:r></w:p>",
+        "<w:p><w:r><w:t>end</w:t></w:r></w:p>",
+    )));
+    let page = &pp[0];
+    let before = |x: f32, y: f32| &page.text[..page.hit(x, y).byte];
+    // The bottom right corner is nearer the long line than the short last
+    // one, and still means the end of the text.
+    let corner = before(page.width, page.height);
+    assert!(corner.ends_with("end"), "{corner:?}");
+    assert!(page.text[corner.len()..].trim().is_empty());
+    let below = before(0., page.height);
+    assert!(below.ends_with("page\n"), "{below:?}");
+    // Past the end of a line is the end of that line.
+    let first = page.lines[0].bounds;
+    assert_eq!(before(page.width, first.y + first.h / 2.), "first");
+    assert_eq!(page.hit(0., 0.).byte, 0)
+}
+#[test]
 fn caret_type() {
     let pp = pages(&doc("<w:p/>"));
     assert!(std::any::type_name_of_val(&pp[0].hit(0., 0.)).ends_with("Caret"))
