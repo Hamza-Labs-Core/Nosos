@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
 pub mod edit;
+mod error;
 mod layout;
 mod package;
 mod parse;
 pub mod write;
+pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use parse::parse;
 use std::sync::Arc;
