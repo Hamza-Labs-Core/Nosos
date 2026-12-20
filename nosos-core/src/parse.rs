@@ -123,8 +123,18 @@ fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
+        // Word's Arabic alphabetical order.
+        "arabicAlpha" => "أبتثجحخدذرزسشصضطظعغفقكلمنهوي",
         _ => "",
     };
+    // Arabic-Indic digits, as Word draws hindiNumbers: ١ ٢ ٣ … ١٠.
+    if kind == "hindiNumbers" {
+        return n
+            .to_string()
+            .chars()
+            .map(|d| char::from_u32(0x0660 + d.to_digit(10).unwrap_or(0)).unwrap_or(d))
+            .collect();
+    }
     if !alphabet.is_empty() && n > 0 {
         let len = alphabet.chars().count();
         let c = alphabet.chars().nth((n - 1) % len).unwrap();

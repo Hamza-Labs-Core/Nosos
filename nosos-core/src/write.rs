@@ -1412,6 +1412,44 @@ mod tests {
     }
 
     #[test]
+    fn arabic_numbering_is_drawn_and_kept_through_tab_and_saving() {
+        for (format, labels) in [
+            (
+                "hindiNumbers",
+                ["١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩", "١٠", "١١"],
+            ),
+            (
+                "arabicAlpha",
+                ["أ", "ب", "ت", "ث", "ج", "ح", "خ", "د", "ذ", "ر", "ز"],
+            ),
+            (
+                "arabicAbjad",
+                ["أ", "ب", "ج", "د", "ه", "و", "ز", "ح", "ط", "ي", "ك"],
+            ),
+        ] {
+            let levels = [(format, "%1."), (format, "%1.%2.")];
+            let texts_in: Vec<String> = (0..11).map(|n| format!("T{n}")).collect();
+            let body: String = texts_in.iter().map(|t| item("1", 0, t)).collect();
+            let mut s = open(&list_def(1, &levels, None), &body);
+            let before: Vec<String> = labels
+                .iter()
+                .zip(&texts_in)
+                .map(|(label, t)| format!("{label}.  {t}"))
+                .collect();
+            assert_eq!(reads(&s), before, "{format}");
+            // Tab on the second item: it counts afresh at its level, under the first.
+            level(&mut s, 1, 1);
+            let after = reads(&s);
+            assert_eq!(after[0], before[0], "{format}");
+            assert_eq!(after[1], format!("{0}.{0}.  T1", labels[0]), "{format}");
+            assert_eq!(after[2], format!("{}.  T2", labels[1]), "{format}");
+            assert_eq!(after[10], format!("{}.  T10", labels[9]), "{format}");
+            assert!(s.undo());
+            assert_eq!(reads(&s), before, "{format}");
+        }
+    }
+
+    #[test]
     fn numbering_keeps_its_start_and_runs_on_across_plain_paragraphs_and_tables() {
         let decimal = [("decimal", "%1."), ("decimal", "%2.")];
         let body = item("1", 0, "A")
