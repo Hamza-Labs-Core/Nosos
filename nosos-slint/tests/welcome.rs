@@ -43,6 +43,8 @@ fn the_welcome_state_opens_a_document() {
     ui.on_open_file(move |path| seen.borrow_mut().push(path.into()));
     ui.show().unwrap();
     ui.window().set_size(LogicalSize::new(990., 780.));
+    // The chrome of the suite starts in Arabic: English first here.
+    ui.set_rtl(false);
     assert!(ui.get_welcome());
     assert_eq!(ui.get_pages(), 0);
 
@@ -54,6 +56,13 @@ fn the_welcome_state_opens_a_document() {
     ui.set_can_browse(true);
     press(ui.window(), "Open a document…");
     assert_eq!(*asked.borrow(), [""]);
+
+    // While the host reads the document picked, the actions wait.
+    ui.set_opening(true);
+    press(ui.window(), "Open a document…");
+    assert_eq!(*asked.borrow(), [""]);
+    ui.set_opening(false);
+
     ui.set_rtl(true);
     assert!(button(ui.window(), "Open a document…").is_none());
     assert!(button(ui.window(), "فتح").is_some());

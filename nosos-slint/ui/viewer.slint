@@ -21,6 +21,9 @@ export component DocumentViewer inherits Rectangle {
     // No document is open. The place of the pages is the welcome state: the
     // name of the app and the Open action.
     in property <bool> welcome;
+    // The host is reading and laying out the document picked. The welcome
+    // state says so, and its actions wait.
+    in property <bool> opening;
     // The host has a file picker of the system to show. Without one the user
     // types the path of the document.
     in property <bool> can-browse;
@@ -179,7 +182,7 @@ export component DocumentViewer inherits Rectangle {
         key-pressed(e) => {
             if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
             if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
-            if e.modifiers.control && (e.text == "o" || e.text == "O") && root.welcome && root.can-browse { root.open-file(""); return accept; }
+            if e.modifiers.control && (e.text == "o" || e.text == "O") && root.welcome && root.can-browse && !root.opening { root.open-file(""); return accept; }
             return reject;
         }
     }
@@ -402,7 +405,8 @@ export component DocumentViewer inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: root.rtl ? "افتح مستند Word أو OpenDocument لقراءته." : "Open a Word or OpenDocument file to read it.";
+                        text: root.opening ? (root.rtl ? "جارٍ فتح المستند…" : "Opening the document…")
+                            : root.rtl ? "افتح مستند Word أو OpenDocument لقراءته." : "Open a Word or OpenDocument file to read it.";
                         color: Tokens.ink-body;
                         horizontal-alignment: center;
                         wrap: word-wrap;
@@ -415,6 +419,7 @@ export component DocumentViewer inherits Rectangle {
                             shortcut: "Ctrl+O";
                             primary: true;
                             size: 32px;
+                            enabled: !root.opening;
                             clicked => { root.open-file(""); }
                         }
                     }
@@ -425,19 +430,20 @@ export component DocumentViewer inherits Rectangle {
                             icon: NososIcons.open;
                             label: "فتح";
                             primary: !root.can-browse;
-                            enabled: location.text != "";
+                            enabled: location.text != "" && !root.opening;
                             clicked => { root.open-file(location.text); }
                         }
                         location := LineEdit {
                             width: 420px;
+                            enabled: !root.opening;
                             placeholder-text: root.rtl ? "أو اكتب مسار الملف" : "Or type the path of the file";
-                            accepted => { if self.text != "" { root.open-file(self.text); } }
+                            accepted => { if self.text != "" && !root.opening { root.open-file(self.text); } }
                         }
                         if !root.rtl: IconLabelButton {
                             icon: NososIcons.open;
                             label: "Open";
                             primary: !root.can-browse;
-                            enabled: location.text != "";
+                            enabled: location.text != "" && !root.opening;
                             clicked => { root.open-file(location.text); }
                         }
                     }

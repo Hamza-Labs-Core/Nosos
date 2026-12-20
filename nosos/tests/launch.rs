@@ -77,9 +77,17 @@ fn the_command_line_writes_to_its_streams() {
 #[test]
 fn an_error_reaches_standard_error_and_ends_the_app() {
     // A command of the terminal.
-    let usage = run(["export"]);
-    assert!(!usage.status.success());
-    assert!(String::from_utf8_lossy(&usage.stderr).contains("usage: nosos export"));
+    let commands: [&[&str]; 3] = [&["export"], &["export", "--help"], &["new", "--help"]];
+    for command in commands {
+        // A command keeps its own usage, also when asked for help.
+        let usage = run(command);
+        assert!(!usage.status.success());
+        let said = String::from_utf8_lossy(&usage.stderr);
+        assert!(
+            said.contains(&format!("usage: nosos {}", command[0])),
+            "{said}"
+        );
+    }
     // A start of the window: with standard error redirected there is no
     // message box to wait on.
     let missing = std::env::temp_dir().join(format!("nosos-none-{}.docx", std::process::id()));

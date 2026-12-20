@@ -235,17 +235,30 @@ fn welcome() -> Result<nosos_slint::ViewerWindow, slint::PlatformError> {
     let weak = win.as_weak();
     win.on_open_file(move |text| {
         let Some(win) = weak.upgrade() else { return };
+        if win.get_opening() {
+            return;
+        }
         let Some(path) = typed(&text).or_else(|| picker::pick(win.get_rtl())) else {
             return;
         };
-        match load(&path) {
-            Ok(session) => {
-                win.set_error_text("".into());
-                win.set_doc_title(title(&path).into());
-                nosos_slint::show(&win, session);
-            }
-            Err(error) => win.set_error_text(error.into()),
-        }
+        // Reading and laying out a long document takes a while: a worker
+        // does it, and the window stays alive, saying that it is opening.
+        win.set_error_text("".into());
+        win.set_opening(true);
+        let weak = win.as_weak();
+        std::thread::spawn(move || {
+            let loaded = load(&path);
+            let _ = weak.upgrade_in_event_loop(move |win| {
+                win.set_opening(false);
+                match loaded {
+                    Ok(session) => {
+                        win.set_doc_title(title(&path).into());
+                        nosos_slint::show(&win, session);
+                    }
+                    Err(error) => win.set_error_text(error.into()),
+                }
+            });
+        });
     });
     Ok(win)
 }
@@ -289,7 +302,11 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
 fn main() -> ExitCode {
     console::attach();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+    // The help of the app. A command keeps its own: `nosos export --help`.
+    if args
+        .first()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
@@ -340,6 +357,8 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
             controller.attach(&window);
             frame::shadow(&window);
             window.invoke_focus_editor();
+            // The window outlives the terminal the app was started from.
+            console::detach();
             window.run()?;
             return Ok(());
         }
@@ -362,6 +381,8 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     win.set_rtl(rtl);
     frame::shadow(&win);
     win.on_link(|url| println!("Link selected: {url:?}"));
+    // The window outlives the terminal the app was started from.
+    console::detach();
     win.run()?;
     Ok(())
 }

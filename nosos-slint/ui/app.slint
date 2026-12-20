@@ -24,6 +24,8 @@ export component ViewerWindow inherits Window {
     in property <string> doc-title <=> view.doc-title;
     // No document is open: the welcome state, with its Open action.
     in property <bool> welcome <=> view.welcome;
+    // The host is reading the document picked: the actions wait.
+    in property <bool> opening <=> view.opening;
     // The host has a file picker of the system to show.
     in property <bool> can-browse <=> view.can-browse;
     // Open the document at this path. With no path, the user picks one.
