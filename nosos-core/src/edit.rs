@@ -1144,6 +1144,25 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
+        // A list item that changes level, or leaves its list, renumbers the items
+        // around it: the lists before and after the change are labelled again.
+        let renumber = patch.level.is_some() || patch.list.is_some();
+        let mut lists: Vec<String> = Vec::new();
+        if renumber {
+            for block in &self.doc.blocks[lo..=hi] {
+                if let Block::Paragraph(para) = block {
+                    lists.extend(crate::write::canonical_imported_num_id(&para.format.list));
+                }
+            }
+            if let Some(list) = patch
+                .list
+                .as_deref()
+                .and_then(crate::write::canonical_imported_num_id)
+            {
+                lists.push(list);
+            }
+        }
+
         for block in &mut self.doc_mut().blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
@@ -1160,6 +1179,9 @@ impl EditSession {
                     }
                 }
             }
+        }
+        if !lists.is_empty() {
+            relabel_list_markers(self.doc_mut(), &lists);
         }
         Ok(())
     }
@@ -1558,6 +1580,65 @@ fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
         out.push(run);
     }
     out
+}
+
+/// Label the list markers the reader drew for `lists` again, in document order, as
+/// they read once the document is saved and opened again: a bullet, or the item's
+/// number at its level, counted afresh under each item of a shallower level.
+fn relabel_list_markers(doc: &mut Document, lists: &[String]) {
+    let mut kinds: Vec<(String, u8)> = Vec::new();
+    let mut counts: Vec<(String, [usize; 9])> = Vec::new();
+    let mut relabel = |para: &mut Paragraph| {
+        let Some(list) = crate::write::canonical_imported_num_id(&para.format.list) else {
+            return;
+        };
+        if !lists.contains(&list) {
+            return;
+        }
+        // The first item of a list decides how all of it is numbered, as on save.
+        let kind = match kinds.iter().find(|(id, _)| *id == list) {
+            Some((_, kind)) => *kind,
+            None => {
+                let kind = crate::write::infer_list_abstract_kind(para);
+                kinds.push((list.clone(), kind));
+                kind
+            }
+        };
+        let index = match counts.iter().position(|(id, _)| *id == list) {
+            Some(index) => index,
+            None => {
+                counts.push((list, [0; 9]));
+                counts.len() - 1
+            }
+        };
+        let level = para.format.level.min(8);
+        let count = &mut counts[index].1;
+        count[level] = count[level].saturating_add(1);
+        count[level + 1..].fill(0);
+        let label = match kind {
+            0 => "•  ".to_string(),
+            2 => format!("{}.  ", crate::parse::number(count[level], "arabicAbjad")),
+            _ => format!("{}.  ", count[level]),
+        };
+        if let Some(marker) = para.runs.iter_mut().find(|r| r.format.generated_marker) {
+            if marker.text != label {
+                marker.text = label;
+            }
+        }
+    };
+    for block in &mut doc.blocks {
+        match block {
+            Block::Paragraph(para) => relabel(para),
+            Block::Table(rows) => {
+                for cell in rows.iter_mut().flatten() {
+                    for para in &mut cell.paragraphs {
+                        relabel(para);
+                    }
+                }
+            }
+            Block::Break => {}
+        }
+    }
 }
 
 #[cfg(test)]

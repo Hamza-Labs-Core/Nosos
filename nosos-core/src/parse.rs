@@ -80,7 +80,7 @@ fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
-fn number(n: usize, kind: &str) -> String {
+pub(crate) fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",

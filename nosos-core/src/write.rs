@@ -222,7 +222,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
+pub(crate) fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
     match p.format.list.as_ref() {
         "bullet" => return 0,
         "decimal" | "ordered" => return 1,
@@ -255,7 +255,7 @@ fn is_zero_list_id(list: &str) -> bool {
     !list.is_empty() && list.bytes().all(|b| b == b'0')
 }
 
-fn canonical_imported_num_id(list: &str) -> Option<String> {
+pub(crate) fn canonical_imported_num_id(list: &str) -> Option<String> {
     if list.is_empty() || !list.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1220,6 +1220,107 @@ fn same_file_identity(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch};
+
+    fn list_document(list: &str, markers: &[&str], levels: &[usize]) -> Document {
+        let mut doc = Document::default();
+        for (n, (marker, level)) in markers.iter().zip(levels).enumerate() {
+            let format = Format {
+                list: list.into(),
+                level: *level,
+                ..Default::default()
+            };
+            doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+                format: format.clone(),
+                runs: vec![
+                    crate::Run {
+                        text: (*marker).into(),
+                        format: Format {
+                            generated_marker: true,
+                            ..format
+                        },
+                        picture: None,
+                    },
+                    crate::Run {
+                        text: format!("Item {n}"),
+                        format: Format::default(),
+                        picture: None,
+                    },
+                ],
+            })));
+        }
+        doc
+    }
+
+    fn markers(doc: &Document) -> Vec<String> {
+        doc.blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Paragraph(p) => Some(
+                    p.runs
+                        .iter()
+                        .find(|r| r.format.generated_marker)
+                        .map_or(String::new(), |r| r.text.clone()),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_list_item_changing_level_is_numbered_at_once_as_it_reads_after_saving() {
+        for (list, first) in [("1", "1.  "), ("5", "•  "), ("3", "أ.  ")] {
+            let start: Vec<&str> = match first {
+                "1.  " => vec!["1.  ", "2.  ", "3.  ", "4.  "],
+                "•  " => vec!["•  "; 4],
+                _ => vec!["أ.  ", "ب.  ", "ج.  ", "د.  "],
+            };
+            let mut s = EditSession::from_document(list_document(list, &start, &[0, 0, 0, 0]));
+            // Tab on the second and third items: they start counting at their level.
+            for block in [1, 2] {
+                s.apply_paragraph_format(
+                    block,
+                    block,
+                    &ParaFormatPatch {
+                        level: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
+            let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
+            assert_eq!(markers(s.document()), markers(&reopened), "list {list}");
+            let expected: Vec<&str> = match first {
+                "1.  " => vec!["1.  ", "1.  ", "2.  ", "2.  "],
+                "•  " => vec!["•  "; 4],
+                _ => vec!["أ.  ", "أ.  ", "ب.  ", "ب.  "],
+            };
+            assert_eq!(markers(s.document()), expected, "list {list}");
+
+            // One undo takes back the level and the numbers with it.
+            assert!(s.undo());
+            let once: Vec<&str> = match first {
+                "1.  " => vec!["1.  ", "1.  ", "2.  ", "3.  "],
+                "•  " => vec!["•  "; 4],
+                _ => vec!["أ.  ", "أ.  ", "ب.  ", "ج.  "],
+            };
+            assert_eq!(markers(s.document()), once, "list {list}");
+
+            // An item leaving the list renumbers the items after it.
+            s.apply_paragraph_format(
+                0,
+                0,
+                &ParaFormatPatch {
+                    list: Some("".into()),
+                    level: Some(0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
+            assert_eq!(markers(s.document()), markers(&reopened), "list {list}");
+            assert_eq!(markers(s.document())[0], "", "list {list}");
+        }
+    }
 
     #[test]
     fn docx_round_trip_preserves_arabic_rtl_formatting_headings_tables_and_blocks_unsafe_links() {
