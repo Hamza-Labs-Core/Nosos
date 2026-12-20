@@ -15,4 +15,4 @@ nosos-text.workspace=true
 roxmltree="0.21"
 zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
 
-quick-xml="0.38"
+quick-xml="0.41"
