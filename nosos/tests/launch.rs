@@ -52,9 +52,13 @@ fn the_app_is_a_gui_program_on_windows() {
 
 #[test]
 fn the_command_line_writes_to_its_streams() {
-    let help = run(["--help"]);
-    assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: nosos"));
+    // The help of the app, wherever it is asked for.
+    let asks: [&[&str]; 3] = [&["--help"], &["--lang=ar", "--help"], &["edit", "-h"]];
+    for args in asks {
+        let help = run(args);
+        assert!(help.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&help.stdout).contains("usage: nosos"));
+    }
 
     let dir = std::env::temp_dir().join(format!("nosos-launch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

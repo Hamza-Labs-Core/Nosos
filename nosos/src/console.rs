@@ -241,6 +241,10 @@ mod windows {
         }
         fn close(&mut self, stream: Stream) {
             let handle = handle(stream);
+            // A thread still writing to the stream while it is closed could
+            // write to a handle the system has since given to something
+            // else. No thread of the app writes to its streams in the
+            // background today; one that does must stop before `detach`.
             // SAFETY: the stream leads nowhere from here on, and the handle
             // closed is the one `point` opened, used by nothing else.
             unsafe {

@@ -232,20 +232,33 @@ fn typed(text: &str) -> Option<PathBuf> {
 fn welcome() -> Result<nosos_slint::ViewerWindow, slint::PlatformError> {
     let win = nosos_slint::welcome()?;
     win.set_can_browse(picker::AVAILABLE);
+    opens(&win, picker::pick, load);
+    Ok(win)
+}
+
+/// Connects the Open action of the welcome state. `pick` asks the user for
+/// a document when no path was typed, in Arabic or English; `load` reads
+/// and lays out the document, on a worker.
+fn opens(
+    win: &nosos_slint::ViewerWindow,
+    pick: impl Fn(bool) -> Option<PathBuf> + 'static,
+    load: impl Fn(&Path) -> Result<nosos_slint::Session, String> + Send + Sync + 'static,
+) {
+    let load = std::sync::Arc::new(load);
     let weak = win.as_weak();
     win.on_open_file(move |text| {
         let Some(win) = weak.upgrade() else { return };
         if win.get_opening() {
             return;
         }
-        let Some(path) = typed(&text).or_else(|| picker::pick(win.get_rtl())) else {
+        let Some(path) = typed(&text).or_else(|| pick(win.get_rtl())) else {
             return;
         };
         // Reading and laying out a long document takes a while: a worker
         // does it, and the window stays alive, saying that it is opening.
         win.set_error_text("".into());
         win.set_opening(true);
-        let weak = win.as_weak();
+        let (weak, load) = (win.as_weak(), load.clone());
         std::thread::spawn(move || {
             let loaded = load(&path);
             let _ = weak.upgrade_in_event_loop(move |win| {
@@ -260,7 +273,6 @@ fn welcome() -> Result<nosos_slint::ViewerWindow, slint::PlatformError> {
             });
         });
     });
-    Ok(win)
 }
 
 /// What the arguments ask for, when it is not a command of the terminal.
@@ -302,17 +314,17 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
 fn main() -> ExitCode {
     console::attach();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // The help of the app. A command keeps its own: `nosos export --help`.
-    if args
-        .first()
-        .is_some_and(|arg| arg == "--help" || arg == "-h")
-    {
+    let first = args.first().and_then(|a| a.to_str());
+    // The help of the app, wherever it is asked for. A command keeps its
+    // own: `nosos export --help`.
+    let terminal = matches!(first, Some("new" | "export"));
+    if !terminal && args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
     }
     // The commands of the terminal open no window: their errors go to
     // standard error alone.
-    let command = match args.first().and_then(|a| a.to_str()) {
+    let command = match first {
         Some("new") => Some(run_cli_new(&args[1..])),
         Some("export") => Some(run_cli_export(&args[1..])),
         _ => None,
@@ -405,6 +417,92 @@ fn no_document_starts_the_welcome_state() {
         Ok((Start::Edit(Some("a.docx".into())), None))
     );
     assert!(start(os(&["a.docx", "b.docx"])).is_err());
+}
+
+/// The Open action hands the document to a worker and returns: the window
+/// stays alive while a long document is read. Until the worker is done the
+/// action is refused, and the document reaches the window on its own thread.
+#[test]
+fn the_open_action_does_not_wait_for_the_document() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex,
+    };
+    use std::time::{Duration, Instant};
+
+    i_slint_backend_testing::init_integration_test_with_system_time();
+    // Runs what is queued on the event loop, and returns.
+    let pump = || {
+        slint::quit_event_loop().unwrap();
+        slint::run_event_loop().unwrap();
+    };
+    let win = nosos_slint::welcome().unwrap();
+    win.show().unwrap();
+    // The loader waits here until the test lets it go.
+    let (release, gate) = mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (counted, picks) = (loads.clone(), Arc::new(AtomicUsize::new(0)));
+    let picked = picks.clone();
+    opens(
+        &win,
+        move |_| {
+            picked.fetch_add(1, Ordering::SeqCst);
+            None
+        },
+        move |path| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let _ = gate.lock().unwrap().recv();
+            if path.ends_with("broken.docx") {
+                return Err("not a document".to_owned());
+            }
+            nosos_slint::Session::from_edit_session(&EditSession::new_blank(false))
+                .map_err(str::to_owned)
+        },
+    );
+    let wait = |win: &nosos_slint::ViewerWindow| {
+        let started = Instant::now();
+        while win.get_opening() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the document never reached the window"
+            );
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    // The action returns while the loader still waits: nothing was blocked.
+    win.invoke_open_file("broken.docx".into());
+    assert!(win.get_opening());
+    assert!(win.get_welcome());
+    // A second request is refused while the first is being read.
+    win.invoke_open_file("other.docx".into());
+    release.send(()).unwrap();
+    wait(&win);
+    // The failure is shown, and the welcome state stays for another try.
+    assert_eq!(win.get_error_text(), "not a document");
+    assert!(win.get_welcome());
+
+    win.invoke_open_file("  \"report.docx\" ".into());
+    assert!(win.get_opening());
+    assert_eq!(win.get_error_text(), "");
+    win.invoke_open_file("other.docx".into());
+    release.send(()).unwrap();
+    wait(&win);
+    assert!(!win.get_welcome());
+    assert_eq!(win.get_doc_title(), "report.docx");
+    assert!(win.get_pages() >= 1);
+
+    // A loader started by a refused request would be counted by now.
+    for _ in 0..20 {
+        pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(loads.load(Ordering::SeqCst), 2);
+    // A path was typed each time: the picker was never asked.
+    assert_eq!(picks.load(Ordering::SeqCst), 0);
+    win.hide().unwrap();
 }
 
 #[test]
