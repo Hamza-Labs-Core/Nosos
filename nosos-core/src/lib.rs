@@ -6,6 +6,7 @@ mod layout;
 mod numbering;
 mod package;
 mod parse;
+mod patch;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
@@ -55,6 +56,15 @@ pub struct Format {
     /// `true` when this run was synthesized by the parser for a list marker (e.g. `• ` / `1. `)
     /// rather than authored body text; skipped during `.docx` serialization when `w:numPr` is emitted.
     pub generated_marker: bool,
+    /// The paragraph of the source this came from, numbered from one in body
+    /// order. A paragraph keeps it through edits, and both halves of a split
+    /// one have it. Zero for a new paragraph and in formats that are not DOCX.
+    pub source: u32,
+    /// The object this text stands for, numbered from one: a picture, a note
+    /// or comment mark, an equation, a text box. Neighbouring runs with the
+    /// same number are one object, which edits keep or delete whole. Zero for
+    /// ordinary text.
+    pub object: u32,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -155,6 +165,29 @@ pub struct Document {
     pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
     /// DOCX picture bullets (`w:numPicBullet`), which list levels name by id.
     pub picture_bullets: Vec<PictureBullet>,
+    /// `truncated` is set only because objects the engine does not draw, such
+    /// as charts and shapes, were left out of the view. The text is whole and
+    /// [`origin`](Self::origin) keeps the objects, so it can be edited and saved.
+    pub undrawn: bool,
+    /// The DOCX package this was read from. A save changes the edited
+    /// paragraphs in it and keeps everything else as it was.
+    pub origin: Option<Origin>,
+}
+
+/// The bytes of the package a [`Document`] was read from, shared by its copies.
+#[derive(Clone)]
+pub struct Origin(pub(crate) Arc<[u8]>);
+
+impl Origin {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Origin({} bytes)", self.0.len())
+    }
 }
 
 /// A picture a list draws in place of a bullet character, kept for saving as
@@ -249,15 +282,9 @@ impl Document {
             .any(test)
     }
 
-    fn check_edit_offsets(&self) -> Result<()> {
-        if self.any_paragraph(|p| {
-            p.runs
-                .iter()
-                .any(|r| r.picture.as_ref().is_some_and(|pic| pic.anchor.is_some()))
-        }) {
-            return Err(edit::FLOATING_PICTURE_ERROR);
-        }
-        Ok(())
+    /// Part of the text is missing, so an edit or a save could lose it.
+    pub(crate) fn incomplete(&self) -> bool {
+        self.truncated && !(self.undrawn && self.origin.is_some())
     }
 }
 

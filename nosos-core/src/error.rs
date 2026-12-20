@@ -99,6 +99,22 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ),
     ("unsupported directory", ErrorKind::Unsupported),
     ("wrong root", ErrorKind::Unsupported),
+    (
+        "header, footer, note or comment changes cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
+        "page setup changes cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
+        "table layout changes cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
+        "the document uses markup that cannot be edited safely",
+        ErrorKind::Unsupported,
+    ),
     // Other
     ("adjacent block is not mergeable", ErrorKind::Other),
     ("block index out of bounds", ErrorKind::Other),
@@ -137,6 +153,27 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("start position is not inside a paragraph", ErrorKind::Other),
     ("table cell out of bounds", ErrorKind::Other),
     ("target block is not a paragraph", ErrorKind::Other),
+    (
+        "the cell holds a picture, a note or a comment",
+        ErrorKind::Other,
+    ),
+    (
+        "the saved file would not read back as the edited document",
+        ErrorKind::Other,
+    ),
+    (
+        "this edit would break a table inside a table cell",
+        ErrorKind::Other,
+    ),
+    ("this edit would damage an object in the text", ErrorKind::Other),
+    (
+        "this edit would split a content control, such as a form field",
+        ErrorKind::Other,
+    ),
+    (
+        "this edit would split a field, such as a table of contents",
+        ErrorKind::Other,
+    ),
 ];
 
 /// The class of an error this workspace returned. A phrase that is not one of the

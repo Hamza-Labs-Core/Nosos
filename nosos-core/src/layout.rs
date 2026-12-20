@@ -137,8 +137,12 @@ fn lines(
     bleed: [f32; 2],
     max_lines: usize,
     directed: bool,
+    editing: bool,
 ) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
+    // Floating pictures are not part of the laid out text. An editor still
+    // counts them in the paragraph's offsets: where each was, and its length.
+    let mut gaps: Vec<(usize, usize)> = vec![];
     let mut spans = vec![];
     let mut runs = vec![];
     let f = &p.format;
@@ -163,6 +167,7 @@ fn lines(
     let mut source = (0u32, 0u32);
     for (idx, r) in p.runs.iter().enumerate() {
         if r.picture.as_ref().is_some_and(|i| i.anchor.is_some()) {
+            gaps.push((text.len(), r.text.len()));
             continue;
         }
         let format = &r.format;
@@ -236,11 +241,8 @@ fn lines(
             }
         }
     }
-    if text.is_empty()
-        && p.runs
-            .iter()
-            .any(|r| r.picture.as_ref().is_some_and(|i| i.anchor.is_some()))
-    {
+    // The caret needs a line to stand on beside a floating picture.
+    if text.is_empty() && !gaps.is_empty() && !editing {
         return Ok(vec![]);
     }
     let options = Options {
@@ -312,10 +314,31 @@ fn lines(
             line.glyphs.retain(|g| g.byte < line.range.end);
             line.carets.retain(|c| c.byte <= line.range.end)
         }
+        let (final_line, row_text) = (
+            line.range.end == text.len(),
+            text[line.range.clone()].to_owned(),
+        );
+        if editing && !gaps.is_empty() {
+            // A caret at a floating picture stands before it.
+            let shift = |byte: usize, after: bool| {
+                byte + gaps
+                    .iter()
+                    .filter(|(at, _)| *at < byte || after && *at == byte)
+                    .map(|(_, len)| len)
+                    .sum::<usize>()
+            };
+            line.range = shift(line.range.start, false)..shift(line.range.end, false);
+            for g in &mut line.glyphs {
+                g.byte = shift(g.byte, true)
+            }
+            for c in &mut line.carets {
+                c.byte = shift(c.byte, false)
+            }
+        }
         out.push(Row {
             page_break,
-            final_line: line.range.end == text.len(),
-            text: text[line.range.clone()].to_owned(),
+            final_line,
+            text: row_text,
             line,
             h,
             dx,
@@ -384,6 +407,8 @@ impl<'a> Pager<'a> {
             bleed,
             max,
             self.doc.directed_runs,
+            // Only body text has source positions.
+            self.sources.is_some() && self.block.is_some(),
         ) {
             Err("paragraph limit") => {
                 self.clipped = true;
@@ -921,7 +946,6 @@ pub fn layout(doc: &Document) -> Result<Vec<Page>> {
 
 /// Paginate using the same limits as the viewer, recording source positions for hit tests.
 pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> {
-    doc.check_edit_offsets()?;
     paginate(doc, true)
 }
 
@@ -1014,7 +1038,8 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         pager.finish()
     })();
     let truncated = match result {
-        Ok(()) => doc.truncated || pager.clipped,
+        // An editor says itself that objects are left out of the view.
+        Ok(()) => pager.clipped || if editing { doc.incomplete() } else { doc.truncated },
         Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
         Err(e) => return Err(e),
     };
@@ -1062,7 +1087,15 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
             },
             [255, 232, 196],
         ));
-        for row in lines(&notice, 400., Some(false), [0.; 2], usize::MAX, false)? {
+        for row in lines(
+            &notice,
+            400.,
+            Some(false),
+            [0.; 2],
+            usize::MAX,
+            false,
+            false,
+        )? {
             pager.draw(row, 8., y + 1.)?
         }
         pager.pages.reverse();

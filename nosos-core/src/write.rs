@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
-use crate::{classify_link, Block, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
+use crate::{classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Result};
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 8 MiB cap).
-const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum XML nodes per part (safely under `package.rs:202`'s 291,808-node cap).
-const MAX_XML_NODES: u32 = 290_000;
+pub(crate) const MAX_XML_NODES: u32 = 290_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
-const MAX_SAFE_RATIO: u64 = 150;
+pub(crate) const MAX_SAFE_RATIO: u64 = 150;
 
 const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -39,7 +39,7 @@ pub enum ExportFormat {
 }
 
 /// Escape text content for XML 1.0, stripping forbidden C0 control characters.
-fn escape_xml_text(s: &str, out: &mut String) {
+pub(crate) fn escape_xml_text(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -52,8 +52,21 @@ fn escape_xml_text(s: &str, out: &mut String) {
     }
 }
 
+/// Text as a save leaves it: without the characters XML cannot hold, and with
+/// one kind of line break.
+pub(crate) fn clean_text(s: &str, out: &mut String) {
+    for ch in s.chars() {
+        match ch {
+            '\r' => out.push('\n'),
+            '\t' | '\n' | '\u{c}' => out.push(ch),
+            c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
+            c => out.push(c),
+        }
+    }
+}
+
 /// Escape attribute values for XML 1.0 / HTML5.
-fn escape_xml_attr(s: &str, out: &mut String) {
+pub(crate) fn escape_xml_attr(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -71,14 +84,14 @@ fn hex_color(c: Color) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
-fn is_safe_external_link(url: &str) -> bool {
+pub(crate) fn is_safe_external_link(url: &str) -> bool {
     matches!(
         classify_link(url),
         LinkScheme::Http | LinkScheme::Https | LinkScheme::Mailto
     )
 }
 
-fn highlight_name(c: Color) -> Option<&'static str> {
+pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     match c {
         [255, 255, 0] => Some("yellow"),
         [0, 255, 0] => Some("green"),
@@ -135,9 +148,6 @@ fn write_run_props(f: &Format, out: &mut String) {
             "<w:iCs w:val=\"0\"/>"
         });
     }
-    if f.underline {
-        inner.push_str("<w:u w:val=\"single\"/>");
-    }
     if f.strike {
         inner.push_str("<w:strike/>");
     }
@@ -147,11 +157,6 @@ fn write_run_props(f: &Format, out: &mut String) {
     if let Some(col) = f.color {
         inner.push_str(&format!("<w:color w:val=\"{}\"/>", hex_color(col)));
     }
-    if let Some(hl) = f.highlight {
-        if let Some(name) = highlight_name(hl) {
-            inner.push_str(&format!("<w:highlight w:val=\"{name}\"/>"));
-        }
-    }
     if let Some(sz) = f.size.filter(|v| v.is_finite()) {
         let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
         inner.push_str(&format!("<w:sz w:val=\"{half_pt}\"/>"));
@@ -159,6 +164,14 @@ fn write_run_props(f: &Format, out: &mut String) {
     if let Some(sz) = f.cs_size.filter(|v| v.is_finite()) {
         let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
         inner.push_str(&format!("<w:szCs w:val=\"{half_pt}\"/>"));
+    }
+    if let Some(hl) = f.highlight {
+        if let Some(name) = highlight_name(hl) {
+            inner.push_str(&format!("<w:highlight w:val=\"{name}\"/>"));
+        }
+    }
+    if f.underline {
+        inner.push_str("<w:u w:val=\"single\"/>");
     }
     if f.rtl {
         inner.push_str("<w:rtl/>");
@@ -224,7 +237,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
+pub(crate) fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
     match p.format.list.as_ref() {
         "bullet" => return 0,
         "decimal" | "ordered" => return 1,
@@ -298,7 +311,7 @@ fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
     }
 }
 
-type Lists = std::collections::BTreeMap<std::sync::Arc<str>, crate::ListStyle>;
+pub(crate) type Lists = std::collections::BTreeMap<std::sync::Arc<str>, crate::ListStyle>;
 
 /// The numbering instances a save writes, as it goes through the paragraphs.
 struct Numbering<'d> {
@@ -338,7 +351,7 @@ impl Numbering<'_> {
     }
 }
 
-fn is_zero_list_id(list: &str) -> bool {
+pub(crate) fn is_zero_list_id(list: &str) -> bool {
     !list.is_empty() && list.bytes().all(|b| b == b'0')
 }
 
@@ -445,6 +458,47 @@ fn write_list_level(ilvl: usize, level: &crate::ListLevel, pictures: &[&str], ou
     out.push_str("</w:lvl>");
 }
 
+/// The nine levels of a list made in the editor: bullets, numbers or Arabic
+/// letters, by the kind [`infer_list_abstract_kind`] gives.
+pub(crate) fn authored_levels(kind: u8, out: &mut String) {
+    let format = ["bullet", "decimal", "arabicAbjad"][usize::from(kind.min(2))];
+    for ilvl in 0..9 {
+        let (start, text) = if kind == 0 {
+            ("", "•".to_string())
+        } else {
+            ("<w:start w:val=\"1\"/>", format!("%{}.", ilvl + 1))
+        };
+        out.push_str(&format!(
+            "<w:lvl w:ilvl=\"{ilvl}\">{start}<w:numFmt w:val=\"{format}\"/><w:lvlText w:val=\"{text}\"/></w:lvl>"
+        ));
+    }
+}
+
+/// A list definition with the levels of `style`.
+pub(crate) fn abstract_list_xml(id: usize, style: &crate::ListStyle, out: &mut String) {
+    out.push_str(&format!("<w:abstractNum w:abstractNumId=\"{id}\">"));
+    for piece in crate::numbering::rebuilt(&style.head, &crate::numbering::HEAD) {
+        out.push_str(&piece);
+    }
+    for (ilvl, level) in style.levels.iter().enumerate() {
+        write_list_level(ilvl, level, &[], out);
+    }
+    out.push_str("</w:abstractNum>");
+}
+
+/// The style of a heading level, for a file that has none.
+pub(crate) fn heading_style_xml(id: &str, level: usize) -> String {
+    let size = [40, 32, 28, 24, 22, 20][level.clamp(1, 6) - 1];
+    format!(
+        "<w:style w:type=\"paragraph\" w:styleId=\"{id}\">\
+         <w:name w:val=\"heading {level}\"/>\
+         <w:pPr><w:keepNext/><w:outlineLvl w:val=\"{}\"/></w:pPr>\
+         <w:rPr><w:b/><w:bCs/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr>\
+         </w:style>",
+        level - 1
+    )
+}
+
 fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
     let pg_w = (s.width.clamp(72.0, 2000.0) * 20.0).round() as u32;
     let pg_h = (s.height.clamp(72.0, 2000.0) * 20.0).round() as u32;
@@ -478,7 +532,6 @@ fn write_para_xml(
     let mut ppr = String::new();
     if f.heading > 0 && f.heading <= 6 {
         ppr.push_str(&format!("<w:pStyle w:val=\"Heading{}\"/>", f.heading));
-        ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", f.heading - 1));
     }
     if f.keep {
         ppr.push_str("<w:keepNext/>");
@@ -568,6 +621,9 @@ fn write_para_xml(
         };
         ppr.push_str(&format!("<w:jc w:val=\"{jc}\"/>"));
     }
+    if f.heading > 0 && f.heading <= 6 {
+        ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", f.heading - 1));
+    }
     if let Some(sec) = trailing_section {
         write_sect_pr_xml(sec, &mut ppr);
     }
@@ -632,10 +688,107 @@ fn write_para_xml(
     out.push_str("</w:p>");
 }
 
-/// Serialize `doc` into a valid, self-contained OOXML `.docx` ZIP package.
+/// A table in full. `paragraph` writes the paragraphs of its cells.
+pub(crate) fn table_xml<'p>(
+    rows: &'p [Vec<Cell>],
+    out: &mut String,
+    paragraph: &mut dyn FnMut(&'p Paragraph, &mut String),
+) {
+    let bidi_tbl = rows
+        .first()
+        .and_then(|r| r.first())
+        .is_some_and(|c| c.mirrored);
+    out.push_str("<w:tbl><w:tblPr>");
+    if bidi_tbl {
+        out.push_str("<w:bidiVisual/>");
+    }
+    out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>");
+    if let Some(first_row) =
+        rows.first().filter(|r| r.iter().any(|c| c.width.is_some()))
+    {
+        out.push_str("<w:tblGrid>");
+        for cell in first_row {
+            let span = cell.span.max(1);
+            let per_col = cell.width.unwrap_or(100.0 * span as f32) / span as f32;
+            let dxa = (per_col.clamp(1.0, 2000.0) * 20.0).round() as u32;
+            for _ in 0..span {
+                out.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
+            }
+        }
+        out.push_str("</w:tblGrid>");
+    } else {
+        out.push_str("<w:tblGrid/>");
+    }
+    // `parse.rs` swaps `sides[1]` and `sides[3]` on mirrored RTL tables; invert here.
+    // The schema wants the left side before the bottom one.
+    let sides = if bidi_tbl {
+        [("top", 0), ("left", 1), ("bottom", 2), ("right", 3)]
+    } else {
+        [("top", 0), ("left", 3), ("bottom", 2), ("right", 1)]
+    };
+    for row in rows {
+        out.push_str("<w:tr>");
+        for cell in row {
+            out.push_str("<w:tc><w:tcPr>");
+            if let Some(w) = cell.width.filter(|v| v.is_finite() && *v > 0.0) {
+                let dxa = (w.clamp(1.0, 2000.0) * 20.0).round() as u32;
+                out.push_str(&format!("<w:tcW w:w=\"{dxa}\" w:type=\"dxa\"/>"));
+            }
+            if cell.span > 1 {
+                out.push_str(&format!("<w:gridSpan w:val=\"{}\"/>", cell.span));
+            }
+            if cell.continuation {
+                out.push_str("<w:vMerge/>");
+            } else if cell.rows > 1 {
+                out.push_str("<w:vMerge w:val=\"restart\"/>");
+            }
+            let has_any_border =
+                cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
+            if has_any_border {
+                out.push_str("<w:tcBorders>");
+                for (tag, idx) in sides {
+                    if let Some(col) = cell.sides[idx].or(cell.border) {
+                        out.push_str(&format!(
+                            "<w:{tag} w:val=\"single\" w:sz=\"4\" w:color=\"{}\"/>",
+                            hex_color(col)
+                        ));
+                    } else {
+                        out.push_str(&format!("<w:{tag} w:val=\"none\"/>"));
+                    }
+                }
+                out.push_str("</w:tcBorders>");
+            }
+            if let Some(fill) = cell.fill {
+                out.push_str(&format!(
+                    "<w:shd w:val=\"clear\" w:fill=\"{}\"/>",
+                    hex_color(fill)
+                ));
+            }
+            out.push_str("</w:tcPr>");
+            if cell.paragraphs.is_empty() {
+                out.push_str("<w:p/>");
+            } else {
+                for p in &cell.paragraphs {
+                    paragraph(p, out);
+                }
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+}
+
+/// Serialize `doc` into an OOXML `.docx` ZIP package. A document read from one is
+/// saved into it: only the edited paragraphs change, and the rest of the package
+/// stays as it was. Any other document gets a package of its own, and one that
+/// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
-    if doc.truncated {
+    if doc.incomplete() {
         return Err("refusing to serialize truncated document");
+    }
+    if let Some(origin) = &doc.origin {
+        return crate::patch::save(doc, origin);
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -697,86 +850,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                 }
             }
             Block::Table(rows) => {
-                let bidi_tbl = rows
-                    .first()
-                    .and_then(|r| r.first())
-                    .is_some_and(|c| c.mirrored);
-                body.push_str("<w:tbl><w:tblPr>");
-                if bidi_tbl {
-                    body.push_str("<w:bidiVisual/>");
-                }
-                body.push_str("</w:tblPr>");
-                if let Some(first_row) =
-                    rows.first().filter(|r| r.iter().any(|c| c.width.is_some()))
-                {
-                    body.push_str("<w:tblGrid>");
-                    for cell in first_row {
-                        let span = cell.span.max(1);
-                        let per_col = cell.width.unwrap_or(100.0 * span as f32) / span as f32;
-                        let dxa = (per_col.clamp(1.0, 2000.0) * 20.0).round() as u32;
-                        for _ in 0..span {
-                            body.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
-                        }
-                    }
-                    body.push_str("</w:tblGrid>");
-                }
-                // `parse.rs` swaps `sides[1]` and `sides[3]` on mirrored RTL tables; invert here.
-                let side_tags = if bidi_tbl {
-                    ["top", "left", "bottom", "right"]
-                } else {
-                    ["top", "right", "bottom", "left"]
-                };
-                for row in rows {
-                    body.push_str("<w:tr>");
-                    for cell in row {
-                        body.push_str("<w:tc><w:tcPr>");
-                        if let Some(w) = cell.width.filter(|v| v.is_finite() && *v > 0.0) {
-                            let dxa = (w.clamp(1.0, 2000.0) * 20.0).round() as u32;
-                            body.push_str(&format!("<w:tcW w:w=\"{dxa}\" w:type=\"dxa\"/>"));
-                        }
-                        if cell.span > 1 {
-                            body.push_str(&format!("<w:gridSpan w:val=\"{}\"/>", cell.span));
-                        }
-                        if cell.continuation {
-                            body.push_str("<w:vMerge/>");
-                        } else if cell.rows > 1 {
-                            body.push_str("<w:vMerge w:val=\"restart\"/>");
-                        }
-                        let has_any_border =
-                            cell.sides.iter().any(|s| s.is_some()) || cell.border.is_some();
-                        if has_any_border {
-                            body.push_str("<w:tcBorders>");
-                            for (idx, tag) in side_tags.iter().enumerate() {
-                                if let Some(col) = cell.sides[idx].or(cell.border) {
-                                    body.push_str(&format!(
-                                        "<w:{tag} w:val=\"single\" w:sz=\"4\" w:color=\"{}\"/>",
-                                        hex_color(col)
-                                    ));
-                                } else {
-                                    body.push_str(&format!("<w:{tag} w:val=\"none\"/>"));
-                                }
-                            }
-                            body.push_str("</w:tcBorders>");
-                        }
-                        if let Some(fill) = cell.fill {
-                            body.push_str(&format!(
-                                "<w:shd w:val=\"clear\" w:fill=\"{}\"/>",
-                                hex_color(fill)
-                            ));
-                        }
-                        body.push_str("</w:tcPr>");
-                        if cell.paragraphs.is_empty() {
-                            body.push_str("<w:p/>");
-                        } else {
-                            for p in &cell.paragraphs {
-                                write_para_xml(p, &mut hyperlinks, &mut num, None, &mut body);
-                            }
-                        }
-                        body.push_str("</w:tc>");
-                    }
-                    body.push_str("</w:tr>");
-                }
-                body.push_str("</w:tbl>");
+                table_xml(rows, &mut body, &mut |p, out| {
+                    write_para_xml(p, &mut hyperlinks, &mut num, None, out)
+                });
                 for sec in &sec_at_end {
                     body.push_str("<w:p><w:pPr>");
                     write_sect_pr_xml(sec, &mut body);
@@ -820,16 +896,8 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
          <w:rPr><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr>\
          </w:style>"
     );
-    let heading_sizes = [40, 32, 28, 24, 22, 20];
-    for (i, &hsz) in heading_sizes.iter().enumerate() {
-        let lvl = i + 1;
-        styles.push_str(&format!(
-            "<w:style w:type=\"paragraph\" w:styleId=\"Heading{lvl}\">\
-             <w:name w:val=\"heading {lvl}\"/>\
-             <w:pPr><w:keepNext/><w:outlineLvl w:val=\"{i}\"/></w:pPr>\
-             <w:rPr><w:b/><w:bCs/><w:sz w:val=\"{hsz}\"/><w:szCs w:val=\"{hsz}\"/></w:rPr>\
-             </w:style>"
-        ));
+    for i in 0..6 {
+        styles.push_str(&heading_style_xml(&format!("Heading{}", i + 1), i + 1));
     }
     styles.push_str("</w:styles>");
 
@@ -897,18 +965,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <w:numbering {declared}>{pictures}"
     );
-    for (abs_id, fmt) in [(0, "bullet"), (1, "decimal"), (2, "arabicAbjad")] {
+    for abs_id in 0..3 {
         numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
-        for ilvl in 0..9 {
-            let (start, txt) = if fmt == "bullet" {
-                ("", "•".to_string())
-            } else {
-                ("<w:start w:val=\"1\"/>", format!("%{}.", ilvl + 1))
-            };
-            numbering.push_str(&format!(
-                "<w:lvl w:ilvl=\"{ilvl}\">{start}<w:numFmt w:val=\"{fmt}\"/><w:lvlText w:val=\"{txt}\"/></w:lvl>"
-            ));
-        }
+        authored_levels(abs_id, &mut numbering);
         numbering.push_str("</w:abstractNum>");
     }
     // An imported list keeps its own levels: what it numbers with, from where, how
