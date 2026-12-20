@@ -355,7 +355,7 @@ pub(crate) fn is_zero_list_id(list: &str) -> bool {
     !list.is_empty() && list.bytes().all(|b| b == b'0')
 }
 
-fn canonical_imported_num_id(list: &str) -> Option<String> {
+pub(crate) fn canonical_imported_num_id(list: &str) -> Option<String> {
     if list.is_empty() || !list.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1706,7 +1706,7 @@ mod tests {
     }
 
     fn saved_numbering(s: &EditSession) -> String {
-        saved_part(&write_docx(s.document()).unwrap(), "word/numbering.xml")
+        saved_part(&write_new(s.document()).unwrap(), "word/numbering.xml")
     }
 
     fn saved_bytes(docx: &[u8], name: &str) -> Option<Vec<u8>> {
@@ -2354,7 +2354,7 @@ mod tests {
         if let Block::Paragraph(ref mut p) = bdoc.blocks[0] {
             p.format.list = "7".into();
         }
-        let b7_bytes = write_docx(&bdoc).unwrap();
+        let b7_bytes = write_new(&bdoc).unwrap();
         {
             let mut zr = zip::ZipArchive::new(std::io::Cursor::new(&b7_bytes)).unwrap();
             let mut doc_xml = String::new();
@@ -2703,7 +2703,9 @@ mod tests {
             let bytes = build_docx(xml, None);
             let doc = crate::parse(&bytes).unwrap();
             assert!(doc.has_revisions, "{name} must set doc.has_revisions");
-            assert_eq!(write_docx(&doc), Err(REVISION_SAVE_ERROR), "{name}");
+            assert_eq!(write_new(&doc), Err(REVISION_SAVE_ERROR), "{name}");
+            // Saved into its own file, the change is still there.
+            assert!(write_docx(&doc).unwrap() == bytes, "{name}");
         }
 
         // 2. Ordinary comments without tracked changes must NOT be reported as tracked revisions.
@@ -2715,7 +2717,8 @@ mod tests {
         );
         let comment_doc = crate::parse(&comment_bytes).unwrap();
         assert!(!comment_doc.has_revisions);
-        let err = write_docx(&comment_doc).unwrap_err();
+        assert!(write_docx(&comment_doc).unwrap() == comment_bytes);
+        let err = write_new(&comment_doc).unwrap_err();
         assert_ne!(
             err, REVISION_SAVE_ERROR,
             "commented doc without revisions must not return REVISION_SAVE_ERROR"
@@ -2747,6 +2750,13 @@ mod tests {
             standalone_err.contains("comments"),
             "expected comments error for standalone Change::Comment, got: {standalone_err}"
         );
+    }
+
+    /// The package a document gets when it has no file of its own to go back to.
+    fn write_new(doc: &Document) -> Result<Vec<u8>> {
+        let mut doc = doc.clone();
+        doc.origin = None;
+        write_docx(&doc)
     }
 
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR picture bullet";
@@ -2795,7 +2805,7 @@ mod tests {
         level(&mut s, 1, 0);
         assert_eq!(reads(&s), ["•  A", "•  B"]);
 
-        let saved = write_docx(s.document()).unwrap();
+        let saved = write_new(s.document()).unwrap();
         assert_eq!(saved_bytes(&saved, "word/media/image1.png").unwrap(), PNG);
         let saved_rels = saved_part(&saved, "word/_rels/numbering.xml.rels");
         assert!(
@@ -2825,7 +2835,7 @@ mod tests {
         // Opened again, it holds the same picture, and saves the same again.
         let reopened = crate::parse(&saved).unwrap();
         assert_eq!(reopened.picture_bullets, bullets);
-        let again = write_docx(&reopened).unwrap();
+        let again = write_new(&reopened).unwrap();
         assert_eq!(saved_part(&again, "word/numbering.xml"), xml);
         assert_eq!(saved_bytes(&again, "word/media/image1.png").unwrap(), PNG);
     }
@@ -2901,7 +2911,7 @@ mod tests {
             .into();
         // XML that does not parse keeps nothing.
         style.levels[1].after_text = "<w:pPr><w:ind w:left=\"1\"/>".into();
-        let saved = write_docx(&doc).unwrap();
+        let saved = write_new(&doc).unwrap();
         let xml = saved_part(&saved, "word/numbering.xml");
         assert_schema_order(&xml);
         assert!(
@@ -2918,7 +2928,7 @@ mod tests {
         let reopened = crate::parse(&saved).unwrap();
         assert_eq!(texts(&reopened), ["1.  A", "2.  B"]);
         assert_eq!(
-            saved_part(&write_docx(&reopened).unwrap(), "word/numbering.xml"),
+            saved_part(&write_new(&reopened).unwrap(), "word/numbering.xml"),
             xml
         );
     }
@@ -3037,9 +3047,9 @@ mod tests {
         assert_eq!(xml.matches("<w:nsid ").count(), 1, "{xml}");
         assert_eq!(xml.matches("<w:styleLink ").count(), 1, "{xml}");
         assert_eq!(xml.matches("<w:multiLevelType ").count(), 2, "{xml}");
-        let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
+        let reopened = crate::parse(&write_new(s.document()).unwrap()).unwrap();
         assert_eq!(
-            saved_part(&write_docx(&reopened).unwrap(), "word/numbering.xml"),
+            saved_part(&write_new(&reopened).unwrap(), "word/numbering.xml"),
             xml
         );
     }
@@ -3062,11 +3072,11 @@ mod tests {
             panic!()
         };
         assert_eq!(infer_list_abstract_kind(second, &doc.lists), 1);
-        let reopened = crate::parse(&write_docx(&doc).unwrap()).unwrap();
+        let reopened = crate::parse(&write_new(&doc).unwrap()).unwrap();
         assert_eq!(texts(&reopened), ["o.  A", "o  B"]);
         // Without them, `o.` reads as a letter, and the list saves numbered.
         doc.lists.clear();
-        let saved = write_docx(&doc).unwrap();
+        let saved = write_new(&doc).unwrap();
         let xml = saved_part(&saved, "word/numbering.xml");
         assert!(
             xml.contains("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>"),

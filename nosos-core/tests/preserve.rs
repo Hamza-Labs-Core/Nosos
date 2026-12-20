@@ -261,7 +261,7 @@ fn check_schema(what: &str, xml: &str) {
                     last = at
                 }
                 assert!(
-                    n.prev_sibling_element().is_none() || n.parent().unwrap().tag_name().name() == "style",
+                    n.prev_sibling_element().is_none() || n.parent().unwrap().tag_name().name() == "pPr",
                     "{what}: {name} is not first"
                 );
             }
@@ -368,7 +368,7 @@ fn typing_in_one_paragraph_changes_that_paragraph_only() {
             };
             let what = format!("{name}, block {block} {old:?}");
             session
-                .insert_text(DocPos::new(block, middle(&old)), "Zث", None)
+                .insert_text(DocPos::new(block, middle(&old)), "Zث", None, false)
                 .unwrap();
             let saved = write_docx(session.document()).unwrap_or_else(|e| panic!("{what}: {e}"));
             check_parts(&what, &bytes, &saved);
@@ -382,13 +382,22 @@ fn typing_in_one_paragraph_changes_that_paragraph_only() {
                 let xml = main_xml(&bytes);
                 let start = xml.find("document ").unwrap() + 9;
                 let end = start + xml[start..].find('>').unwrap();
-                format!("<x {}>{part}</x>", &xml[start..end])
+                // The main prefix is declared when the file had none.
+                let own = if xml[start..end].contains("xmlns:w=") {
+                    ""
+                } else {
+                    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#
+                };
+                format!("<x {own} {}>{part}</x>", &xml[start..end])
             };
             let i = changed[0];
             let kept = |xml: &str| {
                 let mut s = skeleton(&root(xml));
                 // A spelling mark or a tab beside the text may go or move.
                 s.retain(|l| !l.starts_with("proofErr"));
+                // Text typed into deleted text is not deleted, so it stands
+                // between two halves of the mark.
+                s.dedup_by(|a, b| a == b && a.starts_with("moveFrom "));
                 s
             };
             assert_eq!(kept(&before[i]), kept(&after[i]), "{what}");
@@ -404,7 +413,7 @@ fn typed_text_keeps_the_properties_the_editor_does_not_know() {
     let bytes = file("english letter");
     let mut session = open(&bytes);
     let at = find(&session, "colleague");
-    session.insert_text(at, "kind ", None).unwrap();
+    session.insert_text(at, "kind ", None, false).unwrap();
     let xml = main_xml(&write_docx(session.document()).unwrap());
     assert!(xml.contains(r#"<w:r w:rsidRPr="00C3"><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:spacing w:val="20"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">Dear kind colleague</w:t></w:r>"#), "{xml}");
 }
@@ -441,7 +450,8 @@ fn paragraph_formatting_keeps_borders_and_styles() {
     let mut session = open(&bytes);
     session
         .apply_paragraph_format(
-            0..1,
+            0,
+            0,
             &ParaFormatPatch {
                 align: Some("center".into()),
                 spacing: Some([Some(6.), Some(6.), None]),
@@ -458,10 +468,10 @@ fn paragraph_formatting_keeps_borders_and_styles() {
     // The heading level of another paragraph uses the file's own style.
     let at = find(&session, "quotation").block;
     session
-        .apply_paragraph_format(at..at + 1, &ParaFormatPatch { heading: Some(1), ..Default::default() })
+        .apply_paragraph_format(at, at, &ParaFormatPatch { heading: Some(1), ..Default::default() })
         .unwrap();
     session
-        .apply_paragraph_format(1..2, &ParaFormatPatch { heading: Some(2), ..Default::default() })
+        .apply_paragraph_format(1, 1, &ParaFormatPatch { heading: Some(2), ..Default::default() })
         .unwrap();
     let saved = write_docx(session.document()).unwrap();
     assert_eq!(main_xml(&saved).matches(r#"<w:pStyle w:val="Titre1"/>"#).count(), 2);
@@ -525,7 +535,7 @@ fn review_marks_survive_an_edit_beside_them() {
     let bytes = file("reviewed draft");
     let mut session = open(&bytes);
     let at = find(&session, " pounds");
-    session.insert_text(at, "!", None).unwrap();
+    session.insert_text(at, "!", None, false).unwrap();
     let saved = write_docx(session.document()).unwrap();
     let xml = main_xml(&saved);
     check_schema("review", &xml);
@@ -539,7 +549,7 @@ fn typing_beside_a_field_stays_out_of_it() {
     let bytes = file("report with header, footer, note and pictures");
     let mut session = open(&bytes);
     let at = find(&session, "see Results");
-    session.insert_text(DocPos::new(at.block, at.offset + "see Results".len()), " too", None).unwrap();
+    session.insert_text(DocPos::new(at.block, at.offset + "see Results".len()), " too", None, false).unwrap();
     let xml = main_xml(&write_docx(session.document()).unwrap());
     check_schema("field", &xml);
     let end = xml.rfind(r#"w:fldCharType="end""#).unwrap();
@@ -556,7 +566,7 @@ fn links_and_lists_are_added_to_the_file() {
         .unwrap();
     let quote = find(&session, "quotation").block;
     session
-        .apply_paragraph_format(quote..quote + 1, &ParaFormatPatch { list: Some("bullet".into()), ..Default::default() })
+        .apply_paragraph_format(quote, quote, &ParaFormatPatch { list: Some("bullet".into()), ..Default::default() })
         .unwrap();
     let saved = write_docx(session.document()).unwrap();
     let xml = main_xml(&saved);
@@ -619,15 +629,67 @@ impl Random {
     }
 }
 
+/// What each paragraph with text looks like, and each character of it.
+fn look(doc: &Document) -> Vec<String> {
+    let mut out = vec![];
+    for block in &doc.blocks {
+        let Block::Paragraph(p) = block else { continue };
+        // An empty paragraph may only be there to end a section.
+        if p.runs.is_empty() {
+            continue;
+        }
+        let f = &p.format;
+        out.push(format!(
+            "{} {:?} {} {} {:?}",
+            f.heading,
+            f.align,
+            !f.list.is_empty() && &*f.list != "0",
+            f.bidi == Some(true),
+            f.spacing
+        ));
+        for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
+            let f = &r.format;
+            // An object has the look it was made with.
+            if f.object != 0 {
+                continue;
+            }
+            for c in r.text.chars() {
+                out.push(format!(
+                    "{c:?} {} {} {} {:?} {:?} {:?} size {:?}",
+                    f.bold, f.italic, f.underline, f.color, f.font, f.link, f.size
+                ))
+            }
+        }
+    }
+    out
+}
+
 #[test]
-fn many_edits_in_any_order_save_and_read_back() {
+fn many_edits_save_and_read_back_1() {
+    many_edits(1..=100)
+}
+#[test]
+fn many_edits_save_and_read_back_2() {
+    many_edits(101..=200)
+}
+#[test]
+fn many_edits_save_and_read_back_3() {
+    many_edits(201..=300)
+}
+#[test]
+fn many_edits_save_and_read_back_4() {
+    many_edits(301..=400)
+}
+fn many_edits(seeds: std::ops::RangeInclusive<u64>) {
     let corpus = corpus();
     let (mut saves, mut refused) = (0, 0);
-    for seed in 1..=400u64 {
+    for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let (name, bytes) = &corpus[seed as usize % corpus.len()];
         let mut session = open(bytes);
         let mut steps = vec![];
+        // A paragraph made a heading takes the look of the file's own style.
+        let headings = seed % 2 == 0;
         for _ in 0..1 + random.below(8) {
             let block = random.below(session.block_count());
             let Some(line) = session.paragraph_text(block) else {
@@ -644,7 +706,7 @@ fn many_edits_in_any_order_save_and_read_back() {
             steps.push((kind, block, a, b));
             // An edit the session refuses changes nothing.
             let _ = match kind {
-                0 | 1 => session.insert_text(at, "x ي\t\n", None).map(|_| ()),
+                0 | 1 => session.insert_text(at, "x ي\t\n", None, false).map(|_| ()),
                 2 => session.split_paragraph(at).map(|_| ()),
                 3 => session.merge_with_previous(block).map(|_| ()),
                 4 | 5 => session.delete_range(range).map(|_| ()),
@@ -660,11 +722,11 @@ fn many_edits_in_any_order_save_and_read_back() {
                     ..Default::default()
                 }),
                 8 => session
-                    .apply_paragraph_format(block..block + 1, &ParaFormatPatch {
+                    .apply_paragraph_format(block, block, &ParaFormatPatch {
                         align: Some("center".into()),
                         rtl: Some(random.below(2) == 0),
                         list: Some(["", "bullet", "decimal"][random.below(3)].into()),
-                        heading: Some(random.below(3) as u8),
+                        heading: headings.then(|| random.below(3) as u8),
                         ..Default::default()
                     })
                     .map(|_| ()),
@@ -679,6 +741,22 @@ fn many_edits_in_any_order_save_and_read_back() {
                 let xml = main_xml(&saved);
                 check_schema(&what, &xml);
                 let again = parse(&saved).unwrap();
+                let (a, b) = (look(session.document()), look(&again));
+                for (a, b) in a.iter().zip(&b) {
+                    // Text in a paragraph the editor added has no size of
+                    // its own, and takes the size the file starts from.
+                    let a = a.strip_suffix("size None").unwrap_or(a);
+                    if !headings || !a.starts_with('\'') {
+                        assert!(b.starts_with(a), "{what}\n{a}\n{b}\n{xml}")
+                    }
+                }
+                for object in ["<c:chart ", "<wps:wsp>"] {
+                    assert_eq!(
+                        xml.matches(object).count(),
+                        main_xml(bytes).matches(object).count(),
+                        "{what}"
+                    )
+                }
                 // Saved again without a change, it stays as it is.
                 assert!(write_docx(&again).unwrap() == saved, "{what}");
                 for name in ["word/theme/theme1.xml", "word/settings.xml", "customXml/item1.xml", "docProps/core.xml"] {
@@ -694,5 +772,5 @@ fn many_edits_in_any_order_save_and_read_back() {
             }
         }
     }
-    assert!(saves > 300, "{saves} saved and {refused} refused");
+    assert!(saves > 75, "{saves} saved and {refused} refused");
 }

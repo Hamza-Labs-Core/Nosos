@@ -12,7 +12,7 @@ use crate::{
     package::{unpack, xml, Parts},
     parse::{directory, main_part, parse_traced, part_rels, Trace},
     write::{
-        abstract_list_xml, authored_levels, clean_text, escape_xml_attr, escape_xml_text,
+        abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr, escape_xml_text,
         heading_style_xml, highlight_name, infer_list_abstract_kind, is_safe_external_link,
         is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
@@ -237,8 +237,10 @@ struct Out {
     around: Vec<Around>,
     /// Where the source run starts, and the run properties to write.
     run: Option<(Option<usize>, Rc<String>)>,
-    /// The item written whole, and unchanged.
+    /// The item of the source this was, if it was one.
     item: Option<usize>,
+    /// How many of the item's tokens are in it.
+    count: usize,
     /// Escaped characters of one text element, or markup.
     text: bool,
     xml: String,
@@ -412,14 +414,16 @@ fn text_of(paragraphs: &[Paragraph]) -> impl Iterator<Item = &str> {
 }
 /// The document's text and structure, as the reader gives them back. A page
 /// break ends the paragraph it is in, so the two ways to write one are alike.
-fn outline(doc: &Document) -> String {
+/// `holders` adds the empty paragraphs a save needs to end a section after a
+/// table, or a second one at the same place.
+fn outline(doc: &Document, holders: bool) -> String {
     fn paragraph(p: &Paragraph, out: &mut String) {
         for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
             clean_text(&r.text, out)
         }
     }
     let mut out = String::new();
-    for block in &doc.blocks {
+    for (i, block) in doc.blocks.iter().enumerate() {
         match block {
             Block::Paragraph(p) => {
                 paragraph(p, &mut out);
@@ -438,6 +442,13 @@ fn outline(doc: &Document) -> String {
                     }
                 }
                 out.push('\u{4}')
+            }
+        }
+        if holders {
+            let ends = doc.sections.iter().filter(|(end, _)| *end == i + 1);
+            let carried = usize::from(!matches!(block, Block::Table(_)));
+            for _ in 0..ends.count().saturating_sub(carried) {
+                out.push('\u{1}')
             }
         }
     }
@@ -828,21 +839,15 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect();
-        let (mut contents, rest) = self.place(&items, &old, &wrappers, &fresh, &ids)?;
+        let (mut contents, mut rest) = self.place(&items, &old, &wrappers, &fresh, &ids)?;
         if !rest.is_empty() {
-            // Nothing is left to carry what still has to be kept.
-            contents.push(rest);
-            outputs.push(Output::Group(Group {
-                id: units[range.clone()]
-                    .iter()
-                    .map(|u| u.paragraph)
-                    .find(|p| *p != 0)
-                    .unwrap_or(0),
-                format: None,
-                tokens: vec![],
-                open: false,
-                sections: vec![],
-            }))
+            // What was not deleted goes with the last paragraph that is left.
+            match contents.last_mut() {
+                Some(last) => last.append(&mut rest),
+                None => {
+                    return Err("this edit would delete an object the page does not show")
+                }
+            }
         }
         let mut contents = contents.into_iter();
         let mut before = None;
@@ -1329,9 +1334,11 @@ impl<'a> Saver<'a> {
         let (a, b) = (self.base(from), self.base(to));
         let moved = from != to;
         let mut ops = vec![];
+        // Where the two paragraphs differ, the text says for itself what it is:
+        // a style of its own may turn the paragraph's property the other way.
         macro_rules! set {
             ($field:ident) => {
-                have.$field != want.$field || moved && a.$field != b.$field && want.$field != b.$field
+                have.$field != want.$field || moved && a.$field != b.$field
             };
         }
         let mut fonts = vec![];
@@ -1718,7 +1725,9 @@ impl<'a> Saver<'a> {
                         && siblings
                             .clone()
                             .zip(group)
-                            .all(|(i, piece)| piece.item == Some(i))
+                            .all(|(i, piece)| {
+                                piece.item == Some(i) && piece.count == items[i].len
+                            })
                 }) && find(*r, "rPr").map_or("", |p| self.slice(p)) == properties.as_str()
             });
             if let Some(run) = whole {
@@ -1809,6 +1818,8 @@ impl<'a> Saver<'a> {
         if let Some((_, id)) = self.lists.iter().find(|(k, _)| *k == cached) {
             return Ok(id.clone());
         }
+        // An id of its own is kept, unless the file uses it already.
+        let mut own = canonical_imported_num_id(&key);
         let (mut number, mut definition) = (0u32, 0u32);
         if let Some(data) = self.parts.get("word/numbering.xml") {
             let tree = xml(data)?;
@@ -1816,13 +1827,23 @@ impl<'a> Saver<'a> {
                 let id = |key| attribute(n, key).parse::<u32>().unwrap_or(0);
                 match name(n) {
                     "num" if style.is_none() && attribute(n, "numId") == key => return Ok(key),
-                    "num" => number = number.max(id("numId")),
+                    "num" => {
+                        number = number.max(id("numId"));
+                        if own.as_deref() == Some(attribute(n, "numId")) {
+                            own = None
+                        }
+                    }
                     "abstractNum" => definition = definition.max(id("abstractNumId") + 1),
                     _ => (),
                 }
             }
         }
-        let number = (number + 1 + self.lists.len() as u32).to_string();
+        own = own.filter(|own| self.lists.iter().all(|(_, id)| id != own));
+        let mut next = number.saturating_add(1);
+        while self.lists.iter().any(|(_, id)| *id == next.to_string()) {
+            next = next.saturating_add(1)
+        }
+        let number = own.unwrap_or_else(|| next.to_string());
         let definition = definition + self.lists.len() as u32;
         match style {
             Some(style) => abstract_list_xml(definition as usize, style, &mut self.abstracts),
@@ -1911,6 +1932,7 @@ impl<'a> Placing<'_, 'a> {
                 )
             }),
             item: Some(i),
+            count: 0,
             text: false,
             xml: if holder {
                 String::new()
@@ -1969,6 +1991,7 @@ impl<'a> Placing<'_, 'a> {
                 around,
                 run,
                 item: Some(i),
+                count: 1,
                 text: false,
                 xml: saver.slice(item.node).to_owned(),
             });
@@ -1985,6 +2008,7 @@ impl<'a> Placing<'_, 'a> {
             if offset > 0 && last.text && last.item == Some(i) && last.run == run && last.around == around
             {
                 last.xml.push_str(&text);
+                last.count += 1;
                 return Ok(());
             }
         }
@@ -1992,6 +2016,7 @@ impl<'a> Placing<'_, 'a> {
             around,
             run,
             item: Some(i),
+            count: 1,
             text: true,
             xml: text,
         });
@@ -2096,6 +2121,7 @@ impl<'a> Placing<'_, 'a> {
             around,
             run,
             item: None,
+            count: 0,
             text,
             xml,
         });
@@ -2125,6 +2151,24 @@ fn append(data: &[u8], elements: &str) -> Result<String> {
         &raw[..range.start],
         &raw[range.end..]
     ))
+}
+/// A part that names its own namespace `w`, whatever else it calls it.
+fn with_prefix(data: &[u8]) -> Result<String> {
+    let tree = xml(data)?;
+    let root = tree.root_element();
+    let mut text = String::from_utf8_lossy(data).into_owned();
+    let own = root.tag_name().namespace();
+    match (root.lookup_namespace_uri(Some("w")), own) {
+        (Some(w), Some(own)) if w == own => (),
+        (None, Some(own)) => {
+            let start = root.range().start;
+            let head = element_head(&text[start..]);
+            let at = start + text[start..start + head].trim_end_matches(['>', '/']).len();
+            text.insert_str(at, &format!(" xmlns:w=\"{own}\""))
+        }
+        _ => return Err("the document uses markup that cannot be edited safely"),
+    }
+    Ok(text)
 }
 fn insert_numbering(data: &[u8], abstracts: &str, numbers: &str) -> Result<String> {
     let tree = xml(data)?;
@@ -2192,6 +2236,12 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     };
     if side(doc) != side(&read) {
         return Err("header, footer, note or comment changes cannot be saved into this file yet");
+    }
+    // Paragraphs number themselves by lists the file defines.
+    if read.lists.iter().any(|(id, style)| {
+        doc.lists.get(id) != Some(style) && doc.any_paragraph(|p| p.format.list == *id)
+    }) {
+        return Err("list definition changes cannot be saved into this file yet");
     }
     let parts = unpack(&origin.0)?;
     let path = main_part(&parts)?.unwrap_or_else(|| "word/document.xml".to_owned());
@@ -2373,9 +2423,8 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
              <w:{content} xmlns:w=\"{w}\"></w:{content}>"
         );
         let data = parts.get(&part).map_or(blank.as_bytes(), |d| d);
-        if xml(data)?.root_element().lookup_namespace_uri(Some("w")) != Some(w) {
-            return Err("the document uses markup that cannot be edited safely");
-        }
+        let data = with_prefix(data)?;
+        let data = data.as_bytes();
         let text = if content == "numbering" {
             insert_numbering(data, &abstracts, &numbers)?
         } else {
@@ -2430,7 +2479,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     if reopened.incomplete() {
         return Err("serialized docx exceeds reader budgets");
     }
-    if outline(&reopened) != outline(doc)
+    if outline(&reopened, false) != outline(doc, true)
         || reopened.sections.len() != doc.sections.len()
         || side(&reopened) != side(doc)
     {

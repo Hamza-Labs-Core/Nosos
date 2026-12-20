@@ -104,6 +104,10 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Unsupported,
     ),
     (
+        "list definition changes cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
         "page setup changes cannot be saved into this file yet",
         ErrorKind::Unsupported,
     ),
@@ -166,6 +170,10 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Other,
     ),
     ("this edit would damage an object in the text", ErrorKind::Other),
+    (
+        "this edit would delete an object the page does not show",
+        ErrorKind::Other,
+    ),
     (
         "this edit would split a content control, such as a form field",
         ErrorKind::Other,
