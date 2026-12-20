@@ -2,8 +2,8 @@
 // A GUI program on Windows: starting it from the Start menu opens no console
 // window. `console` keeps the command line and the errors working.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-mod console;
 mod picker;
+use maktab_kit::console;
 use nosos_slint::nosos_core::{
     self,
     edit::EditSession,
