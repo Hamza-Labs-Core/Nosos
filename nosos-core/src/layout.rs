@@ -43,15 +43,19 @@ pub struct Page {
 }
 impl Page {
     pub fn hit(&self, x: f32, y: f32) -> nosos_text::Caret {
-        let distance = |b: Rect| {
-            (b.x - x)
-                .max(x - b.x - b.w)
-                .max(0.)
-                .hypot((b.y - y).max(y - b.y - b.h).max(0.))
-        };
+        // The row comes first: a point below the last line belongs to that
+        // line, however short it is, and a point past a line's end to that
+        // line. Only lines on the same row are told apart by how far across
+        // the point is.
+        let down = |b: Rect| (b.y - y).max(y - b.y - b.h).max(0.);
+        let across = |b: Rect| (b.x - x).max(x - b.x - b.w).max(0.);
         self.lines
             .iter()
-            .min_by(|a, b| distance(a.bounds).total_cmp(&distance(b.bounds)))
+            .min_by(|a, b| {
+                down(a.bounds)
+                    .total_cmp(&down(b.bounds))
+                    .then(across(a.bounds).total_cmp(&across(b.bounds)))
+            })
             .map_or(
                 nosos_text::Caret {
                     byte: 0,
