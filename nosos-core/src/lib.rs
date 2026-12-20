@@ -148,6 +148,26 @@ pub struct Document {
     /// without it that holds only Latin text or numbers then stays a
     /// left-to-right unit inside a right-to-left paragraph. False for ODF.
     pub directed_runs: bool,
+    /// How each DOCX list numbers its items, by numbering instance (`w:numId`),
+    /// with level overrides applied. Editors label list markers from it again
+    /// when items move, and the writer saves it.
+    pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
+}
+
+/// How one level of a list labels its items: the first number, the number
+/// format (`decimal`, `lowerLetter`, `bullet`, ...) and the label pattern, with
+/// `%1` to `%9` standing for the numbers of the levels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListLevel {
+    pub start: usize,
+    pub format: Arc<str>,
+    pub text: Arc<str>,
+}
+
+/// The nine levels of a list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ListStyle {
+    pub levels: [ListLevel; 9],
 }
 
 impl Document {

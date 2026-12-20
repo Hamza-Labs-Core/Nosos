@@ -222,7 +222,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
+fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
     match p.format.list.as_ref() {
         "bullet" => return 0,
         "decimal" | "ordered" => return 1,
@@ -255,7 +255,7 @@ fn is_zero_list_id(list: &str) -> bool {
     !list.is_empty() && list.bytes().all(|b| b == b'0')
 }
 
-pub(crate) fn canonical_imported_num_id(list: &str) -> Option<String> {
+fn canonical_imported_num_id(list: &str) -> Option<String> {
     if list.is_empty() || !list.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -737,6 +737,43 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         }
         numbering.push_str("</w:abstractNum>");
     }
+    // An imported list keeps its own levels: what it numbers with, from where, and
+    // how its labels read, so the file opens again looking as it did.
+    let mut custom: Vec<(&str, usize)> = Vec::new();
+    for (k, (id, _)) in num_defs.iter().enumerate() {
+        let Some(style) = doc
+            .lists
+            .iter()
+            .find(|(list, _)| canonical_imported_num_id(list).as_deref() == Some(id.as_str()))
+            .map(|(_, style)| style)
+        else {
+            continue;
+        };
+        let abs_id = 3 + k;
+        numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
+        for (ilvl, level) in style.levels.iter().enumerate() {
+            let format: &str = if level.format.is_empty() {
+                "decimal"
+            } else {
+                &level.format
+            };
+            let text = if level.text.is_empty() {
+                format!("%{}.", ilvl + 1)
+            } else {
+                level.text.to_string()
+            };
+            numbering.push_str(&format!(
+                "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
+                level.start
+            ));
+            escape_xml_attr(format, &mut numbering);
+            numbering.push_str("\"/><w:lvlText w:val=\"");
+            escape_xml_attr(&text, &mut numbering);
+            numbering.push_str("\"/></w:lvl>");
+        }
+        numbering.push_str("</w:abstractNum>");
+        custom.push((id, abs_id));
+    }
     if num_defs.is_empty() {
         numbering.push_str(
             "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
@@ -745,8 +782,12 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         );
     } else {
         for (id, abs_kind) in &num_defs {
+            let abs = custom
+                .iter()
+                .find(|(custom, _)| *custom == id.as_str())
+                .map_or(usize::from(*abs_kind), |(_, abs)| *abs);
             numbering.push_str(&format!(
-                "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{abs_kind}\"/></w:num>"
+                "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{abs}\"/></w:num>"
             ));
         }
     }
@@ -1221,105 +1262,259 @@ mod tests {
     use super::*;
     use crate::edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch};
 
-    fn list_document(list: &str, markers: &[&str], levels: &[usize]) -> Document {
-        let mut doc = Document::default();
-        for (n, (marker, level)) in markers.iter().zip(levels).enumerate() {
-            let format = Format {
-                list: list.into(),
-                level: *level,
-                ..Default::default()
-            };
-            doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
-                format: format.clone(),
-                runs: vec![
-                    crate::Run {
-                        text: (*marker).into(),
-                        format: Format {
-                            generated_marker: true,
-                            ..format
-                        },
-                        picture: None,
-                    },
-                    crate::Run {
-                        text: format!("Item {n}"),
-                        format: Format::default(),
-                        picture: None,
-                    },
-                ],
-            })));
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// A DOCX package with the given numbering definitions and body.
+    fn numbered_docx(numbering: &str, body: &str) -> Vec<u8> {
+        let document = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>"
+        );
+        let numbering = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:numbering xmlns:w=\"{W}\">{numbering}</w:numbering>"
+        );
+        let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+            <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
+            <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+            <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+            <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+            </Types>";
+        let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+            <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+            <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\
+            </Relationships>";
+        let mut zip = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, part) in [
+            ("[Content_Types].xml", types.to_string()),
+            ("_rels/.rels", rels.to_string()),
+            ("word/document.xml", document),
+            ("word/numbering.xml", numbering),
+        ] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, part.as_bytes()).unwrap();
         }
-        doc
+        zip.finish().unwrap().into_inner()
     }
 
-    fn markers(doc: &Document) -> Vec<String> {
-        doc.blocks
-            .iter()
-            .filter_map(|block| match block {
-                Block::Paragraph(p) => Some(
-                    p.runs
-                        .iter()
-                        .find(|r| r.format.generated_marker)
-                        .map_or(String::new(), |r| r.text.clone()),
-                ),
-                _ => None,
+    /// One abstract list and its numbering instance. `levels` gives numFmt and
+    /// lvlText per level, from level 0; `start_over` overrides level 0's start.
+    fn list_def(num: u32, levels: &[(&str, &str)], start_over: Option<u32>) -> String {
+        let mut out = format!("<w:abstractNum w:abstractNumId=\"{num}\">");
+        for (ilvl, (format, text)) in levels.iter().enumerate() {
+            out.push_str(&format!(
+                "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"{format}\"/>\
+                 <w:lvlText w:val=\"{text}\"/></w:lvl>"
+            ));
+        }
+        out.push_str("</w:abstractNum>");
+        out
+            + &format!("<w:num w:numId=\"{num}\"><w:abstractNumId w:val=\"{num}\"/>")
+            + &start_over.map_or(String::new(), |start| {
+                format!("<w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"{start}\"/></w:lvlOverride>")
             })
-            .collect()
+            + "</w:num>"
+    }
+
+    fn item(num: &str, level: usize, text: &str) -> String {
+        format!(
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"{level}\"/><w:numId w:val=\"{num}\"/></w:numPr></w:pPr>\
+             <w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>"
+        )
+    }
+
+    fn plain(text: &str) -> String {
+        format!("<w:p><w:r><w:t xml:space=\"preserve\">{text}</w:t></w:r></w:p>")
+    }
+
+    /// The text of every paragraph, markers included, table cells in order.
+    fn texts(doc: &Document) -> Vec<String> {
+        let text = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect::<String>();
+        let mut out = Vec::new();
+        for block in &doc.blocks {
+            match block {
+                Block::Paragraph(p) => out.push(text(p)),
+                Block::Table(rows) => {
+                    for cell in rows.iter().flatten() {
+                        out.extend(cell.paragraphs.iter().map(text));
+                    }
+                }
+                Block::Break => {}
+            }
+        }
+        out
+    }
+
+    /// What the edited document reads, checked against what it reads once saved
+    /// and opened again.
+    fn reads(s: &EditSession) -> Vec<String> {
+        let now = texts(s.document());
+        let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
+        assert_eq!(now, texts(&reopened), "save and reopen reads the same");
+        now
+    }
+
+    fn level(s: &mut EditSession, block: usize, level: usize) {
+        s.apply_paragraph_format(
+            block,
+            block,
+            &ParaFormatPatch {
+                level: Some(level),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    fn open(numbering: &str, body: &str) -> EditSession {
+        EditSession::open(&numbered_docx(numbering, body)).unwrap()
     }
 
     #[test]
-    fn a_list_item_changing_level_is_numbered_at_once_as_it_reads_after_saving() {
-        for (list, first) in [("1", "1.  "), ("5", "•  "), ("3", "أ.  ")] {
-            let start: Vec<&str> = match first {
-                "1.  " => vec!["1.  ", "2.  ", "3.  ", "4.  "],
-                "•  " => vec!["•  "; 4],
-                _ => vec!["أ.  ", "ب.  ", "ج.  ", "د.  "],
-            };
-            let mut s = EditSession::from_document(list_document(list, &start, &[0, 0, 0, 0]));
-            // Tab on the second and third items: they start counting at their level.
-            for block in [1, 2] {
-                s.apply_paragraph_format(
-                    block,
-                    block,
-                    &ParaFormatPatch {
-                        level: Some(1),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-            }
-            let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
-            assert_eq!(markers(s.document()), markers(&reopened), "list {list}");
-            let expected: Vec<&str> = match first {
-                "1.  " => vec!["1.  ", "1.  ", "2.  ", "2.  "],
-                "•  " => vec!["•  "; 4],
-                _ => vec!["أ.  ", "أ.  ", "ب.  ", "ب.  "],
-            };
-            assert_eq!(markers(s.document()), expected, "list {list}");
-
+    fn a_list_item_changing_level_keeps_its_lists_own_numbering() {
+        let alpha = [("lowerLetter", "%1."), ("lowerRoman", "%2)")];
+        let legal = [("decimal", "%1."), ("decimal", "%1.%2.")];
+        let abjad = [("arabicAbjad", "%1-"), ("arabicAbjad", "%2-")];
+        let bullet = [("bullet", "o"), ("bullet", "-")];
+        for (levels, before, after) in [
+            (
+                &alpha,
+                ["a.  A", "b.  B", "c.  C", "d.  D"],
+                ["a.  A", "i)  B", "ii)  C", "b.  D"],
+            ),
+            (
+                &legal,
+                ["1.  A", "2.  B", "3.  C", "4.  D"],
+                ["1.  A", "1.1.  B", "1.2.  C", "2.  D"],
+            ),
+            (
+                &abjad,
+                ["أ-  A", "ب-  B", "ج-  C", "د-  D"],
+                ["أ-  A", "أ-  B", "ب-  C", "ب-  D"],
+            ),
+            (
+                &bullet,
+                ["•  A", "•  B", "•  C", "•  D"],
+                ["•  A", "•  B", "•  C", "•  D"],
+            ),
+        ] {
+            let body = ["A", "B", "C", "D"].map(|t| item("1", 0, t)).concat();
+            let mut s = open(&list_def(1, levels, None), &body);
+            assert_eq!(reads(&s), before);
+            level(&mut s, 1, 1);
+            level(&mut s, 2, 1);
+            assert_eq!(reads(&s), after);
             // One undo takes back the level and the numbers with it.
             assert!(s.undo());
-            let once: Vec<&str> = match first {
-                "1.  " => vec!["1.  ", "1.  ", "2.  ", "3.  "],
-                "•  " => vec!["•  "; 4],
-                _ => vec!["أ.  ", "أ.  ", "ب.  ", "ج.  "],
-            };
-            assert_eq!(markers(s.document()), once, "list {list}");
-
-            // An item leaving the list renumbers the items after it.
-            s.apply_paragraph_format(
-                0,
-                0,
-                &ParaFormatPatch {
-                    list: Some("".into()),
-                    level: Some(0),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
-            assert_eq!(markers(s.document()), markers(&reopened), "list {list}");
-            assert_eq!(markers(s.document())[0], "", "list {list}");
+            assert!(s.undo());
+            assert_eq!(reads(&s), before);
         }
+    }
+
+    #[test]
+    fn numbering_keeps_its_start_and_runs_on_across_plain_paragraphs_and_tables() {
+        let decimal = [("decimal", "%1."), ("decimal", "%2.")];
+        let body = item("1", 0, "A")
+            + &item("1", 0, "B")
+            + &plain("Between")
+            + &item("1", 0, "C")
+            + "<w:tbl><w:tr><w:tc>"
+            + &item("1", 0, "Cell")
+            + "</w:tc></w:tr></w:tbl>"
+            + &item("1", 0, "D");
+        let mut s = open(&list_def(1, &decimal, Some(5)), &body);
+        assert_eq!(
+            reads(&s),
+            ["5.  A", "6.  B", "Between", "7.  C", "8.  Cell", "9.  D"]
+        );
+        level(&mut s, 1, 1);
+        assert_eq!(
+            reads(&s),
+            ["5.  A", "1.  B", "Between", "6.  C", "7.  Cell", "8.  D"]
+        );
+        // Leaving the list: the items after it count one fewer.
+        s.apply_paragraph_format(
+            0,
+            0,
+            &ParaFormatPatch {
+                list: Some("".into()),
+                level: Some(0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reads(&s),
+            ["A", "1.  B", "Between", "5.  C", "6.  Cell", "7.  D"]
+        );
+    }
+
+    #[test]
+    fn only_the_list_that_changed_is_numbered_again() {
+        let decimal = [("decimal", "%1."), ("decimal", "%2.")];
+        let letters = [("upperLetter", "%1)"), ("lowerLetter", "%2)")];
+        let numbering = list_def(1, &decimal, None) + &list_def(2, &letters, None);
+        let body = item("1", 0, "A")
+            + &item("2", 0, "X")
+            + &item("1", 0, "B")
+            + &item("2", 0, "Y")
+            + &item("1", 0, "C");
+        let mut s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["1.  A", "A)  X", "2.  B", "B)  Y", "3.  C"]);
+        level(&mut s, 2, 1);
+        assert_eq!(reads(&s), ["1.  A", "A)  X", "1.  B", "B)  Y", "2.  C"]);
+        level(&mut s, 3, 1);
+        assert_eq!(reads(&s), ["1.  A", "A)  X", "1.  B", "a)  Y", "2.  C"]);
+    }
+
+    #[test]
+    fn enter_in_a_list_item_starts_the_next_item_and_a_join_renumbers() {
+        let decimal = [("decimal", "%1."), ("decimal", "%2.")];
+        let body = item("1", 0, "AX") + &item("1", 0, "B") + &item("1", 0, "C");
+        let mut s = open(&list_def(1, &decimal, None), &body);
+        // Enter between "A" and "X": X is the second item, as in Word.
+        let at = s.split_paragraph(DocPos::new(0, "1.  A".len())).unwrap();
+        assert_eq!(at, DocPos::new(1, "2.  ".len()));
+        assert_eq!(reads(&s), ["1.  A", "2.  X", "3.  B", "4.  C"]);
+        // Enter at the start of an item's text puts an empty item before it.
+        let at = s.split_paragraph(DocPos::new(2, "3.  ".len())).unwrap();
+        assert_eq!(at, DocPos::new(3, "4.  ".len()));
+        assert_eq!(reads(&s), ["1.  A", "2.  X", "3.  ", "4.  B", "5.  C"]);
+        // A split inside the marker splits after it.
+        s.split_paragraph(DocPos::new(4, 1)).unwrap();
+        assert_eq!(
+            reads(&s),
+            ["1.  A", "2.  X", "3.  ", "4.  B", "5.  ", "6.  C"]
+        );
+        // Joining an item to the one before takes its text, not its marker.
+        let at = s.merge_with_previous(5).unwrap();
+        assert_eq!(at, DocPos::new(4, "5.  ".len()));
+        assert_eq!(reads(&s), ["1.  A", "2.  X", "3.  ", "4.  B", "5.  C"]);
+        let at = s.merge_with_previous(1).unwrap();
+        assert_eq!(at, DocPos::new(0, "1.  A".len()));
+        assert_eq!(reads(&s), ["1.  AX", "2.  ", "3.  B", "4.  C"]);
+        // Each is one undo step.
+        assert!(s.undo());
+        assert_eq!(reads(&s), ["1.  A", "2.  X", "3.  ", "4.  B", "5.  C"]);
+    }
+
+    #[test]
+    fn hostile_numbering_is_labelled_as_the_reader_labels_it() {
+        // A numbering instance with no abstract definition, one that does not
+        // exist, and a level past the deepest.
+        let numbering = "<w:num w:numId=\"4\"><w:abstractNumId w:val=\"99\"/></w:num>";
+        let body = item("4", 0, "A")
+            + &item("4", 0, "B")
+            + &item("7", 0, "C")
+            + &item("7", 12, "D")
+            + &item("7", 12, "E");
+        let mut s = open(numbering, &body);
+        let before = reads(&s);
+        assert_eq!(before[0], "1.  A");
+        level(&mut s, 1, 1);
+        reads(&s);
+        level(&mut s, 4, 0);
+        reads(&s);
     }
 
     #[test]

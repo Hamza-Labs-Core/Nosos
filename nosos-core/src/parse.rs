@@ -80,7 +80,46 @@ fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
-pub(crate) fn number(n: usize, kind: &str) -> String {
+impl crate::ListStyle {
+    /// Count one more item at `level` and label it, as Word does: numbers of
+    /// deeper levels start again, and the pattern takes the number of each
+    /// level up to this one. `counts` holds each level's number plus one, so a
+    /// list starting at zero is told from one not started. The flag is set
+    /// when a label grows absurdly long and a bullet stands in for it.
+    pub(crate) fn next_label(&self, counts: &mut [usize; 9], level: usize) -> (String, bool) {
+        let i = level.min(8);
+        let this = &self.levels[i];
+        counts[i] = if counts[i] == 0 {
+            this.start.saturating_add(1)
+        } else {
+            counts[i].saturating_add(1)
+        };
+        counts[i + 1..].fill(0);
+        match &*this.format {
+            "none" => return (String::new(), false),
+            "bullet" => return ("•  ".into(), false),
+            _ => {}
+        }
+        let mut label = if this.text.is_empty() {
+            format!("%{}.", i + 1)
+        } else {
+            this.text.to_string()
+        };
+        for (j, count) in counts.iter().enumerate().take(i + 1) {
+            let base = &self.levels[j];
+            label = label.replace(
+                &format!("%{}", j + 1),
+                &number(count.checked_sub(1).unwrap_or(base.start), &base.format),
+            );
+            if label.len() > 4096 {
+                return ("•  ".into(), true);
+            }
+        }
+        (format!("{label}  "), false)
+    }
+}
+
+fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
@@ -755,6 +794,13 @@ impl<'a> Reader<'a> {
             });
         }
         let i = f.level.min(8);
+        if let Some(style) = self.doc.lists.get(&*f.list) {
+            let counts = self.counters.entry(f.list.to_string()).or_default();
+            let (label, absurd) = style.next_label(counts, i);
+            self.doc.truncated |= absurd;
+            self.charge(label.len())?;
+            return Ok(label);
+        }
         let num = self.numbering.get(&*f.list).copied();
         let abstract_num = num.and_then(|a| self.abstracts.get(value(a, "abstractNumId")).copied());
         for node in [num, abstract_num].into_iter().flatten() {
@@ -784,40 +830,24 @@ impl<'a> Reader<'a> {
                 .min(1_000_000);
             (start, field("numFmt"), field("lvlText"))
         };
-        let (start, kind, pattern) = level(i);
+        // The list's levels are read once and kept: editors label markers again
+        // from them, and the writer saves them.
+        let mut style = crate::ListStyle::default();
+        for (j, slot) in style.levels.iter_mut().enumerate() {
+            let (start, format, text) = level(j);
+            *slot = crate::ListLevel {
+                start,
+                format: format.into(),
+                text: text.into(),
+            };
+        }
         let counts = self.counters.entry(f.list.to_string()).or_default();
-        // Values are stored plus one so a zero start is distinguishable from unset.
-        counts[i] = if counts[i] == 0 {
-            start + 1
-        } else {
-            counts[i] + 1
-        };
-        counts[i + 1..].fill(0);
-        if kind == "none" {
-            return Ok(String::new());
-        }
-        if kind == "bullet" {
-            return Ok("•  ".into());
-        }
-        let mut label = if pattern.is_empty() {
-            format!("%{}.", i + 1)
-        } else {
-            pattern.to_string()
-        };
-        for (j, count) in counts.iter().enumerate().take(i + 1) {
-            let (base, fmt, _) = level(j);
-            label = label.replace(
-                &format!("%{}", j + 1),
-                &number(count.checked_sub(1).unwrap_or(base), fmt),
-            );
-            if label.len() > 4096 {
-                // One absurd label costs its own marker, not the document.
-                self.doc.truncated = true;
-                return Ok("•  ".into());
-            }
-        }
+        let (label, absurd) = style.next_label(counts, i);
+        self.doc.lists.insert(f.list.clone(), style);
+        // One absurd label costs its own marker, not the document.
+        self.doc.truncated |= absurd;
         self.charge(label.len())?;
-        Ok(format!("{label}  "))
+        Ok(label)
     }
     fn section(&mut self, n: Node<'_>) -> Section {
         let old = std::mem::take(&mut self.doc.section);
