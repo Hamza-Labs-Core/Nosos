@@ -92,7 +92,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| See pictures | In the line and floating, for PNG and JPEG | EMF, WMF and SVG | Medium | L | T `inline_png`, `wide_image_keeps_aspect_ratio` |
+| See pictures | In the line and floating, for PNG, JPEG, GIF and BMP | EMF, WMF and SVG | Medium | L | T `inline_png`, `wide_image_keeps_aspect_ratio` |
 | Insert, replace, delete a picture | Nothing. Paste takes text only | All of it, with paste and drop | High | M | R |
 | Resize, move, wrap text | Nothing | Handles on the page, a few clear wrapping choices, a description for screen readers | High | L | R |
 | Text boxes, shapes | The words in a text box are kept; the shape is not drawn | Drawing simple shapes | Medium | L | T `text_box_content_kept` |
