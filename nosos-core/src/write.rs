@@ -25,6 +25,8 @@ const NUMBERING_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 const HYPERLINK_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+const IMAGE_REL_TYPE: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 const OFFICE_DOC_REL_TYPE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
 
@@ -222,16 +224,29 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     Ok(())
 }
 
-fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
+fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
     match p.format.list.as_ref() {
         "bullet" => return 0,
         "decimal" | "ordered" => return 1,
         "arabic" => return 2,
         _ => {}
     }
+    // A list with levels of its own says what it numbers with.
+    if let Some(style) = lists.get(&p.format.list) {
+        return match &*style.levels[p.format.level.min(8)].format {
+            "bullet" | "none" => 0,
+            "arabicAbjad" | "arabicAlpha" => 2,
+            _ => 1,
+        };
+    }
     if let Some(marker) = p.runs.iter().find(|r| r.format.generated_marker) {
         let trimmed = marker.text.trim();
         if let Some(first) = trimmed.chars().next() {
+            // An `o` alone is the bullet Word draws for a second level; `o.`
+            // or `o)` is a letter.
+            if first == 'o' && trimmed.len() > 1 {
+                return 1;
+            }
             if matches!(
                 first,
                 '•' | '◦'
@@ -252,6 +267,21 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
                     | '⬥'
                     | '−'
                     | '→'
+                    | '●'
+                    | '□'
+                    | '◆'
+                    | '➔'
+                    | '⇨'
+                    | '☑'
+                    | '☒'
+                    | '♦'
+                    | '✔'
+                    | '✘'
+                    | '☐'
+                    | '▲'
+                    | '▼'
+                    | '◀'
+                    | '▶'
             ) {
                 return 0;
             }
@@ -268,6 +298,46 @@ fn infer_list_abstract_kind(p: &Paragraph) -> u8 {
     }
 }
 
+type Lists = std::collections::BTreeMap<std::sync::Arc<str>, crate::ListStyle>;
+
+/// The numbering instances a save writes, as it goes through the paragraphs.
+struct Numbering<'d> {
+    lists: &'d Lists,
+    /// Each numbering instance, with the canonical abstract list it falls back to.
+    defs: Vec<(String, u8)>,
+    /// The instance each canonical kind of authored list was given.
+    authored: [Option<String>; 3],
+    /// Lists built by hand with levels of their own, by the instance each was
+    /// given, so each keeps its own numbering.
+    named: Vec<(&'d str, String)>,
+}
+impl Numbering<'_> {
+    fn unused_id(&self, preferred: &str) -> String {
+        if !self.defs.iter().any(|(id, _)| id == preferred) {
+            return preferred.to_string();
+        }
+        let mut candidate = 100u32;
+        loop {
+            let s = candidate.to_string();
+            if !self.defs.iter().any(|(id, _)| id == &s) {
+                break s;
+            }
+            candidate = candidate.saturating_add(1);
+        }
+    }
+    /// The list and levels a numbering instance writes, if it has levels of its own.
+    fn style(&self, id: &str) -> Option<(&str, &crate::ListStyle)> {
+        self.lists
+            .iter()
+            .find(|(list, _)| canonical_imported_num_id(list).as_deref() == Some(id))
+            .map(|(list, style)| (&**list, style))
+            .or_else(|| {
+                let (list, _) = self.named.iter().find(|(_, named)| named == id)?;
+                self.lists.get_key_value(*list).map(|(l, s)| (&**l, s))
+            })
+    }
+}
+
 fn is_zero_list_id(list: &str) -> bool {
     !list.is_empty() && list.bytes().all(|b| b == b'0')
 }
@@ -280,57 +350,54 @@ fn canonical_imported_num_id(list: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
-fn reserve_imported_num_id(p: &Paragraph, num_defs: &mut Vec<(String, u8)>) {
+fn reserve_imported_num_id(p: &Paragraph, num: &mut Numbering<'_>) {
     let Some(canon) = canonical_imported_num_id(p.format.list.as_ref()) else {
         return;
     };
-    if !num_defs.iter().any(|(id, _)| id == &canon) {
-        num_defs.push((canon, infer_list_abstract_kind(p)));
+    if !num.defs.iter().any(|(id, _)| id == &canon) {
+        let kind = infer_list_abstract_kind(p, num.lists);
+        num.defs.push((canon, kind));
     }
 }
 
-fn resolve_num_id(
-    p: &Paragraph,
-    num_defs: &mut Vec<(String, u8)>,
-    authored_ids: &mut [Option<String>; 3],
-) -> String {
-    let abs_kind = infer_list_abstract_kind(p);
+fn resolve_num_id(p: &Paragraph, num: &mut Numbering<'_>) -> String {
+    let abs_kind = infer_list_abstract_kind(p, num.lists);
     if let Some(canon) = canonical_imported_num_id(p.format.list.as_ref()) {
-        if !num_defs.iter().any(|(id, _)| id == &canon) {
-            num_defs.push((canon.clone(), abs_kind));
+        if !num.defs.iter().any(|(id, _)| id == &canon) {
+            num.defs.push((canon.clone(), abs_kind));
         }
         return canon;
     }
-    if let Some(ref existing) = authored_ids[abs_kind as usize] {
+    if let Some((list, _)) = num.lists.get_key_value(&p.format.list) {
+        if let Some((_, id)) = num.named.iter().find(|(named, _)| *named == &**list) {
+            return id.clone();
+        }
+        let id = num.unused_id("100");
+        num.defs.push((id.clone(), abs_kind));
+        num.named.push((list, id.clone()));
+        return id;
+    }
+    if let Some(ref existing) = num.authored[abs_kind as usize] {
         return existing.clone();
     }
-    let preferred = match abs_kind {
+    let chosen = num.unused_id(match abs_kind {
         0 => "1",
         2 => "3",
         _ => "2",
-    };
-    let chosen = if !num_defs.iter().any(|(id, _)| id == preferred) {
-        preferred.to_string()
-    } else {
-        let mut candidate = 100u32;
-        loop {
-            let s = candidate.to_string();
-            if !num_defs.iter().any(|(id, _)| id == &s) {
-                break s;
-            }
-            candidate = candidate.saturating_add(1);
-        }
-    };
-    num_defs.push((chosen.clone(), abs_kind));
-    authored_ids[abs_kind as usize] = Some(chosen.clone());
+    });
+    num.defs.push((chosen.clone(), abs_kind));
+    num.authored[abs_kind as usize] = Some(chosen.clone());
     chosen
 }
 
-/// One level of a list: start, number format and label from the model, with the
-/// source's other properties (indents, label font, justification, suffix, restart,
-/// legal numbering) as they were. A level the source did not define numbers in
-/// decimals. A bullet or unnumbered level with no label keeps none.
-fn write_list_level(ilvl: usize, level: &crate::ListLevel, out: &mut String) {
+/// One level of a list: start, number format, restart, legal numbering and
+/// label from the model, with the source's other properties (paragraph style,
+/// suffix, picture bullet, justification, indents, label font) rebuilt from the
+/// allow-list, in schema order. A level the source did not define numbers in
+/// decimals. A bullet or unnumbered level with no label keeps none. A picture
+/// bullet is named only while the file holds it.
+fn write_list_level(ilvl: usize, level: &crate::ListLevel, pictures: &[&str], out: &mut String) {
+    use crate::numbering::{rebuilt, AFTER_TEXT, BEFORE_TEXT};
     let format: &str = if level.format.is_empty() {
         "decimal"
     } else {
@@ -341,40 +408,41 @@ fn write_list_level(ilvl: usize, level: &crate::ListLevel, out: &mut String) {
     } else {
         level.text.to_string()
     };
+    let [style, suffix] =
+        <[String; 2]>::try_from(rebuilt(&level.before_text, &BEFORE_TEXT)).unwrap_or_default();
+    let mut after = rebuilt(&level.after_text, &AFTER_TEXT);
+    let picture = std::mem::take(&mut after[0]);
     out.push_str(&format!(
         "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
         level.start
     ));
     escape_xml_attr(format, out);
     out.push_str("\"/>");
-    out.push_str(kept_xml(&level.before_text));
+    if let Some(restart) = level.restart {
+        out.push_str(&format!("<w:lvlRestart w:val=\"{}\"/>", restart.min(9)));
+    }
+    out.push_str(&style);
+    if level.legal {
+        out.push_str("<w:isLgl/>");
+    }
+    out.push_str(&suffix);
     out.push_str("<w:lvlText w:val=\"");
     escape_xml_attr(&text, out);
     out.push_str("\"/>");
-    out.push_str(kept_xml(&level.after_text));
+    let named = roxmltree::Document::parse(&format!("<w:x xmlns:w=\"{W_NS}\">{picture}</w:x>"))
+        .ok()
+        .and_then(|tree| {
+            let id = tree.root_element().first_element_child()?;
+            id.attribute((W_NS, "val")).map(|v| pictures.contains(&v))
+        })
+        .unwrap_or(false);
+    if named {
+        out.push_str(&picture);
+    }
+    for piece in &after[1..] {
+        out.push_str(piece);
+    }
     out.push_str("</w:lvl>");
-}
-
-/// Level properties kept from the source, only while they are still well-formed
-/// WordprocessingML: a model built by hand cannot put arbitrary text in the file.
-fn kept_xml(xml: &str) -> &str {
-    if xml.is_empty() {
-        return "";
-    }
-    let wrapped = format!("<w:lvl xmlns:w=\"{W_NS}\">{xml}</w:lvl>");
-    let ok = roxmltree::Document::parse(&wrapped).is_ok_and(|tree| {
-        tree.root_element().children().all(|c| c.is_element())
-            && tree.descendants().filter(|d| d.is_element()).all(|d| {
-                d.tag_name().namespace() == Some(W_NS)
-                    && d.attributes()
-                        .all(|a| a.namespace().is_none_or(|n| n == W_NS))
-            })
-    });
-    if ok {
-        xml
-    } else {
-        ""
-    }
 }
 
 fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
@@ -401,8 +469,7 @@ fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
 fn write_para_xml(
     p: &Paragraph,
     hyperlinks: &mut Vec<(String, String)>,
-    num_defs: &mut Vec<(String, u8)>,
-    authored_ids: &mut [Option<String>; 3],
+    num: &mut Numbering<'_>,
     trailing_section: Option<&crate::Section>,
     out: &mut String,
 ) {
@@ -420,7 +487,7 @@ fn write_para_xml(
         ppr.push_str("<w:pageBreakBefore/>");
     }
     if !f.list.is_empty() && !is_zero_list_id(f.list.as_ref()) {
-        let num_id = resolve_num_id(p, num_defs, authored_ids);
+        let num_id = resolve_num_id(p, num);
         ppr.push_str(&format!(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
@@ -572,18 +639,22 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
-    let mut num_defs: Vec<(String, u8)> = Vec::new();
-    let mut authored_ids: [Option<String>; 3] = [None, None, None];
+    let mut num = Numbering {
+        lists: &doc.lists,
+        defs: Vec::new(),
+        authored: [None, None, None],
+        named: Vec::new(),
+    };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
     for block in &doc.blocks {
         match block {
-            Block::Paragraph(p) => reserve_imported_num_id(p, &mut num_defs),
+            Block::Paragraph(p) => reserve_imported_num_id(p, &mut num),
             Block::Table(rows) => {
                 for row in rows {
                     for cell in row {
                         for p in &cell.paragraphs {
-                            reserve_imported_num_id(p, &mut num_defs);
+                            reserve_imported_num_id(p, &mut num);
                         }
                     }
                 }
@@ -610,14 +681,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         match block {
             Block::Paragraph(p) => {
                 let first_sec = sec_at_end.first().copied();
-                write_para_xml(
-                    p,
-                    &mut hyperlinks,
-                    &mut num_defs,
-                    &mut authored_ids,
-                    first_sec,
-                    &mut body,
-                );
+                write_para_xml(p, &mut hyperlinks, &mut num, first_sec, &mut body);
                 for sec in sec_at_end.iter().skip(1) {
                     body.push_str("<w:p><w:pPr>");
                     write_sect_pr_xml(sec, &mut body);
@@ -705,14 +769,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
                             body.push_str("<w:p/>");
                         } else {
                             for p in &cell.paragraphs {
-                                write_para_xml(
-                                    p,
-                                    &mut hyperlinks,
-                                    &mut num_defs,
-                                    &mut authored_ids,
-                                    None,
-                                    &mut body,
-                                );
+                                write_para_xml(p, &mut hyperlinks, &mut num, None, &mut body);
                             }
                         }
                         body.push_str("</w:tc>");
@@ -732,17 +789,6 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     // Final section properties (`w:pgSz`, `w:pgMar`, `w:bidi`).
     write_sect_pr_xml(&doc.section, &mut body);
     body.push_str("</w:body></w:document>");
-
-    let content_types = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Types xmlns=\"{CT_NS}\">\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
-         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
-         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\
-         </Types>"
-    );
 
     let root_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
@@ -787,9 +833,69 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     styles.push_str("</w:styles>");
 
+    // Picture bullets keep their pictures, with the namespaces their XML uses
+    // declared on the numbering part's root. One that no longer fits what the
+    // part already holds is left out, and its levels draw a plain bullet.
+    let mut declared = format!("xmlns:w=\"{W_NS}\"");
+    let mut prefixes: Vec<(&str, &str)> = vec![];
+    let mut pictures = String::new();
+    let mut picture_ids: Vec<&str> = vec![];
+    let mut images: Vec<(&str, &str, &[u8])> = vec![];
+    for bullet in &doc.picture_bullets {
+        if picture_ids.contains(&&*bullet.id) {
+            continue;
+        }
+        let names_fit = bullet.namespaces.iter().all(|(prefix, uri)| {
+            crate::numbering::declarable(prefix, uri)
+                && prefixes
+                    .iter()
+                    .all(|(p, u)| *p != &**prefix || *u == &**uri)
+        });
+        let images_fit = bullet.images.iter().all(|image| {
+            let (rid, path, bytes) = (&image.rel, &image.path, &image.bytes);
+            crate::numbering::media_path(path)
+                && rid.len() <= 64
+                && rid.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && images.iter().all(|(r, p, b)| {
+                    (*r != &**rid || *p == &**path) && (*p != &**path || *b == &**bytes)
+                })
+        });
+        if !names_fit || !images_fit {
+            continue;
+        }
+        let mut with = declared.clone();
+        let mut added = vec![];
+        for (prefix, uri) in &bullet.namespaces {
+            if prefixes.iter().chain(&added).any(|(p, _)| *p == &**prefix) {
+                continue;
+            }
+            with.push_str(if prefix.is_empty() {
+                " xmlns"
+            } else {
+                " xmlns:"
+            });
+            with.push_str(prefix);
+            with.push_str("=\"");
+            escape_xml_attr(uri, &mut with);
+            with.push('"');
+            added.push((&**prefix, &**uri));
+        }
+        let Some(xml) = crate::numbering::picture_xml(bullet, &with) else {
+            continue;
+        };
+        declared = with;
+        prefixes.extend(added);
+        for image in &bullet.images {
+            if !images.iter().any(|(r, _, _)| *r == &*image.rel) {
+                images.push((&image.rel, &image.path, &image.bytes));
+            }
+        }
+        pictures.push_str(&xml);
+        picture_ids.push(&bullet.id);
+    }
     let mut numbering = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <w:numbering xmlns:w=\"{W_NS}\">"
+         <w:numbering {declared}>{pictures}"
     );
     for (abs_id, fmt) in [(0, "bullet"), (1, "decimal"), (2, "arabicAbjad")] {
         numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
@@ -808,41 +914,48 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     // An imported list keeps its own levels: what it numbers with, from where, how
     // its labels read and look, so the file opens again looking as it did. Lists
     // that share a count share one abstract list, so they go on sharing it.
+    // An abstract list keeps its own properties too (its id, kind, template,
+    // name and style link), so headings numbered by it stay linked; a second
+    // copy of it, for a list that overrides a level, keeps only its kind.
     let mut custom: Vec<(&str, usize)> = Vec::new();
-    let mut shared: Vec<(&str, usize)> = Vec::new();
-    for (id, _) in &num_defs {
-        let Some(style) = doc
-            .lists
-            .iter()
-            .find(|(list, _)| canonical_imported_num_id(list).as_deref() == Some(id.as_str()))
-            .map(|(_, style)| style)
-        else {
+    let mut shared: Vec<(std::sync::Arc<str>, usize)> = Vec::new();
+    let mut heads: Vec<&str> = Vec::new();
+    for (id, _) in &num.defs {
+        let Some((list, style)) = num.style(id) else {
             continue;
         };
-        if let Some((_, abs_id)) = shared
-            .iter()
-            .find(|(counter, _)| *counter == &*style.counter)
-        {
+        let key = style.count_key(list);
+        if let Some((_, abs_id)) = shared.iter().find(|(counter, _)| *counter == key) {
             custom.push((id, *abs_id));
             continue;
         }
         let abs_id = 3 + shared.len();
-        shared.push((&style.counter, abs_id));
+        shared.push((key, abs_id));
         custom.push((id, abs_id));
         numbering.push_str(&format!("<w:abstractNum w:abstractNumId=\"{abs_id}\">"));
+        let head = crate::numbering::rebuilt(&style.head, &crate::numbering::HEAD);
+        let copy = heads.contains(&&*style.head);
+        for (tag, piece) in crate::numbering::HEAD.iter().zip(&head) {
+            if !copy || *tag == "multiLevelType" {
+                numbering.push_str(piece);
+            }
+        }
+        if !style.head.is_empty() {
+            heads.push(&style.head);
+        }
         for (ilvl, level) in style.levels.iter().enumerate() {
-            write_list_level(ilvl, level, &mut numbering);
+            write_list_level(ilvl, level, &picture_ids, &mut numbering);
         }
         numbering.push_str("</w:abstractNum>");
     }
-    if num_defs.is_empty() {
+    if num.defs.is_empty() {
         numbering.push_str(
             "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
              <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/></w:num>\
              <w:num w:numId=\"3\"><w:abstractNumId w:val=\"2\"/></w:num>",
         );
     } else {
-        for (id, abs_kind) in &num_defs {
+        for (id, abs_kind) in &num.defs {
             let abs = custom
                 .iter()
                 .find(|(custom, _)| *custom == id.as_str())
@@ -854,7 +967,45 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     numbering.push_str("</w:numbering>");
 
-    let entries: [(&str, &[u8]); 6] = [
+    // The pictures picture bullets show, named by the numbering part's own
+    // relationships and typed by their file extensions.
+    let mut media_types = String::new();
+    let mut extensions: Vec<String> = vec![];
+    let mut numbering_rels = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Relationships xmlns=\"{REL_NS}\">"
+    );
+    for (rid, path, _) in &images {
+        let ext = path
+            .rsplit_once('.')
+            .map_or("", |(_, e)| e)
+            .to_ascii_lowercase();
+        if !extensions.contains(&ext) {
+            let kind = crate::numbering::image_type(path).unwrap_or("application/octet-stream");
+            media_types.push_str(&format!(
+                "<Default Extension=\"{ext}\" ContentType=\"{kind}\"/>"
+            ));
+            extensions.push(ext);
+        }
+        numbering_rels.push_str(&format!(
+            "<Relationship Id=\"{rid}\" Type=\"{IMAGE_REL_TYPE}\" Target=\""
+        ));
+        escape_xml_attr(path.trim_start_matches("word/"), &mut numbering_rels);
+        numbering_rels.push_str("\"/>");
+    }
+    numbering_rels.push_str("</Relationships>");
+    let content_types = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Types xmlns=\"{CT_NS}\">\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         {media_types}\
+         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\
+         </Types>"
+    );
+    let mut entries: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
         ("_rels/.rels", root_rels.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
@@ -862,6 +1013,14 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         ("word/numbering.xml", numbering.as_bytes()),
         ("word/document.xml", body.as_bytes()),
     ];
+    if !images.is_empty() {
+        entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
+    }
+    for (_, path, bytes) in &images {
+        if !entries.iter().any(|(name, _)| name == path) {
+            entries.push((path, bytes));
+        }
+    }
     for &(_, bytes) in &entries {
         if bytes.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized XML part exceeds reader 8 MiB limit");
@@ -1327,13 +1486,24 @@ mod tests {
 
     /// A DOCX package with the given numbering definitions and body.
     fn numbered_docx(numbering: &str, body: &str) -> Vec<u8> {
+        package_docx("", numbering, body, &[])
+    }
+
+    /// A package with a numbering part whose root declares `declared` too, and
+    /// `extra` parts beside it.
+    fn package_docx(
+        declared: &str,
+        numbering: &str,
+        body: &str,
+        extra: &[(&str, &[u8])],
+    ) -> Vec<u8> {
         let document = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
              <w:document xmlns:w=\"{W}\"><w:body>{body}</w:body></w:document>"
         );
         let numbering = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-             <w:numbering xmlns:w=\"{W}\">{numbering}</w:numbering>"
+             <w:numbering xmlns:w=\"{W}\" {declared}>{numbering}</w:numbering>"
         );
         let types = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
             <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
@@ -1354,6 +1524,10 @@ mod tests {
         ] {
             zip.start_file(name, SimpleFileOptions::default()).unwrap();
             std::io::Write::write_all(&mut zip, part.as_bytes()).unwrap();
+        }
+        for (name, bytes) in extra {
+            zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zip, bytes).unwrap();
         }
         zip.finish().unwrap().into_inner()
     }
@@ -1473,12 +1647,19 @@ mod tests {
     }
 
     fn saved_numbering(s: &EditSession) -> String {
-        let bytes = write_docx(s.document()).unwrap();
-        let mut zip = ZipArchive::new(Cursor::new(bytes)).unwrap();
-        let mut xml = String::new();
-        std::io::Read::read_to_string(&mut zip.by_name("word/numbering.xml").unwrap(), &mut xml)
-            .unwrap();
-        xml
+        saved_part(&write_docx(s.document()).unwrap(), "word/numbering.xml")
+    }
+
+    fn saved_bytes(docx: &[u8], name: &str) -> Option<Vec<u8>> {
+        let mut zip = ZipArchive::new(Cursor::new(docx)).unwrap();
+        let mut entry = zip.by_name(name).ok()?;
+        let mut out = Vec::new();
+        std::io::Read::read_to_end(&mut entry, &mut out).unwrap();
+        Some(out)
+    }
+
+    fn saved_part(docx: &[u8], name: &str) -> String {
+        String::from_utf8(saved_bytes(docx, name).unwrap()).unwrap()
     }
 
     fn lvl(ilvl: usize, format: &str, text: &str, more: &str) -> String {
@@ -2507,5 +2688,371 @@ mod tests {
             standalone_err.contains("comments"),
             "expected comments error for standalone Change::Comment, got: {standalone_err}"
         );
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR picture bullet";
+
+    #[test]
+    fn picture_bullets_keep_their_pictures_through_a_save() {
+        let declared = format!(
+            "xmlns:v=\"urn:schemas-microsoft-com:vml\" \
+             xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:r=\"{R_NS}\""
+        );
+        let numbering = String::from(
+            "<w:numPicBullet w:numPicBulletId=\"0\"><w:pict>\
+             <v:shape id=\"_x0000_i1025\" type=\"#_x0000_t75\" style=\"width:9pt;height:9pt\" o:bullet=\"t\">\
+             <v:imagedata r:id=\"rId1\" o:title=\"dot\"/></v:shape></w:pict></w:numPicBullet>\
+             <w:numPicBullet w:numPicBulletId=\"1\"><w:pict>\
+             <v:shape><v:imagedata r:id=\"rId9\"/></v:shape></w:pict></w:numPicBullet>\
+             <w:abstractNum w:abstractNumId=\"1\">",
+        ) + "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"\u{F0B7}\"/><w:lvlPicBulletId w:val=\"0\"/><w:lvlJc w:val=\"left\"/>\
+               <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\
+               <w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\" w:hint=\"default\"/></w:rPr></w:lvl>"
+            + "<w:lvl w:ilvl=\"1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"\u{F0B7}\"/><w:lvlPicBulletId w:val=\"1\"/>\
+               <w:rPr><w:rFonts w:ascii=\"Symbol\" w:hAnsi=\"Symbol\"/></w:rPr></w:lvl>"
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+            <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+            <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/>\
+            </Relationships>";
+        let body = item("1", 0, "A") + &item("1", 1, "B");
+        let docx = package_docx(
+            &declared,
+            &numbering,
+            &body,
+            &[
+                ("word/_rels/numbering.xml.rels", rels.as_bytes()),
+                ("word/media/image1.png", PNG),
+            ],
+        );
+        let mut s = EditSession::open(&docx).unwrap();
+        // The bullet whose picture is missing is left out; its level draws a plain bullet.
+        let bullets = s.document().picture_bullets.clone();
+        assert_eq!(bullets.len(), 1);
+        assert_eq!(&*bullets[0].id, "0");
+        assert_eq!(&*bullets[0].images[0].bytes, PNG);
+        level(&mut s, 1, 0);
+        assert_eq!(reads(&s), ["•  A", "•  B"]);
+
+        let saved = write_docx(s.document()).unwrap();
+        assert_eq!(saved_bytes(&saved, "word/media/image1.png").unwrap(), PNG);
+        let saved_rels = saved_part(&saved, "word/_rels/numbering.xml.rels");
+        assert!(
+            saved_rels.contains(
+                "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image1.png\"/>"
+            ),
+            "{saved_rels}"
+        );
+        let types = saved_part(&saved, "[Content_Types].xml");
+        assert!(
+            types.contains("<Default Extension=\"png\" ContentType=\"image/png\"/>"),
+            "{types}"
+        );
+        let xml = saved_part(&saved, "word/numbering.xml");
+        for kept in [
+            "<v:imagedata r:id=\"rId1\" o:title=\"dot\"/>",
+            "<w:numPicBullet w:numPicBulletId=\"0\">",
+            "<w:lvlText w:val=\"\u{F0B7}\"/><w:lvlPicBulletId w:val=\"0\"/><w:lvlJc w:val=\"left\"/>",
+        ] {
+            assert!(xml.contains(kept), "{kept} in {xml}");
+        }
+        assert!(!xml.contains("w:numPicBulletId=\"1\""), "{xml}");
+        assert!(!xml.contains("<w:lvlPicBulletId w:val=\"1\"/>"), "{xml}");
+        // The numbering part comes first with its pictures, before its lists.
+        assert!(xml.find("<w:numPicBullet").unwrap() < xml.find("<w:abstractNum").unwrap());
+
+        // Opened again, it holds the same picture, and saves the same again.
+        let reopened = crate::parse(&saved).unwrap();
+        assert_eq!(reopened.picture_bullets, bullets);
+        let again = write_docx(&reopened).unwrap();
+        assert_eq!(saved_part(&again, "word/numbering.xml"), xml);
+        assert_eq!(saved_bytes(&again, "word/media/image1.png").unwrap(), PNG);
+    }
+
+    /// The tags of a saved level, each a known level property, once, in schema order.
+    fn assert_schema_order(xml: &str) {
+        const LEVEL: [&str; 12] = [
+            "start",
+            "numFmt",
+            "lvlRestart",
+            "pStyle",
+            "isLgl",
+            "suff",
+            "lvlText",
+            "lvlPicBulletId",
+            "legacy",
+            "lvlJc",
+            "pPr",
+            "rPr",
+        ];
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        for lvl in tree.descendants().filter(|n| n.has_tag_name((W_NS, "lvl"))) {
+            let order: Vec<usize> = lvl
+                .children()
+                .filter(|c| c.is_element())
+                .map(|c| {
+                    LEVEL
+                        .iter()
+                        .position(|t| c.has_tag_name((W_NS, *t)))
+                        .unwrap_or_else(|| panic!("{:?} in a level", c.tag_name()))
+                })
+                .collect();
+            assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} in {xml}");
+            assert!(lvl
+                .descendants()
+                .skip(1)
+                .all(|d| !d.has_tag_name((W_NS, "lvl"))));
+            for d in lvl.descendants() {
+                for banned in ["numPr", "pStyle", "rStyle", "sectPr", "lvlText"] {
+                    if d.parent().is_some_and(|p| {
+                        p.has_tag_name((W_NS, "pPr")) || p.has_tag_name((W_NS, "rPr"))
+                    }) {
+                        assert!(!d.has_tag_name((W_NS, banned)), "{banned} in {xml}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_built_level_saves_only_known_level_properties_in_schema_order() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + &lvl(0, "decimal", "%1.", "")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let mut doc = crate::parse(&numbered_docx(
+            &numbering,
+            &(item("1", 0, "A") + &item("1", 0, "B")),
+        ))
+        .unwrap();
+        let style = doc.lists.get_mut("1").unwrap();
+        style.head = "<w:nsid w:val=\"0A\"/><w:lvl w:ilvl=\"0\"/><w:abstractNumId w:val=\"9\"/>\
+                      <w:nsid w:val=\"0B\"/>"
+            .into();
+        style.levels[0].before_text = "<w:start w:val=\"9\"/><w:numFmt w:val=\"upperRoman\"/>\
+            <w:lvl w:ilvl=\"0\"><w:start w:val=\"7\"/></w:lvl><w:suff w:val=\"space\"/>\
+            <w:pStyle w:val=\"Heading1\"/><w:lvlRestart w:val=\"0\"/><w:isLgl/>"
+            .into();
+        style.levels[0].after_text = "<w:rPr><w:rStyle w:val=\"X\"/><w:b/></w:rPr>\
+            <w:pPr><w:numPr><w:numId w:val=\"5\"/></w:numPr><w:pStyle w:val=\"Y\"/>\
+            <w:ind w:left=\"720\"/><w:keepNext/></w:pPr>\
+            <w:lvlJc w:val=\"left\"/><w:lvlJc w:val=\"right\"/><w:lvlText w:val=\"%9\"/><w:foo/>\
+            <x:suff xmlns:x=\"urn:other\" w:val=\"nothing\"/>"
+            .into();
+        // XML that does not parse keeps nothing.
+        style.levels[1].after_text = "<w:pPr><w:ind w:left=\"1\"/>".into();
+        let saved = write_docx(&doc).unwrap();
+        let xml = saved_part(&saved, "word/numbering.xml");
+        assert_schema_order(&xml);
+        assert!(
+            xml.contains(
+                "<w:abstractNum w:abstractNumId=\"3\"><w:nsid w:val=\"0A\"/><w:lvl w:ilvl=\"0\">\
+                 <w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:pStyle w:val=\"Heading1\"/>\
+                 <w:suff w:val=\"space\"/><w:lvlText w:val=\"%1.\"/><w:lvlJc w:val=\"left\"/>\
+                 <w:pPr><w:keepNext/><w:ind w:left=\"720\"/></w:pPr><w:rPr><w:b/></w:rPr></w:lvl>"
+            ),
+            "{xml}"
+        );
+        assert!(!xml.contains("w:val=\"9\""), "{xml}");
+        assert!(!xml.contains("urn:other"), "{xml}");
+        let reopened = crate::parse(&saved).unwrap();
+        assert_eq!(texts(&reopened), ["1.  A", "2.  B"]);
+        assert_eq!(
+            saved_part(&write_docx(&reopened).unwrap(), "word/numbering.xml"),
+            xml
+        );
+    }
+
+    fn font_lvl(ilvl: usize, code: u32, font: &str) -> String {
+        let code = char::from_u32(code).unwrap();
+        format!(
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+             <w:lvlText w:val=\"{code}\"/>\
+             <w:rPr><w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/></w:rPr></w:lvl>"
+        )
+    }
+
+    #[test]
+    fn wingdings_and_symbol_bullets_are_drawn_from_their_own_fonts_tables() {
+        let mut numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">");
+        for (ilvl, code) in [0x6C, 0x6F, 0x75, 0xA1, 0xE8, 0xF0, 0xFE, 0xFD]
+            .into_iter()
+            .enumerate()
+        {
+            numbering += &font_lvl(ilvl, 0xF000 + code, "Wingdings");
+        }
+        numbering += &font_lvl(8, 0xF0A8, "Symbol");
+        numbering += "</w:abstractNum><w:abstractNum w:abstractNumId=\"2\">";
+        for (ilvl, (code, font)) in [
+            (0x50, "Wingdings 2"),
+            (0x4F, "Wingdings 2"),
+            (0x52, "Wingdings 2"),
+            (0x54, "Wingdings 2"),
+            (0xA3, "Wingdings 2"),
+            (0x70, "Wingdings 3"),
+            (0x71, "Wingdings 3"),
+            (0x74, "Wingdings 3"),
+            (0x75, "Wingdings 3"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            numbering += &font_lvl(ilvl, 0xF000 + code, font);
+        }
+        numbering += "</w:abstractNum>\
+            <w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>\
+            <w:num w:numId=\"2\"><w:abstractNumId w:val=\"2\"/></w:num>";
+        let body: String = (0..9).map(|l| item("1", l, "A")).collect::<String>()
+            + &(0..9).map(|l| item("2", l, "B")).collect::<String>();
+        let s = open(&numbering, &body);
+        let drawn: Vec<String> = reads(&s)
+            .iter()
+            .map(|t| t.trim_end_matches(['A', 'B']).trim_end().to_string())
+            .collect();
+        assert_eq!(
+            drawn,
+            [
+                "●", "□", "◆", "○", "➔", "⇨", "☑", "☒", "♦", "✔", "✘", "☑", "☒", "☐", "▲", "▼",
+                "◀", "▶"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_level_override_falls_back_to_the_abstract_level_one_property_at_a_time() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>\
+               <w:lvlText w:val=\"\u{F0A7}\"/><w:lvlJc w:val=\"left\"/>\
+               <w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\
+               <w:rPr><w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\"/><w:sz w:val=\"20\"/></w:rPr></w:lvl>"
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/>\
+               <w:lvlOverride w:ilvl=\"0\"><w:lvl w:ilvl=\"0\"><w:lvlText w:val=\"\u{F0FC}\"/>\
+               <w:pPr><w:spacing w:after=\"0\"/></w:pPr><w:rPr><w:b/></w:rPr></w:lvl></w:lvlOverride></w:num>";
+        let s = open(&numbering, &(item("1", 0, "A") + &item("1", 0, "B")));
+        // The override's own label, in the abstract level's font and format.
+        assert_eq!(reads(&s), ["✓  A", "✓  B"]);
+        let xml = saved_numbering(&s);
+        assert_schema_order(&xml);
+        assert!(
+            xml.contains(
+                "<w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0FC}\"/><w:lvlJc w:val=\"left\"/>\
+                 <w:pPr><w:spacing w:after=\"0\"/><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr>\
+                 <w:rPr><w:rFonts w:ascii=\"Wingdings\" w:hAnsi=\"Wingdings\"/><w:b/><w:sz w:val=\"20\"/></w:rPr>"
+            ),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn heading_numbering_keeps_its_list_properties_and_paragraph_styles() {
+        let numbering = String::from(
+            "<w:abstractNum w:abstractNumId=\"7\"><w:nsid w:val=\"1A2B3C4D\"/>\
+             <w:multiLevelType w:val=\"multilevel\"/><w:tmpl w:val=\"0409001F\"/>\
+             <w:name w:val=\"Headings\"/><w:styleLink w:val=\"HeadingList\"/>",
+        ) + &lvl(0, "decimal", "%1.", "<w:pStyle w:val=\"Heading1\"/>")
+            + &lvl(1, "decimal", "%1.%2.", "<w:pStyle w:val=\"Heading2\"/>")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"7\"/></w:num>\
+               <w:num w:numId=\"2\"><w:abstractNumId w:val=\"7\"/>\
+               <w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"5\"/></w:lvlOverride></w:num>";
+        let body = item("1", 0, "A") + &item("1", 1, "B") + &item("2", 0, "C");
+        let s = open(&numbering, &body);
+        assert_eq!(reads(&s), ["1.  A", "1.1.  B", "5.  C"]);
+        let xml = saved_numbering(&s);
+        assert_schema_order(&xml);
+        assert!(
+            xml.contains(
+                "<w:nsid w:val=\"1A2B3C4D\"/><w:multiLevelType w:val=\"multilevel\"/>\
+                 <w:tmpl w:val=\"0409001F\"/><w:name w:val=\"Headings\"/>\
+                 <w:styleLink w:val=\"HeadingList\"/><w:lvl w:ilvl=\"0\">"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<w:numFmt w:val=\"decimal\"/><w:pStyle w:val=\"Heading1\"/><w:lvlText w:val=\"%1.\"/>"),
+            "{xml}"
+        );
+        assert!(xml.contains("<w:pStyle w:val=\"Heading2\"/>"), "{xml}");
+        // The copy for the list that starts again names neither the list id
+        // nor the style a second time.
+        assert_eq!(xml.matches("<w:nsid ").count(), 1, "{xml}");
+        assert_eq!(xml.matches("<w:styleLink ").count(), 1, "{xml}");
+        assert_eq!(xml.matches("<w:multiLevelType ").count(), 2, "{xml}");
+        let reopened = crate::parse(&write_docx(s.document()).unwrap()).unwrap();
+        assert_eq!(
+            saved_part(&write_docx(&reopened).unwrap(), "word/numbering.xml"),
+            xml
+        );
+    }
+
+    #[test]
+    fn an_o_numbered_in_letters_is_saved_as_a_number_not_a_bullet() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + "<w:lvl w:ilvl=\"0\"><w:start w:val=\"15\"/><w:numFmt w:val=\"lowerLetter\"/>\
+               <w:lvlText w:val=\"%1.\"/></w:lvl>"
+            + "<w:lvl w:ilvl=\"1\"><w:start w:val=\"15\"/><w:numFmt w:val=\"lowerLetter\"/>\
+               <w:lvlText w:val=\"%2\"/></w:lvl>"
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>\
+               <w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/>\
+               <w:lvlOverride w:ilvl=\"1\"><w:startOverride w:val=\"15\"/></w:lvlOverride></w:num>";
+        let body = item("1", 0, "A") + &item("2", 1, "B");
+        let mut doc = crate::parse(&numbered_docx(&numbering, &body)).unwrap();
+        assert_eq!(texts(&doc), ["o.  A", "o  B"]);
+        // With its levels, an `o` alone in a letter list is a letter.
+        let Block::Paragraph(second) = &doc.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(infer_list_abstract_kind(second, &doc.lists), 1);
+        let reopened = crate::parse(&write_docx(&doc).unwrap()).unwrap();
+        assert_eq!(texts(&reopened), ["o.  A", "o  B"]);
+        // Without them, `o.` reads as a letter, and the list saves numbered.
+        doc.lists.clear();
+        let saved = write_docx(&doc).unwrap();
+        let xml = saved_part(&saved, "word/numbering.xml");
+        assert!(
+            xml.contains("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>"),
+            "{xml}"
+        );
+        assert_eq!(texts(&crate::parse(&saved).unwrap())[0], "1.  A");
+    }
+
+    #[test]
+    fn lists_built_by_hand_keep_their_own_numbering() {
+        let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
+            + &lvl(0, "decimal", "%1.", "")
+            + "</w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>";
+        let body = item("1", 0, "A") + &item("1", 0, "B") + &item("1", 0, "C") + &item("1", 0, "D");
+        let mut doc = crate::parse(&numbered_docx(&numbering, &body)).unwrap();
+        let mut levels: [crate::ListLevel; 9] = Default::default();
+        for (i, level) in levels.iter_mut().enumerate() {
+            level.start = 1;
+            level.format = "decimal".into();
+            level.text = format!("%{}.", i + 1).into();
+        }
+        let hand_built = crate::ListStyle {
+            levels,
+            ..Default::default()
+        };
+        doc.lists.clear();
+        for (i, block) in doc.blocks.iter_mut().enumerate() {
+            if let Block::Paragraph(p) = block {
+                p.format.list = if i < 2 { "x" } else { "y" }.into();
+            }
+        }
+        doc.lists.insert("x".into(), hand_built.clone());
+        doc.lists.insert("y".into(), hand_built);
+        let mut s = EditSession::from_document(doc);
+        for depth in [1, 0] {
+            s.apply_paragraph_format(
+                0,
+                3,
+                &ParaFormatPatch {
+                    level: Some(depth),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(reads(&s), ["1.  A", "2.  B", "1.  C", "2.  D"]);
     }
 }

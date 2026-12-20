@@ -80,65 +80,66 @@ fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
-const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-
-/// The properties of a list level worth saving as they are, as XML with the `w`
-/// prefix: those that go before `w:lvlText` and those after it. Start, number
-/// format and label text are saved from the model; picture bullets and paragraph
-/// styles refer to parts the writer does not save. A property written with other
-/// prefixes or namespaces is left out rather than saved wrong.
-fn kept_level_xml(lvl: Node<'_>) -> (String, String) {
-    let input = lvl.document().input_text();
-    let plain = |node: Node<'_>| {
-        node.lookup_prefix(W_NS) == Some("w")
-            && node.descendants().filter(|d| d.is_element()).all(|d| {
-                d.tag_name().namespace() == Some(W_NS)
-                    && d.attributes()
-                        .all(|a| a.namespace().is_none_or(|n| n == W_NS))
-            })
-    };
-    let (mut before, mut after) = (String::new(), String::new());
-    for c in lvl.children().filter(|c| c.is_element() && plain(*c)) {
-        match tag(c) {
-            "lvlRestart" | "isLgl" | "suff" => before.push_str(&input[c.range()]),
-            "lvlJc" | "pPr" | "rPr" => after.push_str(&input[c.range()]),
-            _ => {}
-        }
-    }
-    (before, after)
-}
-
 /// The character a bullet level draws. Symbol and Wingdings bullets are stored as
 /// characters of the font's own code page, often in the private use area: they are
 /// drawn as the Unicode characters they look like.
 fn bullet_text(text: &str, font: &str) -> String {
     let font = font.to_ascii_lowercase();
-    let symbol = font == "symbol";
-    let wingdings = font.starts_with("wingdings");
+    let table: fn(u32) -> char = match font.as_str() {
+        "symbol" => |c| match c {
+            0xB7 => '•',
+            0x2D => '−',
+            0xAE => '→',
+            0xA8 => '♦',
+            _ => '•',
+        },
+        "wingdings 2" => |c| match c {
+            0x50 => '✔',
+            0x4F => '✘',
+            0x52 => '☑',
+            0x54 => '☒',
+            0xA3 => '☐',
+            _ => '•',
+        },
+        "wingdings 3" => |c| match c {
+            0x70 => '▲',
+            0x71 => '▼',
+            0x74 => '◀',
+            0x75 => '▶',
+            _ => '•',
+        },
+        "wingdings" => |c| match c {
+            0xA7 => '▪',
+            0xD8 => '➢',
+            0xFC => '✓',
+            0x76 => '❖',
+            0x6E => '■',
+            0x71 => '❑',
+            0xA8 => '◻',
+            0x77 => '⬥',
+            0x6C => '●',
+            0x6F => '□',
+            0x75 => '◆',
+            0xA1 => '○',
+            0xE8 => '➔',
+            0xF0 => '⇨',
+            0xFE => '☑',
+            0xFD => '☒',
+            _ => '•',
+        },
+        _ => |_| '•',
+    };
+    let symbolic = matches!(
+        font.as_str(),
+        "symbol" | "wingdings" | "wingdings 2" | "wingdings 3"
+    );
     text.chars()
         .map(|c| {
             let code = c as u32;
             let private = (0xF000..=0xF0FF).contains(&code);
             let low = if private { code - 0xF000 } else { code };
-            if wingdings && (private || low < 0x100) {
-                match low {
-                    0xA7 => '▪',
-                    0xD8 => '➢',
-                    0xFC => '✓',
-                    0x76 => '❖',
-                    0x6E => '■',
-                    0x71 => '❑',
-                    0xA8 => '◻',
-                    0x77 => '⬥',
-                    _ => '•',
-                }
-            } else if symbol && (private || low < 0x100) {
-                match low {
-                    0xB7 => '•',
-                    0x2D => '−',
-                    0xAE => '→',
-                    _ => '•',
-                }
+            if symbolic && (private || low < 0x100) {
+                table(low)
             } else if private {
                 '•'
             } else {
@@ -902,7 +903,10 @@ impl<'a> Reader<'a> {
             self.doc.lists.insert(f.list.clone(), style);
         }
         let style = &self.doc.lists[&*f.list];
-        let counts = self.counters.entry(style.counter.to_string()).or_default();
+        let counts = self
+            .counters
+            .entry(style.count_key(&f.list).to_string())
+            .or_default();
         let (label, absurd) = style.next_label(counts, i);
         // One absurd label costs its own marker, not the document.
         self.doc.truncated |= absurd;
@@ -952,6 +956,10 @@ impl<'a> Reader<'a> {
         };
         let mut style = ListStyle {
             counter: counter.into(),
+            head: abstract_num
+                .map(crate::numbering::head_xml)
+                .unwrap_or_default()
+                .into(),
             ..ListStyle::default()
         };
         for (j, slot) in style.levels.iter_mut().enumerate() {
@@ -974,15 +982,21 @@ impl<'a> Reader<'a> {
                 .or_else(|| val("start").parse().ok())
                 .unwrap_or(1)
                 .min(1_000_000);
-            let fonts = field("rPr").and_then(|r| child(r, "rFonts"));
-            let font = fonts.map_or("", |r| {
-                [attr(r, "ascii"), attr(r, "hAnsi"), attr(r, "cs")]
-                    .into_iter()
-                    .find(|f| !f.is_empty())
-                    .unwrap_or("")
-            });
-            let (before_text, after_text) =
-                custom.or(def).map_or_else(Default::default, kept_level_xml);
+            // Each property falls back to the abstract list's level on its
+            // own, the label font inside the run properties too.
+            let font_of = |lvl: Option<Node<'a>>| {
+                let fonts = child(child(lvl?, "rPr")?, "rFonts")?;
+                [
+                    attr(fonts, "ascii"),
+                    attr(fonts, "hAnsi"),
+                    attr(fonts, "cs"),
+                ]
+                .into_iter()
+                .find(|f| !f.is_empty())
+            };
+            let font = font_of(custom).or_else(|| font_of(def)).unwrap_or("");
+            let levels: Vec<_> = [custom, def].into_iter().flatten().collect();
+            let (before_text, after_text) = crate::numbering::level_xml(&levels);
             *slot = ListLevel {
                 start,
                 format: val("numFmt").into(),
@@ -1682,6 +1696,28 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
         }
     }
     if word {
+        // Picture bullets keep their pictures, which the numbering part's own
+        // relationships name.
+        if let Some(numbering) = extras
+            .iter()
+            .map(|tree| tree.root_element())
+            .find(|root| tag(*root) == "numbering")
+        {
+            let mut allowance = spare;
+            let rels_bytes = parts
+                .get(&part_rels("word/numbering.xml"))
+                .map(|data| package::bounded_xml(data, &mut allowance))
+                .transpose()?;
+            let rels = rels_bytes
+                .as_ref()
+                .map(|(bytes, _)| xml(bytes))
+                .transpose()?;
+            reader.doc.picture_bullets = crate::numbering::picture_bullets(
+                numbering,
+                rels.as_ref().map(|r| r.root_element()),
+                &parts,
+            );
+        }
         for (name, data) in &parts {
             if name.ends_with(".rels") && name != &primary_name {
                 let mut allowance = spare;
