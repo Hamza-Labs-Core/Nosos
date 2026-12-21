@@ -242,8 +242,8 @@ pub fn running(pid: u32) -> bool {
         return true;
     };
     // SAFETY: signal 0 only asks whether the process is there.
-    unsafe { kill(pid, 0) == 0 }
-    || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_PROCESS)
+    let there = unsafe { kill(pid, 0) } == 0;
+    there || std::io::Error::last_os_error().raw_os_error() != Some(NO_SUCH_PROCESS)
 }
 #[cfg(not(any(windows, unix)))]
 pub fn running(_: u32) -> bool {
