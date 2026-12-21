@@ -145,7 +145,7 @@ export component DocumentViewer inherits Rectangle {
         else if id == "suite" { root.launch(value.to-float()); }
         else if id == "window-minimize" { root.chrome("minimize"); }
         else if id == "window-maximize" { root.chrome("maximize"); }
-        else if id == "window-close" { root.chrome("close"); }
+        else if id == "window-close" { if !root.update-installing { root.chrome("close"); } }
         else if id == "check-updates" { root.check-updates(); }
         keys.focus();
     }
@@ -222,9 +222,13 @@ export component DocumentViewer inherits Rectangle {
             installed: root.installed;
             maximize-hovered: root.maximize-hovered;
             maximize-pressed: root.maximize-pressed;
-            chrome(action) => { root.chrome(action); }
+            chrome(action) => {
+                if !root.update-installing || action == "minimize" || action == "maximize" {
+                    root.chrome(action);
+                }
+            }
             command(i) => { root.command(i); }
-            launch(index) => { root.launch(index); }
+            launch(index) => { if !root.update-installing { root.launch(index); } }
             filter(items, query) => { return root.filter-commands(items, query); }
             toggle-theme => { root.dark = !root.dark; }
         }

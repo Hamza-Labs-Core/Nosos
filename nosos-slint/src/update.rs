@@ -17,7 +17,7 @@ use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
     io::Write,
-    path::Path,
+    path::{Component, Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -146,10 +146,30 @@ pub enum HandoffDecision {
     Proceed(StagedUpdate),
     /// The active document has unsaved changes; handoff is refused safely.
     BlockedDirty,
+    /// The active document resides inside the managed installation directory
+    /// that an update replaces; handoff is refused until saved elsewhere.
+    BlockedInstallDir,
     /// A check or install handoff is already in progress.
     Busy,
     /// No verified staged update is currently available.
     NoStagedUpdate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BlockReason {
+    Dirty,
+    InstallDir,
+}
+
+fn blocked_install_dir_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "This document is saved inside the Nosos installation folder and would be deleted by the update. Save a copy elsewhere before updating."
+        }
+        Lang::Ar => {
+            "هذا المستند محفوظ داخل مجلد تثبيت نصوص وسيُحذف عند التحديث. احفظ نسخة منه في مجلد آخر قبل التحديث."
+        }
+    }
 }
 
 /// Pure UI projection applied to `UpdateBanner` on `ViewerWindow` / `EditorWindow`.
@@ -202,27 +222,162 @@ pub fn build_update_config(
     Ok(config)
 }
 
-/// Returns whether `exe` resides inside `install_dir` (case-insensitive on Windows).
-pub fn is_installed_executable(exe: &Path, install_dir: &Path) -> bool {
-    let exe = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
-    let install_dir =
-        std::fs::canonicalize(install_dir).unwrap_or_else(|_| install_dir.to_path_buf());
+/// Normalizes `path` for containment checks by making it absolute,
+/// canonicalizing the deepest existing ancestor (resolving symlinks and
+/// Windows short names), and resolving any remaining `.` / `..` segments.
+fn normalize_path_for_containment(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tail: Vec<Component<'_>> = Vec::new();
+    let mut cur = abs.as_path();
+    let mut base = loop {
+        if let Ok(canon) = fs::canonicalize(cur) {
+            break canon;
+        }
+        let Some(parent) = cur.parent() else {
+            tail.clear();
+            tail.extend(abs.components());
+            tail.reverse();
+            break PathBuf::new();
+        };
+        if parent == cur {
+            tail.clear();
+            tail.extend(abs.components());
+            tail.reverse();
+            break PathBuf::new();
+        }
+        if let Some(comp) = cur.components().next_back() {
+            tail.push(comp);
+        }
+        cur = parent;
+    };
+    for comp in tail.into_iter().rev() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(base.components().next_back(), Some(Component::Normal(_))) {
+                    base.pop();
+                }
+            }
+            other => {
+                base.push(other.as_os_str());
+                if let Ok(canon) = fs::canonicalize(&base) {
+                    base = canon;
+                }
+            }
+        }
+    }
+    base
+}
+
+/// Returns whether `path` equals or resides inside `dir`, normalizing existing
+/// ancestors so symlinks, non-existent descendants, relative paths, `..`
+/// segments, and Windows case/prefix differences are handled safely.
+pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
+    if path.as_os_str().is_empty() || dir.as_os_str().is_empty() {
+        return false;
+    }
+    let norm_path = normalize_path_for_containment(path);
+    let norm_dir = normalize_path_for_containment(dir);
     #[cfg(windows)]
     {
-        let exe_s = exe.to_string_lossy().to_ascii_lowercase();
-        let dir_s = install_dir.to_string_lossy().to_ascii_lowercase();
-        let dir_trimmed = dir_s.trim_end_matches(['\\', '/']);
-        if exe_s == dir_trimmed {
+        fn comparable_windows_path(p: &Path) -> String {
+            let s = p.to_string_lossy();
+            let stripped = if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{unc}")
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                rest.to_owned()
+            } else {
+                s.into_owned()
+            };
+            stripped.replace('/', "\\").to_lowercase()
+        }
+        let path_s = comparable_windows_path(&norm_path);
+        let dir_s = comparable_windows_path(&norm_dir);
+        let dir_trimmed = dir_s.trim_end_matches('\\');
+        if dir_trimmed.is_empty() {
+            return false;
+        }
+        if path_s == dir_trimmed {
             return true;
         }
-        exe_s
+        path_s
             .strip_prefix(dir_trimmed)
-            .is_some_and(|rest| rest.starts_with('\\') || rest.starts_with('/'))
+            .is_some_and(|rest| rest.starts_with('\\'))
     }
     #[cfg(not(windows))]
     {
-        exe.starts_with(&install_dir)
+        norm_path.starts_with(&norm_dir)
     }
+}
+
+fn dir_has_install_marker(dir: &Path) -> bool {
+    if dir.join(maktab_kit::update::INSTALL_MARKER).is_file() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        if dir.join("uninstall.exe").is_file() || dir.join("Uninstall.exe").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+fn managed_install_dirs_for(
+    default_install: Option<&Path>,
+    current_exe: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = default_install {
+        dirs.push(dir.to_path_buf());
+    }
+    if let Some(exe_dir) = current_exe.and_then(Path::parent) {
+        let mut installed_root: Option<&Path> = None;
+        if default_install.is_some_and(|dir| is_path_inside_dir(exe_dir, dir))
+            || dir_has_install_marker(exe_dir)
+        {
+            installed_root = Some(exe_dir);
+        } else if exe_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("current"))
+        {
+            if let Some(parent) = exe_dir.parent() {
+                if dir_has_install_marker(parent) {
+                    installed_root = Some(parent);
+                }
+            }
+        }
+        if let Some(root) = installed_root {
+            if !dirs.iter().any(|d| is_path_inside_dir(root, d)) {
+                dirs.push(root.to_path_buf());
+            }
+        }
+    }
+    dirs
+}
+
+/// Returns the managed installation directories that Maktab-Kit updates may
+/// replace (default per-user install folder and the running executable's
+/// folder when running from an installed location).
+pub fn managed_install_dirs() -> Vec<PathBuf> {
+    let default_dir = maktab_kit::update::default_install_dir("Nosos").ok();
+    let exe = std::env::current_exe().ok();
+    managed_install_dirs_for(default_dir.as_deref(), exe.as_deref())
+}
+
+/// Returns whether `path` resides inside Nosos's managed installation
+/// directory (`maktab_kit::update::default_install_dir("Nosos")` or the
+/// running executable's directory when running from an installed location).
+pub fn is_inside_managed_install_dir(path: &Path) -> bool {
+    managed_install_dirs()
+        .iter()
+        .any(|dir| is_path_inside_dir(path, dir))
+}
+
+/// Returns whether `exe` resides inside `install_dir` (case-insensitive on Windows).
+pub fn is_installed_executable(exe: &Path, install_dir: &Path) -> bool {
+    is_path_inside_dir(exe, install_dir)
 }
 
 fn current_exe_is_installed(install_dir: &Path) -> bool {
@@ -257,10 +412,12 @@ pub struct UpdateModel {
     status: StatusState,
     staged: Option<StagedUpdate>,
     in_flight: Option<CheckKind>,
+    check_generation: u64,
     downloading: bool,
     installing: bool,
     dismissed: bool,
     dismissed_version: Option<String>,
+    blocked_reason: Option<BlockReason>,
     installed: bool,
     startup_check_pending: bool,
     lang: Lang,
@@ -276,15 +433,24 @@ impl UpdateModel {
             status: StatusState::Idle,
             staged: None,
             in_flight: None,
+            check_generation: 0,
             downloading: false,
             installing: false,
             dismissed: false,
             dismissed_version: None,
+            blocked_reason: None,
             installed,
             startup_check_pending: installed,
             lang,
             last_error: None,
         }
+    }
+
+    /// Returns the active check generation token, bumped on every new check
+    /// start and every dismissal so queued completions from prior checks are
+    /// ignored safely.
+    pub fn check_generation(&self) -> u64 {
+        self.check_generation
     }
 
     /// Returns the active [`UpdateConfig`].
@@ -350,12 +516,25 @@ impl UpdateModel {
                     | StatusState::Waiting(_)
                     | StatusState::Closing
             );
+        let message = if self.status == StatusState::Blocked
+            && self.blocked_reason == Some(BlockReason::InstallDir)
+        {
+            blocked_install_dir_message(self.lang).to_owned()
+        } else {
+            self.config.format_status(&self.status, self.lang)
+        };
         BannerView {
             phase: status_to_phase(&self.status),
-            message: self.config.format_status(&self.status, self.lang),
+            message,
             version,
             busy,
         }
+    }
+
+    /// Returns whether `path` resides inside either Nosos's managed
+    /// installation directory or this model's configured `install_dir`.
+    pub fn is_path_in_install_dir(&self, path: &Path) -> bool {
+        is_inside_managed_install_dir(path) || is_path_inside_dir(path, &self.config.install_dir)
     }
 
     /// Handles an explicit user request to check for updates (e.g. command palette).
@@ -377,6 +556,7 @@ impl UpdateModel {
                 );
                 self.dismissed = false;
                 self.dismissed_version = None;
+                self.blocked_reason = None;
                 self.last_error = None;
                 self.status = StatusState::Available(staged.version.clone());
                 return ManualCheckAction::RestoredAvailable;
@@ -384,6 +564,7 @@ impl UpdateModel {
         }
         self.dismissed = false;
         self.dismissed_version = None;
+        self.blocked_reason = None;
         self.startup_check_pending = false;
         self.recheck.record_manual(now);
 
@@ -404,6 +585,7 @@ impl UpdateModel {
                 ManualCheckAction::PromotedExisting
             }
             None => {
+                self.check_generation = self.check_generation.wrapping_add(1);
                 self.in_flight = Some(CheckKind::Manual);
                 self.downloading = false;
                 self.last_error = None;
@@ -437,6 +619,7 @@ impl UpdateModel {
         };
         match self.recheck.allow_background(now, gate) {
             Ok(()) => {
+                self.check_generation = self.check_generation.wrapping_add(1);
                 self.startup_check_pending = false;
                 self.in_flight = Some(CheckKind::Background);
                 self.downloading = false;
@@ -460,6 +643,30 @@ impl UpdateModel {
         }
     }
 
+    /// Completes an in-flight check only if `generation` matches the active
+    /// check generation and `cancelled` is `false`. Returns `true` when the
+    /// result was applied, or `false` when it was stale/cancelled and dropped.
+    pub fn finish_check_for_generation(
+        &mut self,
+        generation: u64,
+        cancelled: bool,
+        now: Duration,
+        sample: u64,
+        result: Result<Option<StagedUpdate>, TransferError>,
+    ) -> bool {
+        if generation != self.check_generation || cancelled {
+            tracing::debug!(
+                generation,
+                current_generation = self.check_generation,
+                cancelled,
+                "discarding stale or cancelled update check completion"
+            );
+            return false;
+        }
+        self.finish_check(now, sample, result);
+        true
+    }
+
     /// Completes an in-flight check and schedules the next background recheck.
     pub fn finish_check(
         &mut self,
@@ -474,6 +681,7 @@ impl UpdateModel {
             tracing::debug!("discarding late check completion while installation is in progress");
             return;
         }
+        self.blocked_reason = None;
 
         match result {
             Ok(Some(staged)) => {
@@ -540,20 +748,40 @@ impl UpdateModel {
     /// Attempts to begin install handoff for the staged update, refusing safely
     /// if the active document has unsaved edits.
     pub fn begin_handoff(&mut self, dirty: bool) -> HandoffDecision {
+        self.begin_handoff_for_path(dirty, None)
+    }
+
+    /// Attempts to begin install handoff for the staged update, refusing safely
+    /// if the active document resides inside the managed installation directory
+    /// or has unsaved edits.
+    pub fn begin_handoff_for_path(
+        &mut self,
+        dirty: bool,
+        document_path: Option<&Path>,
+    ) -> HandoffDecision {
         if self.in_flight.is_some() || self.is_installing() {
             return HandoffDecision::Busy;
         }
         let Some(staged) = self.staged.clone() else {
             return HandoffDecision::NoStagedUpdate;
         };
+        if document_path.is_some_and(|path| self.is_path_in_install_dir(path)) {
+            self.dismissed = false;
+            self.last_error = None;
+            self.blocked_reason = Some(BlockReason::InstallDir);
+            self.status = StatusState::Blocked;
+            return HandoffDecision::BlockedInstallDir;
+        }
         if dirty {
             self.dismissed = false;
             self.last_error = None;
+            self.blocked_reason = Some(BlockReason::Dirty);
             self.status = StatusState::Blocked;
             return HandoffDecision::BlockedDirty;
         }
         self.installing = true;
         self.dismissed = false;
+        self.blocked_reason = None;
         self.last_error = None;
         self.status = StatusState::Closing;
         HandoffDecision::Proceed(staged)
@@ -564,6 +792,17 @@ impl UpdateModel {
     pub fn handoff_aborted_dirty(&mut self) {
         self.installing = false;
         self.dismissed = false;
+        self.blocked_reason = Some(BlockReason::Dirty);
+        self.last_error = None;
+        self.status = StatusState::Blocked;
+    }
+
+    /// Aborts an in-progress exit if final pre-exit revalidation detects that
+    /// the open document resides inside the managed installation directory.
+    pub fn handoff_aborted_install_dir(&mut self) {
+        self.installing = false;
+        self.dismissed = false;
+        self.blocked_reason = Some(BlockReason::InstallDir);
         self.last_error = None;
         self.status = StatusState::Blocked;
     }
@@ -572,6 +811,7 @@ impl UpdateModel {
     pub fn handoff_failed(&mut self, error: UpdateError) {
         self.installing = false;
         self.dismissed = false;
+        self.blocked_reason = None;
         match error {
             UpdateError::LaunchFailed(_) => {
                 self.last_error = None;
@@ -584,14 +824,19 @@ impl UpdateModel {
         }
     }
 
-    /// Hides the banner cleanly when the user clicks Dismiss / Later.
+    /// Hides the banner cleanly when the user clicks Dismiss / Later,
+    /// invalidating the active check generation so any completion already
+    /// queued on the event loop cannot restore the dismissed banner.
     pub fn dismiss(&mut self) {
         if self.is_installing()
-            || self.in_flight == Some(CheckKind::Manual)
             || matches!(self.status, StatusState::Closing | StatusState::Waiting(_))
         {
             return;
         }
+        self.check_generation = self.check_generation.wrapping_add(1);
+        self.in_flight = None;
+        self.downloading = false;
+        self.blocked_reason = None;
         self.dismissed = true;
         match &self.status {
             StatusState::Available(v) => {
@@ -703,6 +948,7 @@ struct UpdateState {
     active_cancelled: Option<Arc<AtomicBool>>,
     shutdown: Arc<AtomicBool>,
     installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
     backend: Arc<dyn UpdateBackend>,
 }
 
@@ -738,16 +984,18 @@ impl<W: UpdateHost> UpdateRuntime<W> {
     }
 
     fn spawn_check(&self, kind: CheckKind) {
-        let (config, asked, check_cancelled, shutdown, backend, weak_win, weak_state) = {
+        let (config, generation, asked, check_cancelled, shutdown, backend, weak_win, weak_state) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
+            let generation = state.model.check_generation();
             let asked = Arc::new(AtomicBool::new(kind == CheckKind::Manual));
             let check_cancelled = Arc::new(AtomicBool::new(false));
             state.active_asked = Some(asked.clone());
             state.active_cancelled = Some(check_cancelled.clone());
             (
                 state.model.config().clone(),
+                generation,
                 asked,
                 check_cancelled,
                 state.shutdown.clone(),
@@ -761,6 +1009,7 @@ impl<W: UpdateHost> UpdateRuntime<W> {
             let _span = tracing::info_span!(
                 "nosos_update_check",
                 kind = ?kind,
+                generation,
                 version = %config.current_version
             )
             .entered();
@@ -768,7 +1017,7 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                 tracing::debug!("update check cancelled before start (shutdown)");
                 return;
             }
-            let result = if check_cancelled.load(Ordering::SeqCst) {
+            let result = if check_cancelled.load(Ordering::Acquire) {
                 Err(TransferError {
                     error: UpdateError::Cancelled,
                     cause: TransferCause::Stalled,
@@ -778,7 +1027,10 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                     config.log_file.as_deref(),
                     "INFO",
                     "check_started",
-                    &format!("kind={kind:?} current_version={}", config.current_version),
+                    &format!(
+                        "kind={kind:?} generation={generation} current_version={}",
+                        config.current_version
+                    ),
                 );
                 backend.check_and_stage(&config, &asked, &check_cancelled)
             };
@@ -810,7 +1062,20 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                         {
                             state.active_cancelled = None;
                         }
+                        let cancelled = check_cancelled.load(Ordering::Acquire);
                         let log_file = state.model.config().log_file.clone();
+                        if generation != state.model.check_generation() || cancelled {
+                            log_update_event(
+                                log_file.as_deref(),
+                                "INFO",
+                                "check_stale_discarded",
+                                &format!(
+                                    "generation={generation} current={} cancelled={cancelled}",
+                                    state.model.check_generation()
+                                ),
+                            );
+                            return;
+                        }
                         match &result {
                             Ok(Some(staged)) => {
                                 log_update_event(
@@ -845,8 +1110,12 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                                 );
                             }
                         }
-                        state.model.finish_check(now, sample, result);
-                        state.sync_ui(&ui);
+                        if state
+                            .model
+                            .finish_check_for_generation(generation, cancelled, now, sample, result)
+                        {
+                            state.sync_ui(&ui);
+                        }
                     }
                 }
             });
@@ -954,9 +1223,24 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                 return;
             };
             state.model.set_lang(lang);
-            let decision = state.model.begin_handoff(dirty);
+            let open_doc = state
+                .open_document_path
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            let decision = state
+                .model
+                .begin_handoff_for_path(dirty, open_doc.as_deref());
             let log_file = state.model.config().log_file.clone();
             match &decision {
+                HandoffDecision::BlockedInstallDir => {
+                    log_update_event(
+                        log_file.as_deref(),
+                        "WARN",
+                        "handoff_blocked_install_dir",
+                        "active document resides inside managed installation directory",
+                    );
+                }
                 HandoffDecision::BlockedDirty => {
                     log_update_event(
                         log_file.as_deref(),
@@ -1011,7 +1295,31 @@ impl<W: UpdateHost> UpdateRuntime<W> {
             let _ = weak_win.upgrade_in_event_loop(move |ui| match outcome {
                 Ok(()) => {
                     // Defense-in-depth: revalidate on the UI thread right before exiting
-                    // so unsaved edits or active composition can never be lost.
+                    // so documents inside the install dir, unsaved edits, or active
+                    // composition can never be lost.
+                    if let Some(state_arc) = weak_state.upgrade() {
+                        if let Ok(mut state) = state_arc.lock() {
+                            let in_install_dir = state
+                                .open_document_path
+                                .lock()
+                                .ok()
+                                .and_then(|guard| guard.clone())
+                                .is_some_and(|path| state.model.is_path_in_install_dir(&path));
+                            if in_install_dir {
+                                state.installing_flag.store(false, Ordering::SeqCst);
+                                state.model.handoff_aborted_install_dir();
+                                let log_file = state.model.config().log_file.clone();
+                                log_update_event(
+                                    log_file.as_deref(),
+                                    "WARN",
+                                    "handoff_aborted_install_dir",
+                                    "open document resides inside install directory before exit; aborting close and unfreezing",
+                                );
+                                state.sync_ui(&ui);
+                                return;
+                            }
+                        }
+                    }
                     if ui.is_dirty() || ui.is_composing() {
                         if let Some(state_arc) = weak_state.upgrade() {
                             if let Ok(mut state) = state_arc.lock() {
@@ -1075,17 +1383,18 @@ impl<W: UpdateHost> UpdateRuntime<W> {
         if state.model.is_installing() {
             return;
         }
-        if state.model.in_flight().is_some() {
-            if let Some(cancelled) = &state.active_cancelled {
-                cancelled.store(true, Ordering::SeqCst);
-            }
+        let had_in_flight = state.model.in_flight().is_some();
+        if let Some(cancelled) = state.active_cancelled.take() {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+        state.active_asked = None;
+        if had_in_flight {
             log_update_event(
                 state.model.config().log_file.as_deref(),
                 "INFO",
                 "user_cancelled_check",
-                "signalled cooperative cancellation for active update check",
+                "signalled cooperative cancellation and invalidated active check generation",
             );
-            return;
         }
         tracing::info!("dismissing update banner");
         state.model.dismiss();
@@ -1139,11 +1448,16 @@ fn run_platform_handoff(
 /// Non-owning handle held by `EditorController` to keep language in sync and
 /// cancel background update checks on window close.
 pub(crate) struct UpdateHandle {
+    install_dir: PathBuf,
     refresh_lang: Box<dyn Fn(bool)>,
     shutdown: Box<dyn Fn()>,
 }
 
 impl UpdateHandle {
+    pub(crate) fn install_dir(&self) -> &Path {
+        &self.install_dir
+    }
+
     pub(crate) fn refresh_language(&self, rtl: bool) {
         (self.refresh_lang)(rtl);
     }
@@ -1158,8 +1472,10 @@ fn attach_host_with_backend<W: UpdateHost>(
     config: UpdateConfig,
     installed: bool,
     installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
     backend: Arc<dyn UpdateBackend>,
 ) -> UpdateHandle {
+    let install_dir = config.install_dir.clone();
     let lang = Lang::from_rtl(ui.is_rtl());
     let shared = Rc::new(UpdateRuntime {
         window: ui.as_weak(),
@@ -1169,6 +1485,7 @@ fn attach_host_with_backend<W: UpdateHost>(
             active_cancelled: None,
             shutdown: Arc::new(AtomicBool::new(false)),
             installing_flag,
+            open_document_path,
             backend,
         })),
         timer: RefCell::new(None),
@@ -1197,6 +1514,7 @@ fn attach_host_with_backend<W: UpdateHost>(
     let weak_lang = Rc::downgrade(&shared);
     let weak_stop = Rc::downgrade(&shared);
     UpdateHandle {
+        install_dir,
         refresh_lang: Box::new(move |rtl| {
             if let Some(rt) = weak_lang.upgrade() {
                 if let Ok(mut state) = rt.state.try_lock() {
@@ -1217,7 +1535,11 @@ fn attach_host_with_backend<W: UpdateHost>(
     }
 }
 
-fn attach_host<W: UpdateHost>(ui: &W, installing_flag: Arc<AtomicBool>) -> Option<UpdateHandle> {
+fn attach_host<W: UpdateHost>(
+    ui: &W,
+    installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
+) -> Option<UpdateHandle> {
     let config = match default_update_config() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -1234,17 +1556,34 @@ fn attach_host<W: UpdateHost>(ui: &W, installing_flag: Arc<AtomicBool>) -> Optio
         config,
         installed,
         installing_flag,
+        open_document_path,
         Arc::new(ProductionUpdateBackend),
     ))
 }
 
+fn install_viewer_close_guard(
+    ui: &ViewerWindow,
+    installing_flag: Arc<AtomicBool>,
+    handle: UpdateHandle,
+) {
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        if installing_flag.load(Ordering::SeqCst)
+            || weak.upgrade().is_some_and(|ui| ui.get_update_installing())
+        {
+            tracing::debug!("blocked viewer close while update installation is in progress");
+            return CloseRequestResponse::KeepWindowShown;
+        }
+        handle.shutdown();
+        CloseRequestResponse::HideWindow
+    });
+}
+
 /// Attaches the signed in-app updater to a [`ViewerWindow`].
 pub(crate) fn attach_viewer(ui: &ViewerWindow) {
-    if let Some(handle) = attach_host(ui, Arc::new(AtomicBool::new(false))) {
-        ui.window().on_close_requested(move || {
-            handle.shutdown();
-            CloseRequestResponse::HideWindow
-        });
+    let installing_flag = Arc::new(AtomicBool::new(false));
+    if let Some(handle) = attach_host(ui, installing_flag.clone(), Arc::new(Mutex::new(None))) {
+        install_viewer_close_guard(ui, installing_flag, handle);
     }
 }
 
@@ -1255,17 +1594,16 @@ pub fn attach_viewer_with_backend(
     installed: bool,
     backend: Arc<dyn UpdateBackend>,
 ) {
+    let installing_flag = Arc::new(AtomicBool::new(false));
     let handle = attach_host_with_backend(
         ui,
         config,
         installed,
-        Arc::new(AtomicBool::new(false)),
+        installing_flag.clone(),
+        Arc::new(Mutex::new(None)),
         backend,
     );
-    ui.window().on_close_requested(move || {
-        handle.shutdown();
-        CloseRequestResponse::HideWindow
-    });
+    install_viewer_close_guard(ui, installing_flag, handle);
 }
 
 /// Attaches the signed in-app updater to an [`EditorWindow`] and returns a
@@ -1273,8 +1611,9 @@ pub fn attach_viewer_with_backend(
 pub(crate) fn attach_editor(
     ui: &EditorWindow,
     installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
 ) -> Option<UpdateHandle> {
-    attach_host(ui, installing_flag)
+    attach_host(ui, installing_flag, open_document_path)
 }
 
 /// Attaches a custom [`UpdateBackend`] to an [`EditorWindow`] for integration testing.
@@ -1283,9 +1622,17 @@ pub(crate) fn attach_editor_with_backend(
     config: UpdateConfig,
     installed: bool,
     installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
     backend: Arc<dyn UpdateBackend>,
 ) -> UpdateHandle {
-    attach_host_with_backend(ui, config, installed, installing_flag, backend)
+    attach_host_with_backend(
+        ui,
+        config,
+        installed,
+        installing_flag,
+        open_document_path,
+        backend,
+    )
 }
 
 #[cfg(test)]
@@ -1600,5 +1947,188 @@ mod tests {
         assert!(args.iter().any(|a| a == "--relaunch"));
         assert_eq!(opts.wait_pid, Some(std::process::id()));
         assert!(!opts.wait_for_exit);
+    }
+
+    #[test]
+    fn path_containment_handles_nonexistent_descendants_parent_segments_and_case() {
+        let root =
+            std::env::temp_dir().join(format!("nosos-install-dir-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("Nosos");
+        let sibling = root.join("Nosos-other");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+
+        // Direct, nested nonexistent, and normalized `..` paths inside install_dir.
+        assert!(is_path_inside_dir(&install, &install));
+        assert!(is_path_inside_dir(&install.join("report.docx"), &install));
+        assert!(is_path_inside_dir(
+            &install.join("deep/nonexistent/report.docx"),
+            &install
+        ));
+        assert!(is_path_inside_dir(
+            &install.join("deep/nonexistent/../../report.docx"),
+            &install
+        ));
+        assert!(is_path_inside_dir(
+            &sibling.join("../Nosos/doc.docx"),
+            &install
+        ));
+
+        // Escaping or sibling prefix paths must NOT match.
+        assert!(!is_path_inside_dir(&sibling.join("doc.docx"), &install));
+        assert!(!is_path_inside_dir(
+            &install.join("deep/../../Nosos-other/doc.docx"),
+            &install
+        ));
+
+        #[cfg(windows)]
+        {
+            let upper = PathBuf::from(install.to_string_lossy().to_uppercase()).join("DOC.DOCX");
+            assert!(is_path_inside_dir(&upper, &install));
+        }
+
+        // managed_install_dirs_for includes default_install_dir and marked exe dirs,
+        // but excludes ordinary unmarked executable directories (e.g. build/target dirs).
+        let custom_installed = root.join("CustomInstalled");
+        let unmarked_exe_dir = root.join("PortableDir");
+        fs::create_dir_all(&custom_installed).unwrap();
+        fs::create_dir_all(&unmarked_exe_dir).unwrap();
+        fs::write(
+            custom_installed.join(maktab_kit::update::INSTALL_MARKER),
+            "app=Nosos\n",
+        )
+        .unwrap();
+
+        let with_marked =
+            managed_install_dirs_for(Some(&install), Some(&custom_installed.join("nosos.exe")));
+        assert!(with_marked.iter().any(|d| is_path_inside_dir(&install, d)));
+        assert!(with_marked
+            .iter()
+            .any(|d| is_path_inside_dir(&custom_installed.join("a.docx"), d)));
+
+        let with_unmarked =
+            managed_install_dirs_for(Some(&install), Some(&unmarked_exe_dir.join("nosos.exe")));
+        assert!(with_unmarked
+            .iter()
+            .any(|d| is_path_inside_dir(&install, d)));
+        assert!(!with_unmarked
+            .iter()
+            .any(|d| is_path_inside_dir(&unmarked_exe_dir.join("a.docx"), d)));
+
+        if let Ok(default_dir) = maktab_kit::update::default_install_dir("Nosos") {
+            assert!(is_inside_managed_install_dir(
+                &default_dir.join("nested/user-doc.docx")
+            ));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn handoff_blocks_when_open_document_resides_inside_install_dir() {
+        let mut model = UpdateModel::new(test_config(), true, Lang::En);
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(5)),
+            ManualCheckAction::StartWorker
+        );
+        let staged = sample_staged("0.2.0");
+        model.finish_check(Duration::from_secs(6), 0, Ok(Some(staged.clone())));
+
+        let inside_doc = model.config().install_dir.join("notes.docx");
+        let outside_doc = PathBuf::from("/tmp/user-documents/notes.docx");
+
+        // Even when clean (`dirty = false`), a document inside install_dir MUST block handoff.
+        assert_eq!(
+            model.begin_handoff_for_path(false, Some(&inside_doc)),
+            HandoffDecision::BlockedInstallDir
+        );
+        assert!(model.is_blocked_with_staged());
+        let en = model.banner_view();
+        assert_eq!(en.phase, UpdatePhase::Blocked);
+        assert!(!en.busy);
+        assert!(
+            en.message.contains("installation folder")
+                && en.message.contains("Save a copy elsewhere"),
+            "unexpected EN blocked message: {}",
+            en.message
+        );
+
+        model.set_lang(Lang::Ar);
+        let ar = model.banner_view();
+        assert_eq!(ar.phase, UpdatePhase::Blocked);
+        assert!(
+            ar.message.contains("مجلد تثبيت نصوص") && ar.message.contains("مجلد آخر"),
+            "unexpected AR blocked message: {}",
+            ar.message
+        );
+
+        // Once saved elsewhere (outside install_dir) and clean, handoff proceeds.
+        assert_eq!(
+            model.begin_handoff_for_path(false, Some(&outside_doc)),
+            HandoffDecision::Proceed(staged)
+        );
+        assert!(model.is_installing());
+
+        // Pre-exit install-dir abort unfreezes and restores the install-dir blocked notice.
+        model.handoff_aborted_install_dir();
+        assert!(!model.is_installing());
+        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
+        assert!(model.banner_view().message.contains("مجلد تثبيت نصوص"));
+    }
+
+    #[test]
+    fn dismiss_invalidates_check_generation_and_blocks_stale_or_cancelled_completion() {
+        let mut model = UpdateModel::new(test_config(), false, Lang::En);
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(5)),
+            ManualCheckAction::StartWorker
+        );
+        let gen1 = model.check_generation();
+        assert_eq!(model.banner_view().phase, UpdatePhase::Checking);
+
+        // User dismisses while check is still in flight -> generation advances & banner hides.
+        model.dismiss();
+        assert_ne!(model.check_generation(), gen1);
+        assert_eq!(model.in_flight(), None);
+        assert_eq!(model.banner_view().phase, UpdatePhase::Idle);
+
+        // A successful completion from the dismissed generation MUST NOT restore the banner.
+        assert!(!model.finish_check_for_generation(
+            gen1,
+            false,
+            Duration::from_secs(6),
+            0,
+            Ok(Some(sample_staged("0.2.0"))),
+        ));
+        assert_eq!(model.banner_view().phase, UpdatePhase::Idle);
+        assert!(model.staged().is_none());
+
+        // Starting a fresh check gets a new generation; cancelled flag alone ALSO blocks apply.
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(10)),
+            ManualCheckAction::StartWorker
+        );
+        let gen2 = model.check_generation();
+        assert!(!model.finish_check_for_generation(
+            gen2,
+            true,
+            Duration::from_secs(11),
+            0,
+            Ok(Some(sample_staged("0.2.0"))),
+        ));
+        assert_eq!(model.banner_view().phase, UpdatePhase::Checking);
+        assert!(model.staged().is_none());
+
+        // Matching generation with cancelled = false applies normally.
+        assert!(model.finish_check_for_generation(
+            gen2,
+            false,
+            Duration::from_secs(12),
+            0,
+            Ok(Some(sample_staged("0.2.0"))),
+        ));
+        assert_eq!(model.banner_view().phase, UpdatePhase::Available);
+        assert_eq!(model.banner_view().version, "0.2.0");
     }
 }

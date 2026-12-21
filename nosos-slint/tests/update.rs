@@ -873,3 +873,331 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+#[test]
+fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_elsewhere() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("install-dir-protect");
+        let cfg = test_config(&dir);
+        let install_dir = cfg.install_dir.clone();
+        let log_file = cfg.log_file.clone().unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+
+        let install_doc = install_dir.join("existing.docx");
+        let original_bytes =
+            nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
+        std::fs::write(&install_doc, &original_bytes).unwrap();
+
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| Ok(()),
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::for_file(
+            EditSession::open(&original_bytes).unwrap(),
+            install_doc.clone(),
+            &original_bytes,
+            false,
+        )
+        .unwrap()
+        .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+        ui.invoke_focus_editor();
+
+        // 1. Stage an available update.
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+
+        // 2. Even while clean, handoff MUST block because the open document is inside install_dir.
+        assert!(!ui.get_state().dirty);
+        let t = ui.global::<KitText>();
+        click(ui.window(), &t.get_update_now());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        assert!(
+            ui.get_update_message().contains("installation folder"),
+            "expected EN install-dir block notice, got: {}",
+            ui.get_update_message()
+        );
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui.window().is_visible());
+
+        // Switching to Arabic localizes the install-dir blocked banner notice.
+        ui.invoke_dispatch("language".into(), "".into());
+        assert!(ui.get_ui_rtl());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        assert!(
+            ui.get_update_message().contains("مجلد تثبيت نصوص"),
+            "expected AR install-dir block notice, got: {}",
+            ui.get_update_message()
+        );
+        ui.invoke_dispatch("language".into(), "".into());
+        assert!(!ui.get_ui_rtl());
+
+        // 3. Edit document, then attempt in-place Save -> refused, stays dirty, original untouched.
+        type_text(ui.window(), "important user work");
+        assert!(ui.get_state().dirty);
+        ui.invoke_dispatch("save".into(), "".into());
+        assert!(ui.get_state().dirty);
+        assert!(
+            ui.get_notice().contains("installation folder"),
+            "expected EN save refusal notice, got: {}",
+            ui.get_notice()
+        );
+        assert_eq!(std::fs::read(&install_doc).unwrap(), original_bytes);
+        assert_eq!(ui.get_dialog(), "save");
+
+        // 4. Attempt Save As and Export into install_dir (including `..` traversal) -> all refused.
+        let nested_docx = install_dir.join("sub").join("copy.docx");
+        ui.invoke_dispatch(
+            "write".into(),
+            nested_docx.to_string_lossy().as_ref().into(),
+        );
+        assert!(ui.get_state().dirty);
+        assert!(!nested_docx.exists());
+        assert!(ui.get_notice().contains("installation folder"));
+
+        let traversal_docx = install_dir.join("sub").join("..").join("traversal.docx");
+        ui.invoke_dispatch(
+            "write".into(),
+            traversal_docx.to_string_lossy().as_ref().into(),
+        );
+        assert!(ui.get_state().dirty);
+        assert!(!install_dir.join("traversal.docx").exists());
+
+        ui.set_dialog("export".into());
+        let inside_export = install_dir.join("copy.txt");
+        ui.invoke_dispatch(
+            "write".into(),
+            inside_export.to_string_lossy().as_ref().into(),
+        );
+        assert!(ui.get_state().dirty);
+        assert!(!inside_export.exists());
+
+        // 5. Save As outside install_dir succeeds, clears dirty, and unblocks update handoff.
+        let safe_doc = dir.join("saved-safely.docx");
+        ui.set_dialog("save".into());
+        ui.invoke_dispatch("write".into(), safe_doc.to_string_lossy().as_ref().into());
+        assert!(!ui.get_state().dirty);
+        assert!(safe_doc.is_file());
+
+        // Retry on the Blocked banner now proceeds with handoff cleanly.
+        ui.invoke_retry_update();
+        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
+
+        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            log_text.contains("handoff_blocked_install_dir"),
+            "log: {log_text}"
+        );
+
+        editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
+    run_on_ui_thread(|| {
+        // Part 1: delayed FAILED handoff keeps ViewerWindow open on CloseRequested while
+        // installing, then allows CloseRequested cleanly once failure unfreezes it.
+        let dir1 = unique_test_dir("viewer-close-fail");
+        let cfg1 = test_config(&dir1);
+        let (entered1_tx, entered1_rx) = mpsc::channel::<()>();
+        let (release1_tx, release1_rx) = mpsc::channel::<Result<(), UpdateError>>();
+        let entered1_tx = Mutex::new(Some(entered1_tx));
+        let release1_rx = Mutex::new(release1_rx);
+
+        let backend1 = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| {
+                if let Some(tx) = entered1_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                release1_rx.lock().unwrap().recv().unwrap()
+            },
+        );
+
+        let ui1 = ViewerWindow::new().unwrap();
+        nosos_slint::attach_chrome(&ui1);
+        nosos_slint::update::attach_viewer_with_backend(&ui1, cfg1, false, backend1.clone());
+        ui1.show().unwrap();
+        ui1.window().set_size(LogicalSize::new(990., 780.));
+
+        ui1.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui1.get_update_phase() == UpdatePhase::Available
+        });
+
+        ui1.invoke_install_update();
+        entered1_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("viewer handoff worker should start");
+        assert!(ui1.get_update_installing());
+        assert_eq!(ui1.get_update_phase(), UpdatePhase::Closing);
+
+        // CloseRequested during delayed handoff MUST keep the viewer window shown.
+        ui1.window().dispatch_event(WindowEvent::CloseRequested);
+        pump();
+        assert!(
+            ui1.window().is_visible(),
+            "ViewerWindow must stay shown when CloseRequested arrives during handoff"
+        );
+        assert!(ui1.get_update_installing());
+        assert_eq!(ui1.get_update_phase(), UpdatePhase::Closing);
+
+        // Fail handoff -> unfreezes viewer and surfaces RelaunchFailed.
+        release1_tx
+            .send(Err(UpdateError::LaunchFailed("spawn failed".into())))
+            .unwrap();
+        wait_until(Duration::from_secs(5), || {
+            ui1.get_update_phase() == UpdatePhase::RelaunchFailed
+        });
+        assert!(!ui1.get_update_installing());
+        assert!(ui1.window().is_visible());
+
+        // Now CloseRequested closes cleanly after failure unfreezes the viewer.
+        ui1.window().dispatch_event(WindowEvent::CloseRequested);
+        pump();
+        assert!(
+            !ui1.window().is_visible(),
+            "ViewerWindow should close cleanly after failed handoff unfreezes"
+        );
+        assert_eq!(backend1.handoff_calls.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Part 2: delayed SUCCESSFUL handoff also blocks CloseRequested while installing,
+        // and does not prematurely shut down the handoff before it completes cleanly.
+        let dir2 = unique_test_dir("viewer-close-ok");
+        let cfg2 = test_config(&dir2);
+        let (entered2_tx, entered2_rx) = mpsc::channel::<()>();
+        let (release2_tx, release2_rx) = mpsc::channel::<Result<(), UpdateError>>();
+        let entered2_tx = Mutex::new(Some(entered2_tx));
+        let release2_rx = Mutex::new(release2_rx);
+
+        let backend2 = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| {
+                if let Some(tx) = entered2_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                release2_rx.lock().unwrap().recv().unwrap()
+            },
+        );
+
+        let ui2 = ViewerWindow::new().unwrap();
+        nosos_slint::attach_chrome(&ui2);
+        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, backend2.clone());
+        ui2.show().unwrap();
+        ui2.window().set_size(LogicalSize::new(990., 780.));
+
+        ui2.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui2.get_update_phase() == UpdatePhase::Available
+        });
+
+        ui2.invoke_install_update();
+        entered2_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second viewer handoff worker should start");
+        assert!(ui2.get_update_installing());
+
+        ui2.window().dispatch_event(WindowEvent::CloseRequested);
+        pump();
+        assert!(
+            ui2.window().is_visible(),
+            "ViewerWindow must stay shown while successful handoff is still in progress"
+        );
+        assert!(ui2.get_update_installing());
+
+        release2_tx.send(Ok(())).unwrap();
+        wait_until(Duration::from_secs(5), || !ui2.window().is_visible());
+        assert_eq!(backend2.handoff_calls.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir2);
+    });
+}
+
+#[test]
+fn dismiss_invalidates_queued_successful_check_completion() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("dismiss-race");
+        let cfg = test_config(&dir);
+        let log_file = cfg.log_file.clone().unwrap();
+
+        let (returning_tx, returning_rx) = mpsc::channel::<()>();
+        let returning_tx = Mutex::new(Some(returning_tx));
+
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| {
+                if let Some(tx) = returning_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                Ok(Some(sample_staged("0.2.0")))
+            },
+            move |_cfg, _staged, _lang| Ok(()),
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+
+        // 1. Start a manual check; worker returns Ok(Some(staged)) and queues its
+        //    event-loop completion immediately, BEFORE we pump the event loop.
+        ui.invoke_check_updates();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Checking);
+        returning_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("check worker should finish and queue completion");
+        // Let the worker thread finish calling `upgrade_in_event_loop` while the UI
+        // thread still holds the event loop un-pumped.
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            ui.get_update_phase(),
+            UpdatePhase::Checking,
+            "queued completion must not have executed yet before pump()"
+        );
+
+        // 2. Dismiss right after the successful completion was queued on the event loop.
+        ui.invoke_dismiss_update();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
+        assert!(!ui.get_update_busy());
+
+        // 3. Pump the event loop so the already-queued Ok(Some(staged)) callback executes.
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_to_string(&log_file)
+                .unwrap_or_default()
+                .contains("check_stale_discarded")
+        });
+        for _ in 0..5 {
+            pump();
+        }
+
+        // Banner MUST stay dismissed and never be restored by the stale completion.
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
+        assert!(!ui.get_update_busy());
+        assert!(ui.get_update_message().is_empty());
+        assert!(ui.get_update_version().is_empty());
+
+        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            log_text.contains("check_stale_discarded"),
+            "log: {log_text}"
+        );
+        assert!(
+            !log_text.contains("check_staged"),
+            "stale completion should never be logged or applied as staged; log: {log_text}"
+        );
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
