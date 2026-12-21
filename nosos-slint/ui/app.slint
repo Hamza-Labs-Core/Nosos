@@ -3,10 +3,10 @@
 // bar, tokens, window behaviour, suite switcher, command field) is the
 // shared Maktab kit; the documents are drawn by the app.
 import { AboutSlint } from "std-widgets.slint";
-import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
 import { DocumentViewer, Highlight, SheetSize } from "viewer.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
-export { Tokens, Accents, KitText, TooltipState, PaletteItem, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
+export { Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
 
 export component ViewerWindow inherits Window {
     title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
@@ -34,6 +34,13 @@ export component ViewerWindow inherits Window {
     callback chrome <=> view.chrome;
     callback launch <=> view.launch;
     callback command <=> view.command;
+    in property <UpdatePhase> update-phase <=> view.update-phase;
+    in property <string> update-message <=> view.update-message;
+    in property <string> update-version <=> view.update-version;
+    in property <bool> update-busy <=> view.update-busy;
+    callback check-updates <=> view.check-updates;
+    callback install-update <=> view.install-update;
+    callback dismiss-update <=> view.dismiss-update;
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;
@@ -132,6 +139,13 @@ export component EditorWindow inherits Window {
     // The title bar: window actions, the suite and the command field.
     callback chrome <=> view.chrome;
     callback launch <=> view.launch;
+    in property <UpdatePhase> update-phase <=> view.update-phase;
+    in property <string> update-message <=> view.update-message;
+    in property <string> update-version <=> view.update-version;
+    in property <bool> update-busy <=> view.update-busy;
+    callback check-updates <=> view.check-updates;
+    callback install-update <=> view.install-update;
+    callback dismiss-update <=> view.dismiss-update;
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;

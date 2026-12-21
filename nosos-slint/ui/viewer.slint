@@ -5,8 +5,8 @@ import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint
 // fonts of the machine. Pages are drawn by the document renderer with the
 // fonts of nosos-text.
 import {
-    Tokens, TitleBar, PaletteItem, IconButton, IconLabelButton, StateIcon,
-    StateKind, Icon, AppIcons, EditIcons,
+    Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, StateIcon,
+    StateKind, Icon, AppIcons, EditIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 export struct SheetSize { w: float, h: float, offset: float }
@@ -37,6 +37,13 @@ export component DocumentViewer inherits Rectangle {
     callback chrome(string);
     callback launch(int);
     callback command(int);
+    in property <UpdatePhase> update-phase: UpdatePhase.idle;
+    in property <string> update-message;
+    in property <string> update-version;
+    in property <bool> update-busy;
+    callback check-updates();
+    callback install-update();
+    callback dismiss-update();
     in property <[bool]> installed;
     // The commands that match the words typed. The host adds the search of
     // the document for them.
@@ -130,6 +137,7 @@ export component DocumentViewer inherits Rectangle {
         else if id == "window-minimize" { root.chrome("minimize"); }
         else if id == "window-maximize" { root.chrome("maximize"); }
         else if id == "window-close" { root.chrome("close"); }
+        else if id == "check-updates" { root.check-updates(); }
         keys.focus();
     }
     // Runs the command at this row of `commands`.
@@ -156,6 +164,7 @@ export component DocumentViewer inherits Rectangle {
         { id: 15, ar: "تصغير النافذة", en: "Minimize window" },
         { id: 16, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
         { id: 17, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
+        { id: 18, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
     ];
     // What each row of `commands` runs, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -177,6 +186,7 @@ export component DocumentViewer inherits Rectangle {
         { id: "window-minimize", value: "" },
         { id: "window-maximize", value: "" },
         { id: "window-close", value: "" },
+        { id: "check-updates", value: "" },
     ];
     keys := FocusScope {
         key-pressed(e) => {
@@ -206,6 +216,15 @@ export component DocumentViewer inherits Rectangle {
             launch(index) => { root.launch(index); }
             filter(items, query) => { return root.filter-commands(items, query); }
             toggle-theme => { root.dark = !root.dark; }
+        }
+        UpdateBanner {
+            phase: root.update-phase;
+            message: root.update-message;
+            available-version: root.update-version;
+            busy: root.update-busy;
+            check-updates => { root.check-updates(); }
+            install-update => { root.install-update(); }
+            dismiss => { root.dismiss-update(); }
         }
         // The ribbon: copy, zoom and the search of the document.
         Rectangle {

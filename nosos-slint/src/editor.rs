@@ -192,6 +192,7 @@ pub struct EditorController {
     restricted: bool,
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
+    updater: Option<crate::update::UpdateHandle>,
 }
 
 /// No recovery copy can be kept. The notice says why.
@@ -359,6 +360,7 @@ impl EditorController {
             settings: crate::settings::settings_folder(),
             offers: vec![],
             timer: None,
+            updater: None,
         };
         editor.go(0, 0, None, false)?;
         editor.introduce();
@@ -618,6 +620,7 @@ impl EditorController {
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
+        shared.borrow_mut().updater = crate::update::attach_editor(ui);
         let weak = ui.as_weak();
         ui.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
@@ -1460,6 +1463,9 @@ impl EditorController {
     /// or discarded.
     pub fn closed(&mut self) {
         self.timer = None;
+        if let Some(updater) = self.updater.take() {
+            updater.shutdown();
+        }
         if let Some(recovery) = &mut self.recovery {
             recovery.finish()
         }
@@ -1777,6 +1783,9 @@ impl EditorController {
             .or(self.hint)
             .unwrap_or_default();
         let ar = ui.get_ui_rtl();
+        if let Some(updater) = &self.updater {
+            updater.refresh_language(ar);
+        }
         let told;
         let message = match message {
             NO_COPY => {

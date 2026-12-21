@@ -3,8 +3,8 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
-    Tokens, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip,
-    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons,
+    Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip,
+    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
@@ -145,6 +145,13 @@ export component DocumentEditor inherits Rectangle {
     // a pick in the suite switcher, the apps found and the palette's filter.
     callback chrome(string);
     callback launch(int);
+    in property <UpdatePhase> update-phase: UpdatePhase.idle;
+    in property <string> update-message;
+    in property <string> update-version;
+    in property <bool> update-busy;
+    callback check-updates();
+    callback install-update();
+    callback dismiss-update();
     in property <[bool]> installed;
     pure callback filter-commands([PaletteItem], string) -> [PaletteItem];
     // Hover and press of the maximize button, from the Snap Layouts handler.
@@ -190,6 +197,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "window-maximize" { root.chrome("maximize"); }
         else if name == "window-close" { root.chrome("close"); }
         else if name == "suite" { root.launch(value.to-float()); }
+        else if name == "check-updates" { root.check-updates(); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" { filename.focus(); }
@@ -252,6 +260,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
         { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
         { id: 46, ar: "اسم المؤلف في التغييرات المتعقبة…", en: "Author name for tracked changes…" },
+        { id: 47, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -302,6 +311,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "window-close", value: "" },
         { id: "save-as", value: "" },
         { id: "author", value: "" },
+        { id: "check-updates", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -328,8 +338,20 @@ export component DocumentEditor inherits Rectangle {
         toggle-theme => { root.dispatch("theme",""); }
         toggle-language => { root.dispatch("language",""); }
     }
+    update-banner := UpdateBanner {
+        y: 40px;
+        x: 0px;
+        width: root.width;
+        phase: root.update-phase;
+        message: root.update-message;
+        available-version: root.update-version;
+        busy: root.update-busy;
+        check-updates => { root.check-updates(); }
+        install-update => { root.install-update(); }
+        dismiss => { root.dismiss-update(); }
+    }
     main := Rectangle {
-        y: 40px; height: root.height - 40px;
+        y: 40px + update-banner.height; height: root.height - 40px - update-banner.height;
         x: 0px; width: root.width;
 
         // The ribbon: every format and insert command, under the title bar.

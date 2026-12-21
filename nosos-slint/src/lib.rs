@@ -5,6 +5,7 @@ mod chrome;
 mod editor;
 mod recovery;
 mod settings;
+pub mod update;
 pub use editor::EditorController;
 use nosos_core::{Page, Rect, Result};
 pub use recovery::{recovered, recovery_folder, Recovered};
@@ -597,6 +598,7 @@ pub fn attach_chrome(win: &ViewerWindow) {
         }
     });
     chrome::attach(win);
+    update::attach_viewer(win);
 }
 /// The row of the palette that finds the words typed in the document.
 const FIND_ROW: i32 = 0;
