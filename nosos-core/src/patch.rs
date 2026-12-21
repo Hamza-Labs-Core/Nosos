@@ -2391,11 +2391,21 @@ fn settings(parts: &Parts) -> Option<&[u8]> {
         if raw.is_empty() {
             return None;
         }
-        Some(
-            raw.strip_prefix('/')
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("{}{raw}", directory(&doc))),
-        )
+        let combined = raw
+            .strip_prefix('/')
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}{raw}", directory(&doc)));
+        let mut norm = Vec::new();
+        for seg in combined.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    norm.pop();
+                }
+                s => norm.push(s),
+            }
+        }
+        Some(norm.join("/"))
     })();
     if let Some(path) = resolved {
         if let Some((_, data)) = parts.iter().find(|(n, _)| n.eq_ignore_ascii_case(&path)) {
