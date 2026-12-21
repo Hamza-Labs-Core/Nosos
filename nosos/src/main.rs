@@ -107,6 +107,15 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     Ok(bytes)
 }
 
+const INSTALL_DIR_CLI_REFUSAL: &str = "refusing to write inside the Nosos installation folder because updates replace it; choose another folder";
+
+fn reject_install_dir_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if nosos_slint::update::is_inside_managed_install_dir(path) {
+        return Err(INSTALL_DIR_CLI_REFUSAL.into());
+    }
+    Ok(())
+}
+
 fn run_cli_new(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     let mut rtl = false;
     let mut force = false;
@@ -124,6 +133,7 @@ fn run_cli_new(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let out = out.ok_or("usage: nosos new [--rtl|--ltr] [--force] <output.docx>")?;
+    reject_install_dir_output(&out)?;
     let session = EditSession::new_blank(rtl);
     save_docx_atomic(session.document(), &out, None, force).map_err(|e| e.to_string())?;
     Ok(())
@@ -177,6 +187,9 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     let input = input.ok_or(
         "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]",
     )?;
+    if let Some(ref out) = output {
+        reject_install_dir_output(out)?;
+    }
     let bytes = read_bounded(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
     let exported =
@@ -266,7 +279,7 @@ fn opens(
                 match loaded {
                     Ok(session) => {
                         win.set_doc_title(title(&path).into());
-                        nosos_slint::show(&win, session);
+                        nosos_slint::show_with_path(&win, session, path);
                     }
                     Err(error) => win.set_error_text(error.into()),
                 }
@@ -409,10 +422,10 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         Start::View(path) => {
             let bytes = read_bounded(&path)?;
             let win = match paginate(bytes) {
-                Ok(session) => nosos_slint::window(session)?,
+                Ok(session) => nosos_slint::window_with_path(session, Some(path.clone()))?,
                 Err(e) => {
                     let w = nosos_slint::ViewerWindow::new()?;
-                    nosos_slint::attach_chrome(&w);
+                    nosos_slint::attach_chrome_with_path(&w, Some(path.clone()));
                     w.set_error_text(e.into());
                     w
                 }
@@ -637,4 +650,68 @@ fn cli_new_and_export_roundtrip() {
     let _ = std::fs::remove_file(&docx);
     let _ = std::fs::remove_file(&html);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn cli_new_and_export_refuse_managed_install_dir() {
+    let managed_dirs = nosos_slint::update::managed_install_dirs();
+    assert!(
+        !managed_dirs.is_empty(),
+        "expected at least one managed installation directory"
+    );
+    let install_dir = &managed_dirs[0];
+
+    // 1. `nosos new` refuses direct, nested, and `..`-traversal paths inside install_dir.
+    let direct_new = install_dir.join(format!("nosos-cli-refused-{}.docx", std::process::id()));
+    let nested_new = install_dir
+        .join("nested")
+        .join(format!("nosos-cli-refused-{}.docx", std::process::id()));
+    let traversal_new = install_dir
+        .join("nested")
+        .join("..")
+        .join(format!("nosos-cli-traversal-{}.docx", std::process::id()));
+
+    for candidate in [&direct_new, &nested_new, &traversal_new] {
+        let err = run_cli_new(&[
+            OsString::from("--force"),
+            candidate.as_os_str().to_os_string(),
+        ])
+        .expect_err("nosos new must refuse paths inside the managed installation directory");
+        assert!(
+            err.to_string().contains("installation folder"),
+            "unexpected error for {}: {err}",
+            candidate.display()
+        );
+        assert!(
+            !candidate.exists(),
+            "refused output must not be created: {}",
+            candidate.display()
+        );
+    }
+
+    // 2. `nosos export` refuses `-o` paths inside install_dir even with `--force`.
+    let temp_dir =
+        std::env::temp_dir().join(format!("nosos-cli-export-guard-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&temp_dir);
+    let input_docx = temp_dir.join("source.docx");
+    let _ = std::fs::remove_file(&input_docx);
+    run_cli_new(&[input_docx.as_os_str().to_os_string()]).unwrap();
+
+    let refused_export = install_dir.join(format!("nosos-cli-refused-{}.html", std::process::id()));
+    let err = run_cli_export(&[
+        OsString::from("--format=html"),
+        OsString::from("--force"),
+        input_docx.as_os_str().to_os_string(),
+        OsString::from("-o"),
+        refused_export.as_os_str().to_os_string(),
+    ])
+    .expect_err("nosos export must refuse output paths inside the managed installation directory");
+    assert!(
+        err.to_string().contains("installation folder"),
+        "unexpected export error: {err}"
+    );
+    assert!(!refused_export.exists());
+
+    let _ = std::fs::remove_file(&input_docx);
+    let _ = std::fs::remove_dir(&temp_dir);
 }

@@ -13,7 +13,10 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -192,7 +195,14 @@ pub struct EditorController {
     restricted: bool,
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
+    updater: Option<crate::update::UpdateHandle>,
+    update_installing: Arc<AtomicBool>,
+    update_install_dir: Option<PathBuf>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
 }
+
+/// Refusal code when attempting to save or export inside the managed install folder.
+pub(crate) const INSTALL_DIR_SAVE_ERROR: &str = "cannot save inside install directory";
 
 /// No recovery copy can be kept. The notice says why.
 const NO_COPY: &str = "no recovery copy";
@@ -276,6 +286,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "يحتوي المستند على وحدات ماكرو. اختر اسمًا ينتهي بـ .docm",
             "The document has macros. Choose a name that ends with .docm",
         ),
+        INSTALL_DIR_SAVE_ERROR => (
+            "لا يمكن حفظ المستندات داخل مجلد تثبيت نصوص لأن التحديثات تستبدل هذا المجلد. اختر مجلدًا آخر مثل المستندات.",
+            "Documents cannot be saved inside the Nosos installation folder because updates replace it. Choose another folder such as Documents.",
+        ),
         m if m.contains("content control") => (
             "هذا التعديل يقسم حقل نموذج في الملف. تراجع عنه ثم احفظ.",
             "This edit would split a form field in the file. Undo it, then save.",
@@ -331,6 +345,7 @@ impl EditorController {
         if pages.iter().any(|p| p.truncated) {
             return Err("cannot edit incomplete layout");
         }
+        let open_document_path = Arc::new(Mutex::new(source.clone()));
         let mut editor = Self {
             edit,
             source,
@@ -359,6 +374,10 @@ impl EditorController {
             settings: crate::settings::settings_folder(),
             offers: vec![],
             timer: None,
+            updater: None,
+            update_installing: Arc::new(AtomicBool::new(false)),
+            update_install_dir: None,
+            open_document_path,
         };
         editor.go(0, 0, None, false)?;
         editor.introduce();
@@ -373,7 +392,7 @@ impl EditorController {
         let mut editor = Self::new(edit, Some(path.clone()))?;
         editor.protection = Protection::of(&path, copy);
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
-        if editor.protection.is_none() {
+        if editor.protection.is_none() && !crate::update::is_inside_managed_install_dir(&path) {
             // Saves of this file that ended with their program left these.
             store::sweep(&path);
         }
@@ -466,6 +485,20 @@ impl EditorController {
         self.saved.as_deref().or(self.source.as_deref())
     }
 
+    fn sync_open_document_path(&self) {
+        if let Ok(mut guard) = self.open_document_path.lock() {
+            *guard = self.place().map(Path::to_path_buf);
+        }
+    }
+
+    fn is_in_managed_install_dir(&self, path: &Path) -> bool {
+        crate::update::is_inside_managed_install_dir(path)
+            || self
+                .update_install_dir
+                .as_deref()
+                .is_some_and(|dir| crate::update::is_path_inside_dir(path, dir))
+    }
+
     /// Copy unsaved work for recovery, or remove a copy that has no use.
     fn keep_copy(&mut self) -> bool {
         let place = self.place().map(Path::to_owned);
@@ -537,6 +570,7 @@ impl EditorController {
         self.recovery = Some(found.adopt());
         self.offers.clear();
         self.introduce();
+        self.sync_open_document_path();
         self.go(0, 0, None, false)
     }
 
@@ -544,9 +578,44 @@ impl EditorController {
         &self.edit
     }
 
-    pub fn attach(mut self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+    fn is_update_installing(&self, ui: &EditorWindow) -> bool {
+        self.update_installing.load(Ordering::SeqCst) || ui.get_update_installing()
+    }
+
+    pub fn attach(self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+        self.attach_with_update_hook(ui, crate::update::attach_editor)
+    }
+
+    /// Attaches the editor controller to `ui` with an injectable update backend
+    /// so integration tests exercise every real production callback.
+    pub fn attach_with_updater(
+        self,
+        ui: &EditorWindow,
+        config: maktab_kit::update::UpdateConfig,
+        installed: bool,
+        backend: Arc<dyn crate::update::UpdateBackend>,
+    ) -> Rc<RefCell<Self>> {
+        self.attach_with_update_hook(ui, move |ui, installing, open_doc| {
+            Some(crate::update::attach_editor_with_backend(
+                ui, config, installed, installing, open_doc, backend,
+            ))
+        })
+    }
+
+    fn attach_with_update_hook(
+        mut self,
+        ui: &EditorWindow,
+        attach_updater: impl FnOnce(
+            &EditorWindow,
+            Arc<AtomicBool>,
+            Arc<Mutex<Option<PathBuf>>>,
+        ) -> Option<crate::update::UpdateHandle>,
+    ) -> Rc<RefCell<Self>> {
+        self.sync_open_document_path();
         self.sync(ui, None);
         self.offer(ui);
+        let installing_flag = self.update_installing.clone();
+        let open_document_path = self.open_document_path.clone();
         let shared = Rc::new(RefCell::new(self));
         if shared.borrow().recovery.is_some() {
             let timer = slint::Timer::default();
@@ -559,6 +628,9 @@ impl EditorController {
                 let Ok(mut editor) = editor.try_borrow_mut() else {
                     return;
                 };
+                if editor.is_update_installing(&ui) {
+                    return;
+                }
                 if editor.keep_copy() {
                     editor.sync(&ui, None);
                 }
@@ -570,6 +642,15 @@ impl EditorController {
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    if cmd.as_str() != "refresh" {
+                        tracing::debug!(
+                            cmd = %cmd,
+                            "blocked editor command while update installation is in progress"
+                        );
+                    }
+                    return;
+                }
                 let error = editor
                     .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
                     .err();
@@ -581,6 +662,20 @@ impl EditorController {
         ui.on_input_edited(move |text, caret| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor input edit while update installation is in progress"
+                    );
+                    if let Ok(current) = editor.text() {
+                        let anchor = editor.input_anchor(current.len());
+                        ui.invoke_sync_input(
+                            current.into(),
+                            anchor as i32,
+                            editor.cursor.range.focus.offset as i32,
+                        );
+                    }
+                    return;
+                }
                 let error = editor
                     .transact(|e| e.input_edited(text.as_str(), caret))
                     .err();
@@ -592,6 +687,12 @@ impl EditorController {
         ui.on_select_offsets(move |anchor, caret| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor selection update while update installation is in progress"
+                    );
+                    return;
+                }
                 let error = editor.select_offsets(anchor, caret).err();
                 editor.sync(&ui, error);
             }
@@ -601,6 +702,12 @@ impl EditorController {
         ui.on_hit(move |x, y, extend| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor pointer hit while update installation is in progress"
+                    );
+                    return;
+                }
                 let error = editor.hit(x, y, extend).err();
                 editor.sync(&ui, error);
             }
@@ -618,13 +725,29 @@ impl EditorController {
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
+        if let Some(handle) = attach_updater(ui, installing_flag.clone(), open_document_path) {
+            let mut editor = shared.borrow_mut();
+            editor.update_install_dir = Some(handle.install_dir().to_path_buf());
+            editor.updater = Some(handle);
+        }
         let weak = ui.as_weak();
+        let c_close = Rc::downgrade(&shared);
         ui.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
+                if installing_flag.load(Ordering::SeqCst) || ui.get_update_installing() {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
                 if !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
                 if !ui.get_state().dirty {
+                    if let Some(editor) = c_close.upgrade() {
+                        if let Ok(editor) = editor.try_borrow() {
+                            if let Some(updater) = &editor.updater {
+                                updater.shutdown();
+                            }
+                        }
+                    }
                     return CloseRequestResponse::HideWindow;
                 }
                 ui.set_dialog("close".into());
@@ -639,6 +762,9 @@ impl EditorController {
     // The session uses copy-on-write snapshots. Keep the previous revision and
     // both stacks alive until the candidate has a complete, addressable layout.
     fn transact(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if self.update_installing.load(Ordering::SeqCst) {
+            return Err("update installation in progress");
+        }
         let previous = self.edit.clone();
         let before = self.cursor;
         let typing = self.typing.clone();
@@ -1412,6 +1538,13 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
+        if self.is_in_managed_install_dir(path) {
+            tracing::warn!(
+                path = %path.display(),
+                "refusing to save or export document inside managed installation directory"
+            );
+            return Err(INSTALL_DIR_SAVE_ERROR);
+        }
         let source = self.source.as_deref();
         let kind = match path
             .extension()
@@ -1435,6 +1568,7 @@ impl EditorController {
                 self.protection = None;
                 // From here on it is the file being edited.
                 self.stamp = std::fs::read(path).ok().map(|bytes| FileStamp::of(&bytes));
+                self.sync_open_document_path();
                 self.settled();
                 return Ok(());
             }
@@ -1460,6 +1594,9 @@ impl EditorController {
     /// or discarded.
     pub fn closed(&mut self) {
         self.timer = None;
+        if let Some(updater) = self.updater.take() {
+            updater.shutdown();
+        }
         if let Some(recovery) = &mut self.recovery {
             recovery.finish()
         }
@@ -1476,6 +1613,16 @@ impl EditorController {
     /// Save over the file the document is from. One that cannot be saved over
     /// is saved under a new name.
     fn save_in_place(&mut self, ui: &EditorWindow) -> Result<()> {
+        if let Some(path) = self.place() {
+            if self.is_in_managed_install_dir(path) {
+                tracing::warn!(
+                    path = %path.display(),
+                    "refusing in-place save inside managed installation directory"
+                );
+                let _ = self.ask_for_name(ui, "save");
+                return Err(INSTALL_DIR_SAVE_ERROR);
+            }
+        }
         let (Some(stamp), Some(path)) = (self.stamp, self.place()) else {
             return self.ask_for_name(ui, "save");
         };
@@ -1529,8 +1676,10 @@ impl EditorController {
                 .join(name("Untitled".as_ref(), "")),
             Some(path) => {
                 let stem = path.file_stem().unwrap_or_default();
-                match documents().filter(|_| passing(path)) {
-                    // A copy that is about to go is saved where files stay.
+                match documents().filter(|_| passing(path) || self.is_in_managed_install_dir(path))
+                {
+                    // A copy that is about to go, or a file inside the managed install
+                    // folder, is saved where files stay.
                     Some(folder) if !folder.join(name(stem, "")).exists() => {
                         folder.join(name(stem, ""))
                     }
@@ -1731,6 +1880,7 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        self.sync_open_document_path();
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
         if !self.edit.is_dirty() {
@@ -1777,6 +1927,9 @@ impl EditorController {
             .or(self.hint)
             .unwrap_or_default();
         let ar = ui.get_ui_rtl();
+        if let Some(updater) = &self.updater {
+            updater.refresh_language(ar);
+        }
         let told;
         let message = match message {
             NO_COPY => {
@@ -2619,5 +2772,46 @@ mod tests {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "Two bold runs");
         assert!(runs[0].format.bold && !runs.last().unwrap().format.bold);
+    }
+
+    #[test]
+    fn refuses_save_and_export_inside_managed_install_dir() {
+        let root =
+            std::env::temp_dir().join(format!("nosos-editor-install-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let install_dir = root.join("install");
+        let safe_dir = root.join("documents");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::create_dir_all(&safe_dir).unwrap();
+
+        let mut ctrl = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        ctrl.update_install_dir = Some(install_dir.clone());
+        ctrl.transact(|e| e.replace(e.cursor.range, "keep me safe"))
+            .unwrap();
+        assert!(ctrl.edit.is_dirty());
+
+        let inside_docx = install_dir.join("nested").join("draft.docx");
+        assert_eq!(ctrl.save(&inside_docx), Err(INSTALL_DIR_SAVE_ERROR));
+        assert!(!inside_docx.exists());
+        assert!(ctrl.edit.is_dirty());
+
+        let inside_export = install_dir.join("draft.md");
+        assert_eq!(ctrl.save(&inside_export), Err(INSTALL_DIR_SAVE_ERROR));
+        assert!(!inside_export.exists());
+        assert!(ctrl.edit.is_dirty());
+
+        // Clear bilingual explanations exist for both English and Arabic.
+        let en = explained(INSTALL_DIR_SAVE_ERROR, false).expect("EN explanation");
+        let ar = explained(INSTALL_DIR_SAVE_ERROR, true).expect("AR explanation");
+        assert!(en.contains("installation folder"));
+        assert!(ar.contains("مجلد تثبيت نصوص"));
+
+        // Saving outside the managed install directory succeeds cleanly.
+        let outside_docx = safe_dir.join("draft.docx");
+        ctrl.save(&outside_docx).unwrap();
+        assert!(outside_docx.is_file());
+        assert!(!ctrl.edit.is_dirty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

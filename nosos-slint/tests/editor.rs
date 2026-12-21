@@ -470,3 +470,51 @@ fn exceeding_page_limit_preserves_undo_and_redo_branches() {
     send("undo", "");
     assert!(!ui.get_state().dirty);
 }
+
+#[test]
+fn save_as_and_export_refused_inside_default_install_dir() {
+    i_slint_backend_testing::init_no_event_loop();
+    let Ok(install_dir) = maktab_kit::update::default_install_dir("Nosos") else {
+        return;
+    };
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let _editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_dispatch("text".into(), "protect me".into());
+    assert!(ui.get_state().dirty);
+
+    let inside_docx = install_dir
+        .join("__nosos_test_never_created__")
+        .join("doc.docx");
+    ui.set_dialog("save".into());
+    ui.invoke_dispatch(
+        "write".into(),
+        inside_docx.to_string_lossy().as_ref().into(),
+    );
+    assert!(ui.get_state().dirty);
+    assert!(!inside_docx.exists());
+    assert!(
+        ui.get_notice().contains("installation folder"),
+        "expected EN install-dir refusal notice, got: {}",
+        ui.get_notice()
+    );
+
+    // Switch to Arabic and verify export refusal notice is localized too.
+    ui.invoke_dispatch("language".into(), "".into());
+    ui.set_dialog("export".into());
+    let inside_txt = install_dir
+        .join("__nosos_test_never_created__")
+        .join("doc.txt");
+    ui.invoke_dispatch("write".into(), inside_txt.to_string_lossy().as_ref().into());
+    assert!(ui.get_state().dirty);
+    assert!(!inside_txt.exists());
+    assert!(
+        ui.get_notice().contains("مجلد تثبيت نصوص"),
+        "expected AR install-dir refusal notice, got: {}",
+        ui.get_notice()
+    );
+    ui.hide().unwrap();
+}

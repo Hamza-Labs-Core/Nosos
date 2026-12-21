@@ -27,18 +27,21 @@ permissions:
 jobs:
   release:
     # kit-ref must name the same Maktab-Kit ref as `uses:`.
-    uses: Hamza-Labs-Core/Maktab-Kit/.github/workflows/release.yml@v0.7.0
+    uses: Hamza-Labs-Core/Maktab-Kit/.github/workflows/release.yml@v0.9.1
     permissions:
       contents: write
     with:
-      kit-ref: v0.7.0
+      kit-ref: v0.9.1
       app-name: Nosos
       app-name-ar: نصوص
       package: nosos
       icon: assets/nosos.ico
       logo: assets/logo.png
       accent: '#2563eb'
+      publish-feed: true
+      feed-public-key: packaging/release.pub
       publish: ${{ startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || inputs.publish) }}
     secrets:
       CERTUM_USERNAME: ${{ secrets.CERTUM_USERNAME }}
       CERTUM_TOTP_SECRET: ${{ secrets.CERTUM_TOTP_SECRET }}
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
