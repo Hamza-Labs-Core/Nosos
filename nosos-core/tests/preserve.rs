@@ -1,0 +1,945 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Saving a Word file changes what was edited and nothing else.
+//!
+//! The files are built here, in the style of what Word and other programs
+//! write: letters, reports, reviewed drafts, forms, in English and Arabic.
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    parse,
+    write::write_docx,
+    Block, Document,
+};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Read, Write},
+};
+
+const ROOT: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" mc:Ignorable="w14""#;
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+/// A one-pixel picture.
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0,
+    1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54,
+    0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0, 5, 0, 1, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0, 0,
+    0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+fn zip(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn unzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    (0..zip.len())
+        .map(|i| {
+            let mut file = zip.by_index(i).unwrap();
+            let mut data = vec![];
+            file.read_to_end(&mut data).unwrap();
+            (file.name().unwrap().into_owned(), data)
+        })
+        .collect()
+}
+fn part(bytes: &[u8], name: &str) -> String {
+    let (_, data) = unzip(bytes)
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .unwrap_or_else(|| panic!("no {name}"));
+    String::from_utf8(data).unwrap()
+}
+fn main_xml(bytes: &[u8]) -> String {
+    part(bytes, "word/document.xml")
+}
+
+/// A package with styles, theme, settings, fonts and properties, as Word
+/// writes it, and the parts the caller adds: name, relationship type, content
+/// type and data. The added ones are related as rId10 and on.
+fn package(body: &str, extra: &[(&str, &str, &str, &str)]) -> Vec<u8> {
+    let mut rels = String::new();
+    let mut types = String::new();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    let own = [
+        ("styles", STYLES),
+        ("settings", r#"<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:zoom w:percent="100"/><w:rsids><w:rsidRoot w:val="00A1"/></w:rsids></w:settings>"#),
+        ("numbering", NUMBERING),
+        ("theme", "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Office\"/>"),
+    ];
+    for (i, (name, data)) in own.iter().enumerate() {
+        let path = if *name == "theme" {
+            "theme/theme1.xml".to_owned()
+        } else {
+            format!("{name}.xml")
+        };
+        rels += &format!(
+            r#"<Relationship Id="rId{}" Type="{REL}/{name}" Target="{path}"/>"#,
+            i + 1
+        );
+        types += &format!(r#"<Override PartName="/word/{path}" ContentType="{MAIN}.{name}+xml"/>"#);
+        parts.push((format!("word/{path}"), data.as_bytes().to_vec()));
+    }
+    for (i, (name, rel, kind, data)) in extra.iter().enumerate() {
+        rels += &format!(
+            r#"<Relationship Id="rId{}" Type="{REL}/{rel}" Target="{name}"/>"#,
+            i + 10
+        );
+        types += &format!(r#"<Override PartName="/word/{name}" ContentType="{MAIN}.{kind}+xml"/>"#);
+        parts.push((format!("word/{name}"), data.as_bytes().to_vec()));
+    }
+    rels += &format!(
+        r#"<Relationship Id="rId5" Type="{REL}/image" Target="media/image1.png"/><Relationship Id="rId6" Type="{REL}/hyperlink" Target="https://example.org/?a=1&amp;b=2" TargetMode="External"/>"#
+    );
+    parts.push(("word/media/image1.png".into(), PNG.to_vec()));
+    let mut all: Vec<(String, Vec<u8>)> = vec![
+        ("[Content_Types].xml".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="{MAIN}.document.main+xml"/>{types}</Types>"#).into()),
+        ("_rels/.rels".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#).into()),
+        ("word/document.xml".into(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\r\n<w:document {ROOT}><w:body>{body}</w:body></w:document>").into()),
+        ("word/_rels/document.xml.rels".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#).into()),
+        ("docProps/core.xml".into(), b"<coreProperties/>".to_vec()),
+        ("customXml/item1.xml".into(), b"<client xmlns=\"urn:example\"><name>A &amp; B</name></client>".to_vec()),
+    ];
+    all.append(&mut parts);
+    zip(&all)
+}
+
+const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Titre1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:color w:val="2E74B5"/><w:sz w:val="32"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:pPr><w:ind w:left="720"/></w:pPr><w:rPr><w:i/><w:color w:val="404040"/></w:rPr></w:style><w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/><w:bCs/></w:rPr></w:style></w:styles>"#;
+const NUMBERING: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="4"><w:multiLevelType w:val="multilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1)"/><w:lvlJc w:val="left"/></w:lvl><w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:lvlJc w:val="left"/></w:lvl></w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="4"/></w:num><w:numIdMacAtCleanup w:val="4"/></w:numbering>"#;
+
+fn inline_picture() -> &'static str {
+    r#"<w:r><w:rPr><w:noProof/></w:rPr><w:drawing><wp:inline distT="0" distB="0"><wp:extent cx="952500" cy="952500"/><wp:docPr id="1" name="Logo" descr="The logo"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId5"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+}
+fn floating_picture() -> &'static str {
+    r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>914400</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="914400" cy="914400"/><wp:wrapNone/><wp:docPr id="2" name="Stamp"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rId5"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
+}
+fn chart() -> &'static str {
+    r#"<w:r><w:drawing><wp:inline><wp:extent cx="5486400" cy="3200400"/><wp:docPr id="3" name="Chart 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId10"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+}
+
+/// The files, by what they are like.
+fn corpus() -> Vec<(&'static str, Vec<u8>)> {
+    let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let section = r#"<w:sectPr w:rsidR="00B2"><w:headerReference w:type="default" r:id="rId10"/><w:footerReference w:type="default" r:id="rId11"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+    let header = format!(r#"<w:hdr {w}><w:p><w:r><w:t>Company header</w:t></w:r></w:p></w:hdr>"#);
+    let footer = format!(
+        r#"<w:ftr {w}><w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p></w:ftr>"#
+    );
+    let notes = format!(
+        r#"<w:footnotes {w}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> The note.</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let comments = format!(
+        r#"<w:comments {w}><w:comment w:id="0" w:author="Reviewer" w:date="2026-01-01T00:00:00Z" w:initials="R"><w:p><w:r><w:t>Please check.</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
+    let mut out = vec![];
+    out.push(("english letter", package(
+        r#"<w:p w:rsidR="00A1" w:rsidRDefault="00A1" w14:paraId="1A2B3C4D" w14:textId="77777777"><w:pPr><w:pStyle w:val="Titre1"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr><w:spacing w:before="240" w:beforeAutospacing="0" w:after="120"/><w:rPr><w:lang w:val="en-GB"/></w:rPr></w:pPr><w:proofErr w:type="spellStart"/><w:r w:rsidRPr="00C3"><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:spacing w:val="20"/><w:lang w:val="en-GB"/></w:rPr><w:t>Dear colleague</w:t></w:r><w:proofErr w:type="spellEnd"/></w:p><w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t xml:space="preserve">Thank you for </w:t></w:r><w:r><w:rPr><w:rStyle w:val="Strong"/><w:kern w:val="28"/></w:rPr><w:t>your letter</w:t></w:r><w:r><w:t xml:space="preserve"> of last week &amp; the </w:t></w:r><w:hyperlink r:id="rId6" w:history="1" w:tooltip="Open"><w:r><w:rPr><w:u w:val="dotted"/></w:rPr><w:t>attached page</w:t></w:r></w:hyperlink><w:r><w:t>.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Quote"/></w:pPr><w:r><w:t>A quotation with a</w:t></w:r><w:r><w:tab/><w:t>tab</w:t><w:br/><w:t>and a new line</w:t></w:r></w:p><w:p/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>"#,
+        &[])));
+    out.push(("arabic letter", package(
+        r#"<w:p><w:pPr><w:bidi/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:hint="cs"/><w:b/><w:bCs/><w:sz w:val="36"/><w:szCs w:val="36"/><w:rtl/></w:rPr><w:t>بسم الله الرحمن الرحيم</w:t></w:r></w:p><w:p><w:pPr><w:bidi/><w:spacing w:line="360" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Amiri" w:hAnsi="Amiri" w:cs="Amiri"/><w:rtl/><w:lang w:bidi="ar-SA"/></w:rPr><w:t xml:space="preserve">السادة الكرام، نرفق لكم العقد رقم </w:t></w:r><w:r><w:t>2026/14</w:t></w:r><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space="preserve"> للمراجعة.</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>البند الأول</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>البند الثاني</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:bidi/><w:rtlGutter/></w:sectPr>"#,
+        &[])));
+    let report = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Titre1"/></w:pPr><w:bookmarkStart w:id="0" w:name="_Toc1"/><w:r><w:t>Results</w:t></w:r><w:bookmarkEnd w:id="0"/></w:p><w:p><w:r><w:t>Sales rose</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> in spring, see </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Results</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p><w:p><w:pPr>{section}</w:pPr><w:r><w:t>End of part one</w:t></w:r></w:p><w:p>{}<w:r><w:t xml:space="preserve"> beside the logo </w:t></w:r>{}<w:r><w:t>and the stamp</w:t></w:r></w:p>{section}"#,
+        inline_picture(),
+        floating_picture()
+    );
+    out.push((
+        "report with header, footer, note and pictures",
+        package(
+            &report,
+            &[
+                ("header1.xml", "header", "header", &header),
+                ("footer1.xml", "footer", "footer", &footer),
+                ("footnotes.xml", "footnotes", "footnotes", &notes),
+            ],
+        ),
+    ));
+    out.push(("reviewed draft", package(
+        r#"<w:p><w:r><w:t xml:space="preserve">The price is </w:t></w:r><w:del w:id="5" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:delText>ten</w:delText></w:r></w:del><w:ins w:id="6" w:author="Reviewer" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:t>twelve</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> pounds for </w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>each box</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:rPr><w:rStyle w:val="Strong"/></w:rPr><w:commentReference w:id="0"/></w:r><w:r><w:t>.</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:ins w:id="7" w:author="Reviewer"/></w:rPr><w:pPrChange w:id="8" w:author="Reviewer"><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:r><w:rPr><w:i/><w:rPrChange w:id="9" w:author="Reviewer"><w:rPr/></w:rPrChange></w:rPr><w:t>A changed paragraph.</w:t></w:r></w:p><w:moveFromRangeStart w:id="11" w:name="move1"/><w:p><w:moveFrom w:id="10" w:author="Reviewer"><w:r><w:t>Moved text.</w:t></w:r></w:moveFrom></w:p><w:moveFromRangeEnd w:id="11"/><w:p><w:r><w:t>The end.</w:t></w:r></w:p>"#,
+        &[("comments.xml", "comments", "comments", &comments)])));
+    let objects = format!(
+        r#"<w:p><w:r><w:t>Before the chart</w:t></w:r></w:p><w:p>{}</w:p><w:p><w:r><w:t xml:space="preserve">A shape </w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor simplePos="0"><wp:extent cx="914400" cy="914400"/><wp:docPr id="9" name="Box"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect style="width:72pt"/></w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>in the text</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">The area is </w:t></w:r><m:oMath><m:r><m:t>a</m:t></m:r><m:sSup><m:e><m:r><m:t>r</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup></m:oMath><w:r><w:t xml:space="preserve"> in all.</w:t></w:r></w:p><w:p><w:r><w:t>A dash</w:t><w:noBreakHyphen/><w:t>here</w:t><w:softHyphen/><w:t>and</w:t><w:sym w:font="Wingdings" w:char="F0FC"/><w:t>done</w:t></w:r></w:p>"#,
+        chart()
+    );
+    out.push(("charts, shapes and equations", package(&objects, &[(
+        "charts/chart1.xml", "chart", "chart",
+        r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>"#,
+    )])));
+    out.push(("form with content controls and a table of contents", package(
+        r#"<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Contents</w:t></w:r></w:p><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \o "1-3" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Name</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>1</w:t></w:r></w:hyperlink></w:p><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt><w:p><w:r><w:t xml:space="preserve">Name: </w:t></w:r><w:sdt><w:sdtPr><w:alias w:val="Name"/><w:dataBinding w:xpath="/client/name" w:storeItemID="{1}"/><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>A and B</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t xml:space="preserve"> Ltd</w:t></w:r></w:p><w:customXml w:uri="urn:example" w:element="clause"><w:p><w:smartTag w:uri="urn:x" w:element="place"><w:r><w:t>London</w:t></w:r></w:smartTag><w:r><w:t xml:space="preserve"> office</w:t></w:r></w:p></w:customXml><w:p><w:r><w:t>Printed on </w:t></w:r><w:fldSimple w:instr=" DATE "><w:r><w:t>1 May</w:t></w:r></w:fldSimple></w:p>"#,
+        &[])));
+    out.push(("tables", package(
+        r#"<w:p><w:r><w:t>Above</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/><w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr w:rsidR="00A1"><w:trPr><w:tblHeader/></w:trPr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/></w:tcPr><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:smallCaps/></w:rPr><w:t>Item</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr><w:p><w:r><w:t>Price</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>Paper</w:t></w:r></w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="500"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Inner</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc><w:tc><w:p><w:r><w:t>12</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>Below</w:t></w:r></w:p><w:p><w:r><w:t>Last on the page</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:t>Next page</w:t></w:r></w:p>"#,
+        &[])));
+    // Another program's names for the same things, and the strict format.
+    let other = package("<w:p><w:pPr><w:keepLines/></w:pPr><w:r><w:t>Written elsewhere</w:t></w:r></w:p><w:p><w:r><w:t>Second</w:t></w:r></w:p>", &[]);
+    let rename = |bytes: &[u8], change: &dyn Fn(String) -> String| {
+        let mut parts = unzip(bytes);
+        for (name, data) in &mut parts {
+            if name == "word/document.xml" {
+                *data = change(String::from_utf8(data.clone()).unwrap()).into_bytes()
+            }
+        }
+        zip(&parts)
+    };
+    out.push((
+        "another prefix",
+        rename(&other, &|s| {
+            s.replace("<w:", "<ns0:")
+                .replace("</w:", "</ns0:")
+                .replace("xmlns:w=", "xmlns:ns0=")
+                .replace(" w:", " ns0:")
+        }),
+    ));
+    out.push((
+        "strict format",
+        rename(&other, &|s| {
+            s.replace(
+                "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+                "http://purl.oclc.org/ooxml/wordprocessingml/main",
+            )
+            .replace(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+                "http://purl.oclc.org/ooxml/officeDocument/relationships",
+            )
+        }),
+    ));
+    out
+}
+
+/// The body's elements, as they are written.
+fn body(xml: &str) -> Vec<String> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let body = tree
+        .root_element()
+        .children()
+        .find(|n| n.tag_name().name() == "body")
+        .unwrap();
+    body.children()
+        .filter(|n| n.is_element())
+        .map(|n| xml[n.range()].to_owned())
+        .collect()
+}
+/// Everything in a piece of XML that is not text or a run: the elements with
+/// their attributes, in order.
+fn skeleton(xml: &str) -> Vec<String> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let mut out = vec![];
+    for n in tree.descendants().filter(|n| n.is_element()) {
+        let name = n.tag_name().name();
+        if matches!(name, "r" | "rPr" | "t" | "delText") {
+            continue;
+        }
+        if n.ancestors().any(|a| a.tag_name().name() == "rPr") {
+            continue;
+        }
+        let mut line = name.to_owned();
+        for a in n.attributes() {
+            line += &format!(" {}={}", a.name(), a.value())
+        }
+        out.push(line)
+    }
+    out
+}
+fn text(doc: &Document) -> Vec<String> {
+    doc.blocks
+        .iter()
+        .map(|b| match b {
+            Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+            Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .flat_map(|c| &c.paragraphs)
+                .flat_map(|p| &p.runs)
+                .map(|r| r.text.as_str())
+                .collect::<Vec<_>>()
+                .join("|"),
+            Block::Break => "<page>".into(),
+        })
+        .collect()
+}
+/// The document's XML keeps the order the format asks for, its fields and
+/// bookmarks are whole, and every cell ends with a paragraph.
+fn check_schema(what: &str, xml: &str) {
+    const PPR: &str = " pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr sectPr pPrChange ";
+    const RPR: &str = " ins del moveFrom moveTo rStyle rFonts b bCs i iCs caps smallCaps strike dstrike outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em lang eastAsianLayout specVanish oMath rPrChange ";
+    let tree = roxmltree::Document::parse(xml).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let mut depth = 0i32;
+    let mut marks: BTreeMap<(String, String), i32> = BTreeMap::new();
+    for n in tree.descendants().filter(|n| n.is_element()) {
+        let name = n.tag_name().name();
+        let attribute = |key: &str| {
+            n.attributes()
+                .find(|a| a.name() == key)
+                .map_or("", |a| a.value())
+        };
+        match name {
+            "pPr" | "rPr" => {
+                let order = if name == "pPr" { PPR } else { RPR };
+                let mut last = 0;
+                for c in n.children().filter(|c| c.is_element()) {
+                    let tag = c.tag_name().name();
+                    let at = order
+                        .find(&format!(" {tag} "))
+                        .unwrap_or_else(|| panic!("{what}: {tag} in {name}"));
+                    assert!(at >= last, "{what}: {tag} is out of order in {name}");
+                    assert!(at == 0 || at != last, "{what}: {tag} twice in {name}");
+                    last = at
+                }
+                assert!(
+                    n.prev_sibling_element().is_none()
+                        || n.parent().unwrap().tag_name().name() == "pPr",
+                    "{what}: {name} is not first"
+                );
+            }
+            "fldChar" => {
+                match attribute("fldCharType") {
+                    "begin" => depth += 1,
+                    "end" => depth -= 1,
+                    _ => (),
+                }
+                assert!(depth >= 0, "{what}: a field ends before it starts")
+            }
+            "bookmarkStart" | "commentRangeStart" | "bookmarkEnd" | "commentRangeEnd" => {
+                let (kind, step) = match name.strip_suffix("Start") {
+                    Some(kind) => (kind, 1),
+                    None => (name.strip_suffix("End").unwrap(), -1),
+                };
+                *marks
+                    .entry((kind.to_owned(), attribute("id").to_owned()))
+                    .or_default() += step
+            }
+            "tc" => assert_eq!(
+                n.last_element_child().map(|c| c.tag_name().name()),
+                Some("p"),
+                "{what}: a cell without a paragraph at its end"
+            ),
+            "r" => assert!(
+                n.ancestors().skip(1).all(|a| a.tag_name().name() != "r"
+                    || a.descendants()
+                        .any(|d| d.tag_name().name() == "txbxContent")),
+                "{what}: a run in a run"
+            ),
+            _ => (),
+        }
+    }
+    assert_eq!(depth, 0, "{what}: a field without its end");
+    for (mark, count) in marks {
+        assert_eq!(count, 0, "{what}: {mark:?} has lost its other half")
+    }
+    let mut ids: Vec<_> = tree
+        .descendants()
+        .filter_map(|n| n.attributes().find(|a| a.name() == "paraId"))
+        .map(|a| a.value())
+        .collect();
+    let all = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(all, ids.len(), "{what}: a paragraph's identifier twice");
+}
+/// Every part but the main one is the same, in the same order.
+fn check_parts(what: &str, before: &[u8], after: &[u8]) {
+    let (before, after) = (unzip(before), unzip(after));
+    let names = |p: &[(String, Vec<u8>)]| p.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&before), names(&after), "{what}");
+    for ((name, a), (_, b)) in before.iter().zip(&after) {
+        if name != "word/document.xml" {
+            assert!(a == b, "{what}: {name} changed")
+        }
+    }
+}
+
+fn open(bytes: &[u8]) -> EditSession {
+    let session = EditSession::open(bytes).unwrap();
+    session.ensure_editable().unwrap();
+    session
+}
+/// Where typing in the middle of a paragraph's text goes.
+fn middle(text: &str) -> usize {
+    let at = text.chars().count() / 2;
+    text.char_indices().nth(at).map_or(text.len(), |(i, _)| i)
+}
+fn find(session: &EditSession, text: &str) -> DocPos {
+    (0..session.block_count())
+        .find_map(|b| {
+            let at = session.paragraph_text(b)?.find(text)?;
+            Some(DocPos::new(b, at))
+        })
+        .unwrap_or_else(|| panic!("no {text:?}"))
+}
+fn select(session: &EditSession, text: &str) -> DocRange {
+    let from = find(session, text);
+    DocRange::new(from, DocPos::new(from.block, from.offset + text.len()))
+}
+fn file(name: &str) -> Vec<u8> {
+    corpus().into_iter().find(|(n, _)| *n == name).unwrap().1
+}
+
+#[test]
+fn a_file_saved_without_a_change_is_the_same_file() {
+    for (name, bytes) in corpus() {
+        let session = open(&bytes);
+        assert!(write_docx(session.document()).unwrap() == bytes, "{name}");
+    }
+}
+
+#[test]
+fn typing_in_one_paragraph_changes_that_paragraph_only() {
+    let mut edited = 0;
+    for (name, bytes) in corpus() {
+        let before = body(&main_xml(&bytes));
+        let count = open(&bytes).block_count();
+        for block in 0..count {
+            let mut session = open(&bytes);
+            let Some(old) = session.paragraph_text(block).filter(|t| !t.is_empty()) else {
+                continue;
+            };
+            let what = format!("{name}, block {block} {old:?}");
+            session
+                .insert_text(DocPos::new(block, middle(&old)), "Zث", None, false)
+                .unwrap();
+            let saved = write_docx(session.document()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check_parts(&what, &bytes, &saved);
+            let xml = main_xml(&saved);
+            check_schema(&what, &xml);
+            let after = body(&xml);
+            assert_eq!(before.len(), after.len(), "{what}");
+            let changed: Vec<_> = (0..before.len())
+                .filter(|i| before[*i] != after[*i])
+                .collect();
+            assert_eq!(changed.len(), 1, "{what}");
+            let root = |part: &str| {
+                let xml = main_xml(&bytes);
+                let start = xml.find("document ").unwrap() + 9;
+                let end = start + xml[start..].find('>').unwrap();
+                // The main prefix is declared when the file had none.
+                let own = if xml[start..end].contains("xmlns:w=") {
+                    ""
+                } else {
+                    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#
+                };
+                format!("<x {own} {}>{part}</x>", &xml[start..end])
+            };
+            let i = changed[0];
+            let kept = |xml: &str| {
+                let mut s = skeleton(&root(xml));
+                // A spelling mark or a tab beside the text may go or move.
+                s.retain(|l| !l.starts_with("proofErr"));
+                // Text typed into deleted text is not deleted, so it stands
+                // between two halves of the mark. Each half is a change with
+                // a number of its own.
+                let unnumbered = |l: &str| {
+                    l.split(' ')
+                        .filter(|w| !w.starts_with("id="))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                s.dedup_by(|a, b| a.starts_with("moveFrom ") && unnumbered(a) == unnumbered(b));
+                s
+            };
+            assert_eq!(kept(&before[i]), kept(&after[i]), "{what}");
+            assert_eq!(
+                text(&parse(&saved).unwrap()),
+                text(session.document()),
+                "{what}"
+            );
+            edited += 1
+        }
+    }
+    assert!(edited > 30, "only {edited} paragraphs were edited");
+}
+
+#[test]
+fn typed_text_keeps_the_properties_the_editor_does_not_know() {
+    let bytes = file("english letter");
+    let mut session = open(&bytes);
+    let at = find(&session, "colleague");
+    session.insert_text(at, "kind ", None, false).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    assert!(xml.contains(r#"<w:r w:rsidRPr="00C3"><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:spacing w:val="20"/><w:lang w:val="en-GB"/></w:rPr><w:t xml:space="preserve">Dear kind colleague</w:t></w:r>"#), "{xml}");
+}
+
+#[test]
+fn bold_is_added_to_the_run_and_nothing_else_is_touched() {
+    let bytes = file("english letter");
+    let mut session = open(&bytes);
+    let range = select(&session, "colleague");
+    session
+        .apply_run_format(
+            range,
+            &RunFormatPatch {
+                italic: Some(true),
+                size: Some(20.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("bold", &xml);
+    assert!(
+        xml.contains(r#"<w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:i/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:spacing w:val="20"/><w:sz w:val="40"/>"#),
+        "{xml}"
+    );
+    assert!(
+        xml.contains(r#"<w:t xml:space="preserve">Dear </w:t>"#),
+        "{xml}"
+    );
+    let again = parse(&write_docx(session.document()).unwrap()).unwrap();
+    let Block::Paragraph(p) = &again.blocks[0] else {
+        panic!()
+    };
+    let run = p.runs.iter().find(|r| r.text == "colleague").unwrap();
+    assert!(run.format.italic && run.format.bold && run.format.size == Some(20.));
+}
+
+#[test]
+fn paragraph_formatting_keeps_borders_and_styles() {
+    let bytes = file("english letter");
+    let mut session = open(&bytes);
+    session
+        .apply_paragraph_format(
+            0,
+            0,
+            &ParaFormatPatch {
+                align: Some("center".into()),
+                spacing: Some([Some(6.), Some(6.), None]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = main_xml(&saved);
+    check_schema("paragraph", &xml);
+    assert!(
+        xml.contains(r#"<w:pStyle w:val="Titre1"/><w:pBdr>"#),
+        "{xml}"
+    );
+    assert!(xml.contains(r#"<w:jc w:val="center"/><w:rPr>"#), "{xml}");
+    assert!(
+        xml.contains(r#"w:before="120""#) && !xml.contains("beforeAutospacing"),
+        "{xml}"
+    );
+    // The heading level of another paragraph uses the file's own style.
+    let at = find(&session, "quotation").block;
+    session
+        .apply_paragraph_format(
+            at,
+            at,
+            &ParaFormatPatch {
+                heading: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    session
+        .apply_paragraph_format(
+            1,
+            1,
+            &ParaFormatPatch {
+                heading: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    assert_eq!(
+        main_xml(&saved)
+            .matches(r#"<w:pStyle w:val="Titre1"/>"#)
+            .count(),
+        2
+    );
+    let styles = part(&saved, "word/styles.xml");
+    assert!(styles.contains(r#"w:styleId="Heading2""#));
+    assert_eq!(
+        styles.replace(
+            &styles[styles
+                .find("<w:style w:type=\"paragraph\" w:styleId=\"Heading2\"")
+                .unwrap()..styles.len() - "</w:styles>".len()],
+            ""
+        ),
+        STYLES,
+    );
+}
+
+#[test]
+fn enter_and_backspace_keep_identifiers_sections_and_pictures() {
+    let bytes = file("report with header, footer, note and pictures");
+    let mut session = open(&bytes);
+    let at = find(&session, "of part one");
+    session.split_paragraph(at).unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    check_parts("split", &bytes, &saved);
+    let xml = main_xml(&saved);
+    check_schema("split", &xml);
+    assert_eq!(xml.matches("<w:sectPr").count(), 2);
+    let tree = body(&xml);
+    assert!(
+        tree.iter().position(|p| p.contains("End "))
+            < tree.iter().position(|p| p.contains("of part one"))
+    );
+    assert!(
+        tree.iter()
+            .any(|p| p.contains("of part one") && p.contains("<w:sectPr")),
+        "the section ends after the new paragraph"
+    );
+    // And joined again, the text is where it was.
+    session.merge_with_previous(at.block + 1).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("joined", &xml);
+    assert_eq!(xml.matches("<w:sectPr").count(), 2);
+    assert_eq!(text(&parse(&bytes).unwrap()), text(session.document()));
+}
+
+#[test]
+fn deleting_text_keeps_the_marks_around_it() {
+    // The heading keeps its bookmark when its text is replaced.
+    let bytes = file("report with header, footer, note and pictures");
+    let mut session = open(&bytes);
+    let range = select(&session, "Results");
+    session.replace_selection(range, "Findings", None).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("replaced", &xml);
+    assert!(xml.contains("Findings"), "{xml}");
+    // A deleted note mark takes nothing else.
+    let mut session = open(&bytes);
+    let from = find(&session, "Sales rose");
+    let text_now = session.paragraph_text(from.block).unwrap();
+    let to = text_now.find(" in spring").unwrap();
+    session
+        .delete_range(DocRange::new(
+            DocPos::new(from.block, "Sales rose".len()),
+            DocPos::new(from.block, to),
+        ))
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = main_xml(&saved);
+    check_parts("note", &bytes, &saved);
+    check_schema("note", &xml);
+    assert!(
+        !xml.contains("footnoteReference") && xml.contains("REF _Toc1"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn review_marks_survive_an_edit_beside_them() {
+    let bytes = file("reviewed draft");
+    let mut session = open(&bytes);
+    let at = find(&session, " pounds");
+    session.insert_text(at, "!", None, false).unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = main_xml(&saved);
+    check_schema("review", &xml);
+    for mark in [
+        "<w:delText>ten</w:delText>",
+        "<w:del w:id=\"5\"",
+        "<w:ins w:id=\"6\"",
+        "commentRangeStart",
+        "pPrChange",
+        "rPrChange",
+        "moveFrom ",
+    ] {
+        assert_eq!(
+            xml.matches(mark).count(),
+            main_xml(&bytes).matches(mark).count(),
+            "{mark}"
+        );
+    }
+}
+
+#[test]
+fn typing_beside_a_field_stays_out_of_it() {
+    let bytes = file("report with header, footer, note and pictures");
+    let mut session = open(&bytes);
+    let at = find(&session, "see Results");
+    session
+        .insert_text(
+            DocPos::new(at.block, at.offset + "see Results".len()),
+            " too",
+            None,
+            false,
+        )
+        .unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("field", &xml);
+    let end = xml.rfind(r#"w:fldCharType="end""#).unwrap();
+    assert!(xml.find(" too").unwrap() > end, "{xml}");
+}
+
+#[test]
+fn links_and_lists_are_added_to_the_file() {
+    let bytes = file("english letter");
+    let mut session = open(&bytes);
+    let range = select(&session, "last week");
+    session
+        .apply_run_format(
+            range,
+            &RunFormatPatch {
+                link: Some(Some("https://example.com/a?b=1&c={}".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let quote = find(&session, "quotation").block;
+    session
+        .apply_paragraph_format(
+            quote,
+            quote,
+            &ParaFormatPatch {
+                list: Some("bullet".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = main_xml(&saved);
+    check_schema("links", &xml);
+    assert!(xml.contains("<w:hyperlink r:id=\"rId"), "{xml}");
+    assert!(
+        part(&saved, "word/_rels/document.xml.rels").contains("https://example.com/a?b=1&amp;c=")
+    );
+    let numbering = part(&saved, "word/numbering.xml");
+    assert!(
+        numbering.contains(r#"<w:num w:numId="7">"#)
+            && numbering.contains(r#"<w:num w:numId="8">"#),
+        "{numbering}"
+    );
+    assert!(numbering.find("numIdMacAtCleanup").unwrap() > numbering.rfind("<w:num ").unwrap());
+    let again = parse(&saved).unwrap();
+    let Block::Paragraph(p) = &again.blocks[1] else {
+        panic!()
+    };
+    assert!(p
+        .runs
+        .iter()
+        .any(|r| r.text == "last week" && r.format.link.is_some()));
+    let Block::Paragraph(p) = &again.blocks[quote] else {
+        panic!()
+    };
+    assert!(p.runs[0].format.generated_marker);
+}
+
+#[test]
+fn a_cell_edit_keeps_the_table_and_its_inner_table() {
+    let bytes = file("tables");
+    let mut session = open(&bytes);
+    let block = (0..session.block_count())
+        .find(|b| matches!(session.document().blocks[*b], Block::Table(_)))
+        .unwrap();
+    session.set_cell_text(block, 0, 1, "Cost").unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    check_parts("cell", &bytes, &saved);
+    let xml = main_xml(&saved);
+    check_schema("cell", &xml);
+    assert_eq!(
+        xml.replace(
+            r#"<w:t xml:space="preserve">Cost</w:t>"#,
+            "<w:t>Price</w:t>"
+        )
+        .len(),
+        main_xml(&bytes).len(),
+        "{xml}"
+    );
+    for kept in [
+        "<w:tblLook",
+        "<w:smallCaps/>",
+        "<w:vAlign",
+        "Inner",
+        "w:tblHeader",
+    ] {
+        assert!(xml.contains(kept), "{kept}")
+    }
+}
+
+#[test]
+fn an_edit_in_a_content_control_stays_in_it() {
+    let bytes = file("form with content controls and a table of contents");
+    let mut session = open(&bytes);
+    let range = select(&session, "A and B");
+    session.replace_selection(range, "C", None).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("control", &xml);
+    assert!(xml.contains("w:dataBinding"), "{xml}");
+    // Cutting one in two would leave two controls for one value. Enter in
+    // a field of one line does nothing, as in Word, and it still saves.
+    let mut session = open(&bytes);
+    let at = find(&session, "and B");
+    let revision = session.revision();
+    assert_eq!(session.split_paragraph(at).unwrap(), at);
+    assert_eq!(session.revision(), revision);
+    session.insert_text(at, "x", None, false).unwrap();
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    check_schema("control", &xml);
+    assert_eq!(xml.matches("<w:sdt>").count(), 2, "{xml}");
+}
+
+/// A small generator with a fixed seed, so a failure can be repeated.
+struct Random(u64);
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n.max(1) as u64) as usize
+    }
+}
+
+/// What each paragraph with text looks like, and each character of it.
+fn look(doc: &Document) -> Vec<String> {
+    let mut out = vec![];
+    for block in &doc.blocks {
+        let Block::Paragraph(p) = block else { continue };
+        // An empty paragraph may only be there to end a section.
+        if p.runs.iter().all(|r| r.format.generated_marker) {
+            continue;
+        }
+        let f = &p.format;
+        out.push(format!(
+            "{} {:?} {} {} {:?}",
+            f.heading,
+            f.align,
+            !f.list.is_empty() && &*f.list != "0",
+            f.bidi == Some(true),
+            f.spacing
+        ));
+        for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
+            let f = &r.format;
+            // An object has the look it was made with.
+            if f.object != 0 {
+                continue;
+            }
+            for c in r.text.chars() {
+                out.push(format!(
+                    "{c:?} {} {} {} {:?} {:?} {:?} size {:?}",
+                    f.bold, f.italic, f.underline, f.color, f.font, f.link, f.size
+                ))
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn many_edits_save_and_read_back_1() {
+    many_edits(1..=100)
+}
+#[test]
+fn many_edits_save_and_read_back_2() {
+    many_edits(101..=200)
+}
+#[test]
+fn many_edits_save_and_read_back_3() {
+    many_edits(201..=300)
+}
+#[test]
+fn many_edits_save_and_read_back_4() {
+    many_edits(301..=400)
+}
+fn many_edits(seeds: std::ops::RangeInclusive<u64>) {
+    let corpus = corpus();
+    let mut saves = 0;
+    for seed in seeds {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let (name, bytes) = &corpus[seed as usize % corpus.len()];
+        let mut session = open(bytes);
+        let mut steps = vec![];
+        // A paragraph made a heading takes the look of the file's own style.
+        let headings = seed % 2 == 0;
+        for _ in 0..1 + random.below(8) {
+            let block = random.below(session.block_count());
+            let Some(line) = session.paragraph_text(block) else {
+                continue;
+            };
+            let spot = |random: &mut Random| {
+                let i = random.below(line.chars().count() + 1);
+                line.char_indices().nth(i).map_or(line.len(), |(i, _)| i)
+            };
+            let (a, b) = (spot(&mut random), spot(&mut random));
+            let at = DocPos::new(block, a);
+            let range = DocRange::new(at, DocPos::new(block, b));
+            let kind = random.below(11);
+            steps.push((kind, block, a, b));
+            // An edit the session refuses changes nothing.
+            let _ = match kind {
+                0 | 1 => session.insert_text(at, "x ي\t\n", None, false).map(|_| ()),
+                2 => session.split_paragraph(at).map(|_| ()),
+                3 => session.merge_with_previous(block).map(|_| ()),
+                4 | 5 => session.delete_range(range).map(|_| ()),
+                6 => {
+                    let last = random.below(session.block_count());
+                    session
+                        .delete_range(DocRange::new(at, DocPos::new(last, 0)))
+                        .map(|_| ())
+                }
+                7 => session.apply_run_format(
+                    range,
+                    &RunFormatPatch {
+                        bold: Some(random.below(2) == 0),
+                        color: Some(Some([1, 2, 3])),
+                        ..Default::default()
+                    },
+                ),
+                8 => session
+                    .apply_paragraph_format(
+                        block,
+                        block,
+                        &ParaFormatPatch {
+                            align: Some("center".into()),
+                            rtl: Some(random.below(2) == 0),
+                            list: Some(["", "bullet", "decimal"][random.below(3)].into()),
+                            heading: headings.then(|| random.below(3) as u8),
+                            ..Default::default()
+                        },
+                    )
+                    .map(|_| ()),
+                9 => session.insert_page_break(block).map(|_| ()),
+                _ => session.insert_table(block, 2, 2).map(|_| ()),
+            };
+        }
+        let what = format!("seed {seed}, {name}, {steps:?}");
+        match write_docx(session.document()) {
+            Ok(saved) => {
+                saves += 1;
+                let xml = main_xml(&saved);
+                check_schema(&what, &xml);
+                let again = parse(&saved).unwrap();
+                let (a, b) = (look(session.document()), look(&again));
+                for (a, b) in a.iter().zip(&b) {
+                    // Text in a paragraph the editor added has no size of
+                    // its own, and takes the size the file starts from.
+                    let a = a.strip_suffix("size None").unwrap_or(a);
+                    if !headings || !a.starts_with('\'') {
+                        assert!(b.starts_with(a), "{what}\n{a}\n{b}\n{xml}")
+                    }
+                }
+                for object in ["<c:chart ", "<wps:wsp>"] {
+                    assert_eq!(
+                        xml.matches(object).count(),
+                        main_xml(bytes).matches(object).count(),
+                        "{what}"
+                    )
+                }
+                // Saved again without a change, it stays as it is.
+                assert!(write_docx(&again).unwrap() == saved, "{what}");
+                for name in [
+                    "word/theme/theme1.xml",
+                    "word/settings.xml",
+                    "customXml/item1.xml",
+                    "docProps/core.xml",
+                ] {
+                    assert!(part(&saved, name) == part(bytes, name), "{what}")
+                }
+            }
+            // An edit the session took is one the file can hold.
+            Err(error) => panic!("{what}: the save failed: {error}"),
+        }
+    }
+    assert!(saves > 75, "{saves} saved");
+}

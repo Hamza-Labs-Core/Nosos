@@ -21,7 +21,11 @@ Started with no document, as from the Start menu, `nosos` opens the viewer on a 
 - Input methods show preedit text at the caret. Escape cancels a composition. Save, Undo and selection changes commit pending text first. Screen readers can read, select and edit the active paragraph.
 - Insert a 2×2 table after the active block. Click or Tab between cells. Enter creates a paragraph after the table. Cell editing is plain text. The editor rejects complex cell replacements.
 - Use the outline and page thumbnails to jump through the document. The stage displays one page at a time.
-- Ctrl+S opens Save As. Choose a **new** DOCX path. The editor never replaces existing files. Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. The writer rejects DOCX saves that would lose tracked changes, pictures, headers, footers, comments or notes. Documents containing floating pictures open only in the viewer.
+- Ctrl+S saves over the open Word file. The new file is written in full beside the old one and then takes its place, so a failed save leaves the old one whole. Only the paragraphs you edited are written; pictures, headers, footers, notes, comments, tracked changes, styles, themes and everything else in the file stay as they were. An edit that would damage such a part is refused when saving, and the message says which part.
+- Ctrl+Shift+S or F12 opens Save As, which takes a **new** path and never replaces a file. Ctrl+S goes there too for a new document, an ODT, a read-only file, a file that something else changed since it was opened, and a copy that does not last: one in the temporary folder, or opened with `--attachment`.
+- Unsaved work is copied every few seconds, after a change, to a folder of the app for this user. After a crash the next start offers it. Saving or discarding removes the copy.
+- Objects the page does not draw, such as charts and shapes, do not stop editing. A notice says that they are there.
+- Export accepts DOCX, Markdown, HTML and plain text. Text exports leave unsaved changes pending. An ODT with pictures, headers, footers, comments, notes or tracked changes cannot be saved as DOCX yet.
 - Hosts may import `DocumentEditor` from `nosos-slint/ui/editor.slint` or attach `EditorController` to `EditorWindow`. Only the desktop binary selects winit.
 
 ## Architecture

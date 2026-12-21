@@ -2,6 +2,7 @@
 use super::*;
 use package::{unpack, xml, Parts};
 use std::collections::HashMap;
+use std::ops::Range;
 type Node<'a> = roxmltree::Node<'a, 'a>;
 fn tag(n: Node<'_>) -> &str {
     n.tag_name().name()
@@ -434,6 +435,41 @@ struct Reader<'a> {
     work: usize,
     /// The number of the last `w:r` read.
     run: u32,
+    /// The number of the last object met.
+    object: u32,
+    /// The number of the last form field met.
+    control: u32,
+    /// The main part is being read, not a header, a note or a comment.
+    main: bool,
+    /// An object was left out of the view.
+    undrawn: bool,
+    trace: Trace,
+}
+/// Where the body text came from, for patching the source on save. Ranges are
+/// bytes of the main part. Entries are in document order.
+#[derive(Default)]
+pub(crate) struct Trace {
+    /// By paragraph number: the `w:p`, and the format its text starts from.
+    pub paragraphs: Vec<(Range<usize>, Format)>,
+    /// By run number: the effective format of the `w:r`.
+    pub runs: Vec<Format>,
+    /// Each piece of text and the element it was read from.
+    pub leaves: Vec<TextLeaf>,
+    /// Each body paragraph and table, with the blocks it became.
+    pub units: Vec<TraceUnit>,
+    /// The paragraph that ends each of the sections but the last.
+    pub sections: Vec<u32>,
+}
+pub(crate) struct TextLeaf {
+    pub at: usize,
+    pub text: String,
+    pub format: Format,
+}
+pub(crate) struct TraceUnit {
+    pub range: Range<usize>,
+    /// The paragraph's number. Zero for a table.
+    pub paragraph: u32,
+    pub blocks: Range<usize>,
 }
 impl<'a> Reader<'a> {
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -620,7 +656,7 @@ impl<'a> Reader<'a> {
                     })
             })
             .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
-        self.doc.truncated |= choice.is_none();
+        self.undrawn |= choice.is_none();
         choice
     }
     fn auxiliary<'b>(&mut self, n: Node<'b>, out: &mut Vec<Node<'b>>) {
@@ -642,6 +678,26 @@ impl<'a> Reader<'a> {
         let mut f = base.clone();
         let mut picture = None;
         let mut text = String::new();
+        // What stands for something other than its text is one object.
+        if f.object == 0
+            && matches!(
+                tag(n),
+                "AlternateContent"
+                    | "drawing"
+                    | "image"
+                    | "pict"
+                    | "oMath"
+                    | "oMathPara"
+                    | "commentReference"
+                    | "footnoteReference"
+                    | "endnoteReference"
+                    | "annotation"
+                    | "note"
+            )
+        {
+            self.object += 1;
+            f.object = self.object;
+        }
         if n.is_text() {
             if !self.word {
                 text = n.text().unwrap_or_default().into()
@@ -658,6 +714,9 @@ impl<'a> Reader<'a> {
                     if let Some(r) = child(n, "rPr") {
                         self.style(value(r, "rStyle"), &mut f, true)?;
                         properties(r, &mut f)
+                    }
+                    if self.main {
+                        self.trace.runs.push(f.clone())
                     }
                 }
                 "change-start" => {
@@ -753,6 +812,44 @@ impl<'a> Reader<'a> {
                         text = format!("[{}]", self.doc.footnotes.len())
                     }
                 }
+                // A paragraph break cannot be written inside these.
+                "sdt" | "fldSimple" if self.word => {
+                    let lines = tag(n) == "fldSimple"
+                        || child(n, "sdtPr").is_none_or(|pr| match child(pr, "text") {
+                            Some(plain) => {
+                                let multi = attr(plain, "multiLine");
+                                !multi.is_empty() && on(multi)
+                            }
+                            None => !pr.children().any(|c| {
+                                matches!(
+                                    tag(c),
+                                    "date"
+                                        | "dropDownList"
+                                        | "comboBox"
+                                        | "picture"
+                                        | "checkbox"
+                                        | "docPartObj"
+                                        | "docPartList"
+                                        | "citation"
+                                        | "bibliography"
+                                        | "equation"
+                                        | "group"
+                                )
+                            }),
+                        });
+                    if f.control == 0 {
+                        self.control += 1;
+                        f.control = self.control;
+                        f.control_lines = lines;
+                        f.control_in_link = n
+                            .ancestors()
+                            .skip(1)
+                            .take_while(|a| tag(*a) != "p")
+                            .any(|a| tag(a) == "hyperlink");
+                    } else {
+                        f.control_lines &= lines
+                    }
+                }
                 "hyperlink" | "a" => {
                     let href = if self.word {
                         self.rels
@@ -792,7 +889,7 @@ impl<'a> Reader<'a> {
                             .descendants()
                             .find(|x| matches!(tag(*x), "blip" | "imagedata"))
                         else {
-                            self.doc.truncated = true;
+                            self.undrawn = true;
                             return Ok(());
                         };
                         let id = ["embed", "link", "id"]
@@ -866,6 +963,13 @@ impl<'a> Reader<'a> {
                 f.change = Some(Change::Insertion);
                 f.color = Some([0, 115, 78]);
                 f.underline = true;
+            }
+            if self.main {
+                self.trace.leaves.push(TextLeaf {
+                    at: n.range().start,
+                    text: text.clone(),
+                    format: f.clone(),
+                })
             }
             p.runs.push(Run {
                 text,
@@ -1135,6 +1239,10 @@ impl<'a> Reader<'a> {
                 f.list = "bullet".into()
             }
         }
+        if self.main {
+            f.source = self.trace.paragraphs.len() as u32 + 1;
+            self.trace.paragraphs.push((n.range(), f.clone()));
+        }
         let mut p = Paragraph {
             format: f.clone(),
             runs: vec![],
@@ -1370,7 +1478,9 @@ impl<'a> Reader<'a> {
         for x in n.children().filter(|c| c.is_element()) {
             match tag(x) {
                 "p" | "h" => {
+                    let before = self.doc.blocks.len();
                     let mut p = self.paragraph(x)?;
+                    let number = p.format.source;
                     let runs = std::mem::take(&mut p.runs);
                     for r in runs {
                         if r.text == "\u{c}" {
@@ -1383,20 +1493,33 @@ impl<'a> Reader<'a> {
                             p.runs.push(r)
                         }
                     }
-                    if !p.runs.is_empty() || !matches!(self.doc.blocks.last(), Some(Block::Break)) {
+                    // Nothing after its own page break: the break ends it.
+                    if !p.runs.is_empty() || self.doc.blocks.len() == before {
                         self.doc.blocks.push(Block::Paragraph(Box::new(p)))
                     }
+                    self.trace.units.push(TraceUnit {
+                        range: x.range(),
+                        paragraph: number,
+                        blocks: before..self.doc.blocks.len(),
+                    });
                     if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
                         let section = self.section(sec);
+                        self.trace.sections.push(number);
                         self.doc.sections.push((self.doc.blocks.len(), section));
                     }
                 }
                 "tbl" | "table" => {
                     let t = self.table(x)?;
-                    self.doc.blocks.push(t)
+                    let at = self.doc.blocks.len();
+                    self.doc.blocks.push(t);
+                    self.trace.units.push(TraceUnit {
+                        range: x.range(),
+                        paragraph: 0,
+                        blocks: at..at + 1,
+                    })
                 }
-                "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "ins"
-                | "del" | "moveFrom" | "moveTo" => self.body(x)?,
+                "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "customXml"
+                | "ins" | "del" | "moveFrom" | "moveTo" => self.body(x)?,
                 "AlternateContent" => {
                     if let Some(branch) = self.branch(x) {
                         self.body(branch)?
@@ -1408,11 +1531,11 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 }
-fn directory(path: &str) -> String {
+pub(crate) fn directory(path: &str) -> String {
     path.rsplit_once('/')
         .map_or_else(String::new, |(dir, _)| format!("{dir}/"))
 }
-fn part_rels(path: &str) -> String {
+pub(crate) fn part_rels(path: &str) -> String {
     match path.rsplit_once('/') {
         Some((dir, name)) => format!("{dir}/_rels/{name}.rels"),
         None => format!("_rels/{path}.rels"),
@@ -1589,7 +1712,7 @@ fn inventory_fields(tree: &roxmltree::Document<'_>, urls: &mut Vec<Arc<str>>) {
 }
 /// The main part named by the package relationships, if they name one. The
 /// relationships are read and dropped here, before anything else is parsed.
-fn main_part(parts: &Parts) -> Result<Option<String>> {
+pub(crate) fn main_part(parts: &Parts) -> Result<Option<String>> {
     let mut allowance = package::PART;
     let Some(data) = parts.get("_rels/.rels") else {
         return Ok(None);
@@ -1613,6 +1736,14 @@ fn main_part(parts: &Parts) -> Result<Option<String>> {
     Ok(target)
 }
 pub fn parse(bytes: &[u8]) -> Result<Document> {
+    let (mut doc, _) = parse_traced(bytes)?;
+    if doc.directed_runs {
+        doc.origin = Some(Origin(bytes.into()))
+    }
+    Ok(doc)
+}
+/// The document with where its text came from.
+pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
     let parts = unpack(bytes)?;
     let target = main_part(&parts)?;
     let path = target.unwrap_or_else(|| {
@@ -1734,6 +1865,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             }
         }
     }
+    reader.main = word;
     if let Err(e) = reader.body(body) {
         if e == "document work limit" {
             reader.doc.truncated = true
@@ -1741,6 +1873,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
             return Err(e);
         }
     }
+    reader.main = false;
     if word {
         if let Some(last) = child(body, "sectPr") {
             reader.doc.section = reader.section(last)
@@ -1873,5 +2006,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     // One entry for each target, in the order first met.
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
-    Ok(reader.doc)
+    reader.doc.undrawn = reader.undrawn && !reader.doc.truncated;
+    reader.doc.truncated |= reader.undrawn;
+    Ok((reader.doc, reader.trace))
 }

@@ -1,0 +1,890 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Every edit the editor accepts can be saved, whatever the text is wrapped
+//! in: form fields, simple fields, links, tracked changes and the rest.
+//!
+//! An edit the file has no way to write is turned, when it is made, into one
+//! it can (Enter in a form field adds a line break, as in Word), or refused
+//! then. It never shows up later as a save that fails.
+use nosos_core::{
+    edit::{set_author, DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    is_signed, parse,
+    write::write_docx,
+    Block, Document, Paragraph,
+};
+use std::io::{Cursor, Read, Write};
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const MAIN: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+const SIGNATURE: &str =
+    "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature";
+
+fn zip(parts: &[(&str, String)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn names(bytes: &[u8]) -> Vec<String> {
+    let zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    zip.file_names().flatten().map(|n| n.into_owned()).collect()
+}
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = String::new();
+    zip.by_name(name).unwrap().read_to_string(&mut out).unwrap();
+    out
+}
+
+/// A Word file with this body, and these settings when there are any.
+fn package(body: &str, settings: Option<&str>, signed: bool) -> Vec<u8> {
+    let mut types = format!(
+        r#"<Override PartName="/word/document.xml" ContentType="{MAIN}.document.main+xml"/>"#
+    );
+    let mut rels = String::new();
+    let mut root = format!(
+        r#"<Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/>"#
+    );
+    let mut parts = vec![];
+    if let Some(settings) = settings {
+        types += &format!(
+            r#"<Override PartName="/word/settings.xml" ContentType="{MAIN}.settings+xml"/>"#
+        );
+        rels += &format!(r#"<Relationship Id="rId2" Type="{R}/settings" Target="settings.xml"/>"#);
+        parts.push((
+            "word/settings.xml",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{W}">{settings}</w:settings>"#),
+        ));
+    }
+    if signed {
+        types += r#"<Default Extension="sigs" ContentType="application/vnd.openxmlformats-package.digital-signature-origin"/><Override PartName="/_xmlsignatures/sig1.xml" ContentType="application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml"/>"#;
+        root += &format!(
+            r#"<Relationship Id="rId9" Type="{SIGNATURE}/origin" Target="_xmlsignatures/origin.sigs"/>"#
+        );
+        parts.push(("_xmlsignatures/origin.sigs", String::new()));
+        parts.push((
+            "_xmlsignatures/_rels/origin.sigs.rels",
+            format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{SIGNATURE}/signature" Target="sig1.xml"/></Relationships>"#),
+        ));
+        parts.push((
+            "_xmlsignatures/sig1.xml",
+            r#"<Signature xmlns="http://www.w3.org/2000/09/xmldsig#"><SignedInfo/></Signature>"#
+                .into(),
+        ));
+    }
+    rels += &format!(
+        r#"<Relationship Id="rId6" Type="{R}/hyperlink" Target="https://example.org/" TargetMode="External"/>"#
+    );
+    let mut all = vec![
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{types}</Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{root}</Relationships>"#
+            ),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>{body}</w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#
+            ),
+        ),
+    ];
+    all.extend(parts);
+    zip(&all)
+}
+
+const TEXT: &str = "Middle part";
+fn run(text: &str) -> String {
+    format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+}
+fn control(properties: &str, content: &str) -> String {
+    format!("<w:sdt><w:sdtPr>{properties}<w:id w:val=\"77\"/></w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>")
+}
+
+/// Each kind of element text can be wrapped in inside a paragraph, around
+/// the words "Middle part".
+fn wrappers() -> Vec<(&'static str, String)> {
+    let text = run(TEXT);
+    let two = r#"<w:r><w:t xml:space="preserve">Middle </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>part</w:t></w:r>"#;
+    let link = |inner: &str| format!(r#"<w:hyperlink r:id="rId6">{inner}</w:hyperlink>"#);
+    let insertion = |inner: &str| {
+        format!(
+            r#"<w:ins w:id="5" w:author="Someone" w:date="2024-01-01T00:00:00Z">{inner}</w:ins>"#
+        )
+    };
+    vec![
+        ("rich text control", control("", &text)),
+        (
+            "rich text control of two runs",
+            control("<w:richText/>", two),
+        ),
+        ("plain text control", control("<w:text/>", &text)),
+        (
+            "plain text control of many lines",
+            control(r#"<w:text w:multiLine="1"/>"#, &text),
+        ),
+        (
+            "list control",
+            control(
+                r#"<w:dropDownList><w:listItem w:displayText="Middle part" w:value="1"/></w:dropDownList>"#,
+                &text,
+            ),
+        ),
+        (
+            "date control",
+            control(
+                r#"<w:date><w:dateFormat w:val="d/M/yyyy"/></w:date>"#,
+                &text,
+            ),
+        ),
+        (
+            "control showing its placeholder",
+            control(
+                r#"<w:placeholder><w:docPart w:val="DefaultPlaceholder"/></w:placeholder><w:showingPlcHdr/><w:text/>"#,
+                &format!(
+                    r#"<w:r><w:rPr><w:rStyle w:val="PlaceholderText"/></w:rPr><w:t>{TEXT}</w:t></w:r>"#
+                ),
+            ),
+        ),
+        (
+            "control with a bookmark at each end",
+            control(
+                "",
+                &format!(
+                    r#"<w:bookmarkStart w:id="9" w:name="b"/>{text}<w:bookmarkEnd w:id="9"/>"#
+                ),
+            ),
+        ),
+        (
+            "control in a control",
+            control("", &control("<w:text/>", &text)),
+        ),
+        ("control in a link", link(&control("", &text))),
+        ("link in a control", control("", &link(&text))),
+        ("control in an insertion", insertion(&control("", &text))),
+        ("insertion in a control", control("", &insertion(&text))),
+        (
+            "simple field",
+            format!(r#"<w:fldSimple w:instr=" AUTHOR ">{text}</w:fldSimple>"#),
+        ),
+        (
+            "field in a control",
+            control(
+                "",
+                &format!(r#"<w:fldSimple w:instr=" AUTHOR ">{text}</w:fldSimple>"#),
+            ),
+        ),
+        ("link", link(&text)),
+        ("insertion", insertion(&text)),
+        (
+            "move",
+            format!(
+                r#"<w:moveTo w:id="6" w:author="Someone" w:date="2024-01-01T00:00:00Z">{text}</w:moveTo>"#
+            ),
+        ),
+        (
+            "deletion",
+            format!(
+                r#"<w:del w:id="7" w:author="Someone" w:date="2024-01-01T00:00:00Z"><w:r><w:delText>{TEXT}</w:delText></w:r></w:del>"#
+            ),
+        ),
+        (
+            "smart tag",
+            format!(r#"<w:smartTag w:uri="urn:x" w:element="place">{text}</w:smartTag>"#),
+        ),
+        (
+            "custom markup",
+            format!(r#"<w:customXml w:element="name">{text}</w:customXml>"#),
+        ),
+        ("direction", format!(r#"<w:dir w:val="rtl">{text}</w:dir>"#)),
+        ("override", format!(r#"<w:bdo w:val="rtl">{text}</w:bdo>"#)),
+        (
+            "complex field",
+            format!(
+                r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> AUTHOR </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>{text}<w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+            ),
+        ),
+    ]
+}
+
+/// Two paragraphs, the first with the wrapper between plain text; or, for
+/// a control around a whole paragraph, that paragraph.
+fn body(wrapped: &str) -> String {
+    format!(
+        "<w:p>{}{wrapped}{}</w:p><w:p>{}</w:p>",
+        run("Before "),
+        run(" after."),
+        run("Second paragraph.")
+    )
+}
+
+type Edit = fn(&mut EditSession, usize) -> nosos_core::Result<()>;
+
+/// Each kind of edit the editor makes, at a place in the first paragraph.
+fn edits() -> Vec<(&'static str, Edit)> {
+    fn range(s: &mut EditSession, from: usize, to: usize) -> DocRange {
+        let len = s.paragraph_text(0).unwrap().len();
+        DocRange::new(DocPos::new(0, from.min(len)), DocPos::new(0, to.min(len)))
+    }
+    vec![
+        ("typing", |s, at| {
+            s.insert_text(DocPos::new(0, at), "X", None, true)
+                .map(|_| ())
+        }),
+        ("a line break", |s, at| {
+            s.insert_text(DocPos::new(0, at), "\n", None, false)
+                .map(|_| ())
+        }),
+        ("Enter", |s, at| {
+            s.split_paragraph(DocPos::new(0, at)).map(|_| ())
+        }),
+        ("Enter, then typing", |s, at| {
+            let next = s.split_paragraph(DocPos::new(0, at))?;
+            s.insert_text(next, "Y", None, true).map(|_| ())
+        }),
+        ("Enter, then Backspace", |s, at| {
+            let next = s.split_paragraph(DocPos::new(0, at))?;
+            if next.block > 0 && next.offset == 0 {
+                s.merge_with_previous(next.block)?;
+            }
+            Ok(())
+        }),
+        ("Enter twice", |s, at| {
+            let next = s.split_paragraph(DocPos::new(0, at))?;
+            s.split_paragraph(next).map(|_| ())
+        }),
+        ("a paste of lines", |s, at| {
+            s.replace_selection(
+                DocRange::collapsed(DocPos::new(0, at)),
+                "one\ntwo\nthree",
+                None,
+            )
+            .map(|_| ())
+        }),
+        ("lines over a selection", |s, at| {
+            let r = range(s, at, at + 4);
+            s.replace_selection(r, "a\nb", None).map(|_| ())
+        }),
+        ("lines over a selection back to the start", |s, at| {
+            let r = range(s, 2, at);
+            s.replace_selection(r, "a\nb", None).map(|_| ())
+        }),
+        ("text over a selection", |s, at| {
+            let r = range(s, at, at + 4);
+            s.replace_selection(r, "Z", None).map(|_| ())
+        }),
+        ("deleting", |s, at| {
+            let r = range(s, at.saturating_sub(3), at + 3);
+            s.delete_range(r).map(|_| ())
+        }),
+        ("deleting into the next paragraph", |s, at| {
+            s.delete_range(DocRange::new(DocPos::new(0, at), DocPos::new(1, 3)))
+                .map(|_| ())
+        }),
+        ("deleting from the next paragraph", |s, at| {
+            let len = s.paragraph_text(1).unwrap().len();
+            let end = s.paragraph_text(0).unwrap().len();
+            s.delete_range(DocRange::new(
+                DocPos::new(0, at.min(end)),
+                DocPos::new(1, len),
+            ))
+            .map(|_| ())
+        }),
+        ("joining the next paragraph", |s, _| {
+            s.merge_with_previous(1).map(|_| ())
+        }),
+        ("bold", |s, at| {
+            let r = range(s, at, at + 4);
+            let bold = RunFormatPatch {
+                bold: Some(true),
+                ..Default::default()
+            };
+            s.apply_run_format(r, &bold)
+        }),
+        ("a new link", |s, at| {
+            let r = range(s, at, at + 4);
+            let link = RunFormatPatch {
+                link: Some(Some("https://example.com/".into())),
+                ..Default::default()
+            };
+            s.apply_run_format(r, &link)
+        }),
+        ("no link", |s, at| {
+            let r = range(s, at, at + 4);
+            let link = RunFormatPatch {
+                link: Some(None),
+                ..Default::default()
+            };
+            s.apply_run_format(r, &link)
+        }),
+        ("centring", |s, _| {
+            let center = ParaFormatPatch {
+                align: Some("center".into()),
+                ..Default::default()
+            };
+            s.apply_paragraph_format(0, 0, &center).map(|_| ())
+        }),
+        ("a list", |s, _| {
+            let list = ParaFormatPatch {
+                list: Some("bullet".into()),
+                ..Default::default()
+            };
+            s.apply_paragraph_format(0, 0, &list).map(|_| ())
+        }),
+        ("a page break", |s, _| s.insert_page_break(0).map(|_| ())),
+        ("a table", |s, _| s.insert_table(0, 2, 2).map(|_| ())),
+        ("undo", |s, at| {
+            s.split_paragraph(DocPos::new(0, at))?;
+            s.undo();
+            Ok(())
+        }),
+    ]
+}
+
+#[test]
+fn every_edit_the_editor_accepts_saves_whatever_wraps_the_text() {
+    let before = "Before ".len();
+    let (mut accepted, mut refused) = (0, 0);
+    let mut failed = vec![];
+    for (wrapper, xml) in wrappers() {
+        let bytes = package(&body(&xml), None, false);
+        let fresh = EditSession::open(&bytes).unwrap();
+        let text = fresh.paragraph_text(0).unwrap();
+        assert!(text.contains(TEXT), "{wrapper}: {text:?}");
+        // At the start, in the middle and at the end of the wrapped words,
+        // and just outside them.
+        let start = text.find(TEXT).unwrap_or(before);
+        let places = [
+            start.saturating_sub(1),
+            start,
+            start + 1,
+            start + 6,
+            start + TEXT.len() - 1,
+            start + TEXT.len(),
+            start + TEXT.len() + 1,
+        ];
+        for (edit, apply) in edits() {
+            for at in places {
+                let mut session = fresh.clone();
+                let what = format!("{edit} at {at} in a {wrapper}");
+                if apply(&mut session, at).is_err() {
+                    // Refused when it was made: nothing changed.
+                    refused += 1;
+                    continue;
+                }
+                accepted += 1;
+                let saved = match write_docx(session.document()) {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        failed.push(format!("{what}: {error}"));
+                        continue;
+                    }
+                };
+                let again = parse(&saved).unwrap();
+                assert_eq!(words(&again), words(session.document()), "{what}");
+                let xml = part(&saved, "word/document.xml");
+                // No control or field was cut in two.
+                for tag in ["<w:sdt>", "<w:fldSimple "] {
+                    assert!(
+                        xml.matches(tag).count()
+                            <= part(&bytes, "word/document.xml").matches(tag).count(),
+                        "{what}: {xml}"
+                    )
+                }
+                assert_unique_changes(&what, &xml);
+            }
+        }
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {accepted} edits did not save:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+    assert!(
+        accepted > 20 * refused,
+        "{accepted} accepted, {refused} refused"
+    );
+}
+
+/// The text of a document, without the list markers the reader draws.
+fn words(doc: &Document) -> String {
+    let line = |p: &Paragraph| -> String {
+        p.runs
+            .iter()
+            .filter(|r| !r.format.generated_marker)
+            .map(|r| r.text.as_str())
+            .collect()
+    };
+    let mut out = vec![];
+    for block in &doc.blocks {
+        out.push(match block {
+            Block::Paragraph(p) => line(p),
+            Block::Table(rows) => rows
+                .iter()
+                .flatten()
+                .flat_map(|c| c.paragraphs.iter().map(line))
+                .collect::<Vec<_>>()
+                .join("|"),
+            Block::Break => "\u{c}".into(),
+        })
+    }
+    out.join("\n")
+}
+
+/// Each tracked change has a number of its own.
+fn assert_unique_changes(what: &str, xml: &str) {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for n in tree.descendants().filter(|n| {
+        matches!(n.tag_name().name(), "ins" | "del" | "moveTo" | "moveFrom")
+            && n.parent_element()
+                .is_some_and(|p| p.tag_name().name() != "rPr")
+    }) {
+        let id = n.attribute((W, "id")).unwrap();
+        assert!(
+            ids.insert(id.to_owned()),
+            "{what}: two changes are {id}: {xml}"
+        );
+    }
+}
+
+/// The reviewer's case: Enter inside a form field, then typing in the next
+/// paragraph. Every save used to fail after it.
+#[test]
+fn enter_in_a_form_field_adds_a_line_break_as_word_does() {
+    let field = control("", &run("Click or tap here to enter text."));
+    let bytes = package(&body(&field), None, false);
+    let mut session = EditSession::open(&bytes).unwrap();
+    let at = session.paragraph_text(0).unwrap().find("here").unwrap();
+    let next = session.split_paragraph(DocPos::new(0, at)).unwrap();
+    // One paragraph still: the field holds a line break now.
+    assert_eq!(session.block_count(), 2);
+    assert_eq!(next, DocPos::new(0, at + 1));
+    session.insert_text(next, "Y", None, true).unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    let inside = &xml[xml.find("<w:sdtContent>").unwrap()..xml.find("</w:sdtContent>").unwrap()];
+    assert!(inside.contains("<w:br/>"), "{xml}");
+    assert!(inside.contains("Y"), "{xml}");
+    assert_eq!(xml.matches("<w:sdt>").count(), 1);
+    assert_eq!(
+        EditSession::open(&saved).unwrap().full_text(),
+        session.full_text()
+    );
+    // A paste of lines into it keeps them as lines of the field.
+    let mut session = EditSession::open(&bytes).unwrap();
+    session
+        .replace_selection(DocRange::collapsed(DocPos::new(0, at)), "one\ntwo", None)
+        .unwrap();
+    assert_eq!(session.block_count(), 2);
+    let saved = write_docx(session.document()).unwrap();
+    assert_eq!(
+        EditSession::open(&saved)
+            .unwrap()
+            .paragraph_text(0)
+            .unwrap(),
+        "Before Click or tap one\ntwohere to enter text. after."
+    );
+    // The same goes for a simple field.
+    let field = format!(
+        r#"<w:fldSimple w:instr=" AUTHOR ">{}</w:fldSimple>"#,
+        run("Jane Doe")
+    );
+    let mut session = EditSession::open(&package(&body(&field), None, false)).unwrap();
+    let at = session.paragraph_text(0).unwrap().find("Doe").unwrap();
+    session.split_paragraph(DocPos::new(0, at)).unwrap();
+    assert_eq!(session.block_count(), 2);
+    write_docx(session.document()).unwrap();
+}
+
+#[test]
+fn enter_in_a_one_line_field_does_nothing_as_word_does() {
+    for properties in [
+        "<w:text/>",
+        r#"<w:date><w:dateFormat w:val="d/M/yyyy"/></w:date>"#,
+        "<w:dropDownList/>",
+    ] {
+        let field = control(properties, &run("A and B"));
+        let bytes = package(&body(&field), None, false);
+        let mut session = EditSession::open(&bytes).unwrap();
+        let at = session.paragraph_text(0).unwrap().find("and").unwrap();
+        let revision = session.revision();
+        assert_eq!(
+            session.split_paragraph(DocPos::new(0, at)).unwrap(),
+            DocPos::new(0, at)
+        );
+        assert_eq!(session.revision(), revision, "{properties}");
+        // Pasted lines become one line.
+        session
+            .replace_selection(DocRange::collapsed(DocPos::new(0, at)), "x\ny", None)
+            .unwrap();
+        assert_eq!(
+            session.paragraph_text(0).unwrap(),
+            "Before A x yand B after.",
+            "{properties}"
+        );
+        write_docx(session.document()).unwrap();
+    }
+}
+
+#[test]
+fn a_link_changes_only_on_all_of_a_field_inside_it() {
+    let field = format!(
+        r#"<w:hyperlink r:id="rId6">{}</w:hyperlink>"#,
+        control("", &run(TEXT))
+    );
+    let bytes = package(&body(&field), None, false);
+    let start = "Before ".len();
+    for link in [None, Some("https://example.com/".into())] {
+        let patch = RunFormatPatch {
+            link: Some(link),
+            ..Default::default()
+        };
+        let mut session = EditSession::open(&bytes).unwrap();
+        let part = DocRange::new(DocPos::new(0, start + 2), DocPos::new(0, start + 6));
+        assert_eq!(
+            session.apply_run_format(part, &patch),
+            Err(nosos_core::edit::PART_OF_LINKED_FIELD)
+        );
+        assert!(!session.is_dirty());
+        // All of it, and more, is fine.
+        let all = DocRange::new(DocPos::new(0, 2), DocPos::new(0, start + TEXT.len() + 2));
+        session.apply_run_format(all, &patch).unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        assert_eq!(part_count(&saved, "<w:sdt>"), 1);
+    }
+}
+fn part_count(bytes: &[u8], what: &str) -> usize {
+    part(bytes, "word/document.xml").matches(what).count()
+}
+
+#[test]
+fn a_split_tracked_change_gives_each_part_its_own_number() {
+    for tag in ["ins", "del", "moveTo"] {
+        let text = if tag == "del" {
+            r#"<w:r><w:delText>Deleted words</w:delText></w:r>"#.to_owned()
+        } else {
+            run("Inserted words")
+        };
+        let xml = format!(
+            r#"<w:{tag} w:id="3" w:author="Someone" w:date="2024-01-01T00:00:00Z">{text}</w:{tag}><w:bookmarkStart w:id="4" w:name="x"/><w:bookmarkEnd w:id="4"/>"#
+        );
+        let mut session = EditSession::open(&package(&body(&xml), None, false)).unwrap();
+        let at = "Before ".len() + 5;
+        session.split_paragraph(DocPos::new(0, at)).unwrap();
+        assert_eq!(session.block_count(), 3, "{tag}");
+        let saved = write_docx(session.document()).unwrap();
+        let xml = part(&saved, "word/document.xml");
+        assert_eq!(xml.matches(&format!("<w:{tag} ")).count(), 2, "{xml}");
+        assert_unique_changes(tag, &xml);
+        // The new number is used by nothing else in the part.
+        assert!(xml.contains(r#"w:id="5""#), "{xml}");
+    }
+}
+
+/// Every tracked insertion of a part: who made it, the time and its text.
+fn insertions(xml: &str) -> Vec<(String, Option<String>, String)> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    tree.descendants()
+        .filter(|n| {
+            n.tag_name().name() == "ins"
+                && n.parent_element()
+                    .is_some_and(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
+        })
+        .map(|n| {
+            let text: String = n
+                .descendants()
+                .filter(|t| t.tag_name().name() == "t")
+                .filter_map(|t| t.text())
+                .collect();
+            (
+                n.attribute((W, "author")).unwrap().to_owned(),
+                n.attribute((W, "date")).map(str::to_owned),
+                text,
+            )
+        })
+        .collect()
+}
+/// Who made each insertion and its text.
+fn authors(xml: &str) -> Vec<(String, String)> {
+    insertions(xml)
+        .into_iter()
+        .map(|(author, _, text)| (author, text))
+        .collect()
+}
+const TYPIST: &str = "Typist & Co";
+fn someone(text: &str) -> (String, String) {
+    ("Someone".to_owned(), text.to_owned())
+}
+fn typist(text: &str) -> (String, String) {
+    (TYPIST.to_owned(), text.to_owned())
+}
+
+static AUTHOR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn text_typed_in_someone_elses_insertion_is_the_typers_own() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_author(TYPIST);
+    let xml = format!(
+        r#"<w:ins w:id="3" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins>"#,
+        run("Inserted words")
+    );
+    let type_in = |settings: Option<&str>| {
+        let mut session = EditSession::open(&package(&body(&xml), settings, false)).unwrap();
+        let at = "Before Inserted".len();
+        session
+            .insert_text(DocPos::new(0, at), "MINE", None, true)
+            .unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        let again = EditSession::open(&saved).unwrap();
+        assert_eq!(again.full_text(), session.full_text());
+        part(&saved, "word/document.xml")
+    };
+    let xml = type_in(None);
+    assert_eq!(
+        authors(&xml),
+        [someone("Inserted"), typist("MINE"), someone(" words")],
+        "{xml}"
+    );
+    assert!(insertions(&xml)[1].1.is_some(), "{xml}");
+    assert_unique_changes("typed", &xml);
+    // A file that asks for changes without a name or a time, as Word's
+    // "remove personal information" does, gets them so.
+    let xml = type_in(Some(
+        r#"<w:removePersonalInformation/><w:removeDateAndTime w:val="1"/>"#,
+    ));
+    let (author, date, text) = &insertions(&xml)[1];
+    assert_eq!(
+        (author.as_str(), date, text.as_str()),
+        ("Author", &None, "MINE"),
+        "{xml}"
+    );
+    let xml = type_in(Some(r#"<w:removePersonalInformation w:val="0"/>"#));
+    assert_eq!(insertions(&xml)[1].0, TYPIST, "{xml}");
+}
+
+/// A table that came in whole as one tracked insertion: typing in a cell of
+/// it is the typer's own insertion, as in a paragraph.
+#[test]
+fn text_typed_in_a_cell_of_someone_elses_insertion_is_the_typers_own() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_author(TYPIST);
+    let cell = |text: &str| {
+        format!(
+            r#"<w:tc><w:p><w:pPr><w:rPr><w:ins w:id="{id}" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="1{id}" w:author="Someone" w:date="2024-01-01T00:00:00Z">{run}</w:ins></w:p></w:tc>"#,
+            id = text.len(),
+            run = run(text)
+        )
+    };
+    let multi = format!(
+        r#"<w:tc><w:p><w:pPr><w:rPr><w:ins w:id="5" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="15" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}{}</w:ins></w:p></w:tc>"#,
+        run("Two "),
+        run("runs")
+    );
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="2" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:trPr>{}{}</w:tr></w:tbl><w:p>{}</w:p>"#,
+        cell("Cell words"),
+        multi,
+        run("After.")
+    );
+    let bytes = package(&table, None, false);
+    let mut session = EditSession::open(&bytes).unwrap();
+    session.set_cell_text(0, 0, 0, "Cell MINE words").unwrap();
+    session.set_cell_text(0, 0, 1, "Two MINE runs").unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    assert_eq!(
+        authors(&xml),
+        [
+            someone("Cell "),
+            typist("MINE "),
+            someone("words"),
+            someone("Two "),
+            typist("MINE "),
+            someone("runs"),
+        ],
+        "{xml}"
+    );
+    assert_unique_changes("cell", &xml);
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.full_text(), session.full_text());
+}
+
+#[test]
+fn changing_the_author_keeps_earlier_edits_under_their_own_author() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = package(
+        &format!(
+            r#"<w:p><w:ins w:id="1" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins></w:p>"#,
+            run("One two")
+        ),
+        None,
+        false,
+    );
+    let mut session = EditSession::open(&bytes).unwrap();
+    set_author("Alice");
+    session
+        .insert_text(DocPos::new(0, 4), "ALICE ", None, false)
+        .unwrap();
+    let first = write_docx(session.document()).unwrap();
+    assert_eq!(
+        authors(&part(&first, "word/document.xml")),
+        [
+            someone("One "),
+            ("Alice".into(), "ALICE ".into()),
+            someone("two"),
+        ]
+    );
+
+    set_author("Bob");
+    session
+        .insert_text(DocPos::new(0, 13), " BOB", None, false)
+        .unwrap();
+    let second = write_docx(session.document()).unwrap();
+    let xml = part(&second, "word/document.xml");
+    assert_eq!(
+        authors(&xml),
+        [
+            someone("One "),
+            ("Alice".into(), "ALICE ".into()),
+            someone("two"),
+            ("Bob".into(), " BOB".into()),
+        ],
+        "{xml}"
+    );
+    assert_unique_changes("author_switch", &xml);
+    set_author(TYPIST);
+}
+
+#[test]
+fn a_signed_document_loses_its_signature_only_when_it_changes() {
+    let bytes = package(&body(&run("Signed text")), None, true);
+    let session = EditSession::open(&bytes).unwrap();
+    assert!(session.document().is_signed());
+    assert!(is_signed(&bytes));
+    // Saved as it is, it is the same file, signature and all.
+    assert!(write_docx(session.document()).unwrap() == bytes);
+    let mut session = session;
+    session
+        .insert_text(DocPos::new(0, 0), "New ", None, false)
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    assert!(!is_signed(&saved));
+    assert!(
+        names(&saved)
+            .iter()
+            .all(|n| !n.starts_with("_xmlsignatures")),
+        "{:?}",
+        names(&saved)
+    );
+    assert!(!part(&saved, "_rels/.rels").contains("digital-signature"));
+    let types = part(&saved, "[Content_Types].xml");
+    assert!(
+        !types.contains("sigs") && !types.contains("_xmlsignatures"),
+        "{types}"
+    );
+    assert!(types.contains("document.main+xml"));
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.full_text(), session.full_text());
+    assert!(!again.document().is_signed());
+}
+
+/// A signed template, saved as a document without an edit: the file is no
+/// longer the one that was signed, so the signature goes with the template.
+#[test]
+fn a_signed_template_saved_as_a_document_loses_its_signature() {
+    let signed = package(&body(&run("Signed text")), None, true);
+    // The same package, as a template.
+    let mut zip = zip::ZipArchive::new(Cursor::new(&signed)).unwrap();
+    let mut parts = vec![];
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut data = String::new();
+        file.read_to_string(&mut data).unwrap();
+        let data = data.replace("document.main+xml", "template.main+xml");
+        parts.push((file.name().unwrap().into_owned(), data));
+    }
+    let parts: Vec<_> = parts.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    let template = self::zip(&parts);
+    assert!(is_signed(&template));
+    let session = EditSession::open(&template).unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    assert!(!is_signed(&saved));
+    assert!(
+        names(&saved)
+            .iter()
+            .all(|n| !n.starts_with("_xmlsignatures")),
+        "{:?}",
+        names(&saved)
+    );
+    assert!(!part(&saved, "_rels/.rels").contains("digital-signature"));
+    let types = part(&saved, "[Content_Types].xml");
+    assert!(types.contains("document.main+xml"), "{types}");
+    assert!(
+        !types.contains("template.main+xml") && !types.contains("sigs"),
+        "{types}"
+    );
+    assert_eq!(
+        EditSession::open(&saved).unwrap().full_text(),
+        session.full_text()
+    );
+}
+
+#[test]
+fn restricted_editing_is_found() {
+    let body = body(&run("Text"));
+    for (settings, restricted) in [
+        (
+            r#"<w:documentProtection w:edit="readOnly" w:enforcement="1"/>"#,
+            true,
+        ),
+        (
+            r#"<w:documentProtection w:edit="forms" w:enforcement="true"/>"#,
+            true,
+        ),
+        (
+            r#"<w:documentProtection w:edit="trackedChanges" w:enforcement="on"/>"#,
+            true,
+        ),
+        (
+            r#"<w:documentProtection w:edit="comments" w:enforcement="1"/>"#,
+            true,
+        ),
+        (
+            r#"<w:documentProtection w:edit="readOnly" w:enforcement="0"/>"#,
+            false,
+        ),
+        (r#"<w:documentProtection w:edit="readOnly"/>"#, false),
+        (
+            r#"<w:documentProtection w:edit="none" w:enforcement="1"/>"#,
+            false,
+        ),
+        ("<w:zoom w:percent=\"100\"/>", false),
+    ] {
+        let session = EditSession::open(&package(&body, Some(settings), false)).unwrap();
+        assert_eq!(
+            session.document().editing_restricted(),
+            restricted,
+            "{settings}"
+        );
+    }
+    let session = EditSession::open(&package(&body, None, false)).unwrap();
+    assert!(!session.document().editing_restricted());
+}

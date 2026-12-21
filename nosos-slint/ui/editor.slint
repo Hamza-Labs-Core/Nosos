@@ -14,6 +14,8 @@ export struct EditorState {
     w: float, h: float, x: float, y: float, caret-height: float,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
+    // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
+    protection: string,
 }
 export struct PaperMark { x: float, y: float, w: float, h: float, label: string }
 export struct OutlineItem { title: string, block: int, level: int }
@@ -114,6 +116,8 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> inspector-open: true;
     in-out property <string> dialog;
     in-out property <string> destination;
+    // The unsaved work on offer after a crash: its name and how old it is.
+    in property <string> recovered;
     // The window is maximized. The host keeps this up to date.
     in property <bool> maximized;
     private property <bool> thumbs;
@@ -188,7 +192,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "suite" { root.launch(value.to-float()); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog != "close" { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" { filename.focus(); }
     }
     // Opens the command palette (Ctrl+K).
     public function open-palette() {
@@ -201,7 +205,7 @@ export component DocumentEditor inherits Rectangle {
     // Every command of the editor, for the palette, in both languages. The
     // row of each is its `id`; `actions` says what the row runs.
     private property <[PaletteItem]> commands: [
-        { id: 0, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+S" },
+        { id: 0, ar: "حفظ", en: "Save", keys: "Ctrl+S" },
         { id: 1, ar: "تصدير…", en: "Export…" },
         { id: 2, ar: "تراجع", en: "Undo", keys: "Ctrl+Z" },
         { id: 3, ar: "إعادة", en: "Redo", keys: "Ctrl+Y" },
@@ -246,6 +250,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 42, ar: "تصغير النافذة", en: "Minimize window" },
         { id: 43, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
         { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
+        { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
+        { id: 46, ar: "اسم المؤلف في التغييرات المتعقبة…", en: "Author name for tracked changes…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -294,6 +300,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "window-minimize", value: "" },
         { id: "window-maximize", value: "" },
         { id: "window-close", value: "" },
+        { id: "save-as", value: "" },
+        { id: "author", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -393,7 +401,12 @@ export component DocumentEditor inherits Rectangle {
                 icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break"; shortcut: "Ctrl+Enter";
                 clicked => { root.dispatch("break",""); }
             }
-            // Export sits at the end of the ribbon.
+            // Save as and Export sit at the end of the ribbon.
+            IconButton {
+                x: root.ar ? 48px : parent.width - 48px - self.width; y: 8px;
+                icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as"; shortcut: "Ctrl+Shift+S";
+                clicked => { root.dispatch("save-as",""); }
+            }
             IconButton {
                 x: root.ar ? 14px : parent.width - 14px - self.width; y: 8px;
                 icon: AppIcons.export; text: root.ar ? "تصدير" : "Export";
@@ -512,10 +525,11 @@ export component DocumentEditor inherits Rectangle {
                                 else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
                                 else if e.text == Key.Backspace { root.dispatch("backspace",""); }
                                 else if e.text == Key.Delete { root.dispatch("delete",""); }
+                                else if e.text == Key.F12 { root.dispatch("save-as",""); }
                                 else if ctrl {
                                     if e.text == "z" || e.text == "Z" { root.dispatch(shift ? "redo" : "undo",""); }
                                     else if e.text == "y" || e.text == "Y" { root.dispatch("redo",""); }
-                                    else if e.text == "s" || e.text == "S" { root.dispatch("save",""); }
+                                    else if e.text == "s" || e.text == "S" { root.dispatch(shift ? "save-as" : "save",""); }
                                     else if e.text == "b" || e.text == "B" { root.dispatch("bold",""); }
                                     else if e.text == "i" || e.text == "I" { root.dispatch("italic",""); }
                                     else if e.text == "u" || e.text == "U" { root.dispatch("underline",""); }
@@ -688,6 +702,17 @@ export component DocumentEditor inherits Rectangle {
                 icon: item.icon; directional: item.id == "nav"; text: item.title; checked: item.on;
                 clicked => { root.dispatch(item.id,""); }
             }
+            // The file is not saved over, and why.
+            if root.state.protection != "": IconButton {
+                x: root.at(298px,self.width); y: 2px;
+                icon: AppIcons.lock;
+                text: root.state.protection == "read-only" ?
+                        (root.ar ? "الملف للقراءة فقط. يُحفظ عملك في ملف جديد" : "The file is read-only. Your work is saved to a new file") :
+                    root.state.protection == "copy" ?
+                        (root.ar ? "نسخة مؤقتة، مثل مرفق بريد. يُحفظ عملك في ملف جديد" : "A temporary copy, such as a mail attachment. Your work is saved to a new file") :
+                        (root.ar ? "ليس ملف Word. يُحفظ عملك في ملف جديد" : "Not a Word file. Your work is saved to a new file");
+                clicked => { root.dispatch("save-as",""); }
+            }
             Rectangle {
                 x: root.ar ? 14px : parent.width - 118px; width: 104px;
                 Text { text: root.state.zoom + "%"; font-size: 11.5px; font-weight: 500; color: root.p.primary; vertical-alignment: center; horizontal-alignment: center; }
@@ -715,25 +740,35 @@ export component DocumentEditor inherits Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
         visible: root.dialog != ""; background: Tokens.scrim;
+        // Closing and getting work back are questions: no file name to type.
+        private property <bool> asks: root.dialog == "close" || root.dialog == "recover";
+        private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
-        Rectangle {
-            width: 520px; height: root.dialog == "close" ? 144px : 236px;
+        box := Rectangle {
+            width: 520px; height: parent.asks ? 168px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+            private property <bool> asks: parent.asks;
+            private property <bool> recover: parent.recover;
             TouchArea {}
             Text {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
-                text: root.dialog == "close" ? (root.ar ? "هل تريد تجاهل التغييرات؟" : "Discard unsaved changes?") :
+                text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
+                    root.dialog == "close" ? (root.ar ? "هل تريد حفظ التغييرات؟" : "Save your changes?") :
+                    root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
                 x: 18px; y: 46px; width: parent.width - 36px; height: 26px; color: root.p.muted;
-                font-size: 12px; horizontal-alignment: root.ar ? right : left;
-                text: root.dialog == "close" ? root.state.name : root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+                font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
+                text: box.recover ? root.recovered :
+                    root.dialog == "close" ? root.state.name :
+                    root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
+                    root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
             }
             Rectangle {
-                visible: root.dialog != "close"; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
+                visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
                 background: root.p.subtle; border-color: filename.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
                 filename := TextInput {
@@ -749,25 +784,34 @@ export component DocumentEditor inherits Rectangle {
                     label: "." + ext; clicked => { root.dispatch("extension",ext); }
                 }
             }
-            if root.dialog != "close": Text {
-                x: 18px; y: 143px; width: parent.width - 36px; height: 38px; wrap: word-wrap;
+            Text {
+                x: 18px; y: box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
+                wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
-            // The main action keeps its label; Cancel is an icon.
+            // The main action keeps its label; the others are icons.
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-                icon: root.dialog == "close" ? EditIcons.delete : root.dialog == "save" ? AppIcons.save : AppIcons.export;
-                label: root.dialog == "close" ? (root.ar ? "تجاهل" : "Discard") :
-                    root.dialog == "save" ? (root.ar ? "حفظ" : "Save") : (root.ar ? "تصدير" : "Export");
-                shortcut: root.dialog == "close" ? "" : "Enter";
-                clicked => { root.dispatch(root.dialog == "close" ? "discard" : "write",root.destination); }
+                icon: box.recover ? EditIcons.undo : root.dialog == "export" ? AppIcons.export : AppIcons.save;
+                label: box.recover ? (root.ar ? "استعادة" : "Restore") :
+                    root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
+                shortcut: box.asks ? "" : "Enter";
+                clicked => {
+                    root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : "write",root.destination);
+                }
             }
-            IconButton {
+            cancel := IconButton {
                 size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-                icon: AppIcons.close; text: root.ar ? "إلغاء" : "Cancel";
+                icon: AppIcons.close; text: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
                 // Esc reaches the dialog while the document has the focus.
-                shortcut: root.dialog == "close" ? "Esc" : "";
+                shortcut: box.asks ? "Esc" : "";
                 clicked => { root.dispatch("cancel",""); }
+            }
+            if box.asks: IconButton {
+                size: 32px; x: cancel.x - 8px - self.width; y: parent.height - 49px;
+                icon: EditIcons.delete;
+                text: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
+                clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
             }
         }
     }

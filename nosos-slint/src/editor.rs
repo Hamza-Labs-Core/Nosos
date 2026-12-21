@@ -3,7 +3,8 @@
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     layout_for_editing,
-    write::{export_text, save_docx_atomic, write_bytes_atomic, ExportFormat},
+    store::{self, replace_file, FileStamp},
+    write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -13,10 +14,123 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::AtomicBool,
+    time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{EditorState, EditorWindow, OutlineItem, PaperMark};
+use super::{
+    recovery::{ago, recovered, Failure, Recovered, Recovery},
+    EditorState, EditorWindow, OutlineItem, PaperMark,
+};
+
+/// How often unsaved work is copied for recovery, when it changed.
+const COPY_EVERY: Duration = Duration::from_secs(10);
+
+/// Why the file a document was opened from is not saved over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protection {
+    /// It is not a Word file.
+    Format,
+    /// The system lets nobody write it.
+    ReadOnly,
+    /// It is a copy that does not last, such as a mail attachment.
+    Copy,
+}
+impl Protection {
+    fn of(path: &Path, copy: bool) -> Option<Self> {
+        if !has_extension(path, &["docx", "docm"]) {
+            Some(Self::Format)
+        } else if copy || passing(path) {
+            Some(Self::Copy)
+        } else if store::writable(path) == Err(store::READ_ONLY_ERROR) {
+            Some(Self::ReadOnly)
+        } else {
+            None
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Format => "format",
+            Self::ReadOnly => "read-only",
+            Self::Copy => "copy",
+        }
+    }
+}
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+/// The file is in a folder that mail programs open attachments from, or that
+/// the system takes files out of an archive to, and that is emptied later.
+/// Other files in the temporary folder are the user's own.
+pub(crate) fn passing(path: &Path) -> bool {
+    let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+    let path = full(path);
+    let parts: Vec<String> = path
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    let has = |run: &[&str]| {
+        parts
+            .windows(run.len())
+            .any(|w| w.iter().zip(run).all(|(a, b)| a == b))
+    };
+    let begins = |start: &str| parts.iter().any(|p| p.starts_with(start));
+    // Classic Outlook and the browser cache it uses, the new Outlook, Teams,
+    // Windows Mail, Apple Mail and Outlook on the Mac, whose copies are in
+    // its own folder or its "Outlook Temp".
+    if has(&["content.outlook"])
+        || has(&["inetcache"])
+        || has(&["olk", "attachments"])
+        || has(&["microsoft", "teams"])
+        || begins("msteams_")
+        || begins("microsoft.windowscommunicationsapps_")
+        || has(&["com.apple.mail"])
+        || has(&["mail downloads"])
+        || has(&["containers", "com.microsoft.outlook"])
+        || has(&["outlook temp"])
+    {
+        return true;
+    }
+    let Ok(rest) = path.strip_prefix(full(&std::env::temp_dir())) else {
+        return false;
+    };
+    let mut inside = rest.components();
+    let top = inside
+        .next()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if inside.next().is_none() {
+        // Right in the temporary folder, where Thunderbird and others put
+        // the attachments they open.
+        return true;
+    }
+    // What the system took out of an archive (Temp1_name.zip), what 7-Zip,
+    // WinRAR, WinZip and Bandizip took out, Thunderbird's own folder and
+    // KMail's.
+    let numbered = top.strip_prefix("temp").is_some_and(|tail| {
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && tail.as_bytes().get(digits) == Some(&b'_')
+    });
+    numbered
+        || top.starts_with("7zo")
+        || top.starts_with("rar$ex")
+        || top.starts_with("wz")
+        || top.starts_with("mozilla_")
+        || top.starts_with("bnz.")
+        || top.starts_with("messageviewer_")
+}
+/// Where a document with no folder of its own is saved at first.
+fn documents() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os(if cfg!(windows) {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    })?);
+    let documents = home.join("Documents");
+    [documents, home].into_iter().find(|path| path.is_dir())
+}
 
 #[derive(Clone, Copy, Default)]
 struct Cursor {
@@ -51,6 +165,151 @@ pub struct EditorController {
     frame: Option<(u64, usize, i32, bool)>,
     partial: bool,
     clipboard: Option<arboard::Clipboard>,
+    /// What the file being edited held when it was read or written last. A
+    /// document without one is saved under a new name.
+    stamp: Option<FileStamp>,
+    protection: Option<Protection>,
+    /// The window closes once the document is saved.
+    closing: bool,
+    /// Something to know about the document, until the first command.
+    hint: Option<&'static str>,
+    recovery: Option<Recovery>,
+    /// The user knows that no recovery copy can be made.
+    warned: bool,
+    /// Why no recovery copy can be made, when none can.
+    copy_failure: Option<Failure>,
+    /// The folder the user's choices are kept in.
+    settings: Option<PathBuf>,
+    /// The folder recovery copies are kept in.
+    copy_folder: Option<PathBuf>,
+    /// The old file a save left under another name.
+    stranded: Option<PathBuf>,
+    /// The document is signed, and the user was told what an edit does.
+    signature_told: bool,
+    /// The user was told that a save took the signature away.
+    signature_removed: bool,
+    /// Word's "Restrict editing" is on: the document is read only.
+    restricted: bool,
+    offers: Vec<Recovered>,
+    timer: Option<slint::Timer>,
+}
+
+/// No recovery copy can be kept. The notice says why.
+const NO_COPY: &str = "no recovery copy";
+/// The document is signed: an edit removes the signature.
+const SIGNED: &str = "the document is signed";
+/// The first edit of a signed document is not made until the user knows.
+const SIGN_FIRST: &str = "an edit removes the signature";
+const SIGNATURE_REMOVED: &str = "the signature was removed";
+/// Word's "Restrict editing" is on.
+const RESTRICTED: &str = "editing is restricted";
+
+fn untitled(arabic: bool) -> &'static str {
+    if arabic {
+        "بدون عنوان"
+    } else {
+        "Untitled"
+    }
+}
+
+/// What to tell the user about a save, and about what an edit may not do.
+fn explained(message: &str, arabic: bool) -> Option<&'static str> {
+    let (ar, en) = match message {
+        store::CHANGED_ERROR => (
+            "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
+            "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
+        ),
+        store::READ_ONLY_ERROR => (
+            "الملف للقراءة فقط. احفظ نسختك باسم جديد.",
+            "The file is read-only. Save your version under a new name.",
+        ),
+        store::IN_USE_ERROR => (
+            "الملف مفتوح في برنامج آخر. أغلقه هناك ثم أعد المحاولة، أو احفظ باسم جديد.",
+            "The file is open in another program. Close it there and try again, or save under a new name.",
+        ),
+        store::GONE_ERROR => (
+            "لم يعد الملف في مكانه. اختر مكانًا لحفظه.",
+            "The file is no longer there. Choose where to save it.",
+        ),
+        m if m == store::UNREADABLE_ERROR
+            || m.starts_with("failed to commit")
+            || m.starts_with("failed to write temporary")
+            || m.starts_with("failed to create temporary")
+            || m.starts_with("failed to allocate") =>
+        (
+            "تعذر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
+            "Could not save here. The file is as it was. Choose another place.",
+        ),
+        crate::settings::AUTHOR_NOT_KEPT => (
+            "تعذر حفظ اسم المؤلف. يبقى اسم التغييرات كما كان.",
+            "The author name could not be kept. Changes keep the name they had.",
+        ),
+        "some objects are not shown" => (
+            "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
+            "Some objects, such as charts and shapes, are not shown here. They stay in the file when you save.",
+        ),
+        nosos_core::edit::PART_OF_LINKED_FIELD => (
+            "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
+            "This form field is inside a link, which the file writes around the whole field. Select all of the field to change its link.",
+        ),
+        SIGNED => (
+            "المستند موقّع رقميًا. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
+            "This document is digitally signed. If you edit it, the signature is removed when you save, as Word does.",
+        ),
+        SIGN_FIRST => (
+            "المستند موقّع رقميًا، وأي تعديل يزيل التوقيع عند الحفظ. لم يُطبَّق هذا التعديل: كرّره للمتابعة.",
+            "This document is digitally signed, and any edit removes the signature when you save. This edit was not made: make it again to go on.",
+        ),
+        SIGNATURE_REMOVED => (
+            "حُفظ المستند وأُزيل توقيعه الرقمي، لأن المستند تغيّر بعد التوقيع.",
+            "Saved. The digital signature was removed, because the document changed after it was signed.",
+        ),
+        RESTRICTED => (
+            "فعّل كاتب المستند «تقييد التحرير» في Word، فيُفتح للقراءة فقط. يمكنك حفظ نسخة منه.",
+            "The author turned on \"Restrict editing\" in Word, so this document opens read-only. You can save a copy of it.",
+        ),
+        "the recovered copy cannot be opened" => (
+            "تعذر فتح النسخة المستعادة. بقيت في مكانها.",
+            "The recovered copy could not be opened. It was left in place.",
+        ),
+        "save as .docm" => (
+            "يحتوي المستند على وحدات ماكرو. اختر اسمًا ينتهي بـ .docm",
+            "The document has macros. Choose a name that ends with .docm",
+        ),
+        m if m.contains("content control") => (
+            "هذا التعديل يقسم حقل نموذج في الملف. تراجع عنه ثم احفظ.",
+            "This edit would split a form field in the file. Undo it, then save.",
+        ),
+        m if m.contains("split a field") => (
+            "هذا التعديل يقسم حقلًا مثل جدول المحتويات. تراجع عنه ثم احفظ.",
+            "This edit would split a field, such as a table of contents. Undo it, then save.",
+        ),
+        "this edit would delete an object the page does not show" => (
+            "هذا التعديل يحذف عنصرًا لا يظهر في الصفحة، مثل مخطط. تراجع عنه ثم احفظ.",
+            "This edit would delete an object that the page does not show, such as a chart. Undo it, then save.",
+        ),
+        "this edit would break a table inside a table cell" => (
+            "هذا التعديل يفسد جدولًا داخل خلية. تراجع عنه ثم احفظ.",
+            "This edit would break a table inside a cell. Undo it, then save.",
+        ),
+        "this edit would damage an object in the text" => (
+            "هذا التعديل يفسد عنصرًا في النص. تراجع عنه ثم احفظ.",
+            "This edit would damage an object in the text. Undo it, then save.",
+        ),
+        "the cell holds a picture, a note or a comment" => (
+            "في الخلية صورة أو حاشية أو تعليق، ولا يمكن تعديل نصها هنا بعد.",
+            "The cell holds a picture, a note or a comment. Its text cannot be edited here yet.",
+        ),
+        m if m.contains("saved into this file yet")
+            || m.contains("cannot be edited safely")
+            || m.contains("would not read back") =>
+        (
+            "تعذر حفظ هذا التعديل دون الإضرار بالملف، فلم يُكتب شيء. تراجع عن آخر تعديل ثم احفظ.",
+            "This change could not be saved without harm to the file, so nothing was written. Undo the last edit, then save.",
+        ),
+        _ => return None,
+    };
+    Some(if arabic { ar } else { en })
 }
 
 fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
@@ -85,9 +344,200 @@ impl EditorController {
             frame: None,
             partial: false,
             clipboard: None,
+            stamp: None,
+            protection: None,
+            closing: false,
+            hint: None,
+            recovery: None,
+            warned: false,
+            copy_failure: None,
+            copy_folder: None,
+            stranded: None,
+            signature_told: false,
+            signature_removed: false,
+            restricted: false,
+            settings: crate::settings::settings_folder(),
+            offers: vec![],
+            timer: None,
         };
         editor.go(0, 0, None, false)?;
+        editor.introduce();
         Ok(editor)
+    }
+
+    /// The editor of the file at `path`, whose content is `bytes`. Saving
+    /// writes the file itself. A file that cannot be written, is not a Word
+    /// file, or is a passing copy is saved under a new name instead; `copy`
+    /// says that it is one, such as a mail attachment.
+    pub fn for_file(edit: EditSession, path: PathBuf, bytes: &[u8], copy: bool) -> Result<Self> {
+        let mut editor = Self::new(edit, Some(path.clone()))?;
+        editor.protection = Protection::of(&path, copy);
+        editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
+        if editor.protection.is_none() {
+            // Saves of this file that ended with their program left these.
+            store::sweep(&path);
+        }
+        Ok(editor)
+    }
+
+    /// Keep copies of unsaved work in `folder`, and offer what a window that
+    /// did not get to close left there: of this file, or of any when none is
+    /// open.
+    pub fn with_recovery(mut self, folder: &Path) -> Self {
+        let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        self.offers = recovered(folder);
+        if let Some(source) = &self.source {
+            let source = full(source);
+            self.offers
+                .retain(|found| found.path.as_deref().is_some_and(|p| full(p) == source));
+        }
+        self.recovery = Recovery::start(folder);
+        self.copy_folder = Some(folder.to_owned());
+        if self.recovery.is_none() {
+            self.warned = true;
+            self.copy_failure = Some(Failure::Folder);
+            self.hint = Some(NO_COPY);
+        }
+        self
+    }
+
+    fn introduce(&mut self) {
+        let doc = self.edit.document();
+        self.restricted = doc.editing_restricted();
+        self.signature_told = false;
+        self.signature_removed = false;
+        if self.restricted {
+            self.hint = Some(RESTRICTED);
+        } else if doc.is_signed() {
+            self.hint = Some(SIGNED);
+        } else if doc.undrawn {
+            self.hint = Some("some objects are not shown");
+        }
+    }
+
+    /// What to tell when no recovery copy can be kept, with the reason.
+    fn no_copy(&self, arabic: bool) -> String {
+        let folder = self
+            .copy_folder
+            .as_deref()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        let because = match self.copy_failure {
+            Some(Failure::Document(reason)) => {
+                let why = explained(reason, arabic).map_or(reason, |text| text);
+                if arabic {
+                    format!("لأن المستند لا يمكن كتابته الآن كملف Word: {why}")
+                } else {
+                    format!("because it cannot be written as a Word file now: {why}")
+                }
+            }
+            Some(Failure::Folder) | None => {
+                if arabic {
+                    format!("لأن مجلد النسخ الاحتياطية لا يقبل الكتابة: {folder}")
+                } else {
+                    format!("because the recovery folder cannot be written to: {folder}")
+                }
+            }
+        };
+        if arabic {
+            format!("لا يمكن الاحتفاظ بنسخة احتياطية من هذا المستند، {because}. احفظ عملك كثيرًا.")
+        } else {
+            format!(
+                "No recovery copy can be kept of this document, {because}. Save your work often."
+            )
+        }
+    }
+
+    /// What to tell when a save stopped halfway and the old file could not
+    /// be put back.
+    fn stranded_text(&self, arabic: bool) -> String {
+        let at = self
+            .stranded
+            .as_deref()
+            .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        if arabic {
+            format!("توقف الحفظ في منتصفه، وتعذرت إعادة الملف السابق إلى مكانه. نسخته السابقة محفوظة باسم: {at} . تعديلاتك ما زالت هنا: احفظها باسم جديد.")
+        } else {
+            format!("The save stopped halfway, and the previous file could not be put back. Your previous version is kept as: {at} . Your changes are still here: save them under a new name.")
+        }
+    }
+
+    /// The file the document was saved to last, or opened from.
+    fn place(&self) -> Option<&Path> {
+        self.saved.as_deref().or(self.source.as_deref())
+    }
+
+    /// Copy unsaved work for recovery, or remove a copy that has no use.
+    fn keep_copy(&mut self) -> bool {
+        let place = self.place().map(Path::to_owned);
+        let Some(recovery) = &mut self.recovery else {
+            return false;
+        };
+        // A copy that is still on offer is not replaced by a new one.
+        if self.edit.is_dirty() {
+            recovery.copy(&self.edit, place.as_deref(), self.stamp);
+        } else {
+            recovery.clear();
+        }
+        let failure = recovery.failed();
+        let warn = failure.is_some() && !self.warned;
+        if warn {
+            self.warned = true;
+            self.copy_failure = failure;
+            self.hint = Some(NO_COPY);
+        }
+        warn
+    }
+
+    fn offer(&self, ui: &EditorWindow) {
+        match self.offers.first() {
+            Some(found) => {
+                let name = found.path.as_deref().and_then(Path::file_name).map_or_else(
+                    || untitled(ui.get_ui_rtl()).to_owned(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                ui.set_recovered(format!("{name} · {}", ago(found.when, ui.get_ui_rtl())).into());
+                ui.set_dialog("recover".into());
+            }
+            None if ui.get_dialog() == "recover" => ui.set_dialog("".into()),
+            None => (),
+        }
+    }
+
+    /// Show the work on offer in place of what is open.
+    fn restore(&mut self) -> Result<()> {
+        if self.offers.is_empty() {
+            return Ok(());
+        }
+        const ERROR: &str = "the recovered copy cannot be opened";
+        let bytes = self.offers[0].read().ok_or(ERROR)?;
+        let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
+        edit.ensure_editable().map_err(|_| ERROR)?;
+        let (pages, lines) = layout_for_editing(edit.document())?;
+        if pages.iter().any(|p| p.truncated) || lines.is_empty() {
+            return Err(ERROR);
+        }
+        edit.mark_unsaved();
+        let found = self.offers.remove(0);
+        self.edit = edit;
+        self.pages = pages;
+        self.lines = lines;
+        self.cursor = Cursor::default();
+        self.typing = None;
+        self.history.clear();
+        self.frame = None;
+        self.saved = None;
+        // The file it belongs to may have changed since. The stamp tells, so
+        // that a save does not undo that.
+        self.stamp = found.stamp;
+        self.source = found.path.clone();
+        self.protection = self
+            .source
+            .as_deref()
+            .and_then(|path| Protection::of(path, found.stamp.is_none()));
+        self.recovery = Some(found.adopt());
+        self.offers.clear();
+        self.introduce();
+        self.go(0, 0, None, false)
     }
 
     pub fn session(&self) -> &EditSession {
@@ -96,7 +546,25 @@ impl EditorController {
 
     pub fn attach(mut self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
         self.sync(ui, None);
+        self.offer(ui);
         let shared = Rc::new(RefCell::new(self));
+        if shared.borrow().recovery.is_some() {
+            let timer = slint::Timer::default();
+            let (editor, weak) = (Rc::downgrade(&shared), ui.as_weak());
+            timer.start(slint::TimerMode::Repeated, COPY_EVERY, move || {
+                let (Some(editor), Some(ui)) = (editor.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                // A command that is running has its turn first.
+                let Ok(mut editor) = editor.try_borrow_mut() else {
+                    return;
+                };
+                if editor.keep_copy() {
+                    editor.sync(&ui, None);
+                }
+            });
+            shared.borrow_mut().timer = Some(timer);
+        }
         let c = shared.clone();
         let weak = ui.as_weak();
         ui.on_command(move |cmd, arg| {
@@ -178,6 +646,15 @@ impl EditorController {
             if self.edit.revision() == previous.revision() {
                 return Ok(());
             }
+            if self.restricted {
+                return Err(RESTRICTED);
+            }
+            // As Word does, a signed document is edited only once the user
+            // knows that the signature goes.
+            if !self.signature_told && self.edit.document().is_signed() {
+                self.signature_told = true;
+                return Err(SIGN_FIRST);
+            }
             let (pages, lines) = layout_for_editing(self.edit.document())?;
             if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
                 return Err("Edit exceeds layout limits. The document is unchanged.");
@@ -229,6 +706,14 @@ impl EditorController {
                     .carets
                     .iter()
                     .find(|c| c.byte == self.cursor.range.focus.offset)
+                    // Past an object that takes no room in the line.
+                    .or_else(|| {
+                        row.line
+                            .carets
+                            .iter()
+                            .filter(|c| c.byte <= self.cursor.range.focus.offset)
+                            .max_by_key(|c| c.byte)
+                    })
                     .map(|c| c.x)
             })
             .unwrap_or(0.)
@@ -497,6 +982,18 @@ impl EditorController {
         Ok(())
     }
 
+    /// Whether a floating picture is anchored at this place in the paragraph.
+    fn floats(&self, offset: usize) -> Result<bool> {
+        let mut start = 0;
+        for run in &self.paragraph()?.runs {
+            if (start..start + run.text.len()).contains(&offset) {
+                return Ok(run.picture.as_ref().is_some_and(|p| p.anchor.is_some()));
+            }
+            start += run.text.len();
+        }
+        Ok(false)
+    }
+
     fn range_touches_picture(&self, start: usize, end: usize) -> Result<bool> {
         let para = self.paragraph()?;
         let mut cursor = 0usize;
@@ -701,7 +1198,6 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.len() > 1
                 || p.runs.iter().any(|run| {
                     run.picture.is_some()
                         || run.format.link.is_some()
@@ -762,19 +1258,36 @@ impl EditorController {
             }
         }
         let text = self.text()?;
-        let offset = if back {
-            text.grapheme_indices(true)
-                .rev()
-                .find(|(i, _)| *i < pos.offset)
-                .map(|v| v.0)
-        } else {
-            text.grapheme_indices(true)
-                .map(|v| v.0)
-                .chain([text.len()])
-                .find(|i| *i > pos.offset)
-        };
-        if let Some(offset) = offset {
-            return self.replace(DocRange::new(pos, DocPos::new(pos.block, offset)), "");
+        let mut from = pos.offset;
+        loop {
+            let offset = if back {
+                text.grapheme_indices(true)
+                    .rev()
+                    .find(|(i, _)| *i < from)
+                    .map(|v| v.0)
+            } else {
+                text.grapheme_indices(true)
+                    .map(|v| v.0)
+                    .chain([text.len()])
+                    .find(|i| *i > from)
+            };
+            let Some(offset) = offset else { break };
+            // A picture that floats on the page stands nowhere in the line, so
+            // deleting the letter beside its place does not take it.
+            if self.floats(from.min(offset))? {
+                from = offset;
+                continue;
+            }
+            let range = DocRange::new(DocPos::new(pos.block, from), DocPos::new(pos.block, offset));
+            self.replace(range, "")?;
+            if self.text()? == text {
+                // Text deleted in review stays, marked as deleted: step over it.
+                self.cursor = Cursor {
+                    cell: self.cursor.cell,
+                    ..Cursor::at(DocPos::new(pos.block, offset))
+                };
+            }
+            return Ok(());
         }
         if self.cursor.cell.is_none() {
             let block = pos.block + usize::from(!back);
@@ -907,10 +1420,22 @@ impl EditorController {
             .to_ascii_lowercase()
             .as_str()
         {
-            "docx" => {
-                save_docx_atomic(self.edit.document(), path, source, false)?;
-                self.edit.mark_saved();
+            "docx" | "docm" => {
+                if self.extension() != path.extension().unwrap_or_default().to_ascii_lowercase() {
+                    return Err(if self.extension() == "docm" {
+                        "save as .docm"
+                    } else {
+                        "save as .docx"
+                    });
+                }
+                let bytes = write_docx(self.edit.document())?;
+                write_bytes_atomic(&bytes, path, source, false)?;
+                self.unsigned(&bytes);
                 self.saved = Some(path.to_owned());
+                self.protection = None;
+                // From here on it is the file being edited.
+                self.stamp = std::fs::read(path).ok().map(|bytes| FileStamp::of(&bytes));
+                self.settled();
                 return Ok(());
             }
             "txt" => ExportFormat::PlainText,
@@ -922,12 +1447,140 @@ impl EditorController {
         write_bytes_atomic(text.as_bytes(), path, source, false)
     }
 
+    /// The kind of file this document can be saved as.
+    fn extension(&self) -> &'static str {
+        match self.edit.document().has_macros() {
+            true => "docm",
+            false => "docx",
+        }
+    }
+
+    /// The window is closed. A recovery copy still being written ends
+    /// first, so that the end of the app leaves none of work that was saved
+    /// or discarded.
+    pub fn closed(&mut self) {
+        self.timer = None;
+        if let Some(recovery) = &mut self.recovery {
+            recovery.finish()
+        }
+    }
+
+    /// The document is in its file as it is now.
+    fn settled(&mut self) {
+        self.edit.mark_saved();
+        if let Some(recovery) = &mut self.recovery {
+            recovery.clear();
+        }
+    }
+
+    /// Save over the file the document is from. One that cannot be saved over
+    /// is saved under a new name.
+    fn save_in_place(&mut self, ui: &EditorWindow) -> Result<()> {
+        let (Some(stamp), Some(path)) = (self.stamp, self.place()) else {
+            return self.ask_for_name(ui, "save");
+        };
+        if !self.edit.is_dirty() {
+            return Ok(());
+        }
+        let bytes = write_docx(self.edit.document())?;
+        match replace_file(path, &bytes, &stamp) {
+            Ok(stamp) => {
+                self.stamp = Some(stamp);
+                self.unsigned(&bytes);
+                self.settled();
+                Ok(())
+            }
+            Err(error) => {
+                if error == store::STRANDED_ERROR {
+                    // The file is not at its name now: the next save is
+                    // under a new one.
+                    self.stranded = store::stranded(path);
+                    self.stamp = None;
+                }
+                self.ask_for_name(ui, "save")?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Tell, once, that a save took the signature of the document away.
+    fn unsigned(&mut self, bytes: &[u8]) {
+        if self.edit.document().is_signed()
+            && !nosos_core::is_signed(bytes)
+            && !self.signature_removed
+        {
+            self.signature_removed = true;
+            self.hint = Some(SIGNATURE_REMOVED);
+        }
+    }
+
+    fn ask_for_name(&self, ui: &EditorWindow, dialog: &str) -> Result<()> {
+        let extension = self.extension();
+        let name = |stem: &std::ffi::OsStr, end: &str| {
+            let mut name = stem.to_owned();
+            name.push(end);
+            name.push(".");
+            name.push(extension);
+            name
+        };
+        let path = match self.place() {
+            None => documents()
+                .unwrap_or_default()
+                .join(name("Untitled".as_ref(), "")),
+            Some(path) => {
+                let stem = path.file_stem().unwrap_or_default();
+                match documents().filter(|_| passing(path)) {
+                    // A copy that is about to go is saved where files stay.
+                    Some(folder) if !folder.join(name(stem, "")).exists() => {
+                        folder.join(name(stem, ""))
+                    }
+                    Some(folder) => folder.join(name(stem, "-edited")),
+                    None => path.with_file_name(name(stem, "-edited")),
+                }
+            }
+        };
+        let path = std::path::absolute(path).map_err(|_| "unknown current directory")?;
+        ui.set_destination(path.to_str().ok_or("path is not valid UTF-8")?.into());
+        ui.set_dialog(dialog.into());
+        Ok(())
+    }
+
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         let range = self.cursor.range;
         let pos = range.focus;
+        if cmd != "refresh" {
+            self.hint = None;
+        }
         match cmd {
             "refresh" => {}
-            "discard" => ui.hide().map_err(|_| "could not close editor")?,
+            "discard" => {
+                if let Some(recovery) = &mut self.recovery {
+                    recovery.clear();
+                }
+                ui.hide().map_err(|_| "could not close editor")?;
+                self.timer = None;
+            }
+            "save" => {
+                self.closing = false;
+                self.save_in_place(ui)?
+            }
+            "save-close" => {
+                self.closing = true;
+                self.save_in_place(ui)?;
+                if !self.edit.is_dirty() {
+                    ui.hide().map_err(|_| "could not close editor")?
+                }
+            }
+            "restore" => {
+                ui.set_dialog("".into());
+                self.restore()?
+            }
+            "forget" => {
+                if !self.offers.is_empty() {
+                    self.offers.remove(0).discard();
+                }
+                self.offer(ui);
+            }
             "undo" | "redo" => {
                 let changed = if cmd == "undo" {
                     self.edit.undo()
@@ -1034,23 +1687,16 @@ impl EditorController {
                 self.zoom =
                     (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
             }
-            "save" | "export" => {
-                let base = self.saved.as_ref().or(self.source.as_ref());
-                let mut path = base.map_or_else(
-                    || PathBuf::from("Untitled.docx"),
-                    |p| {
-                        let mut name = p.file_stem().unwrap_or_default().to_owned();
-                        name.push("-edited.docx");
-                        p.with_file_name(name)
-                    },
-                );
-                if path.is_relative() {
-                    path = std::env::current_dir()
-                        .map_err(|_| "unknown current directory")?
-                        .join(path);
-                }
-                ui.set_destination(path.to_str().ok_or("path is not valid UTF-8")?.into());
-                ui.set_dialog(cmd.into());
+            "save-as" => {
+                self.closing = false;
+                self.ask_for_name(ui, "save")?
+            }
+            "export" => self.ask_for_name(ui, "export")?,
+            "author" => {
+                let folder = self.settings.as_deref();
+                let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
+                ui.set_destination(crate::settings::author(folder).as_str().into());
+                ui.set_dialog("author".into());
             }
             "extension" => {
                 if !matches!(arg, "docx" | "html" | "md" | "txt") {
@@ -1059,18 +1705,25 @@ impl EditorController {
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
             }
+            "write" if ui.get_dialog() == "author" => {
+                let folder = self.settings.as_deref();
+                let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
+                crate::settings::set_author(folder, arg)?;
+                ui.set_dialog("".into());
+                ui.invoke_focus_editor();
+            }
             "write" => {
                 let path = Path::new(arg);
-                if ui.get_dialog() == "save"
-                    && !path
-                        .extension()
-                        .is_some_and(|v| v.eq_ignore_ascii_case("docx"))
-                {
+                if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm"]) {
                     return Err("save as .docx");
                 }
                 self.save(path)?;
                 ui.set_dialog("".into());
-                ui.invoke_focus_editor();
+                if self.closing && !self.edit.is_dirty() {
+                    ui.hide().map_err(|_| "could not close editor")?;
+                } else {
+                    ui.invoke_focus_editor();
+                }
             }
             _ => self.format(cmd, arg)?,
         }
@@ -1078,10 +1731,18 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        // Undone back to what is saved: the copy has no use, even if the
+        // window closes before the next round of copies.
+        if !self.edit.is_dirty() {
+            if let Some(recovery) = self.recovery.as_mut().filter(|r| r.kept()) {
+                recovery.clear()
+            }
+        }
         let mut state = ui.get_state();
         state.dirty = self.edit.is_dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
+        state.protection = self.protection.map_or("", Protection::name).into();
         state.undo = self.edit.can_undo();
         state.redo = self.edit.can_redo();
         state.name = self
@@ -1090,13 +1751,7 @@ impl EditorController {
             .or(self.source.as_ref())
             .and_then(|p| p.file_name())
             .map_or_else(
-                || {
-                    SharedString::from(if ui.get_ui_rtl() {
-                        "بدون عنوان"
-                    } else {
-                        "Untitled"
-                    })
-                },
+                || untitled(ui.get_ui_rtl()).into(),
                 |n| n.to_string_lossy().as_ref().into(),
             );
         let result = self.update(ui, &mut state);
@@ -1116,8 +1771,24 @@ impl EditorController {
         } else {
             None
         };
-        let message = error.or(warning).or(result.err()).unwrap_or_default();
+        let message = error
+            .or(warning)
+            .or(result.err())
+            .or(self.hint)
+            .unwrap_or_default();
         let ar = ui.get_ui_rtl();
+        let told;
+        let message = match message {
+            NO_COPY => {
+                told = self.no_copy(ar);
+                told.as_str()
+            }
+            store::STRANDED_ERROR => {
+                told = self.stranded_text(ar);
+                told.as_str()
+            }
+            m => m,
+        };
         let message = match message {
             m if m.starts_with("destination file already exists")
                 || m.contains("protected input") =>
@@ -1128,6 +1799,7 @@ impl EditorController {
                     "File already exists. Choose a new name to keep the original safe."
                 }
             }
+            m if explained(m, ar).is_some() => explained(m, ar).unwrap_or_default(),
             m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
             nosos_core::write::REVISION_SAVE_ERROR => {
                 if ar {
@@ -1295,6 +1967,96 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_mail_programs_and_archives_hand_out_passing_copies() {
+        let temp = std::env::temp_dir();
+        let home = temp.join(format!("nosos-home-{}", std::process::id()));
+        let cases = [
+            // Right in the temporary folder, as Thunderbird leaves them.
+            (temp.join(format!("nosos-loose-{}.docx", std::process::id())), true),
+            // Taken out of a zip by Windows, 7-Zip or WinRAR.
+            (temp.join("Temp1_report.zip").join("a.docx"), true),
+            (temp.join("7zO1A2B3C").join("a.docx"), true),
+            (temp.join("Rar$EXa1234.5678").join("a.docx"), true),
+            (temp.join("BNZ.62a3c7c1290c2b8").join("a.docx"), true),
+            // KMail's folder for the attachments it opens.
+            (temp.join("messageviewer_AbC123").join("a.docx"), true),
+            // The user's own work kept under the temporary folder.
+            (temp.join(format!("nosos-work-{}", std::process::id())).join("a.docx"), false),
+            (temp.join("Template_1").join("a.docx"), false),
+            // The folders of mail programs.
+            (home.join("AppData/Local/Microsoft/Windows/INetCache/Content.Outlook/X1/a.docx"), true),
+            (home.join("AppData/Local/Microsoft/Olk/Attachments/ooa-1/a.docx"), true),
+            (home.join("AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/a.docx"), true),
+            (home.join("AppData/Roaming/Microsoft/Teams/a.docx"), true),
+            (
+                home.join("AppData/Local/Packages/microsoft.windowscommunicationsapps_8wekyb3d8bbwe/LocalState/a.docx"),
+                true,
+            ),
+            (home.join("Library/Containers/com.apple.mail/Data/Library/Mail Downloads/X/a.docx"), true),
+            (home.join("Library/Containers/com.microsoft.Outlook/Data/tmp/Outlook Temp/a.docx"), true),
+            (home.join("Library/Caches/TemporaryItems/Outlook Temp/a.docx"), true),
+            (home.join("Documents/a.docx"), false),
+            (home.join("Documents/Containers/a.docx"), false),
+            (home.join("Documents/Olk/a.docx"), false),
+        ];
+        for (path, expected) in &cases {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "x").unwrap();
+            assert_eq!(passing(path), *expected, "{path:?}");
+        }
+        for (path, _) in &cases {
+            let _ = std::fs::remove_file(path);
+            if path.parent() != Some(&*temp) {
+                let top = path
+                    .strip_prefix(&temp)
+                    .ok()
+                    .and_then(|rest| rest.components().next())
+                    .map(|first| temp.join(first));
+                if let Some(top) = top {
+                    let _ = std::fs::remove_dir_all(top);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The only test of this crate that sets the author name, which is one
+    /// for the whole app.
+    #[test]
+    fn the_author_name_is_the_one_the_user_chose() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        let folder = std::env::temp_dir().join(format!("nosos-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        e.settings = Some(folder.clone());
+        let send = |e: &mut EditorController, cmd: &str, arg: &str| e.command(&ui, cmd, arg);
+        // None chosen yet: the field is empty, not the name of the login.
+        send(&mut e, "author", "").unwrap();
+        assert_eq!(ui.get_dialog(), "author");
+        assert_eq!(ui.get_destination(), "");
+        send(&mut e, "write", "  مها\tالكاتبة \n").unwrap();
+        assert_eq!(ui.get_dialog(), "");
+        assert_eq!(&*nosos_core::edit::author(), "مها الكاتبة");
+        // Kept for the next start.
+        assert_eq!(crate::settings::author(&folder), "مها الكاتبة");
+        send(&mut e, "author", "").unwrap();
+        assert_eq!(ui.get_destination(), "مها الكاتبة");
+        // Blank: changes carry Word's name for none.
+        send(&mut e, "write", "  ").unwrap();
+        assert_eq!(crate::settings::author(&folder), "");
+        assert_eq!(&*nosos_core::edit::author(), nosos_core::edit::NO_AUTHOR);
+        // Nowhere to keep it: it says so.
+        e.settings = None;
+        assert_eq!(
+            send(&mut e, "author", ""),
+            Err(crate::settings::AUTHOR_NOT_KEPT)
+        );
+        assert!(explained(crate::settings::AUTHOR_NOT_KEPT, true).is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn coalesced_typing_preserves_checkpoint_selection_and_redo_caret() {
@@ -1817,5 +2579,45 @@ mod tests {
             p12_head.runs.iter().all(|r| r.format.link.is_none()),
             "X in preceding empty paragraph must not inherit hyperlink backward from para 1"
         );
+    }
+
+    #[test]
+    fn multi_run_table_cell_can_be_edited_through_the_controller() {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let bold = Format {
+            bold: true,
+            ..Default::default()
+        };
+        let plain = Format::default();
+        doc.blocks = vec![Block::Table(vec![vec![nosos_core::Cell {
+            paragraphs: vec![Paragraph {
+                format: Format::default(),
+                runs: vec![
+                    nosos_core::Run {
+                        text: "Two ".into(),
+                        format: bold,
+                        picture: None,
+                    },
+                    nosos_core::Run {
+                        text: "runs".into(),
+                        format: plain,
+                        picture: None,
+                    },
+                ],
+            }],
+            ..Default::default()
+        }]])];
+        let mut ctrl = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        ctrl.cursor.cell = Some((0, 0, 0));
+        ctrl.cursor.range = DocRange::collapsed(DocPos::new(0, 4));
+        ctrl.transact(|e| e.replace_input(e.cursor.range, "bold ", true))
+            .unwrap();
+        let Block::Table(ref rows) = ctrl.edit.document().blocks[0] else {
+            panic!("expected table");
+        };
+        let runs = &rows[0][0].paragraphs[0].runs;
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "Two bold runs");
+        assert!(runs[0].format.bold && !runs.last().unwrap().format.bold);
     }
 }

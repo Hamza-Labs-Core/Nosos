@@ -20,7 +20,7 @@ use std::{
 /// The name of the app, for the title of a message box.
 const APP: &str = "Nosos · نصوص";
 const USAGE: &str = "usage: nosos [--lang=ar|en] [document.docx|document.odt]
-       nosos edit [--lang=ar|en] [file]
+       nosos edit [--lang=ar|en] [--attachment] [file]
        nosos new [--rtl|--ltr] [--force] <out.docx>
        nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]
 
@@ -280,6 +280,8 @@ fn opens(
 enum Start {
     /// The editor, on this document or on a blank one.
     Edit(Option<PathBuf>),
+    /// The editor, on a copy that is not saved over, such as a mail attachment.
+    EditCopy(PathBuf),
     /// The viewer, on this document.
     View(PathBuf),
     /// The viewer with no document: the welcome state.
@@ -290,11 +292,16 @@ enum Start {
 /// language asked for with `--lang`.
 fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
     let mut edit = false;
+    let mut copy = false;
     let mut path = None;
     let mut language = None;
     for arg in args {
         if arg == "--edit" || (arg == "edit" && path.is_none()) {
             edit = true;
+            continue;
+        }
+        if arg == "--attachment" {
+            copy = true;
             continue;
         }
         match arg.to_str().and_then(|a| a.strip_prefix("--lang=")) {
@@ -304,6 +311,7 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
         }
     }
     let start = match (edit, path) {
+        (true, Some(path)) if copy => Start::EditCopy(path),
         (true, path) => Start::Edit(path),
         (false, Some(path)) => Start::View(path),
         (false, None) => Start::Welcome,
@@ -347,32 +355,56 @@ fn main() -> ExitCode {
     }
 }
 
+/// The editor, on the file at `path` or on a blank document. `copy` says that
+/// the file is one that does not last, and is not to be saved over.
+fn edit(
+    path: Option<PathBuf>,
+    copy: bool,
+    rtl: bool,
+    recovery: Option<&Path>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Tracked changes made here are recorded under the name the user chose,
+    // and under Word's "Author" until they choose one: the name they log in
+    // with is never written into their files without being asked.
+    if let Some(folder) = nosos_slint::settings_folder() {
+        nosos_core::edit::set_author(&nosos_slint::author(&folder))
+    }
+    let mut controller = match path {
+        Some(path) => {
+            let bytes = read_bounded(&path)?;
+            let session = EditSession::open(&bytes)?;
+            nosos_slint::EditorController::for_file(session, path, &bytes, copy)?
+        }
+        None => nosos_slint::EditorController::new(EditSession::new_blank(rtl), None)?,
+    };
+    if let Some(folder) = recovery {
+        controller = controller.with_recovery(folder);
+    }
+    let window = nosos_slint::EditorWindow::new()?;
+    window.set_ui_rtl(rtl);
+    // It is held for as long as the window is open: it keeps the timer.
+    let controller = controller.attach(&window);
+    frame::shadow(&window);
+    window.invoke_focus_editor();
+    // The window outlives the terminal the app was started from.
+    console::detach();
+    let ran = window.run();
+    controller.borrow_mut().closed();
+    ran?;
+    Ok(())
+}
+
 fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let (start, language) = start(args)?;
     let rtl = interface_is_arabic(language.as_deref());
+    let recovery = nosos_slint::recovery_folder();
+    // Work left by a crash is offered first, before another document is open.
+    let left = |folder: &PathBuf| !nosos_slint::recovered(folder).is_empty();
     let win = match start {
-        Start::Edit(path) => {
-            let session = match &path {
-                Some(p) => EditSession::open(&read_bounded(p)?)?,
-                None => EditSession::new_blank(rtl),
-            };
-            let controller =
-                nosos_slint::EditorController::new(session, path).map_err(|error| {
-                    if rtl && error == nosos_core::edit::FLOATING_PICTURE_ERROR {
-                        "لا يمكن تحرير مستند يحتوي على صور عائمة. افتحه في العارض للقراءة فقط."
-                    } else {
-                        error
-                    }
-                })?;
-            let window = nosos_slint::EditorWindow::new()?;
-            window.set_ui_rtl(rtl);
-            controller.attach(&window);
-            frame::shadow(&window);
-            window.invoke_focus_editor();
-            // The window outlives the terminal the app was started from.
-            console::detach();
-            window.run()?;
-            return Ok(());
+        Start::Edit(path) => return edit(path, false, rtl, recovery.as_deref()),
+        Start::EditCopy(path) => return edit(Some(path), true, rtl, recovery.as_deref()),
+        Start::Welcome if recovery.as_ref().is_some_and(left) => {
+            return edit(None, false, rtl, recovery.as_deref())
         }
         Start::View(path) => {
             let bytes = read_bounded(&path)?;
@@ -415,6 +447,10 @@ fn no_document_starts_the_welcome_state() {
     assert_eq!(
         start(os(&["--edit", "a.docx"])),
         Ok((Start::Edit(Some("a.docx".into())), None))
+    );
+    assert_eq!(
+        start(os(&["edit", "--attachment", "a.docx"])),
+        Ok((Start::EditCopy("a.docx".into()), None))
     );
     assert!(start(os(&["a.docx", "b.docx"])).is_err());
 }

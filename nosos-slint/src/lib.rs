@@ -3,8 +3,12 @@
 //! windows in ui/app.slint wrap it, and the editor, in the Maktab chrome.
 mod chrome;
 mod editor;
+mod recovery;
+mod settings;
 pub use editor::EditorController;
 use nosos_core::{Page, Rect, Result};
+pub use recovery::{recovered, recovery_folder, Recovered};
+pub use settings::{author, settings_folder};
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 

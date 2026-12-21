@@ -6,6 +6,9 @@ mod layout;
 mod numbering;
 mod package;
 mod parse;
+mod patch;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod store;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
@@ -47,6 +50,9 @@ pub struct Format {
     pub list: Arc<str>,
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
+    /// Author active when this run was typed or inserted, so later author
+    /// changes never reattribute earlier edits on save.
+    pub change_author: Option<Arc<str>>,
     /// The run of the source this text came from, numbered from one, when
     /// one source run became several [`Run`]s: a DOCX `w:r` with several
     /// text children. Neighbouring runs with the same number are laid out as
@@ -55,6 +61,28 @@ pub struct Format {
     /// `true` when this run was synthesized by the parser for a list marker (e.g. `• ` / `1. `)
     /// rather than authored body text; skipped during `.docx` serialization when `w:numPr` is emitted.
     pub generated_marker: bool,
+    /// The paragraph of the source this came from, numbered from one in body
+    /// order. A paragraph keeps it through edits, and both halves of a split
+    /// one have it. Zero for a new paragraph and in formats that are not DOCX.
+    pub source: u32,
+    /// The object this text stands for, numbered from one: a picture, a note
+    /// or comment mark, an equation, a text box. Neighbouring runs with the
+    /// same number are one object, which edits keep or delete whole. Zero for
+    /// ordinary text.
+    pub object: u32,
+    /// The form field this text is inside, numbered from one: an inline
+    /// content control or a simple field of a DOCX file. A paragraph break
+    /// cannot fall inside one, since the file has no way to write that. Zero
+    /// outside one.
+    pub control: u32,
+    /// Enter inside [`control`](Self::control) adds a line break, as Word
+    /// does in a rich text control, a plain text one that allows several
+    /// lines, or a field. When false, as in a date or a list, Enter does
+    /// nothing there.
+    pub control_lines: bool,
+    /// The form field sits inside a link. The file writes the link around
+    /// all of the field, so the link can change only on all of its text.
+    pub control_in_link: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -155,6 +183,29 @@ pub struct Document {
     pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
     /// DOCX picture bullets (`w:numPicBullet`), which list levels name by id.
     pub picture_bullets: Vec<PictureBullet>,
+    /// `truncated` is set only because objects the engine does not draw, such
+    /// as charts and shapes, were left out of the view. The text is whole and
+    /// [`origin`](Self::origin) keeps the objects, so it can be edited and saved.
+    pub undrawn: bool,
+    /// The DOCX package this was read from. A save changes the edited
+    /// paragraphs in it and keeps everything else as it was.
+    pub origin: Option<Origin>,
+}
+
+/// The bytes of the package a [`Document`] was read from, shared by its copies.
+#[derive(Clone)]
+pub struct Origin(pub(crate) Arc<[u8]>);
+
+impl Origin {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Origin({} bytes)", self.0.len())
+    }
 }
 
 /// A picture a list draws in place of a bullet character, kept for saving as
@@ -249,16 +300,41 @@ impl Document {
             .any(test)
     }
 
-    fn check_edit_offsets(&self) -> Result<()> {
-        if self.any_paragraph(|p| {
-            p.runs
-                .iter()
-                .any(|r| r.picture.as_ref().is_some_and(|pic| pic.anchor.is_some()))
-        }) {
-            return Err(edit::FLOATING_PICTURE_ERROR);
-        }
-        Ok(())
+    /// The file this was read from holds macros. Only a macro-enabled file
+    /// can keep them.
+    pub fn has_macros(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::has_macros(&origin.0))
     }
+
+    /// The file this was read from is digitally signed. Saving an edit into
+    /// it takes the signature away, as Word does, since it would no longer
+    /// match.
+    pub fn is_signed(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::has_signature(&origin.0))
+    }
+
+    /// The file this was read from has Word's "Restrict editing" turned on:
+    /// its author lets it be read, or only filled in, commented on or changed
+    /// with tracking.
+    pub fn editing_restricted(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_some_and(|origin| patch::editing_restricted(&origin.0))
+    }
+
+    /// Part of the text is missing, so an edit or a save could lose it.
+    pub(crate) fn incomplete(&self) -> bool {
+        self.truncated && !(self.undrawn && self.origin.is_some())
+    }
+}
+
+/// The package in `bytes` is digitally signed.
+pub fn is_signed(bytes: &[u8]) -> bool {
+    patch::has_signature(bytes)
 }
 
 /// Only explicit network and mail schemes are candidates for host approval.

@@ -4,6 +4,8 @@ use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Sectio
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+/// Floating pictures used to keep a document out of the editor. They no longer
+/// do, and nothing returns this. It stays for hosts that still name it.
 pub const FLOATING_PICTURE_ERROR: &str =
     "Documents with floating pictures can only be opened in the viewer.";
 
@@ -232,6 +234,35 @@ struct UndoEntry {
     approx_bytes: usize,
 }
 
+/// A link change covers part of a form field that sits inside a link.
+pub const PART_OF_LINKED_FIELD: &str = "the link can change only on all of a form field inside it";
+
+/// The name tracked changes made here are recorded under, as Word records
+/// its user's name. The host sets it once, before any edit is saved.
+static AUTHOR: std::sync::RwLock<Option<Arc<str>>> = std::sync::RwLock::new(None);
+
+/// The name of changes whose author gave none, as Word writes it.
+pub const NO_AUTHOR: &str = "Author";
+
+/// Record tracked changes made from now on under `name`, the one the user
+/// chose. A blank name records them under [`NO_AUTHOR`].
+pub fn set_author(name: &str) {
+    let name = name.trim();
+    let name = (!name.is_empty()).then(|| Arc::from(name));
+    *AUTHOR
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+}
+
+/// The name tracked changes made here are recorded under.
+pub fn author() -> Arc<str> {
+    AUTHOR
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(|| Arc::from(NO_AUTHOR))
+}
+
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
 /// Clones share immutable document snapshots, including the current revision. This
 /// allows a caller to validate an edit before committing it even with no undo budget.
@@ -301,10 +332,10 @@ impl EditSession {
 
     /// Fail closed if the underlying document was truncated during bounded import.
     pub fn ensure_editable(&self) -> Result<()> {
-        if self.doc.truncated {
+        if self.doc.incomplete() {
             return Err("cannot edit truncated document");
         }
-        self.doc.check_edit_offsets()
+        Ok(())
     }
 
     fn doc_mut(&mut self) -> &mut Document {
@@ -340,6 +371,11 @@ impl EditSession {
     pub fn mark_saved(&mut self) {
         self.saved_revision = self.revision;
         self.last_typing_pos = None;
+    }
+
+    /// The document is not in any file as it is, such as one restored after a crash.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_revision = u64::MAX;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -513,7 +549,7 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
-        let clamped = self.clamp_pos(pos)?;
+        let clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let current_para_bytes = match self.doc.blocks.get(clamped.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
             _ => return Err("position is not inside a paragraph"),
@@ -570,12 +606,61 @@ impl EditSession {
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
         }
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut staged = Self::from_document((*self.doc).clone());
-        let breaks = text.matches('\n').count();
         let (raw_start, raw_end) = range.ordered();
-        let start = staged.clamp_pos(raw_start)?;
-        let end = staged.clamp_pos(raw_end)?;
+        let mut start = staged.clamp_pos(raw_start)?;
+        let end = staged.clear_of_objects(staged.clamp_pos(raw_end)?, true);
+        // An object is replaced whole. A caret inside one moves past it.
+        start = staged.clear_of_objects(start, raw_start == raw_end);
+        // Inside a form field, lines become line breaks, or spaces where the
+        // field holds one line: a paragraph break cannot be written there.
+        let mut in_field = false;
+        if text.contains('\n') {
+            if let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) = (
+                staged.doc.blocks.get(start.block),
+                staged.doc.blocks.get(end.block),
+            ) {
+                let (mut left, mid_right) = split_runs_at(head, start.offset);
+                let right = split_runs_at(tail, end.offset).1;
+                // The first line takes a format as the rest of this does,
+                // and with it the field it is typed in.
+                if !text.starts_with('\n') {
+                    let typed = format
+                        .cloned()
+                        .map(|f| authored(f, &head.format))
+                        .unwrap_or_else(|| {
+                            inherited(
+                                [
+                                    (start != end).then(|| mid_right.first()).flatten(),
+                                    left.last(),
+                                    mid_right.first(),
+                                    (start.block == end.block).then(|| right.first()).flatten(),
+                                ],
+                                &head.format,
+                            )
+                        });
+                    left.push(Run {
+                        text: "x".into(),
+                        format: typed,
+                        picture: None,
+                    })
+                }
+                if let Some(lines) = control_across(&left, &right) {
+                    in_field = true;
+                    if !lines {
+                        text = text.replace('\n', " ")
+                    }
+                }
+            }
+        }
+        // A line break in the text of a run is a line break, not a paragraph.
+        let breaks = if in_field {
+            0
+        } else {
+            text.matches('\n').count()
+        };
+        let deletions = staged.kept_deletions(start, end);
         let removed_blocks = end.block - start.block;
         let has_removal = start != end;
         let removed_bytes = if start.block == end.block {
@@ -646,24 +731,27 @@ impl EditSession {
                 split_runs_at(para, end.offset).1
             };
             if !text.is_empty() {
-                let mut fmt = format
+                let fmt = format
                     .cloned()
-                    .or_else(|| {
-                        has_removal
-                            .then(|| mid_right.first().map(|r| r.format.clone()))
-                            .flatten()
-                    })
-                    .or_else(|| left.last().map(|r| r.format.clone()))
-                    .or_else(|| mid_right.first().map(|r| r.format.clone()))
-                    .or_else(|| right.first().map(|r| r.format.clone()))
-                    .unwrap_or_else(|| head_fmt.clone());
-                fmt.generated_marker = false;
+                    .map(|f| authored(f, &head_fmt))
+                    .unwrap_or_else(|| {
+                        inherited(
+                            [
+                                has_removal.then(|| mid_right.first()).flatten(),
+                                left.last(),
+                                mid_right.first(),
+                                right.first(),
+                            ],
+                            &head_fmt,
+                        )
+                    });
                 left.push(Run {
                     text: text.clone(),
                     format: fmt,
                     picture: None,
                 });
             }
+            left.extend(deletions);
             left.extend(right);
             let merged = Block::Paragraph(Box::new(Paragraph {
                 format: head_fmt,
@@ -715,47 +803,38 @@ impl EditSession {
                 next_para_fmt.heading = 0;
             }
 
-            let mut head_run_fmt = format
+            let head_run_fmt = format
                 .cloned()
-                .or_else(|| {
-                    has_removal
-                        .then(|| mid_right.first().map(|r| r.format.clone()))
-                        .flatten()
-                })
-                .or_else(|| first_runs.last().map(|r| r.format.clone()))
-                .or_else(|| mid_right.first().map(|r| r.format.clone()))
-                .or_else(|| {
-                    (start.block == end.block)
-                        .then(|| tail_runs.first().map(|r| r.format.clone()))
-                        .flatten()
-                })
-                .unwrap_or_else(|| head_fmt.clone());
-            head_run_fmt.generated_marker = false;
+                .map(|f| authored(f, &head_fmt))
+                .unwrap_or_else(|| {
+                    inherited(
+                        [
+                            has_removal.then(|| mid_right.first()).flatten(),
+                            first_runs.last(),
+                            mid_right.first(),
+                            (start.block == end.block)
+                                .then(|| tail_runs.first())
+                                .flatten(),
+                        ],
+                        &head_fmt,
+                    )
+                });
 
-            let mut tail_run_fmt = match format {
-                Some(f) => {
-                    let mut fmt = f.clone();
-                    // Never propagate an inherited hyperlink from a pending typing format
-                    // across a paragraph break into a new paragraph.
-                    fmt.link = None;
-                    fmt
-                }
-                None => tail_runs
-                    .first()
-                    .map(|r| r.format.clone())
-                    .unwrap_or_else(|| next_para_fmt.clone()),
+            let unlinked = |f: &Format| {
+                let mut fmt = authored(f.clone(), &head_fmt);
+                // Never propagate an inherited hyperlink from a pending typing format
+                // across a paragraph break into a new paragraph.
+                fmt.link = None;
+                fmt
             };
-            tail_run_fmt.generated_marker = false;
-
-            let mut mid_run_fmt = match format {
-                Some(f) => {
-                    let mut fmt = f.clone();
-                    fmt.link = None;
-                    fmt
-                }
-                None => next_para_fmt.clone(),
+            let tail_run_fmt = match format {
+                Some(f) => unlinked(f),
+                None => inherited([tail_runs.first()], &next_para_fmt),
             };
-            mid_run_fmt.generated_marker = false;
+            let mid_run_fmt = match format {
+                Some(f) => unlinked(f),
+                None => authored(next_para_fmt.clone(), &next_para_fmt),
+            };
 
             let mut head_runs = first_runs;
             if !first.is_empty() {
@@ -765,6 +844,7 @@ impl EditSession {
                     picture: None,
                 });
             }
+            head_runs.extend(deletions);
             let mut new_blocks: Vec<Block> = Vec::with_capacity(breaks + 1);
             new_blocks.push(Block::Paragraph(Box::new(Paragraph {
                 format: head_fmt,
@@ -850,9 +930,20 @@ impl EditSession {
     pub fn delete_range(&mut self, range: DocRange) -> Result<DocPos> {
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
-        let start = self.clamp_pos(raw_start)?;
-        let end = self.clamp_pos(raw_end)?;
+        if raw_start == raw_end {
+            return self.clamp_pos(raw_start);
+        }
+        let start = self.clear_of_objects(self.clamp_pos(raw_start)?, false);
+        let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         if start == end {
+            return Ok(start);
+        }
+        // Text a tracked change already deleted stays until the change is
+        // accepted, as in Word.
+        let deletions = self.kept_deletions(start, end);
+        if start.block == end.block
+            && deletions.iter().map(|r| r.text.len()).sum::<usize>() == end.offset - start.offset
+        {
             return Ok(start);
         }
         if start.block != end.block {
@@ -862,7 +953,8 @@ impl EditSession {
             };
             let merged_len = start
                 .offset
-                .saturating_add(end_para_len.saturating_sub(end.offset));
+                .saturating_add(end_para_len.saturating_sub(end.offset))
+                .saturating_add(deletions.iter().map(|r| r.text.len()).sum());
             if merged_len > MAX_PARAGRAPH_BYTES {
                 return Err("merged paragraph exceeds 128 KiB layout limit");
             }
@@ -874,7 +966,7 @@ impl EditSession {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[start.block] else {
                 return Err("position is not inside a paragraph");
             };
-            delete_in_paragraph(para, start.offset, end.offset);
+            delete_in_paragraph(para, start.offset, end.offset, deletions);
             return Ok(start);
         }
 
@@ -891,6 +983,7 @@ impl EditSession {
                 return Err("start position is not inside a paragraph");
             };
             let (mut left, _) = split_runs_at(p_start, start.offset);
+            left.extend(deletions);
             left.extend(tail_runs);
             p_start.runs = coalesce_runs(left);
         }
@@ -907,7 +1000,17 @@ impl EditSession {
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        let mut clamped = self.clamp_pos(pos)?;
+        let mut clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
+        // A paragraph break cannot be written inside a form field. Enter there
+        // adds a line break, or does nothing in a field of one line, as in Word.
+        if let Some(Block::Paragraph(para)) = self.doc.blocks.get(clamped.block) {
+            let (left, right) = split_runs_at(para, clamped.offset.max(marker_len(para)));
+            match control_across(&left, &right) {
+                Some(true) => return self.insert_text(clamped, "\n", None, false),
+                Some(false) => return Ok(clamped),
+                None => (),
+            }
+        }
         self.push_undo_checkpoint();
         self.last_typing_pos = None;
 
@@ -1011,10 +1114,16 @@ impl EditSession {
     pub fn apply_run_format(&mut self, range: DocRange, patch: &RunFormatPatch) -> Result<()> {
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
-        let start = self.clamp_pos(raw_start)?;
-        let end = self.clamp_pos(raw_end)?;
-        if start == end || patch.is_empty() {
+        if raw_start == raw_end || patch.is_empty() {
             return Ok(());
+        }
+        let start = self.clear_of_objects(self.clamp_pos(raw_start)?, false);
+        let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
+        if start == end {
+            return Ok(());
+        }
+        if patch.link.is_some() {
+            self.check_linked_fields(start, end)?
         }
         // Skip checkpoint & dirtying when applying `patch` produces zero observable change.
         let mut any_change = false;
@@ -1301,11 +1410,17 @@ impl EditSession {
         }
         let old_cell_bytes = match self.doc.blocks.get(block) {
             Some(Block::Table(rows)) => match rows.get(row).and_then(|r| r.get(col)) {
-                Some(cell) => cell
-                    .paragraphs
-                    .iter()
-                    .map(paragraph_text_bytes)
-                    .fold(0usize, usize::saturating_add),
+                Some(cell) => {
+                    if cell.paragraphs.iter().flat_map(|p| &p.runs).any(|r| {
+                        r.format.object != 0 || r.format.change == Some(crate::Change::Deletion)
+                    }) {
+                        return Err("the cell holds a picture, a note or a comment");
+                    }
+                    cell.paragraphs
+                        .iter()
+                        .map(paragraph_text_bytes)
+                        .fold(0usize, usize::saturating_add)
+                }
                 None => return Err("table cell out of bounds"),
             },
             _ => return Err("table cell out of bounds"),
@@ -1329,25 +1444,155 @@ impl EditSession {
             fmt.generated_marker = false;
             let runs = if text.is_empty() {
                 Vec::new()
+            } else if let Some(para) = cell.paragraphs.first().filter(|p| {
+                cell.paragraphs.len() == 1
+                    && !p.runs.is_empty()
+                    && p.runs
+                        .iter()
+                        .all(|r| !r.format.generated_marker && r.picture.is_none())
+            }) {
+                let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+                let prefix = old
+                    .char_indices()
+                    .zip(text.char_indices())
+                    .take_while(|((_, a), (_, b))| a == b)
+                    .last()
+                    .map_or(0, |((i, c), _)| i + c.len_utf8());
+                let suffix: usize = old[prefix..]
+                    .chars()
+                    .rev()
+                    .zip(text[prefix..].chars().rev())
+                    .take_while(|(a, b)| a == b)
+                    .map(|(c, _)| c.len_utf8())
+                    .sum();
+                let end = old.len() - suffix;
+                let inserted = &text[prefix..text.len() - suffix];
+                let (mut left, mid_right) = split_runs_at(para, prefix);
+                let (_, right) = split_runs_at(para, end);
+                if !inserted.is_empty() {
+                    let run_fmt = inherited(
+                        [
+                            (prefix != end).then(|| mid_right.first()).flatten(),
+                            left.last(),
+                            mid_right.first(),
+                            right.first(),
+                        ],
+                        &fmt,
+                    );
+                    left.push(Run {
+                        text: inserted.to_string(),
+                        format: run_fmt,
+                        picture: None,
+                    });
+                }
+                left.extend(right);
+                coalesce_runs(left)
             } else {
+                let mut run_fmt = fmt.clone();
+                run_fmt.change_author = Some(author());
                 vec![Run {
                     text: text.to_string(),
-                    format: cell
-                        .paragraphs
-                        .first()
-                        .and_then(|p| match p.runs.as_slice() {
-                            [r] if !r.format.generated_marker && r.picture.is_none() => {
-                                Some(r.format.clone())
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| fmt.clone()),
+                    format: run_fmt,
                     picture: None,
                 }]
             };
             cell.paragraphs = vec![Paragraph { format: fmt, runs }];
         }
         Ok(())
+    }
+
+    /// A link around a form field is written around all of the field, so a
+    /// link change is refused where it covers part of one.
+    fn check_linked_fields(&self, start: DocPos, end: DocPos) -> Result<()> {
+        for block in start.block..=end.block {
+            let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
+                continue;
+            };
+            let from = if block == start.block {
+                start.offset
+            } else {
+                0
+            };
+            let to = if block == end.block {
+                end.offset
+            } else {
+                usize::MAX
+            };
+            let (mut covered, mut left) = (vec![], vec![]);
+            let mut at = 0;
+            for run in &para.runs {
+                let next = at + run.text.len();
+                let f = &run.format;
+                if f.control != 0 && f.control_in_link {
+                    if next > from && at < to {
+                        covered.push(f.control)
+                    }
+                    if at < from || next > to {
+                        left.push(f.control)
+                    }
+                }
+                at = next;
+            }
+            if covered.iter().any(|c| left.contains(c)) {
+                return Err(PART_OF_LINKED_FIELD);
+            }
+        }
+        Ok(())
+    }
+
+    /// Move a position inside an object, such as a note mark, to its end or
+    /// its start, so that no edit leaves half of one.
+    fn clear_of_objects(&self, pos: DocPos, end: bool) -> DocPos {
+        let Some(Block::Paragraph(para)) = self.doc.blocks.get(pos.block) else {
+            return pos;
+        };
+        let mut at = 0;
+        for group in para
+            .runs
+            .chunk_by(|a, b| a.format.object != 0 && a.format.object == b.format.object)
+        {
+            let next = at + group.iter().map(|r| r.text.len()).sum::<usize>();
+            if group[0].format.object != 0 && at < pos.offset && pos.offset < next {
+                return DocPos::new(pos.block, if end { next } else { at });
+            }
+            at = next;
+        }
+        pos
+    }
+
+    /// The text between two positions that a tracked change deleted.
+    fn kept_deletions(&self, start: DocPos, end: DocPos) -> Vec<Run> {
+        if !self.doc.has_revisions {
+            return vec![];
+        }
+        let mut out = vec![];
+        for block in start.block..=end.block {
+            let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
+                continue;
+            };
+            let from = if block == start.block {
+                start.offset
+            } else {
+                0
+            };
+            let to = if block == end.block {
+                end.offset
+            } else {
+                usize::MAX
+            };
+            let (_, rest) = split_runs_at(para, from);
+            let rest = Paragraph {
+                runs: rest,
+                ..Paragraph::default()
+            };
+            out.extend(
+                split_runs_at(&rest, to.saturating_sub(from))
+                    .0
+                    .into_iter()
+                    .filter(|r| r.format.change == Some(crate::Change::Deletion)),
+            )
+        }
+        out
     }
 
     fn clamp_pos(&self, pos: DocPos) -> Result<DocPos> {
@@ -1499,13 +1744,10 @@ fn insert_into_paragraph(
     explicit_fmt: Option<&Format>,
 ) -> usize {
     let (mut left, right) = split_runs_at(para, offset);
-    let mut fmt = explicit_fmt
-        .cloned()
-        .or_else(|| left.last().map(|r| r.format.clone()))
-        .or_else(|| right.first().map(|r| r.format.clone()))
-        .unwrap_or_else(|| para.format.clone());
-    // Authored text must never inherit the synthetic parser list-marker flag.
-    fmt.generated_marker = false;
+    let fmt = match explicit_fmt {
+        Some(f) => authored(f.clone(), &para.format),
+        None => inherited([left.last(), right.first()], &para.format),
+    };
     left.push(Run {
         text: text.to_string(),
         format: fmt,
@@ -1516,9 +1758,76 @@ fn insert_into_paragraph(
     offset + text.len()
 }
 
-fn delete_in_paragraph(para: &mut Paragraph, start: usize, end: usize) {
+/// Whether text typed beside this run may take its format: not from an object,
+/// and not from text a tracked change deleted.
+fn lends_format(f: &Format) -> bool {
+    f.object == 0 && f.note.is_none() && f.change != Some(crate::Change::Deletion)
+}
+
+/// The format of typed text given a format to use. What marks the text as
+/// something other than typed text goes: a list marker, an object, a deletion.
+fn authored(mut f: Format, paragraph: &Format) -> Format {
+    if !lends_format(&f) {
+        let (bold, italic, underline) = (f.bold, f.italic, f.underline);
+        let deleted = f.change == Some(crate::Change::Deletion);
+        let plain = paragraph.clone();
+        f = Format {
+            bold,
+            italic,
+            underline,
+            cs_bold: f.cs_bold,
+            cs_italic: f.cs_italic,
+            bold_set: f.bold_set,
+            font: f.font,
+            western_font: f.western_font,
+            cs_font: f.cs_font,
+            rtl: f.rtl,
+            // Text typed in a form field stays in it.
+            control: f.control,
+            control_lines: f.control_lines,
+            control_in_link: f.control_in_link,
+            size: if deleted { f.size } else { plain.size },
+            ..plain
+        };
+    }
+    f.generated_marker = false;
+    f.change_author = Some(author());
+    f
+}
+
+/// The format typed text takes from its neighbours, the first that lends one,
+/// or else the paragraph's own.
+fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) -> Format {
+    let mut f = neighbours
+        .into_iter()
+        .flatten()
+        .map(|r| &r.format)
+        .find(|f| lends_format(f))
+        .unwrap_or(paragraph)
+        .clone();
+    f.generated_marker = false;
+    f.change_author = Some(author());
+    f
+}
+
+/// The form field that text on both sides of a paragraph break would belong
+/// to, and whether Enter adds a line break in it.
+fn control_across(left: &[Run], right: &[Run]) -> Option<bool> {
+    let before: Vec<u32> = left
+        .iter()
+        .map(|r| r.format.control)
+        .filter(|c| *c != 0)
+        .collect();
+    right
+        .iter()
+        .find(|r| r.format.control != 0 && before.contains(&r.format.control))
+        .map(|r| r.format.control_lines)
+}
+
+fn delete_in_paragraph(para: &mut Paragraph, start: usize, end: usize, kept: Vec<Run>) {
     let (mut left, _) = split_runs_at(para, start);
     let (_, right) = split_runs_at(para, end);
+    left.extend(kept);
     left.extend(right);
     para.runs = coalesce_runs(left);
 }
@@ -1559,8 +1868,9 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
     (left, right)
 }
 
-fn formats_match(a: &Format, b: &Format) -> bool {
-    a.bold == b.bold
+pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
+    a.object == b.object
+        && a.bold == b.bold
         && a.cs_bold == b.cs_bold
         && a.bold_set == b.bold_set
         && a.italic == b.italic
@@ -1578,14 +1888,16 @@ fn formats_match(a: &Format, b: &Format) -> bool {
         && a.highlight == b.highlight
         && a.link == b.link
         && a.change == b.change
+        && a.change_author == b.change_author
         && a.hidden == b.hidden
         && a.language == b.language
         && a.note == b.note
         && a.run == b.run
+        && a.control == b.control
         && a.generated_marker == b.generated_marker
 }
 
-fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
+pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
         if run.text.is_empty() && run.picture.is_none() {
