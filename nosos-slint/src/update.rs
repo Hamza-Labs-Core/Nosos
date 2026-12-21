@@ -3171,6 +3171,11 @@ mod tests {
         );
         assert!(!unix_model
             .request_background_check(Duration::from_secs(100_000), Duration::from_secs(100_000)));
+        // Still off once the notice is dismissed and the status is idle again.
+        unix_model.dismiss();
+        assert_eq!(unix_model.banner_view().phase, UpdatePhase::Idle);
+        assert!(!unix_model
+            .request_background_check(Duration::from_secs(200_000), Duration::from_secs(200_000)));
 
         // Windows LaunchFailed (pre-replacement) preserves staged & allows retry.
         let mut win_model = UpdateModel::new(test_config(), true, Lang::En);
