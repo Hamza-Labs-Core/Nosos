@@ -1832,7 +1832,7 @@ impl<'a> Saver<'a> {
             out.push_str(match &open {
                 Around::Source(i) => &wrappers[*i].close,
                 Around::Link(_) => "</w:hyperlink>",
-                Around::Mine => "</w:ins>",
+                Around::Mine(_) => "</w:ins>",
             })
         }
         out.push_str(&close);
