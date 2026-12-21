@@ -1198,7 +1198,6 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.len() > 1
                 || p.runs.iter().any(|run| {
                     run.picture.is_some()
                         || run.format.link.is_some()
@@ -2580,5 +2579,45 @@ mod tests {
             p12_head.runs.iter().all(|r| r.format.link.is_none()),
             "X in preceding empty paragraph must not inherit hyperlink backward from para 1"
         );
+    }
+
+    #[test]
+    fn multi_run_table_cell_can_be_edited_through_the_controller() {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let bold = Format {
+            bold: true,
+            ..Default::default()
+        };
+        let plain = Format::default();
+        doc.blocks = vec![Block::Table(vec![vec![nosos_core::Cell {
+            paragraphs: vec![Paragraph {
+                format: Format::default(),
+                runs: vec![
+                    nosos_core::Run {
+                        text: "Two ".into(),
+                        format: bold,
+                        picture: None,
+                    },
+                    nosos_core::Run {
+                        text: "runs".into(),
+                        format: plain,
+                        picture: None,
+                    },
+                ],
+            }],
+            ..Default::default()
+        }]])];
+        let mut ctrl = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        ctrl.cursor.cell = Some((0, 0, 0));
+        ctrl.cursor.range = DocRange::collapsed(DocPos::new(0, 4));
+        ctrl.transact(|e| e.replace_input(e.cursor.range, "bold ", true))
+            .unwrap();
+        let Block::Table(ref rows) = ctrl.edit.document().blocks[0] else {
+            panic!("expected table");
+        };
+        let runs = &rows[0][0].paragraphs[0].runs;
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "Two bold runs");
+        assert!(runs[0].format.bold && !runs.last().unwrap().format.bold);
     }
 }

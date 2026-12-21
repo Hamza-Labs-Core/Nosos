@@ -1488,9 +1488,11 @@ impl EditSession {
                 left.extend(right);
                 coalesce_runs(left)
             } else {
+                let mut run_fmt = fmt.clone();
+                run_fmt.change_author = Some(author());
                 vec![Run {
                     text: text.to_string(),
-                    format: fmt.clone(),
+                    format: run_fmt,
                     picture: None,
                 }]
             };
@@ -1789,6 +1791,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
         };
     }
     f.generated_marker = false;
+    f.change_author = Some(author());
     f
 }
 
@@ -1803,6 +1806,7 @@ fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) 
         .unwrap_or(paragraph)
         .clone();
     f.generated_marker = false;
+    f.change_author = Some(author());
     f
 }
 
@@ -1884,6 +1888,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.highlight == b.highlight
         && a.link == b.link
         && a.change == b.change
+        && a.change_author == b.change_author
         && a.hidden == b.hidden
         && a.language == b.language
         && a.note == b.note

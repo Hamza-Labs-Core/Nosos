@@ -234,7 +234,7 @@ enum Around {
     Link(String),
     /// Text typed here, inside a tracked insertion of the source: it is an
     /// insertion of the one who typed it.
-    Mine,
+    Mine(Arc<str>),
 }
 
 /// Content on its way out, in the order it is written.
@@ -1739,7 +1739,7 @@ impl<'a> Saver<'a> {
                 out.push_str(match &open {
                     Around::Source(i) => &wrappers[*i].close,
                     Around::Link(_) => "</w:hyperlink>",
-                    Around::Mine => "</w:ins>",
+                    Around::Mine(_) => "</w:ins>",
                 })
             }
             for open in &around[shared..] {
@@ -1770,14 +1770,14 @@ impl<'a> Saver<'a> {
                     Around::Link(rel) => {
                         let _ = write!(out, "<w:hyperlink r:id=\"{rel}\">");
                     }
-                    Around::Mine => {
+                    Around::Mine(who) => {
                         let id = self.fresh_id();
                         let mut author = String::new();
-                        let name = match self.nameless {
-                            true => std::sync::Arc::from(crate::edit::NO_AUTHOR),
-                            false => crate::edit::author(),
+                        let name: &str = match self.nameless {
+                            true => crate::edit::NO_AUTHOR,
+                            false => who.as_ref(),
                         };
-                        escape_xml_attr(&name, &mut author);
+                        escape_xml_attr(name, &mut author);
                         let _ = write!(out, "<w:ins w:id=\"{id}\" w:author=\"{author}\"");
                         if let Some(date) = now().filter(|_| !self.timeless) {
                             let _ = write!(out, " w:date=\"{date}\"");
@@ -2182,7 +2182,7 @@ impl<'a> Placing<'_, 'a> {
                     .iter()
                     .filter_map(|a| match a {
                         Around::Source(i) => Some(*i),
-                        Around::Link(_) | Around::Mine => None,
+                        Around::Link(_) | Around::Mine(_) => None,
                     })
                     .collect()
             })
@@ -2217,7 +2217,12 @@ impl<'a> Placing<'_, 'a> {
         }
         let mut around = self.around(saver, &path, new.format.link.as_deref());
         if mine {
-            around.push(Around::Mine)
+            let who = new
+                .format
+                .change_author
+                .clone()
+                .unwrap_or_else(crate::edit::author);
+            around.push(Around::Mine(who))
         }
         let start = home.and_then(|h| h.run).map(|r| r.range().start);
         let run = Some((start, properties));
@@ -2370,8 +2375,33 @@ pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
         })
 }
 
-/// The settings part of the package.
+/// The settings part of the package (resolved via the main document's
+/// relationships when present, falling back to `word/settings.xml`).
 fn settings(parts: &Parts) -> Option<&[u8]> {
+    let resolved = (|| {
+        let doc = main_part(parts).ok()??;
+        let rels_data = parts.get(&part_rels(&doc))?;
+        let rels = xml(rels_data).ok()?;
+        let rel = rels.descendants().find(|n| {
+            name(*n) == "Relationship"
+                && attribute(*n, "Type").ends_with("/relationships/settings")
+                && !attribute(*n, "TargetMode").eq_ignore_ascii_case("External")
+        })?;
+        let raw = attribute(rel, "Target");
+        if raw.is_empty() {
+            return None;
+        }
+        Some(
+            raw.strip_prefix('/')
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{}{raw}", directory(&doc))),
+        )
+    })();
+    if let Some(path) = resolved {
+        if let Some((_, data)) = parts.iter().find(|(n, _)| n.eq_ignore_ascii_case(&path)) {
+            return Some(&data[..]);
+        }
+    }
     parts
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("word/settings.xml"))

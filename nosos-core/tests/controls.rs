@@ -636,8 +636,11 @@ fn typist(text: &str) -> (String, String) {
     (TYPIST.to_owned(), text.to_owned())
 }
 
+static AUTHOR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn text_typed_in_someone_elses_insertion_is_the_typers_own() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     set_author(TYPIST);
     let xml = format!(
         r#"<w:ins w:id="3" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins>"#,
@@ -681,6 +684,7 @@ fn text_typed_in_someone_elses_insertion_is_the_typers_own() {
 /// it is the typer's own insertion, as in a paragraph.
 #[test]
 fn text_typed_in_a_cell_of_someone_elses_insertion_is_the_typers_own() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     set_author(TYPIST);
     let cell = |text: &str| {
         format!(
@@ -721,6 +725,52 @@ fn text_typed_in_a_cell_of_someone_elses_insertion_is_the_typers_own() {
     assert_unique_changes("cell", &xml);
     let again = EditSession::open(&saved).unwrap();
     assert_eq!(again.full_text(), session.full_text());
+}
+
+#[test]
+fn changing_the_author_keeps_earlier_edits_under_their_own_author() {
+    let _author_guard = AUTHOR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = package(
+        &format!(
+            r#"<w:p><w:ins w:id="1" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins></w:p>"#,
+            run("One two")
+        ),
+        None,
+        false,
+    );
+    let mut session = EditSession::open(&bytes).unwrap();
+    set_author("Alice");
+    session
+        .insert_text(DocPos::new(0, 4), "ALICE ", None, false)
+        .unwrap();
+    let first = write_docx(session.document()).unwrap();
+    assert_eq!(
+        authors(&part(&first, "word/document.xml")),
+        [
+            someone("One "),
+            ("Alice".into(), "ALICE ".into()),
+            someone("two"),
+        ]
+    );
+
+    set_author("Bob");
+    session
+        .insert_text(DocPos::new(0, 13), " BOB", None, false)
+        .unwrap();
+    let second = write_docx(session.document()).unwrap();
+    let xml = part(&second, "word/document.xml");
+    assert_eq!(
+        authors(&xml),
+        [
+            someone("One "),
+            ("Alice".into(), "ALICE ".into()),
+            someone("two"),
+            ("Bob".into(), " BOB".into()),
+        ],
+        "{xml}"
+    );
+    assert_unique_changes("author_switch", &xml);
+    set_author(TYPIST);
 }
 
 #[test]

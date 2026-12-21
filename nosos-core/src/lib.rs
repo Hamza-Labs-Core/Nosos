@@ -50,6 +50,9 @@ pub struct Format {
     pub list: Arc<str>,
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
+    /// Author active when this run was typed or inserted, so later author
+    /// changes never reattribute earlier edits on save.
+    pub(crate) change_author: Option<Arc<str>>,
     /// The run of the source this text came from, numbered from one, when
     /// one source run became several [`Run`]s: a DOCX `w:r` with several
     /// text children. Neighbouring runs with the same number are laid out as

@@ -87,6 +87,8 @@ pub(crate) struct Recovery {
     copied: Option<u64>,
     /// The copy was removed, and no copy was started since.
     cleared: bool,
+    /// `finish` already settled this window, so `Drop` does not wait again.
+    finished: bool,
 }
 
 /// How long the end of a window waits for a copy being written: one that
@@ -142,12 +144,14 @@ impl Recovery {
             failed: Arc::default(),
             copied: None,
             cleared: false,
+            finished: false,
         }
     }
 
     /// Keep a copy of the document as it is now, unless the last one is of the
     /// same revision. The work is done on a worker.
     pub fn copy(&mut self, edit: &EditSession, path: Option<&Path>, stamp: Option<FileStamp>) {
+        self.finished = false;
         // A copy that failed is tried again, though nothing changed: the
         // folder may take it now.
         let done = self.copied == Some(edit.revision()) && self.failed().is_none();
@@ -232,6 +236,9 @@ impl Recovery {
     /// The window is closed: a copy being written ends first, and one of
     /// work that was saved or discarded does not stay to be offered.
     pub fn finish(&mut self) {
+        if std::mem::replace(&mut self.finished, true) {
+            return;
+        }
         self.settle(LAST_COPY);
         if self.cleared {
             self.place.remove()
