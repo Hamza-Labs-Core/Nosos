@@ -978,14 +978,28 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
         assert!(ui.get_state().dirty);
         assert!(!inside_export.exists());
 
-        // 5. Save As outside install_dir succeeds, clears dirty, and unblocks update handoff.
+        // 5. Save As outside install_dir succeeds and clears dirty, but handoff MUST
+        //    remain blocked while `existing.docx` is still inside install_dir.
         let safe_doc = dir.join("saved-safely.docx");
         ui.set_dialog("save".into());
         ui.invoke_dispatch("write".into(), safe_doc.to_string_lossy().as_ref().into());
         assert!(!ui.get_state().dirty);
         assert!(safe_doc.is_file());
 
-        // Retry on the Blocked banner now proceeds with handoff cleanly.
+        ui.invoke_retry_update();
+        pump();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        assert!(
+            ui.get_update_message()
+                .contains("User documents were found"),
+            "expected install-dir scan block notice while existing.docx remains, got: {}",
+            ui.get_update_message()
+        );
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui.window().is_visible());
+
+        // 6. Once the pre-existing file is moved out of install_dir, Retry proceeds cleanly.
+        std::fs::remove_file(&install_doc).unwrap();
         ui.invoke_retry_update();
         wait_until(Duration::from_secs(5), || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
@@ -993,6 +1007,10 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
         let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
         assert!(
             log_text.contains("handoff_blocked_install_dir"),
+            "log: {log_text}"
+        );
+        assert!(
+            log_text.contains("handoff_blocked_install_dir_docs"),
             "log: {log_text}"
         );
 
@@ -1025,7 +1043,7 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
 
         let ui1 = ViewerWindow::new().unwrap();
         nosos_slint::attach_chrome(&ui1);
-        nosos_slint::update::attach_viewer_with_backend(&ui1, cfg1, false, backend1.clone());
+        nosos_slint::update::attach_viewer_with_backend(&ui1, cfg1, false, None, backend1.clone());
         ui1.show().unwrap();
         ui1.window().set_size(LogicalSize::new(990., 780.));
 
@@ -1092,7 +1110,7 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
 
         let ui2 = ViewerWindow::new().unwrap();
         nosos_slint::attach_chrome(&ui2);
-        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, backend2.clone());
+        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, None, backend2.clone());
         ui2.show().unwrap();
         ui2.window().set_size(LogicalSize::new(990., 780.));
 
@@ -1199,5 +1217,248 @@ fn dismiss_invalidates_queued_successful_check_completion() {
         editor.borrow_mut().closed();
         let _ = ui.hide();
         let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn pre_existing_nested_install_dir_docs_block_handoff_even_for_outside_doc() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("nested-preexisting-docs");
+        let cfg = test_config(&dir);
+        let install_dir = cfg.install_dir.clone();
+        let nested_dir = install_dir.join("projects").join("2026");
+        std::fs::create_dir_all(&nested_dir).unwrap();
+        let nested_doc = nested_dir.join("report.txt");
+        std::fs::write(&nested_doc, b"important user notes").unwrap();
+
+        let outside_doc = dir.join("outside.docx");
+        let bytes =
+            nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
+        std::fs::write(&outside_doc, &bytes).unwrap();
+
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| Ok(()),
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::for_file(
+            EditSession::open(&bytes).unwrap(),
+            outside_doc,
+            &bytes,
+            false,
+        )
+        .unwrap()
+        .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+
+        // Active doc is outside install_dir and clean, yet pre-existing nested .txt inside
+        // install_dir MUST block handoff with bilingual message.
+        ui.invoke_install_update();
+        pump();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        assert!(ui
+            .get_update_message()
+            .contains("User documents were found"));
+        assert!(!ui.get_update_installing());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui.window().is_visible());
+
+        ui.invoke_dispatch("language".into(), "".into());
+        assert!(ui.get_ui_rtl());
+        assert!(ui
+            .get_update_message()
+            .contains("تم العثور على مستندات مستخدم"));
+
+        // Moving the nested doc out of install_dir unblocks Retry cleanly.
+        std::fs::remove_file(&nested_doc).unwrap();
+        ui.invoke_retry_update();
+        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
+
+        editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn pre_replacement_boundary_check_aborts_and_unfreezes_when_doc_appears_mid_handoff() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("pre-replacement-guard");
+        let cfg = test_config(&dir);
+        let install_dir = cfg.install_dir.clone();
+        let log_file = cfg.log_file.clone().unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (proceed_tx, proceed_rx) = mpsc::channel::<()>();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let proceed_rx = Mutex::new(proceed_rx);
+        let replacement_calls = Arc::new(AtomicUsize::new(0));
+        let replacement_calls_c = replacement_calls.clone();
+
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |cfg, _staged, _lang| {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = proceed_rx.lock().unwrap().recv();
+                // Runs the exact production pre-replacement boundary guard before replacement.
+                nosos_slint::update::guard_install_dir_before_replacement(&cfg.install_dir)?;
+                replacement_calls_c.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+
+        // Install dir is clean at click time -> handoff starts and freezes editor.
+        ui.invoke_install_update();
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("handoff worker should enter verification phase");
+        assert!(ui.get_update_installing());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Closing);
+
+        // A user document appears inside install_dir right before the replacement boundary!
+        let late_doc = install_dir.join("appeared-during-verify.docx");
+        std::fs::write(&late_doc, b"late doc").unwrap();
+        proceed_tx.send(()).unwrap();
+
+        // Pre-replacement guard MUST abort before replacement, map back to Blocked,
+        // unfreeze the editor, and keep the window visible.
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Blocked
+        });
+        assert_eq!(
+            replacement_calls.load(Ordering::SeqCst),
+            0,
+            "platform replacement must NOT run when pre-replacement guard detects user docs"
+        );
+        assert!(!ui.get_update_installing());
+        assert!(!ui.get_update_busy());
+        assert!(ui.window().is_visible());
+        assert!(ui
+            .get_update_message()
+            .contains("User documents were found"));
+        assert!(late_doc.is_file());
+
+        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            log_text.contains("handoff_blocked_before_replacement"),
+            "log: {log_text}"
+        );
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn viewer_opened_on_install_dir_document_blocks_handoff() {
+    run_on_ui_thread(|| {
+        // Part 1: Viewer opened directly with a document path inside install_dir
+        // (even when install_dir has no files on disk yet, proving open_document_path itself blocks).
+        let dir1 = unique_test_dir("viewer-install-doc-direct");
+        let cfg1 = test_config(&dir1);
+        let install_doc1 = cfg1.install_dir.join("opened-in-viewer.docx");
+
+        let backend1 = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| Ok(()),
+        );
+
+        let ui1 = ViewerWindow::new().unwrap();
+        ui1.set_rtl(false);
+        nosos_slint::attach_chrome(&ui1);
+        nosos_slint::update::attach_viewer_with_backend(
+            &ui1,
+            cfg1,
+            false,
+            Some(install_doc1),
+            backend1.clone(),
+        );
+        ui1.show().unwrap();
+        ui1.window().set_size(LogicalSize::new(990., 780.));
+
+        ui1.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui1.get_update_phase() == UpdatePhase::Available
+        });
+
+        ui1.invoke_install_update();
+        pump();
+        assert_eq!(ui1.get_update_phase(), UpdatePhase::Blocked);
+        assert!(
+            ui1.get_update_message().contains("installation folder"),
+            "expected EN viewer install-dir block notice, got: {}",
+            ui1.get_update_message()
+        );
+        assert!(!ui1.get_update_installing());
+        assert_eq!(backend1.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui1.window().is_visible());
+
+        let _ = ui1.hide();
+        let _ = std::fs::remove_dir_all(&dir1);
+
+        // Part 2: Viewer starts on Welcome state (`None`), stages an update, then opens
+        // a document inside install_dir via `show_with_path` -> handoff MUST block.
+        let dir2 = unique_test_dir("viewer-install-doc-welcome");
+        let cfg2 = test_config(&dir2);
+        let install_doc2 = cfg2.install_dir.join("opened-from-welcome.docx");
+
+        let backend2 = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| Ok(()),
+        );
+
+        let ui2 = ViewerWindow::new().unwrap();
+        ui2.set_rtl(false);
+        nosos_slint::attach_chrome(&ui2);
+        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, None, backend2.clone());
+        ui2.show().unwrap();
+        ui2.window().set_size(LogicalSize::new(990., 780.));
+
+        ui2.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui2.get_update_phase() == UpdatePhase::Available
+        });
+
+        // Simulate opening a document from the Welcome screen on an upgraded Weak handle.
+        let session =
+            nosos_slint::Session::from_edit_session(&EditSession::new_blank(false)).unwrap();
+        let upgraded = ui2.as_weak().upgrade().unwrap();
+        nosos_slint::show_with_path(&upgraded, session, install_doc2);
+
+        ui2.invoke_install_update();
+        pump();
+        assert_eq!(ui2.get_update_phase(), UpdatePhase::Blocked);
+        assert!(ui2.get_update_message().contains("installation folder"));
+        assert!(!ui2.get_update_installing());
+        assert_eq!(backend2.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui2.window().is_visible());
+
+        let _ = ui2.hide();
+        let _ = std::fs::remove_dir_all(&dir2);
     });
 }

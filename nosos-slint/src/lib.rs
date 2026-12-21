@@ -564,6 +564,13 @@ fn invalidate(model: &VecModel<i32>, i: usize) {
 /// suite switcher and the window buttons. [`window`] does this; a window made
 /// with `ViewerWindow::new` to show an error needs it too.
 pub fn attach_chrome(win: &ViewerWindow) {
+    attach_chrome_with_path(win, None);
+}
+
+/// Connects the title bar and signed in-app updater of a viewer window,
+/// tracking `document_path` so update handoff blocks if the open document
+/// resides inside the managed installation folder.
+pub fn attach_chrome_with_path(win: &ViewerWindow, document_path: Option<std::path::PathBuf>) {
     // The words typed in the palette, for its first row: find them.
     let typed = Rc::new(RefCell::new(String::new()));
     let words = typed.clone();
@@ -598,12 +605,20 @@ pub fn attach_chrome(win: &ViewerWindow) {
         }
     });
     chrome::attach(win);
-    update::attach_viewer(win);
+    update::attach_viewer(win, document_path);
 }
 /// The row of the palette that finds the words typed in the document.
 const FIND_ROW: i32 = 0;
 pub fn window(session: Session) -> std::result::Result<ViewerWindow, slint::PlatformError> {
-    open(session, Arc::new(Probe::default()))
+    open(session, Arc::new(Probe::default()), None)
+}
+/// Opens a [`ViewerWindow`] on `session` while propagating `document_path` to
+/// the in-app updater.
+pub fn window_with_path(
+    session: Session,
+    document_path: Option<std::path::PathBuf>,
+) -> std::result::Result<ViewerWindow, slint::PlatformError> {
+    open(session, Arc::new(Probe::default()), document_path)
 }
 /// [`window`] with the render worker instrumented. For tests.
 #[cfg(feature = "test-probe")]
@@ -612,7 +627,7 @@ pub fn window_probed(
     session: Session,
     probe: Arc<Probe>,
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
-    open(session, probe)
+    open(session, probe, None)
 }
 /// A viewer window with no document: the welcome state, with its Open
 /// action. The host answers `open-file` and hands the document to [`show`].
@@ -627,12 +642,19 @@ pub fn welcome() -> std::result::Result<ViewerWindow, slint::PlatformError> {
 pub fn show(win: &ViewerWindow, session: Session) {
     bind(win, session, Arc::new(Probe::default()))
 }
+/// Shows the document in a viewer window from [`welcome`] and updates the
+/// updater's tracked open-document path to `document_path`.
+pub fn show_with_path(win: &ViewerWindow, session: Session, document_path: std::path::PathBuf) {
+    update::set_viewer_document_path(win, Some(document_path));
+    bind(win, session, Arc::new(Probe::default()))
+}
 fn open(
     session: Session,
     probe: Arc<Probe>,
+    document_path: Option<std::path::PathBuf>,
 ) -> std::result::Result<ViewerWindow, slint::PlatformError> {
     let win = ViewerWindow::new()?;
-    attach_chrome(&win);
+    attach_chrome_with_path(&win, document_path);
     bind(&win, session, probe);
     Ok(win)
 }

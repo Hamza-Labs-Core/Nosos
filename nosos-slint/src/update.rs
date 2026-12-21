@@ -149,6 +149,12 @@ pub enum HandoffDecision {
     /// The active document resides inside the managed installation directory
     /// that an update replaces; handoff is refused until saved elsewhere.
     BlockedInstallDir,
+    /// One or more pre-existing user documents were found inside the managed
+    /// installation directory; handoff is refused until they are moved out.
+    BlockedInstallDirDocs(Vec<PathBuf>),
+    /// The managed installation directory could not be scanned exhaustively;
+    /// handoff fails closed until the directory can be verified safely.
+    BlockedInstallDirScanIncomplete(String),
     /// A check or install handoff is already in progress.
     Busy,
     /// No verified staged update is currently available.
@@ -159,6 +165,222 @@ pub enum HandoffDecision {
 enum BlockReason {
     Dirty,
     InstallDir,
+    InstallDirContainsDocs,
+    InstallDirScanIncomplete,
+}
+
+/// Default maximum directory nesting depth for [`scan_install_dir_for_user_docs`].
+pub const MAX_INSTALL_DIR_SCAN_DEPTH: usize = 32;
+
+/// Default maximum directory entries inspected by [`scan_install_dir_for_user_docs`].
+pub const MAX_INSTALL_DIR_SCAN_ENTRIES: usize = 4096;
+
+/// Result of recursively scanning a managed installation directory for user
+/// documents that an update replacement would delete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InstallDirScan {
+    /// Scan completed exhaustively with no user documents found (or the
+    /// directory does not exist yet).
+    Clean,
+    /// One or more user document files were detected inside the directory.
+    ContainsDocs(Vec<PathBuf>),
+    /// Scan could not complete exhaustively (filesystem/metadata error,
+    /// depth limit, or entry limit); callers must fail closed.
+    Incomplete(String),
+}
+
+const EXPECTED_INSTALL_METADATA_FILES: &[&str] = &[
+    maktab_kit::update::INSTALL_MARKER,
+    ".nosos-version",
+    ".maktab-kit-managed",
+];
+
+const USER_DOCUMENT_EXTENSIONS: &[&str] = &[
+    "docx", "docm", "doc", "rtf", "txt", "odt", "pdf", "md", "html", "htm",
+];
+
+const INSTALL_DIR_DOCS_ERR_PREFIX: &str = "nosos-install-dir-contains-docs:";
+const INSTALL_DIR_SCAN_INCOMPLETE_ERR_PREFIX: &str = "nosos-install-dir-scan-incomplete:";
+
+fn is_user_document_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if EXPECTED_INSTALL_METADATA_FILES
+        .iter()
+        .any(|expected| file_name.eq_ignore_ascii_case(expected))
+    {
+        return false;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    USER_DOCUMENT_EXTENSIONS
+        .iter()
+        .any(|doc_ext| ext.eq_ignore_ascii_case(doc_ext))
+}
+
+/// Recursively scans `dir` for pre-existing user documents, failing closed with
+/// [`InstallDirScan::Incomplete`] on any filesystem/metadata error or traversal
+/// limit so an update never deletes user files silently.
+pub fn scan_install_dir_for_user_docs(dir: &Path) -> InstallDirScan {
+    scan_install_dir_for_user_docs_with_limits(
+        dir,
+        MAX_INSTALL_DIR_SCAN_DEPTH,
+        MAX_INSTALL_DIR_SCAN_ENTRIES,
+    )
+}
+
+/// Fail-closed recursive install-directory scan with explicit depth and entry
+/// caps (primarily exposed for deterministic limit testing).
+pub fn scan_install_dir_for_user_docs_with_limits(
+    dir: &Path,
+    max_depth: usize,
+    max_entries: usize,
+) -> InstallDirScan {
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return InstallDirScan::Clean,
+        Err(err) => {
+            return InstallDirScan::Incomplete(format!(
+                "failed to inspect install directory {}: {err}",
+                dir.display()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        match fs::metadata(dir) {
+            Ok(target_meta) if target_meta.is_dir() => {}
+            Ok(_) => {
+                return InstallDirScan::Incomplete(format!(
+                    "install path symlink target is not a directory: {}",
+                    dir.display()
+                ));
+            }
+            Err(err) => {
+                return InstallDirScan::Incomplete(format!(
+                    "failed to follow install directory symlink {}: {err}",
+                    dir.display()
+                ));
+            }
+        }
+    } else if !meta.is_dir() {
+        return InstallDirScan::Incomplete(format!(
+            "install path is not a directory: {}",
+            dir.display()
+        ));
+    }
+
+    let mut stack: Vec<(PathBuf, usize)> = vec![(dir.to_path_buf(), 0)];
+    let mut entries_seen: usize = 0;
+    let mut docs: Vec<PathBuf> = Vec::new();
+
+    while let Some((current_dir, depth)) = stack.pop() {
+        let read_dir = match fs::read_dir(&current_dir) {
+            Ok(rd) => rd,
+            Err(err) => {
+                return InstallDirScan::Incomplete(format!(
+                    "failed to read directory {}: {err}",
+                    current_dir.display()
+                ));
+            }
+        };
+        for entry_res in read_dir {
+            let entry = match entry_res {
+                Ok(entry) => entry,
+                Err(err) => {
+                    return InstallDirScan::Incomplete(format!(
+                        "failed to read entry in {}: {err}",
+                        current_dir.display()
+                    ));
+                }
+            };
+            entries_seen += 1;
+            if entries_seen > max_entries {
+                return InstallDirScan::Incomplete(format!(
+                    "install directory scan exceeded limit of {max_entries} entries"
+                ));
+            }
+            let path = entry.path();
+            let file_type = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(err) => {
+                    return InstallDirScan::Incomplete(format!(
+                        "failed to inspect entry {}: {err}",
+                        path.display()
+                    ));
+                }
+            };
+            if file_type.is_dir() {
+                if depth >= max_depth {
+                    return InstallDirScan::Incomplete(format!(
+                        "install directory scan exceeded maximum depth of {max_depth} at {}",
+                        path.display()
+                    ));
+                }
+                stack.push((path, depth + 1));
+            } else if is_user_document_path(&path) {
+                docs.push(path);
+            }
+        }
+    }
+
+    if docs.is_empty() {
+        InstallDirScan::Clean
+    } else {
+        docs.sort();
+        InstallDirScan::ContainsDocs(docs)
+    }
+}
+
+/// Fail-closed pre-replacement guard run inside the production handoff backend
+/// immediately before invoking platform installer replacement.
+pub fn guard_install_dir_before_replacement(install_dir: &Path) -> Result<(), UpdateError> {
+    match scan_install_dir_for_user_docs(install_dir) {
+        InstallDirScan::Clean => Ok(()),
+        InstallDirScan::ContainsDocs(docs) => {
+            let sample: Vec<String> = docs
+                .iter()
+                .take(5)
+                .map(|p| p.display().to_string())
+                .collect();
+            tracing::warn!(
+                install_dir = %install_dir.display(),
+                count = docs.len(),
+                sample = %sample.join(", "),
+                "aborting update replacement: user documents found inside install directory"
+            );
+            Err(UpdateError::UnsafePath(format!(
+                "{INSTALL_DIR_DOCS_ERR_PREFIX} {} document(s): {}",
+                docs.len(),
+                sample.join(", ")
+            )))
+        }
+        InstallDirScan::Incomplete(reason) => {
+            tracing::warn!(
+                install_dir = %install_dir.display(),
+                reason = %reason,
+                "aborting update replacement: install directory scan incomplete"
+            );
+            Err(UpdateError::UnsafePath(format!(
+                "{INSTALL_DIR_SCAN_INCOMPLETE_ERR_PREFIX} {reason}"
+            )))
+        }
+    }
+}
+
+fn is_install_dir_blocked_error(err: &UpdateError) -> Option<BlockReason> {
+    match err {
+        UpdateError::UnsafePath(detail) if detail.starts_with(INSTALL_DIR_DOCS_ERR_PREFIX) => {
+            Some(BlockReason::InstallDirContainsDocs)
+        }
+        UpdateError::UnsafePath(detail)
+            if detail.starts_with(INSTALL_DIR_SCAN_INCOMPLETE_ERR_PREFIX) =>
+        {
+            Some(BlockReason::InstallDirScanIncomplete)
+        }
+        _ => None,
+    }
 }
 
 fn blocked_install_dir_message(lang: Lang) -> &'static str {
@@ -168,6 +390,28 @@ fn blocked_install_dir_message(lang: Lang) -> &'static str {
         }
         Lang::Ar => {
             "هذا المستند محفوظ داخل مجلد تثبيت نصوص وسيُحذف عند التحديث. احفظ نسخة منه في مجلد آخر قبل التحديث."
+        }
+    }
+}
+
+fn blocked_install_dir_docs_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "User documents were found inside the Nosos installation folder and would be deleted by the update. Move them to another folder before updating."
+        }
+        Lang::Ar => {
+            "تم العثور على مستندات مستخدم داخل مجلد تثبيت نصوص وستُحذف عند التحديث. انقلها إلى مجلد آخر قبل التحديث."
+        }
+    }
+}
+
+fn blocked_install_dir_scan_incomplete_message(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => {
+            "Could not verify that the Nosos installation folder is free of user documents. Check the folder and move any documents elsewhere before updating."
+        }
+        Lang::Ar => {
+            "تعذّر التحقق من خلو مجلد تثبيت نصوص من مستندات المستخدم. افحص المجلد وانقل أي مستندات إلى مجلد آخر قبل التحديث."
         }
     }
 }
@@ -269,15 +513,26 @@ fn normalize_path_for_containment(path: &Path) -> PathBuf {
     base
 }
 
-/// Returns whether `path` equals or resides inside `dir`, normalizing existing
-/// ancestors so symlinks, non-existent descendants, relative paths, `..`
-/// segments, and Windows case/prefix differences are handled safely.
-pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
-    if path.as_os_str().is_empty() || dir.as_os_str().is_empty() {
-        return false;
+/// Lexically resolves `path` to an absolute path by collapsing `.` and `..`
+/// segments without following symlinks.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
     }
-    let norm_path = normalize_path_for_containment(path);
-    let norm_dir = normalize_path_for_containment(dir);
+    out
+}
+
+fn path_starts_with_dir(candidate: &Path, dir: &Path) -> bool {
     #[cfg(windows)]
     {
         fn comparable_windows_path(p: &Path) -> String {
@@ -291,8 +546,8 @@ pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
             };
             stripped.replace('/', "\\").to_lowercase()
         }
-        let path_s = comparable_windows_path(&norm_path);
-        let dir_s = comparable_windows_path(&norm_dir);
+        let path_s = comparable_windows_path(candidate);
+        let dir_s = comparable_windows_path(dir);
         let dir_trimmed = dir_s.trim_end_matches('\\');
         if dir_trimmed.is_empty() {
             return false;
@@ -306,8 +561,59 @@ pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
     }
     #[cfg(not(windows))]
     {
-        norm_path.starts_with(&norm_dir)
+        candidate.starts_with(dir)
     }
+}
+
+/// Returns whether `path` equals or resides inside `dir`, checking BOTH:
+/// 1. the lexical path and canonicalized parent/ancestor directories (so a
+///    symlink located inside `dir` pointing outside `dir` is still detected),
+///    and
+/// 2. the canonicalized target when it exists (so an outside symlink pointing
+///    into `dir`, non-existent descendants, relative paths, `..` segments, and
+///    Windows case/prefix differences are handled safely).
+pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
+    if path.as_os_str().is_empty() || dir.as_os_str().is_empty() {
+        return false;
+    }
+    let norm_dir = normalize_path_for_containment(dir);
+    let lex_dir = normalize_lexical(dir);
+
+    // 1. Lexical containment (never follows symlinks).
+    let lex_path = normalize_lexical(path);
+    if path_starts_with_dir(&lex_path, &lex_dir) || path_starts_with_dir(&lex_path, &norm_dir) {
+        return true;
+    }
+
+    // 2. Parent directory containment without following a final-component
+    //    symlink (catches file symlinks located inside `dir` pointing outside).
+    if let Some(parent) = lex_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let norm_parent = normalize_path_for_containment(parent);
+            if path_starts_with_dir(&norm_parent, &norm_dir) {
+                return true;
+            }
+        }
+    }
+
+    // Also check canonicalized existing ancestors of `lex_path` (handles
+    // directory symlinks inside `dir` even when `dir` is reached via an alias
+    // such as `/var` vs `/private/var` or Windows short names).
+    for ancestor in lex_path.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(canon) = fs::canonicalize(ancestor) {
+            if path_starts_with_dir(&canon, &norm_dir) {
+                return true;
+            }
+        }
+    }
+
+    // 3. Target containment (follows symlinks when the target exists, catching
+    //    outside symlinks pointing into `dir`).
+    let norm_target = normalize_path_for_containment(path);
+    path_starts_with_dir(&norm_target, &norm_dir)
 }
 
 fn dir_has_install_marker(dir: &Path) -> bool {
@@ -516,10 +822,19 @@ impl UpdateModel {
                     | StatusState::Waiting(_)
                     | StatusState::Closing
             );
-        let message = if self.status == StatusState::Blocked
-            && self.blocked_reason == Some(BlockReason::InstallDir)
-        {
-            blocked_install_dir_message(self.lang).to_owned()
+        let message = if self.status == StatusState::Blocked {
+            match self.blocked_reason {
+                Some(BlockReason::InstallDir) => blocked_install_dir_message(self.lang).to_owned(),
+                Some(BlockReason::InstallDirContainsDocs) => {
+                    blocked_install_dir_docs_message(self.lang).to_owned()
+                }
+                Some(BlockReason::InstallDirScanIncomplete) => {
+                    blocked_install_dir_scan_incomplete_message(self.lang).to_owned()
+                }
+                Some(BlockReason::Dirty) | None => {
+                    self.config.format_status(&self.status, self.lang)
+                }
+            }
         } else {
             self.config.format_status(&self.status, self.lang)
         };
@@ -752,8 +1067,9 @@ impl UpdateModel {
     }
 
     /// Attempts to begin install handoff for the staged update, refusing safely
-    /// if the active document resides inside the managed installation directory
-    /// or has unsaved edits.
+    /// if the active document resides inside the managed installation directory,
+    /// if pre-existing user documents exist inside the installation directory
+    /// (or the scan cannot complete exhaustively), or if there are unsaved edits.
     pub fn begin_handoff_for_path(
         &mut self,
         dirty: bool,
@@ -771,6 +1087,23 @@ impl UpdateModel {
             self.blocked_reason = Some(BlockReason::InstallDir);
             self.status = StatusState::Blocked;
             return HandoffDecision::BlockedInstallDir;
+        }
+        match scan_install_dir_for_user_docs(&self.config.install_dir) {
+            InstallDirScan::Clean => {}
+            InstallDirScan::ContainsDocs(docs) => {
+                self.dismissed = false;
+                self.last_error = None;
+                self.blocked_reason = Some(BlockReason::InstallDirContainsDocs);
+                self.status = StatusState::Blocked;
+                return HandoffDecision::BlockedInstallDirDocs(docs);
+            }
+            InstallDirScan::Incomplete(reason) => {
+                self.dismissed = false;
+                self.last_error = None;
+                self.blocked_reason = Some(BlockReason::InstallDirScanIncomplete);
+                self.status = StatusState::Blocked;
+                return HandoffDecision::BlockedInstallDirScanIncomplete(reason);
+            }
         }
         if dirty {
             self.dismissed = false;
@@ -808,9 +1141,17 @@ impl UpdateModel {
     }
 
     /// Records a handoff failure without losing user state so the user can retry.
+    /// Pre-replacement install-dir protection errors map cleanly back to
+    /// [`StatusState::Blocked`] with a localized explanation.
     pub fn handoff_failed(&mut self, error: UpdateError) {
         self.installing = false;
         self.dismissed = false;
+        if let Some(reason) = is_install_dir_blocked_error(&error) {
+            self.blocked_reason = Some(reason);
+            self.last_error = None;
+            self.status = StatusState::Blocked;
+            return;
+        }
         self.blocked_reason = None;
         match error {
             UpdateError::LaunchFailed(_) => {
@@ -1241,6 +1582,31 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                         "active document resides inside managed installation directory",
                     );
                 }
+                HandoffDecision::BlockedInstallDirDocs(docs) => {
+                    let sample: Vec<String> = docs
+                        .iter()
+                        .take(5)
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    log_update_event(
+                        log_file.as_deref(),
+                        "WARN",
+                        "handoff_blocked_install_dir_docs",
+                        &format!(
+                            "found {} user document(s) inside installation directory: {}",
+                            docs.len(),
+                            sample.join(", ")
+                        ),
+                    );
+                }
+                HandoffDecision::BlockedInstallDirScanIncomplete(reason) => {
+                    log_update_event(
+                        log_file.as_deref(),
+                        "WARN",
+                        "handoff_blocked_install_dir_scan_incomplete",
+                        reason,
+                    );
+                }
                 HandoffDecision::BlockedDirty => {
                     log_update_event(
                         log_file.as_deref(),
@@ -1359,10 +1725,15 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                         if let Ok(mut state) = state_arc.lock() {
                             state.installing_flag.store(false, Ordering::SeqCst);
                             let log_file = state.model.config().log_file.clone();
+                            let event = if is_install_dir_blocked_error(&err).is_some() {
+                                "handoff_blocked_before_replacement"
+                            } else {
+                                "handoff_failed"
+                            };
                             log_update_event(
                                 log_file.as_deref(),
                                 "WARN",
-                                "handoff_failed",
+                                event,
                                 &format!("version={} error={err}; unfreezing editor", staged.version),
                             );
                             state.model.handoff_failed(err);
@@ -1416,6 +1787,7 @@ fn run_platform_handoff(
     staged: &StagedUpdate,
     lang: Lang,
 ) -> Result<(), UpdateError> {
+    guard_install_dir_before_replacement(&updater.config().install_dir)?;
     let result = updater.handoff_windows_in_app(staged, lang)?;
     tracing::info!(
         version = %staged.version,
@@ -1431,6 +1803,7 @@ fn run_platform_handoff(
     staged: &StagedUpdate,
     lang: Lang,
 ) -> Result<(), UpdateError> {
+    guard_install_dir_before_replacement(&updater.config().install_dir)?;
     let installed_dir = updater.handoff_unix_archive(staged, Some(Path::new("nosos")))?;
     let exe = installed_dir.join("nosos");
     tracing::info!(
@@ -1561,12 +1934,77 @@ fn attach_host<W: UpdateHost>(
     ))
 }
 
+type OpenDocSlot = Arc<Mutex<Option<PathBuf>>>;
+
+thread_local! {
+    static VIEWER_DOC_PATHS: RefCell<Vec<(usize, OpenDocSlot)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+fn viewer_window_key(ui: &ViewerWindow) -> usize {
+    std::ptr::from_ref(ui.window()) as usize
+}
+
+fn register_viewer_doc_path(ui: &ViewerWindow, slot: OpenDocSlot) {
+    let key = viewer_window_key(ui);
+    VIEWER_DOC_PATHS.with(|table| {
+        let mut entries = table.borrow_mut();
+        entries.retain(|(k, _)| *k != key);
+        entries.push((key, slot));
+    });
+}
+
+fn unregister_viewer_doc_path(key: usize, slot: &OpenDocSlot) {
+    VIEWER_DOC_PATHS.with(|table| {
+        table
+            .borrow_mut()
+            .retain(|(k, s)| *k != key || !Arc::ptr_eq(s, slot));
+    });
+}
+
+/// Updates the open document path tracked by an attached [`ViewerWindow`]
+/// updater runtime (for example, when a document is opened from the welcome
+/// state).
+pub fn set_viewer_document_path(ui: &ViewerWindow, document_path: Option<PathBuf>) {
+    let key = viewer_window_key(ui);
+    let slot = VIEWER_DOC_PATHS.with(|table| {
+        table
+            .borrow()
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, s)| s.clone())
+    });
+    if let Some(slot) = slot {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = document_path;
+        }
+    }
+}
+
+struct ViewerDocPathGuard {
+    key: usize,
+    slot: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl Drop for ViewerDocPathGuard {
+    fn drop(&mut self) {
+        unregister_viewer_doc_path(self.key, &self.slot);
+    }
+}
+
 fn install_viewer_close_guard(
     ui: &ViewerWindow,
     installing_flag: Arc<AtomicBool>,
+    open_document_path: Arc<Mutex<Option<PathBuf>>>,
     handle: UpdateHandle,
 ) {
     let weak = ui.as_weak();
+    let key = viewer_window_key(ui);
+    register_viewer_doc_path(ui, open_document_path.clone());
+    let doc_guard = ViewerDocPathGuard {
+        key,
+        slot: open_document_path,
+    };
     ui.window().on_close_requested(move || {
         if installing_flag.load(Ordering::SeqCst)
             || weak.upgrade().is_some_and(|ui| ui.get_update_installing())
@@ -1574,16 +2012,18 @@ fn install_viewer_close_guard(
             tracing::debug!("blocked viewer close while update installation is in progress");
             return CloseRequestResponse::KeepWindowShown;
         }
+        unregister_viewer_doc_path(doc_guard.key, &doc_guard.slot);
         handle.shutdown();
         CloseRequestResponse::HideWindow
     });
 }
 
 /// Attaches the signed in-app updater to a [`ViewerWindow`].
-pub(crate) fn attach_viewer(ui: &ViewerWindow) {
+pub(crate) fn attach_viewer(ui: &ViewerWindow, document_path: Option<PathBuf>) {
     let installing_flag = Arc::new(AtomicBool::new(false));
-    if let Some(handle) = attach_host(ui, installing_flag.clone(), Arc::new(Mutex::new(None))) {
-        install_viewer_close_guard(ui, installing_flag, handle);
+    let open_document_path = Arc::new(Mutex::new(document_path));
+    if let Some(handle) = attach_host(ui, installing_flag.clone(), open_document_path.clone()) {
+        install_viewer_close_guard(ui, installing_flag, open_document_path, handle);
     }
 }
 
@@ -1592,18 +2032,20 @@ pub fn attach_viewer_with_backend(
     ui: &ViewerWindow,
     config: UpdateConfig,
     installed: bool,
+    document_path: Option<PathBuf>,
     backend: Arc<dyn UpdateBackend>,
 ) {
     let installing_flag = Arc::new(AtomicBool::new(false));
+    let open_document_path = Arc::new(Mutex::new(document_path));
     let handle = attach_host_with_backend(
         ui,
         config,
         installed,
         installing_flag.clone(),
-        Arc::new(Mutex::new(None)),
+        open_document_path.clone(),
         backend,
     );
-    install_viewer_close_guard(ui, installing_flag, handle);
+    install_viewer_close_guard(ui, installing_flag, open_document_path, handle);
 }
 
 /// Attaches the signed in-app updater to an [`EditorWindow`] and returns a
@@ -2130,5 +2572,323 @@ mod tests {
         ));
         assert_eq!(model.banner_view().phase, UpdatePhase::Available);
         assert_eq!(model.banner_view().version, "0.2.0");
+    }
+
+    #[test]
+    fn scan_install_dir_detects_nested_user_docs_and_ignores_install_metadata() {
+        let root =
+            std::env::temp_dir().join(format!("nosos-scan-docs-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("install");
+
+        // Nonexistent install dir scans cleanly.
+        assert_eq!(
+            scan_install_dir_for_user_docs(&install),
+            InstallDirScan::Clean
+        );
+
+        // Expected binaries and installer metadata files scan cleanly.
+        fs::create_dir_all(install.join("bin")).unwrap();
+        fs::write(install.join("nosos.exe"), b"bin").unwrap();
+        fs::write(install.join("uninstall.exe"), b"uninst").unwrap();
+        fs::write(
+            install.join(maktab_kit::update::INSTALL_MARKER),
+            b"app=Nosos\n",
+        )
+        .unwrap();
+        fs::write(install.join(".nosos-version"), b"0.1.6\n").unwrap();
+        fs::write(install.join(".maktab-kit-managed"), b"1\n").unwrap();
+        assert_eq!(
+            scan_install_dir_for_user_docs(&install),
+            InstallDirScan::Clean
+        );
+
+        // Nested user documents across case-insensitive extensions are detected.
+        let nested = install.join("sub").join("deep");
+        fs::create_dir_all(&nested).unwrap();
+        let doc1 = nested.join("contract.DOCX");
+        let doc2 = install.join("notes.rtf");
+        let doc3 = install.join("sub").join("draft.txt");
+        let doc4 = nested.join("export.HTML");
+        fs::write(&doc1, b"x").unwrap();
+        fs::write(&doc2, b"x").unwrap();
+        fs::write(&doc3, b"x").unwrap();
+        fs::write(&doc4, b"x").unwrap();
+
+        match scan_install_dir_for_user_docs(&install) {
+            InstallDirScan::ContainsDocs(found) => {
+                assert_eq!(found.len(), 4);
+                assert!(found.contains(&doc1));
+                assert!(found.contains(&doc2));
+                assert!(found.contains(&doc3));
+                assert!(found.contains(&doc4));
+            }
+            other => panic!("expected ContainsDocs, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_install_dir_fails_closed_on_depth_entry_and_error_limits() {
+        let root =
+            std::env::temp_dir().join(format!("nosos-scan-limits-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        // 1. Non-directory install path fails closed with Incomplete (never Clean).
+        let not_a_dir = root.join("file-instead-of-dir");
+        fs::write(&not_a_dir, b"not a directory").unwrap();
+        assert!(matches!(
+            scan_install_dir_for_user_docs(&not_a_dir),
+            InstallDirScan::Incomplete(_)
+        ));
+
+        // 2. Depth limit exceeded fails closed with Incomplete (never Clean).
+        let deep_root = root.join("deep-install");
+        let mut cursor = deep_root.clone();
+        for level in 0..5 {
+            cursor = cursor.join(format!("lvl{level}"));
+        }
+        fs::create_dir_all(&cursor).unwrap();
+        assert!(matches!(
+            scan_install_dir_for_user_docs_with_limits(&deep_root, 2, 100),
+            InstallDirScan::Incomplete(ref msg) if msg.contains("depth")
+        ));
+        // Default depth limit (32) fails closed when tree exceeds MAX_INSTALL_DIR_SCAN_DEPTH.
+        let very_deep_root = root.join("very-deep-install");
+        let mut deep_cur = very_deep_root.clone();
+        for level in 0..=(MAX_INSTALL_DIR_SCAN_DEPTH + 1) {
+            deep_cur = deep_cur.join(format!("d{level}"));
+        }
+        fs::create_dir_all(&deep_cur).unwrap();
+        assert!(matches!(
+            scan_install_dir_for_user_docs(&very_deep_root),
+            InstallDirScan::Incomplete(_)
+        ));
+
+        // 3. Entry limit exceeded fails closed with Incomplete (never Clean).
+        let many_root = root.join("many-install");
+        fs::create_dir_all(&many_root).unwrap();
+        for idx in 0..6 {
+            fs::write(many_root.join(format!("asset-{idx}.bin")), b"0").unwrap();
+        }
+        assert!(matches!(
+            scan_install_dir_for_user_docs_with_limits(&many_root, 8, 3),
+            InstallDirScan::Incomplete(ref msg) if msg.contains("entries")
+        ));
+
+        // 4. On Unix, an unreadable subdirectory also fails closed with Incomplete.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked_root = root.join("locked-install");
+            let locked_sub = locked_root.join("unreadable");
+            fs::create_dir_all(&locked_sub).unwrap();
+            fs::set_permissions(&locked_sub, fs::Permissions::from_mode(0o000)).unwrap();
+            let scan = scan_install_dir_for_user_docs(&locked_root);
+            let _ = fs::set_permissions(&locked_sub, fs::Permissions::from_mode(0o700));
+            // Root user can bypass 0o000; only assert Incomplete when read_dir actually fails.
+            if fs::read_dir(&locked_sub).is_ok() {
+                assert!(matches!(
+                    scan,
+                    InstallDirScan::Incomplete(_) | InstallDirScan::Clean
+                ));
+            } else {
+                assert!(matches!(scan, InstallDirScan::Incomplete(_)));
+            }
+        }
+
+        // 5. UpdateModel fails closed to Blocked with bilingual message when install_dir is not scannable.
+        let mut cfg = test_config();
+        cfg.install_dir = not_a_dir.clone();
+        let mut model = UpdateModel::new(cfg, true, Lang::En);
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(5)),
+            ManualCheckAction::StartWorker
+        );
+        model.finish_check(Duration::from_secs(6), 0, Ok(Some(sample_staged("0.2.0"))));
+        let outside_doc = root.join("outside.docx");
+        assert!(matches!(
+            model.begin_handoff_for_path(false, Some(&outside_doc)),
+            HandoffDecision::BlockedInstallDirScanIncomplete(_)
+        ));
+        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
+        assert!(model.banner_view().message.contains("Could not verify"));
+        model.set_lang(Lang::Ar);
+        assert!(model.banner_view().message.contains("تعذّر التحقق"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pre_existing_install_dir_docs_block_handoff_and_production_guard_aborts_before_replacement()
+    {
+        let root =
+            std::env::temp_dir().join(format!("nosos-preexisting-doc-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("install");
+        let outside_doc = root.join("documents").join("outside.docx");
+        fs::create_dir_all(install.join("nested")).unwrap();
+        fs::create_dir_all(outside_doc.parent().unwrap()).unwrap();
+        let nested_doc = install.join("nested").join("letter.rtf");
+        fs::write(&nested_doc, b"{\\rtf1 hello}").unwrap();
+
+        let mut cfg = test_config();
+        cfg.install_dir = install.clone();
+        cfg.staging_dir = root.join("staging");
+
+        // 1. UpdateModel blocks handoff even though active document is outside install_dir.
+        let mut model = UpdateModel::new(cfg.clone(), true, Lang::En);
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(5)),
+            ManualCheckAction::StartWorker
+        );
+        let staged = sample_staged("0.2.0");
+        model.finish_check(Duration::from_secs(6), 0, Ok(Some(staged.clone())));
+
+        assert_eq!(
+            model.begin_handoff_for_path(false, Some(&outside_doc)),
+            HandoffDecision::BlockedInstallDirDocs(vec![nested_doc.clone()])
+        );
+        assert!(model.is_blocked_with_staged());
+        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
+        assert!(model
+            .banner_view()
+            .message
+            .contains("User documents were found"));
+        model.set_lang(Lang::Ar);
+        assert!(model
+            .banner_view()
+            .message
+            .contains("تم العثور على مستندات مستخدم"));
+
+        // 2. ProductionUpdateBackend::handoff aborts at the pre-replacement boundary BEFORE
+        // touching the staged installer (which doesn't even exist on disk here).
+        let backend = ProductionUpdateBackend;
+        let err = backend
+            .handoff(&cfg, &staged, Lang::En)
+            .expect_err("production handoff must abort before replacement when user docs exist");
+        assert!(
+            is_install_dir_blocked_error(&err) == Some(BlockReason::InstallDirContainsDocs),
+            "expected pre-replacement install-dir blocked error, got: {err:?}"
+        );
+
+        // 3. Mapping that error back through UpdateModel::handoff_failed restores Blocked & unfreezes.
+        fs::remove_file(&nested_doc).unwrap();
+        assert_eq!(
+            model.begin_handoff_for_path(false, Some(&outside_doc)),
+            HandoffDecision::Proceed(staged.clone())
+        );
+        assert!(model.is_installing());
+        model.handoff_failed(err);
+        assert!(!model.is_installing());
+        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
+        assert!(model
+            .banner_view()
+            .message
+            .contains("تم العثور على مستندات مستخدم"));
+        model.set_lang(Lang::En);
+        assert!(model
+            .banner_view()
+            .message
+            .contains("User documents were found"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_containment_handles_symlinks_for_both_parent_dir_and_target() {
+        let root = std::env::temp_dir().join(format!(
+            "nosos-symlink-containment-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("install");
+        let outside = root.join("outside");
+        fs::create_dir_all(&install).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let outside_file = outside.join("real.docx");
+        let inside_file = install.join("inside.docx");
+        fs::write(&outside_file, b"outside").unwrap();
+        fs::write(&inside_file, b"inside").unwrap();
+
+        // Non-symlink baseline checks.
+        assert!(!is_path_inside_dir(&outside_file, &install));
+        assert!(is_path_inside_dir(&inside_file, &install));
+
+        // Helper for creating file and directory symlinks cross-platform.
+        #[cfg(unix)]
+        let make_file_link = |src: &Path, dst: &Path| std::os::unix::fs::symlink(src, dst);
+        #[cfg(windows)]
+        let make_file_link = |src: &Path, dst: &Path| std::os::windows::fs::symlink_file(src, dst);
+
+        #[cfg(unix)]
+        let make_dir_link = |src: &Path, dst: &Path| std::os::unix::fs::symlink(src, dst);
+        #[cfg(windows)]
+        let make_dir_link = |src: &Path, dst: &Path| std::os::windows::fs::symlink_dir(src, dst);
+
+        let is_privilege_error = |err: &std::io::Error| -> bool {
+            #[cfg(windows)]
+            {
+                err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(1314)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = err;
+                false
+            }
+        };
+
+        // 1. File symlink INSIDE install_dir pointing to OUTSIDE file MUST return true!
+        let inside_link_to_outside = install.join("link-to-outside.docx");
+        match make_file_link(&outside_file, &inside_link_to_outside) {
+            Ok(()) => {
+                assert!(
+                    is_path_inside_dir(&inside_link_to_outside, &install),
+                    "file symlink located inside install_dir pointing outside must be rejected"
+                );
+                // Also test with a `..` segment resolving to the symlink inside install_dir.
+                let via_parent = install.join("sub").join("..").join("link-to-outside.docx");
+                assert!(is_path_inside_dir(&via_parent, &install));
+
+                // 2. File symlink OUTSIDE install_dir pointing to INSIDE file MUST return true!
+                let outside_link_to_inside = outside.join("link-to-inside.docx");
+                make_file_link(&inside_file, &outside_link_to_inside).expect(
+                    "symlink creation should succeed once file symlink privilege is available",
+                );
+                assert!(
+                    is_path_inside_dir(&outside_link_to_inside, &install),
+                    "outside symlink pointing inside install_dir must be rejected"
+                );
+
+                // 3. Directory symlink INSIDE install_dir pointing OUTSIDE: paths beneath it
+                // MUST return true!
+                let inside_dir_link = install.join("linked-outside-dir");
+                make_dir_link(&outside, &inside_dir_link)
+                    .expect("dir symlink creation should succeed");
+                assert!(
+                    is_path_inside_dir(&inside_dir_link.join("real.docx"), &install),
+                    "path through directory symlink inside install_dir must be rejected"
+                );
+                assert!(
+                    is_path_inside_dir(&inside_dir_link.join("new.docx"), &install),
+                    "nonexistent path through directory symlink inside install_dir must be rejected"
+                );
+            }
+            Err(err) if is_privilege_error(&err) => {
+                // On Windows without Developer Mode / SeCreateSymbolicLinkPrivilege,
+                // verify lexical + parent-directory containment directly without failing on OS privilege.
+                let nested_parent_path = install.join("sub").join("..").join("virtual-link.docx");
+                assert!(is_path_inside_dir(&nested_parent_path, &install));
+            }
+            Err(err) => {
+                panic!("unexpected error creating symlink for containment test: {err}");
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
