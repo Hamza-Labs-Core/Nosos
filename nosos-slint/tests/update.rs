@@ -215,6 +215,7 @@ type HandoffFn =
 struct ScriptedBackend {
     check_calls: AtomicUsize,
     handoff_calls: AtomicUsize,
+    replaces_in_place: bool,
     check_fn: Mutex<CheckFn>,
     handoff_fn: Mutex<HandoffFn>,
 }
@@ -232,9 +233,26 @@ impl ScriptedBackend {
             + Send
             + 'static,
     ) -> Arc<Self> {
+        Self::with_in_place(false, check_fn, handoff_fn)
+    }
+
+    fn with_in_place(
+        replaces_in_place: bool,
+        check_fn: impl FnMut(
+                &UpdateConfig,
+                &AtomicBool,
+                &AtomicBool,
+            ) -> Result<Option<StagedUpdate>, TransferError>
+            + Send
+            + 'static,
+        handoff_fn: impl FnMut(&UpdateConfig, &StagedUpdate, Lang) -> Result<(), UpdateError>
+            + Send
+            + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             check_calls: AtomicUsize::new(0),
             handoff_calls: AtomicUsize::new(0),
+            replaces_in_place,
             check_fn: Mutex::new(Box::new(check_fn)),
             handoff_fn: Mutex::new(Box::new(handoff_fn)),
         })
@@ -262,6 +280,10 @@ impl UpdateBackend for ScriptedBackend {
         self.handoff_calls.fetch_add(1, Ordering::SeqCst);
         let mut f = self.handoff_fn.lock().unwrap();
         f(config, staged, lang)
+    }
+
+    fn handoff_replaces_in_place(&self) -> bool {
+        self.replaces_in_place
     }
 }
 
@@ -1529,6 +1551,75 @@ fn pre_exit_revalidation_aborts_when_user_doc_appears_before_exit() {
             log_text.contains("handoff_aborted_install_dir_docs"),
             "log: {log_text}"
         );
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
+fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks_retry() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("unix-relaunch-failed");
+        let cfg = test_config(&dir);
+
+        let backend = ScriptedBackend::with_in_place(
+            true,
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| Err(UpdateError::LaunchFailed("exec failed".into())),
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+
+        ui.invoke_install_update();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Latest
+        });
+        assert!(!ui.get_update_installing());
+        assert!(!ui.get_update_busy());
+        assert!(ui.window().is_visible());
+        assert!(
+            ui.get_update_message().contains("Close and reopen Nosos"),
+            "expected EN close-and-reopen notice, got: {}",
+            ui.get_update_message()
+        );
+
+        // Switching language keeps the dismiss-only close-and-reopen notice localized in Arabic.
+        ui.invoke_dispatch("language".into(), "".into());
+        pump();
+        assert!(ui.get_ui_rtl());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Latest);
+        assert!(
+            ui.get_update_message().contains("أغلق نصوص وأعد فتحه"),
+            "expected AR close-and-reopen notice after language toggle, got: {}",
+            ui.get_update_message()
+        );
+
+        // Superseded process refuses further checks, retries, and installs.
+        ui.invoke_check_updates();
+        ui.invoke_retry_update();
+        ui.invoke_install_update();
+        pump();
+        assert_eq!(backend.check_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Latest);
+
+        // Dismiss hides the notice cleanly.
+        ui.invoke_dismiss_update();
+        pump();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
 
         editor.borrow_mut().closed();
         let _ = ui.hide();
