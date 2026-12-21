@@ -83,6 +83,14 @@ pub trait UpdateBackend: Send + Sync + 'static {
         staged: &StagedUpdate,
         lang: Lang,
     ) -> Result<(), UpdateError>;
+
+    /// Whether a successful [`Self::handoff`] has already replaced the
+    /// installation directory in place and launched the replacement binary
+    /// (true on Unix archive updates; false on Windows `--wait-pid` setup
+    /// handoffs that wait for this process to exit first).
+    fn handoff_replaces_in_place(&self) -> bool {
+        false
+    }
 }
 
 struct ProductionUpdateBackend;
@@ -106,6 +114,10 @@ impl UpdateBackend for ProductionUpdateBackend {
     ) -> Result<(), UpdateError> {
         let updater = Updater::new(config.clone());
         run_platform_handoff(&updater, staged, lang)
+    }
+
+    fn handoff_replaces_in_place(&self) -> bool {
+        cfg!(not(windows))
     }
 }
 
@@ -265,7 +277,7 @@ fn is_install_dir_blocked_error(err: &UpdateError) -> Option<BlockReason> {
         UpdateError::UnsafePath(detail)
             if detail.starts_with("refusing to replace install directory ") =>
         {
-            if detail.contains("contains user or modified file") {
+            if detail.contains("user or modified file") {
                 Some(BlockReason::InstallDirContainsDocs)
             } else {
                 Some(BlockReason::InstallDirScanIncomplete)
@@ -925,6 +937,18 @@ impl UpdateModel {
         self.status = StatusState::Blocked;
     }
 
+    /// Marks an in-place replacement handoff as completed, clearing the staged
+    /// update so Retry can never re-install or re-launch the already-installed
+    /// version.
+    pub fn handoff_completed(&mut self) {
+        self.installing = false;
+        self.staged = None;
+        self.blocked_reason = None;
+        self.last_error = None;
+        self.dismissed = false;
+        self.status = StatusState::Idle;
+    }
+
     /// Records a handoff failure without losing user state so the user can retry.
     /// Pre-replacement install-dir protection errors map cleanly back to
     /// [`StatusState::Blocked`] with a localized explanation.
@@ -940,6 +964,10 @@ impl UpdateModel {
         self.blocked_reason = None;
         match error {
             UpdateError::LaunchFailed(_) => {
+                // On Unix, LaunchFailed occurs only after the archive has
+                // already replaced the install directory; clear `staged` so
+                // Retry cannot re-install the same version.
+                self.staged = None;
                 self.last_error = None;
                 self.status = StatusState::RelaunchFailed;
             }
@@ -1442,13 +1470,53 @@ impl<W: UpdateHost> UpdateRuntime<W> {
             if shutdown.load(Ordering::SeqCst) {
                 return;
             }
+            let replaced_in_place = backend.handoff_replaces_in_place();
             let outcome = backend.handoff(&config, &staged, lang);
             let _ = weak_win.upgrade_in_event_loop(move |ui| match outcome {
                 Ok(()) => {
-                    // Defense-in-depth: revalidate on the UI thread right before exiting
-                    // so documents inside the install dir, newly appeared user files or
-                    // symlinks in any protected install dir, unsaved edits, or active
-                    // composition can never be lost.
+                    if replaced_in_place {
+                        // On Unix, `handoff_unix_archive` has already verified
+                        // the previous directory atomically post-rename, swapped
+                        // in the new version, and launched the replacement
+                        // executable. Clear `staged` immediately so Retry can
+                        // never re-install or re-launch the same version.
+                        if let Some(state_arc) = weak_state.upgrade() {
+                            if let Ok(mut state) = state_arc.lock() {
+                                state.model.handoff_completed();
+                                if ui.is_dirty() || ui.is_composing() {
+                                    state.installing_flag.store(false, Ordering::SeqCst);
+                                    let log_file = state.model.config().log_file.clone();
+                                    log_update_event(
+                                        log_file.as_deref(),
+                                        "WARN",
+                                        "handoff_completed_dirty_kept_open",
+                                        "document mutated or composing after in-place update; keeping window open without retryable staged update",
+                                    );
+                                    state.sync_ui(&ui);
+                                    return;
+                                }
+                                let log_file = state.model.config().log_file.clone();
+                                log_update_event(
+                                    log_file.as_deref(),
+                                    "INFO",
+                                    "handoff_succeeded",
+                                    &format!("version={} closing window cleanly", staged.version),
+                                );
+                                state.shutdown.store(true, Ordering::SeqCst);
+                            }
+                        } else if ui.is_dirty() || ui.is_composing() {
+                            ui.set_installing(false);
+                            return;
+                        }
+                        let _ = ui.hide();
+                        let _ = slint::quit_event_loop();
+                        return;
+                    }
+                    // Defense-in-depth (Windows `--wait-pid` / pre-exit handoff):
+                    // revalidate on the UI thread right before exiting so
+                    // documents inside the install dir, newly appeared user
+                    // files or symlinks in any protected install dir, unsaved
+                    // edits, or active composition can never be lost.
                     if let Some(state_arc) = weak_state.upgrade() {
                         if let Ok(mut state) = state_arc.lock() {
                             let in_install_dir = state
@@ -2861,5 +2929,70 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn plural_refusal_maps_to_docs_and_completed_handoff_clears_staged() {
+        let singular = UpdateError::UnsafePath(
+            "refusing to replace install directory /opt/Nosos: contains user or modified file /opt/Nosos/a.docx"
+                .to_owned(),
+        );
+        let plural = UpdateError::UnsafePath(
+            "refusing to replace install directory /opt/Nosos: contains 2 user or modified files (including /opt/Nosos/a.docx)"
+                .to_owned(),
+        );
+        let incomplete = UpdateError::UnsafePath(
+            "refusing to replace install directory /opt/Nosos: symlink found in install directory: /opt/Nosos/link"
+                .to_owned(),
+        );
+        assert_eq!(
+            is_install_dir_blocked_error(&singular),
+            Some(BlockReason::InstallDirContainsDocs)
+        );
+        assert_eq!(
+            is_install_dir_blocked_error(&plural),
+            Some(BlockReason::InstallDirContainsDocs)
+        );
+        assert_eq!(
+            is_install_dir_blocked_error(&incomplete),
+            Some(BlockReason::InstallDirScanIncomplete)
+        );
+
+        let mut model = UpdateModel::new(test_config(), true, Lang::En);
+        let staged = sample_staged("0.9.1");
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(10)),
+            ManualCheckAction::StartWorker
+        );
+        model.finish_check(Duration::from_secs(11), 0, Ok(Some(staged.clone())));
+        assert!(matches!(
+            model.begin_handoff_for_path(false, None),
+            HandoffDecision::Proceed(_)
+        ));
+        model.handoff_completed();
+        assert!(!model.is_installing());
+        assert!(!model.is_blocked_with_staged());
+        assert_eq!(
+            model.begin_handoff_for_path(false, None),
+            HandoffDecision::NoStagedUpdate
+        );
+
+        // LaunchFailed after in-place replacement also clears staged so Retry
+        // cannot re-install the already-installed version.
+        assert_eq!(
+            model.request_manual_check(Duration::from_secs(20)),
+            ManualCheckAction::StartWorker
+        );
+        model.finish_check(Duration::from_secs(21), 0, Ok(Some(staged)));
+        assert!(matches!(
+            model.begin_handoff_for_path(false, None),
+            HandoffDecision::Proceed(_)
+        ));
+        model.handoff_failed(UpdateError::LaunchFailed("exec failed".to_owned()));
+        assert!(!model.is_blocked_with_staged());
+        assert_eq!(
+            model.begin_handoff_for_path(false, None),
+            HandoffDecision::NoStagedUpdate
+        );
     }
 }
