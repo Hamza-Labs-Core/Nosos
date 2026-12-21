@@ -139,7 +139,10 @@ impl Recovery {
     /// Keep a copy of the document as it is now, unless the last one is of the
     /// same revision. The work is done on a worker.
     pub fn copy(&mut self, edit: &EditSession, path: Option<&Path>, stamp: Option<FileStamp>) {
-        if self.copied == Some(edit.revision()) || self.busy.swap(true, Ordering::AcqRel) {
+        // A copy that failed is tried again, though nothing changed: the
+        // folder may take it now.
+        let done = self.copied == Some(edit.revision()) && self.failed().is_none();
+        if done || self.busy.swap(true, Ordering::AcqRel) {
             return;
         }
         self.copied = Some(edit.revision());
@@ -493,8 +496,9 @@ mod tests {
             fs::remove_file(&folder).unwrap();
             fs::rename(&moved, &folder).unwrap();
         }
-        // A copy that is made again clears the failure.
-        window.copy(&typed("text again"), None, None);
+        // The same work is copied again once it can be, and that clears the
+        // failure.
+        window.copy(&typed("text"), None, None);
         window.wait();
         assert_eq!(window.failed(), None);
         assert!(lock.exists());
