@@ -38,9 +38,14 @@ export component ViewerWindow inherits Window {
     in property <string> update-message <=> view.update-message;
     in property <string> update-version <=> view.update-version;
     in property <bool> update-busy <=> view.update-busy;
+    in property <bool> update-installing <=> view.update-installing;
+    out property <bool> viewer-has-focus: view.viewer-has-focus;
+    out property <bool> update-banner-has-focus: view.update-banner-has-focus;
     callback check-updates <=> view.check-updates;
+    callback retry-update <=> view.retry-update;
     callback install-update <=> view.install-update;
     callback dismiss-update <=> view.dismiss-update;
+    public function focus-update-banner() -> bool { return view.focus-update-banner(); }
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;
@@ -143,9 +148,15 @@ export component EditorWindow inherits Window {
     in property <string> update-message <=> view.update-message;
     in property <string> update-version <=> view.update-version;
     in property <bool> update-busy <=> view.update-busy;
+    in property <bool> update-installing <=> view.update-installing;
+    out property <bool> has-composition: view.has-composition;
+    out property <bool> editor-has-focus: view.editor-has-focus;
+    out property <bool> update-banner-has-focus: view.update-banner-has-focus;
     callback check-updates <=> view.check-updates;
+    callback retry-update <=> view.retry-update;
     callback install-update <=> view.install-update;
     callback dismiss-update <=> view.dismiss-update;
+    public function focus-update-banner() -> bool { return view.focus-update-banner(); }
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;

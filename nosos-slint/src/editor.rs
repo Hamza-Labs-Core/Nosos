@@ -13,7 +13,10 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -193,6 +196,7 @@ pub struct EditorController {
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
     updater: Option<crate::update::UpdateHandle>,
+    update_installing: Arc<AtomicBool>,
 }
 
 /// No recovery copy can be kept. The notice says why.
@@ -361,6 +365,7 @@ impl EditorController {
             offers: vec![],
             timer: None,
             updater: None,
+            update_installing: Arc::new(AtomicBool::new(false)),
         };
         editor.go(0, 0, None, false)?;
         editor.introduce();
@@ -546,9 +551,41 @@ impl EditorController {
         &self.edit
     }
 
-    pub fn attach(mut self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+    fn is_update_installing(&self, ui: &EditorWindow) -> bool {
+        self.update_installing.load(Ordering::SeqCst) || ui.get_update_installing()
+    }
+
+    pub fn attach(self, ui: &EditorWindow) -> Rc<RefCell<Self>> {
+        self.attach_with_update_hook(ui, crate::update::attach_editor)
+    }
+
+    /// Attaches the editor controller to `ui` with an injectable update backend
+    /// so integration tests exercise every real production callback.
+    pub fn attach_with_updater(
+        self,
+        ui: &EditorWindow,
+        config: maktab_kit::update::UpdateConfig,
+        installed: bool,
+        backend: Arc<dyn crate::update::UpdateBackend>,
+    ) -> Rc<RefCell<Self>> {
+        self.attach_with_update_hook(ui, move |ui, installing| {
+            Some(crate::update::attach_editor_with_backend(
+                ui, config, installed, installing, backend,
+            ))
+        })
+    }
+
+    fn attach_with_update_hook(
+        mut self,
+        ui: &EditorWindow,
+        attach_updater: impl FnOnce(
+            &EditorWindow,
+            Arc<AtomicBool>,
+        ) -> Option<crate::update::UpdateHandle>,
+    ) -> Rc<RefCell<Self>> {
         self.sync(ui, None);
         self.offer(ui);
+        let installing_flag = self.update_installing.clone();
         let shared = Rc::new(RefCell::new(self));
         if shared.borrow().recovery.is_some() {
             let timer = slint::Timer::default();
@@ -561,6 +598,9 @@ impl EditorController {
                 let Ok(mut editor) = editor.try_borrow_mut() else {
                     return;
                 };
+                if editor.is_update_installing(&ui) {
+                    return;
+                }
                 if editor.keep_copy() {
                     editor.sync(&ui, None);
                 }
@@ -572,6 +612,15 @@ impl EditorController {
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    if cmd.as_str() != "refresh" {
+                        tracing::debug!(
+                            cmd = %cmd,
+                            "blocked editor command while update installation is in progress"
+                        );
+                    }
+                    return;
+                }
                 let error = editor
                     .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
                     .err();
@@ -583,6 +632,20 @@ impl EditorController {
         ui.on_input_edited(move |text, caret| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor input edit while update installation is in progress"
+                    );
+                    if let Ok(current) = editor.text() {
+                        let anchor = editor.input_anchor(current.len());
+                        ui.invoke_sync_input(
+                            current.into(),
+                            anchor as i32,
+                            editor.cursor.range.focus.offset as i32,
+                        );
+                    }
+                    return;
+                }
                 let error = editor
                     .transact(|e| e.input_edited(text.as_str(), caret))
                     .err();
@@ -594,6 +657,12 @@ impl EditorController {
         ui.on_select_offsets(move |anchor, caret| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor selection update while update installation is in progress"
+                    );
+                    return;
+                }
                 let error = editor.select_offsets(anchor, caret).err();
                 editor.sync(&ui, error);
             }
@@ -603,6 +672,12 @@ impl EditorController {
         ui.on_hit(move |x, y, extend| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    tracing::debug!(
+                        "blocked editor pointer hit while update installation is in progress"
+                    );
+                    return;
+                }
                 let error = editor.hit(x, y, extend).err();
                 editor.sync(&ui, error);
             }
@@ -620,14 +695,25 @@ impl EditorController {
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
-        shared.borrow_mut().updater = crate::update::attach_editor(ui);
+        shared.borrow_mut().updater = attach_updater(ui, installing_flag.clone());
         let weak = ui.as_weak();
+        let c_close = Rc::downgrade(&shared);
         ui.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
+                if installing_flag.load(Ordering::SeqCst) || ui.get_update_installing() {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
                 if !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
                 if !ui.get_state().dirty {
+                    if let Some(editor) = c_close.upgrade() {
+                        if let Ok(editor) = editor.try_borrow() {
+                            if let Some(updater) = &editor.updater {
+                                updater.shutdown();
+                            }
+                        }
+                    }
                     return CloseRequestResponse::HideWindow;
                 }
                 ui.set_dialog("close".into());
@@ -642,6 +728,9 @@ impl EditorController {
     // The session uses copy-on-write snapshots. Keep the previous revision and
     // both stacks alive until the candidate has a complete, addressable layout.
     fn transact(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        if self.update_installing.load(Ordering::SeqCst) {
+            return Err("update installation in progress");
+        }
         let previous = self.edit.clone();
         let before = self.cursor;
         let typing = self.typing.clone();

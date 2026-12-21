@@ -3,7 +3,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
-    Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip,
+    Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
@@ -149,7 +149,12 @@ export component DocumentEditor inherits Rectangle {
     in property <string> update-message;
     in property <string> update-version;
     in property <bool> update-busy;
+    in property <bool> update-installing: false;
+    out property <bool> has-composition: keys.preedit-text != "";
+    out property <bool> editor-has-focus: keys.has-focus;
+    out property <bool> update-banner-has-focus: banner-scope.has-focus;
     callback check-updates();
+    callback retry-update();
     callback install-update();
     callback dismiss-update();
     in property <[bool]> installed;
@@ -171,7 +176,18 @@ export component DocumentEditor inherits Rectangle {
     forward-focus: keys;
     init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
-    public function focus-editor() { keys.focus(); root.blink = true; }
+    changed update-installing => { if self.update-installing { keys.clear-focus(); } }
+    public function focus-editor() {
+        if root.update-installing { return; }
+        keys.focus();
+        root.blink = true;
+    }
+    public function focus-update-banner() -> bool {
+        if !update-banner.shown || root.dialog != "" || root.update-installing { return false; }
+        if !root.flush-composition() { return false; }
+        banner-scope.focus();
+        return true;
+    }
     public function sync-input(value: string, anchor: int, caret: int) {
         keys.text = value;
         keys.set-selection-offsets(anchor, caret);
@@ -179,6 +195,7 @@ export component DocumentEditor inherits Rectangle {
     public function flush-composition() -> bool {
         let pending = keys.preedit-text;
         if pending == "" { return true; }
+        if root.update-installing { return false; }
         // End the native composition before dispatch changes the target selection.
         keys.clear-focus();
         root.command("commit", pending);
@@ -186,6 +203,12 @@ export component DocumentEditor inherits Rectangle {
         return root.notice == "";
     }
     public function dispatch(name: string, value: string) {
+        if root.update-installing {
+            if name == "check-updates" { root.check-updates(); }
+            else if name == "window-minimize" { root.chrome("minimize"); }
+            else if name == "window-maximize" { root.chrome("maximize"); }
+            return;
+        }
         if !root.flush-composition() { return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
@@ -330,25 +353,77 @@ export component DocumentEditor inherits Rectangle {
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;
-        chrome(action) => { root.chrome(action); }
+        chrome(action) => {
+            if !root.update-installing || action == "minimize" || action == "maximize" {
+                root.chrome(action);
+            }
+        }
         command(i) => { root.dispatch(root.actions[i].id, root.actions[i].value); }
-        launch(index) => { root.launch(index); }
+        launch(index) => { if !root.update-installing { root.launch(index); } }
         filter(items, query) => { return root.filter-commands(items, query); }
         save => { root.dispatch("save",""); }
         toggle-theme => { root.dispatch("theme",""); }
         toggle-language => { root.dispatch("language",""); }
     }
-    update-banner := UpdateBanner {
+    banner-scope := FocusScope {
         y: 40px;
         x: 0px;
         width: root.width;
-        phase: root.update-phase;
-        message: root.update-message;
-        available-version: root.update-version;
-        busy: root.update-busy;
-        check-updates => { root.check-updates(); }
-        install-update => { root.install-update(); }
-        dismiss => { root.dismiss-update(); }
+        height: update-banner.height;
+        enabled: update-banner.shown;
+        focus-on-click: false;
+        accessible-role: groupbox;
+        accessible-label: update-banner.display-message;
+        capture-key-pressed(e) => {
+            if e.text == Key.F6 {
+                TooltipState.hide();
+                root.focus-editor();
+                return accept;
+            }
+            if e.text == Key.Escape {
+                TooltipState.hide();
+                if (root.update-phase == UpdatePhase.checking || root.update-phase == UpdatePhase.downloading) && !root.update-installing {
+                    root.dismiss-update();
+                }
+                root.focus-editor();
+                return accept;
+            }
+            return reject;
+        }
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") && self.has-focus && !root.update-busy {
+                if root.update-phase == UpdatePhase.available {
+                    root.install-update();
+                    return accept;
+                }
+                if root.update-phase == UpdatePhase.paused || root.update-phase == UpdatePhase.blocked
+                    || root.update-phase == UpdatePhase.failed || root.update-phase == UpdatePhase.relaunch-failed {
+                    root.retry-update();
+                    return accept;
+                }
+                if root.update-phase == UpdatePhase.latest {
+                    root.dismiss-update();
+                    root.focus-editor();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+        update-banner := UpdateBanner {
+            width: parent.width;
+            phase: root.update-phase;
+            message: root.update-message;
+            available-version: root.update-version;
+            busy: root.update-busy;
+            check-updates => { root.retry-update(); }
+            install-update => { root.install-update(); }
+            dismiss => { root.dismiss-update(); root.focus-editor(); }
+        }
+        if self.has-focus && update-banner.shown: Rectangle {
+            border-width: 2px;
+            border-color: Tokens.focus;
+            background: transparent;
+        }
     }
     main := Rectangle {
         y: 40px + update-banner.height; height: root.height - 40px - update-banner.height;
@@ -363,13 +438,13 @@ export component DocumentEditor inherits Rectangle {
             for tool[i] in ["undo","redo"]: IconButton {
                 x: root.at(15px + i * 34px,self.width); y: 8px;
                 icon: i == 0 ? EditIcons.undo : EditIcons.redo; directional: true;
-                enabled: i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing;
+                enabled: !root.update-installing && (i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing);
                 text: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
                 shortcut: i == 0 ? "Ctrl+Z" : "Ctrl+Y";
                 clicked => { root.dispatch(tool,""); }
             }
             Pick {
-                before-open => { return root.flush-composition(); }
+                before-open => { return !root.update-installing && root.flush-composition(); }
                 p: root.p; rtl: root.ar; chip: true;
                 x: root.at(96px,self.width); y: 7px; width: 112px; height: 30px;
                 choices: root.ar ? ["نص عادي","عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5","عنوان 6"] :
@@ -384,6 +459,7 @@ export component DocumentEditor inherits Rectangle {
                 {id:"strike",on:root.state.strike,icon:FormatIcons.strikethrough,keys:""}
             ]: IconButton {
                 x: root.at(227px + i * 34px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: tool.icon; checked: tool.on; shortcut: tool.keys;
                 text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
@@ -396,18 +472,21 @@ export component DocumentEditor inherits Rectangle {
                 {id:"justify",icon:FormatIcons.justify}
             ]: IconButton {
                 x: root.at(373px + i * 34px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: tool.icon; checked: root.state.align == tool.id;
                 text: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
             for tool[i] in ["rtl","ltr"]: IconButton {
                 x: root.at(523px + i * 34px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: i == 0 ? FormatIcons.paragraph-rtl : FormatIcons.paragraph-ltr;
                 text: root.direction-label(i); checked: root.state.rtl == (i == 0);
                 clicked => { root.dispatch(tool,""); }
             }
             for tool[i] in ["bullet","decimal"]: IconButton {
                 x: root.at(627px + i * 34px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: i == 0 ? FormatIcons.bullets : FormatIcons.numbering; directional: true;
                 checked: root.state.list == tool;
                 text: root.ar ? ["قائمة نقطية","قائمة مرقمة"][i] : ["Bulleted list","Numbered list"][i];
@@ -415,22 +494,26 @@ export component DocumentEditor inherits Rectangle {
             }
             IconButton {
                 x: root.at(705px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: InsertIcons.table; text: root.ar ? "إدراج جدول" : "Insert table";
                 clicked => { root.dispatch("table",""); }
             }
             IconButton {
                 x: root.at(739px,self.width); y: 8px;
+                enabled: !root.update-installing;
                 icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break"; shortcut: "Ctrl+Enter";
                 clicked => { root.dispatch("break",""); }
             }
             // Save as and Export sit at the end of the ribbon.
             IconButton {
                 x: root.ar ? 48px : parent.width - 48px - self.width; y: 8px;
+                enabled: !root.update-installing;
                 icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as"; shortcut: "Ctrl+Shift+S";
                 clicked => { root.dispatch("save-as",""); }
             }
             IconButton {
                 x: root.ar ? 14px : parent.width - 14px - self.width; y: 8px;
+                enabled: !root.update-installing;
                 icon: AppIcons.export; text: root.ar ? "تصدير" : "Export";
                 clicked => { root.dispatch("export",""); }
             }
@@ -510,18 +593,28 @@ export component DocumentEditor inherits Rectangle {
                             color: transparent; selection-background-color: transparent;
                             selection-foreground-color: transparent; text-cursor-width: 0px;
                             font-size: max(1px,root.state.size * root.scale * 1px);
+                            read-only: root.update-installing;
+                            enabled: !root.update-installing;
                             accessible-role: text-input;
                             accessible-label: root.ar ? "نص المستند" : "Document text";
                             accessible-value: self.text;
                             accessible-action-set-selection-offsets(anchor, caret) => {
-                                if root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
+                                if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
                             }
                             accessible-action-set-value(value) => {
-                                root.dispatch("paragraph-text", value);
+                                if !root.update-installing { root.dispatch("paragraph-text", value); }
                             }
                             cursor-position-changed(pos) => { self.cursor-x = pos.x; }
-                            edited => { root.input-edited(self.text, self.cursor-position-byte-offset); root.blink = true; }
+                            edited => {
+                                if !root.update-installing {
+                                    root.input-edited(self.text, self.cursor-position-byte-offset);
+                                    root.blink = true;
+                                }
+                            }
                             key-pressed(e) => {
+                                if root.update-installing {
+                                    return accept;
+                                }
                                 if root.dialog != "" {
                                     if e.text == Key.Escape { root.dispatch("cancel",""); }
                                     return accept;
@@ -535,7 +628,13 @@ export component DocumentEditor inherits Rectangle {
                                 let ctrl = e.modifiers.control;
                                 let shift = e.modifiers.shift;
                                 let extend = shift ? "extend" : "";
-                                if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
+                                if e.text == Key.F6 {
+                                    if !root.focus-update-banner() { return reject; }
+                                }
+                                else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
+                                    if !root.focus-update-banner() { return reject; }
+                                }
+                                else if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
                                 else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
                                 else if e.text == Key.UpArrow { root.dispatch("up",extend); }
                                 else if e.text == Key.DownArrow { root.dispatch("down",extend); }
@@ -600,13 +699,13 @@ export component DocumentEditor inherits Rectangle {
                             TouchArea {
                                 mouse-cursor: text;
                                 pointer-event(e) => {
-                                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.flush-composition() {
+                                    if !root.update-installing && e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.flush-composition() {
                                         root.focus-editor();
                                         root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,false);
                                     }
                                 }
                                 moved => {
-                                    if self.pressed && root.flush-composition() { root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,true); }
+                                    if !root.update-installing && self.pressed && root.flush-composition() { root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,true); }
                                 }
                                 scroll-event(e) => {
                                     scroll.content-y = clamp(scroll.content-y + e.delta-y, scroll.height - scroll.content-height, 0px);
@@ -633,21 +732,21 @@ export component DocumentEditor inherits Rectangle {
                         width: 243px; height: max(workspace.height, 326px); background: root.p.page;
                         Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 13px; en: "Typography"; ar: "الخط"; }
                         Pick {
-                            before-open => { return root.flush-composition(); }
+                            before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
                             choices: ["Noto Naskh Arabic","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                             hint: root.ar ? "نوع الخط" : "Font family";
                             value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
                         }
                         Pick {
-                            before-open => { return root.flush-composition(); }
+                            before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: root.ar ? 125px : 14px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
                             choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
                             hint: root.ar ? "حجم الخط" : "Font size";
                             value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
                         }
                         Pick {
-                            before-open => { return root.flush-composition(); }
+                            before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: root.ar ? 14px : 125px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
                             choices: ["1","1.15","1.5","1.9","2","2.5"];
                             hint: root.ar ? "تباعد الأسطر" : "Line spacing";
@@ -659,6 +758,7 @@ export component DocumentEditor inherits Rectangle {
                             x: 14px; y: 164px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
                             for lang[i] in [0,1]: IconButton {
+                                enabled: !root.update-installing;
                                 text: root.direction-label(i);
                                 icon: i == 0 ? FormatIcons.paragraph-rtl : FormatIcons.paragraph-ltr;
                                 x: (i == 0) == root.ar ? 108px : 3px;
@@ -675,6 +775,7 @@ export component DocumentEditor inherits Rectangle {
                                 {id:"end-align",icon:root.state.rtl ? {path:FormatIcons.align-end.mirrored} : FormatIcons.align-end},
                                 {id:"justify",icon:FormatIcons.justify}
                             ]: IconButton {
+                                enabled: !root.update-installing;
                                 x: 3px + (root.ar ? 3 - i : i) * 52px;
                                 y: 3px; width: 52px; height: 24px; checked: root.state.align == align.id;
                                 icon: align.icon;

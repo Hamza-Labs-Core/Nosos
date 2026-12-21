@@ -6,7 +6,7 @@ import { LineEdit, ListView, Slider, Palette as Scheme } from "std-widgets.slint
 // fonts of nosos-text.
 import {
     Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, StateIcon,
-    StateKind, Icon, AppIcons, EditIcons, UpdateBanner, UpdatePhase,
+    StateKind, Icon, AppIcons, EditIcons, TooltipState, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 export struct SheetSize { w: float, h: float, offset: float }
@@ -41,7 +41,11 @@ export component DocumentViewer inherits Rectangle {
     in property <string> update-message;
     in property <string> update-version;
     in property <bool> update-busy;
+    in property <bool> update-installing: false;
+    out property <bool> viewer-has-focus: keys.has-focus;
+    out property <bool> update-banner-has-focus: banner-scope.has-focus;
     callback check-updates();
+    callback retry-update();
     callback install-update();
     callback dismiss-update();
     in property <[bool]> installed;
@@ -121,6 +125,11 @@ export component DocumentViewer inherits Rectangle {
     }
     // Opens the command palette (Ctrl+K).
     public function open-palette() { bar.open-palette(); }
+    public function focus-update-banner() -> bool {
+        if !update-banner.shown || root.update-installing { return false; }
+        banner-scope.focus();
+        return true;
+    }
     function zoom-in() { root.zoom = min(4, root.scale * 1.2); }
     function zoom-out() { root.zoom = max(0.25, root.scale / 1.2); }
     public function run(id: string, value: string) {
@@ -190,6 +199,8 @@ export component DocumentViewer inherits Rectangle {
     ];
     keys := FocusScope {
         key-pressed(e) => {
+            if e.text == Key.F6 && root.focus-update-banner() { return accept; }
+            if e.modifiers.alt && !e.modifiers.control && (e.text == "u" || e.text == "U" || e.text == "ع") && root.focus-update-banner() { return accept; }
             if e.modifiers.control && (e.text == "f" || e.text == "F") { query.focus(); return accept; }
             if e.modifiers.control && (e.text == "c" || e.text == "C") { root.copy(); return accept; }
             if e.modifiers.control && (e.text == "o" || e.text == "O") && root.welcome && root.can-browse && !root.opening { root.open-file(""); return accept; }
@@ -217,14 +228,62 @@ export component DocumentViewer inherits Rectangle {
             filter(items, query) => { return root.filter-commands(items, query); }
             toggle-theme => { root.dark = !root.dark; }
         }
-        UpdateBanner {
-            phase: root.update-phase;
-            message: root.update-message;
-            available-version: root.update-version;
-            busy: root.update-busy;
-            check-updates => { root.check-updates(); }
-            install-update => { root.install-update(); }
-            dismiss => { root.dismiss-update(); }
+        banner-scope := FocusScope {
+            height: update-banner.height;
+            enabled: update-banner.shown;
+            focus-on-click: false;
+            accessible-role: groupbox;
+            accessible-label: update-banner.display-message;
+            capture-key-pressed(e) => {
+                if e.text == Key.F6 {
+                    TooltipState.hide();
+                    keys.focus();
+                    return accept;
+                }
+                if e.text == Key.Escape {
+                    TooltipState.hide();
+                    if (root.update-phase == UpdatePhase.checking || root.update-phase == UpdatePhase.downloading) && !root.update-installing {
+                        root.dismiss-update();
+                    }
+                    keys.focus();
+                    return accept;
+                }
+                return reject;
+            }
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == " ") && self.has-focus && !root.update-busy {
+                    if root.update-phase == UpdatePhase.available {
+                        root.install-update();
+                        return accept;
+                    }
+                    if root.update-phase == UpdatePhase.paused || root.update-phase == UpdatePhase.blocked
+                        || root.update-phase == UpdatePhase.failed || root.update-phase == UpdatePhase.relaunch-failed {
+                        root.retry-update();
+                        return accept;
+                    }
+                    if root.update-phase == UpdatePhase.latest {
+                        root.dismiss-update();
+                        keys.focus();
+                        return accept;
+                    }
+                }
+                return reject;
+            }
+            update-banner := UpdateBanner {
+                width: parent.width;
+                phase: root.update-phase;
+                message: root.update-message;
+                available-version: root.update-version;
+                busy: root.update-busy;
+                check-updates => { root.retry-update(); }
+                install-update => { root.install-update(); }
+                dismiss => { root.dismiss-update(); keys.focus(); }
+            }
+            if self.has-focus && update-banner.shown: Rectangle {
+                border-width: 2px;
+                border-color: Tokens.focus;
+                background: transparent;
+            }
         }
         // The ribbon: copy, zoom and the search of the document.
         Rectangle {
