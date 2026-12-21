@@ -93,7 +93,19 @@ pub trait UpdateBackend: Send + Sync + 'static {
     }
 }
 
-struct ProductionUpdateBackend;
+struct ProductionUpdateBackend {
+    #[cfg(windows)]
+    active_setup: Mutex<Option<(String, std::process::Child)>>,
+}
+
+impl ProductionUpdateBackend {
+    fn new() -> Self {
+        Self {
+            #[cfg(windows)]
+            active_setup: Mutex::new(None),
+        }
+    }
+}
 
 impl UpdateBackend for ProductionUpdateBackend {
     fn check_and_stage(
@@ -113,7 +125,14 @@ impl UpdateBackend for ProductionUpdateBackend {
         lang: Lang,
     ) -> Result<(), UpdateError> {
         let updater = Updater::new(config.clone());
-        run_platform_handoff(&updater, staged, lang)
+        #[cfg(windows)]
+        {
+            self.handoff_windows(&updater, staged, lang)
+        }
+        #[cfg(not(windows))]
+        {
+            run_platform_handoff(&updater, staged, lang)
+        }
     }
 
     fn handoff_replaces_in_place(&self) -> bool {
@@ -316,6 +335,19 @@ fn blocked_install_dir_scan_incomplete_message(lang: Lang) -> &'static str {
         }
         Lang::Ar => {
             "تعذّر التحقق من خلو مجلد تثبيت نصوص من مستندات المستخدم. افحص المجلد وانقل أي مستندات إلى مجلد آخر قبل التحديث."
+        }
+    }
+}
+
+fn format_manual_reopen_after_update(lang: Lang) -> String {
+    match lang {
+        Lang::Ar => {
+            "تم تثبيت التحديث، لكن تعذّر إعادة فتح نصوص تلقائيًا. أغلق نصوص وأعد فتحه لاستخدام الإصدار الجديد."
+                .to_owned()
+        }
+        Lang::En => {
+            "The update was installed, but Nosos could not reopen automatically. Close and reopen Nosos to use the new version."
+                .to_owned()
         }
     }
 }
@@ -547,6 +579,12 @@ impl UpdateModel {
         self.installing || self.status == StatusState::Closing
     }
 
+    /// Returns whether this process's installation directory was already
+    /// replaced in place (Unix/macOS archive swap), superseding this process.
+    pub fn is_replaced_in_place(&self) -> bool {
+        self.replaced_in_place
+    }
+
     /// Returns whether the banner is blocked on unsaved edits with a staged update ready.
     pub fn is_blocked_with_staged(&self) -> bool {
         self.status == StatusState::Blocked && self.staged.is_some()
@@ -571,6 +609,14 @@ impl UpdateModel {
     pub fn banner_view(&self) -> BannerView {
         if self.dismissed || self.status == StatusState::Idle {
             return BannerView::hidden();
+        }
+        if self.replaced_in_place && self.status == StatusState::RelaunchFailed {
+            return BannerView {
+                phase: UpdatePhase::Latest,
+                message: format_manual_reopen_after_update(self.lang),
+                version: String::new(),
+                busy: false,
+            };
         }
         let version = match &self.status {
             StatusState::Available(v) => v.clone(),
@@ -728,7 +774,7 @@ impl UpdateModel {
 
     /// Marks the active check as downloading a verified release payload.
     pub fn mark_downloading(&mut self) {
-        if self.is_installing() {
+        if self.is_installing() || self.replaced_in_place {
             return;
         }
         self.downloading = true;
@@ -771,8 +817,10 @@ impl UpdateModel {
         let kind = self.in_flight.take().unwrap_or(CheckKind::Manual);
         self.downloading = false;
         self.startup_check_pending = false;
-        if self.is_installing() {
-            tracing::debug!("discarding late check completion while installation is in progress");
+        if self.is_installing() || self.replaced_in_place {
+            tracing::debug!(
+                "discarding late check completion while installation is in progress or superseded"
+            );
             return;
         }
         self.blocked_reason = None;
@@ -854,6 +902,9 @@ impl UpdateModel {
         dirty: bool,
         document_path: Option<&Path>,
     ) -> HandoffDecision {
+        if self.replaced_in_place {
+            return HandoffDecision::NoStagedUpdate;
+        }
         if self.in_flight.is_some() || self.is_installing() {
             return HandoffDecision::Busy;
         }
@@ -1337,12 +1388,16 @@ impl<W: UpdateHost> UpdateRuntime<W> {
             let Ok(state) = self.state.lock() else {
                 return;
             };
-            if state.model.is_installing() {
+            if state.model.is_installing() || state.model.is_replaced_in_place() {
                 log_update_event(
                     state.model.config().log_file.as_deref(),
                     "INFO",
                     "banner_retry_rejected",
-                    "installation handoff in progress",
+                    if state.model.is_replaced_in_place() {
+                        "installation already replaced in place"
+                    } else {
+                        "installation handoff in progress"
+                    },
                 );
                 return;
             }
@@ -1379,7 +1434,10 @@ impl<W: UpdateHost> UpdateRuntime<W> {
             let Ok(state) = self.state.lock() else {
                 return;
             };
-            if state.model.is_installing() || state.model.in_flight().is_some() {
+            if state.model.is_installing()
+                || state.model.is_replaced_in_place()
+                || state.model.in_flight().is_some()
+            {
                 return;
             }
         }
@@ -1692,21 +1750,108 @@ impl<W: UpdateHost> Drop for UpdateRuntime<W> {
 }
 
 #[cfg(windows)]
-fn run_platform_handoff(
-    updater: &Updater,
-    staged: &StagedUpdate,
-    lang: Lang,
+trait SetupChild {
+    fn poll_exit(&mut self) -> std::io::Result<Option<std::process::ExitStatus>>;
+}
+
+#[cfg(windows)]
+impl SetupChild for std::process::Child {
+    fn poll_exit(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.try_wait()
+    }
+}
+
+#[cfg(windows)]
+fn check_or_spawn_windows_setup_with<C: SetupChild>(
+    slot: &mut Option<(String, C)>,
+    version: &str,
+    log_file: Option<&Path>,
+    spawn: impl FnOnce() -> Result<Option<C>, UpdateError>,
 ) -> Result<(), UpdateError> {
-    let protected_dirs =
-        protected_install_dirs_for(&updater.config().install_dir, &managed_install_dirs());
-    guard_install_dirs_before_replacement(&protected_dirs)?;
-    let result = updater.handoff_windows_in_app(staged, lang)?;
-    tracing::info!(
-        version = %staged.version,
-        ?result,
-        "launched Windows maktab-setup in-app installer"
-    );
+    if let Some((active_version, child)) = slot.as_mut() {
+        match child.poll_exit() {
+            Ok(None) => {
+                if active_version == version {
+                    log_update_event(
+                        log_file,
+                        "INFO",
+                        "handoff_reusing_waiting_setup",
+                        &format!(
+                            "version={version} existing --wait-pid installer is still waiting for Nosos to exit"
+                        ),
+                    );
+                    return Ok(());
+                }
+                return Err(UpdateError::LaunchFailed(format!(
+                    "an installer for version {active_version} is already waiting for Nosos to exit"
+                )));
+            }
+            Ok(Some(status)) => {
+                log_update_event(
+                    log_file,
+                    "INFO",
+                    "previous_setup_exited",
+                    &format!("version={active_version} status={status}"),
+                );
+                *slot = None;
+            }
+            Err(err) => {
+                return Err(UpdateError::LaunchFailed(format!(
+                    "failed to inspect active installer process: {err}"
+                )));
+            }
+        }
+    }
+
+    if let Some(child) = spawn()? {
+        *slot = Some((version.to_owned(), child));
+    }
     Ok(())
+}
+
+#[cfg(windows)]
+fn check_or_spawn_windows_setup(
+    slot: &mut Option<(String, std::process::Child)>,
+    version: &str,
+    log_file: Option<&Path>,
+    spawn: impl FnOnce() -> Result<maktab_kit::update::WindowsHandoffResult, UpdateError>,
+) -> Result<(), UpdateError> {
+    check_or_spawn_windows_setup_with(slot, version, log_file, || {
+        let result = spawn()?;
+        tracing::info!(
+            version = %version,
+            ?result,
+            "launched Windows maktab-setup in-app installer"
+        );
+        match result {
+            maktab_kit::update::WindowsHandoffResult::Launched(child) => Ok(Some(child)),
+            _ => Ok(None),
+        }
+    })
+}
+
+#[cfg(windows)]
+impl ProductionUpdateBackend {
+    fn handoff_windows(
+        &self,
+        updater: &Updater,
+        staged: &StagedUpdate,
+        lang: Lang,
+    ) -> Result<(), UpdateError> {
+        let protected_dirs =
+            protected_install_dirs_for(&updater.config().install_dir, &managed_install_dirs());
+        guard_install_dirs_before_replacement(&protected_dirs)?;
+        let mut slot = self
+            .active_setup
+            .lock()
+            .map_err(|_| UpdateError::LaunchFailed("active setup tracker poisoned".into()))?;
+        check_or_spawn_windows_setup(
+            &mut slot,
+            &staged.version,
+            updater.config().log_file.as_deref(),
+            || updater.handoff_windows_in_app(staged, lang),
+        )
+    }
 }
 
 #[cfg(not(windows))]
@@ -1844,7 +1989,7 @@ fn attach_host<W: UpdateHost>(
         installed,
         installing_flag,
         open_document_path,
-        Arc::new(ProductionUpdateBackend),
+        Arc::new(ProductionUpdateBackend::new()),
     ))
 }
 
@@ -2813,7 +2958,7 @@ mod tests {
 
         // 2. ProductionUpdateBackend::handoff aborts at the pre-replacement boundary BEFORE
         // touching the staged installer (which doesn't even exist on disk here).
-        let backend = ProductionUpdateBackend;
+        let backend = ProductionUpdateBackend::new();
         let err = backend
             .handoff(&cfg, &staged, Lang::En)
             .expect_err("production handoff must abort before replacement when user docs exist");
@@ -3047,5 +3192,213 @@ mod tests {
             win_model.begin_handoff_for_path(false, None),
             HandoffDecision::Proceed(_)
         ));
+    }
+
+    #[test]
+    fn unix_post_replacement_relaunch_failed_shows_bilingual_dismiss_only_notice_while_pre_replacement_keeps_retry(
+    ) {
+        let staged = sample_staged("0.2.0");
+
+        // 1. Unix post-replacement LaunchFailed -> dismiss-only notice (UpdatePhase::Latest)
+        //    in EN and AR, keeping the localized message across language changes.
+        let mut unix_model = UpdateModel::new(test_config(), true, Lang::En);
+        assert_eq!(
+            unix_model.request_manual_check(Duration::from_secs(10)),
+            ManualCheckAction::StartWorker
+        );
+        unix_model.finish_check(Duration::from_secs(11), 0, Ok(Some(staged.clone())));
+        assert!(matches!(
+            unix_model.begin_handoff_for_path(false, None),
+            HandoffDecision::Proceed(_)
+        ));
+        unix_model.handoff_failed_with_replacement(
+            UpdateError::LaunchFailed("exec failed".to_owned()),
+            true,
+        );
+
+        let en_view = unix_model.banner_view();
+        assert_eq!(en_view.phase, UpdatePhase::Latest);
+        assert!(!en_view.busy);
+        assert!(en_view.version.is_empty());
+        assert!(
+            en_view.message.contains("Close and reopen Nosos"),
+            "expected EN manual-reopen notice, got: {}",
+            en_view.message
+        );
+
+        assert!(unix_model.set_lang(Lang::Ar));
+        let ar_view = unix_model.banner_view();
+        assert_eq!(ar_view.phase, UpdatePhase::Latest);
+        assert!(
+            ar_view.message.contains("أغلق نصوص وأعد فتحه"),
+            "expected AR manual-reopen notice, got: {}",
+            ar_view.message
+        );
+
+        assert!(unix_model.set_lang(Lang::En));
+        let en_again = unix_model.banner_view();
+        assert_eq!(en_again.phase, UpdatePhase::Latest);
+        assert!(en_again.message.contains("Close and reopen Nosos"));
+
+        // Dismissible cleanly while remaining superseded.
+        unix_model.dismiss();
+        assert_eq!(unix_model.banner_view().phase, UpdatePhase::Idle);
+        assert_eq!(
+            unix_model.request_manual_check(Duration::from_secs(100)),
+            ManualCheckAction::BlockedInstalling
+        );
+
+        // 2. Unix pre-replacement failure (non-LaunchFailed) still offers Retry.
+        let mut unix_pre_err = UpdateModel::new(test_config(), true, Lang::En);
+        assert_eq!(
+            unix_pre_err.request_manual_check(Duration::from_secs(10)),
+            ManualCheckAction::StartWorker
+        );
+        unix_pre_err.finish_check(Duration::from_secs(11), 0, Ok(Some(staged.clone())));
+        assert!(matches!(
+            unix_pre_err.begin_handoff_for_path(false, None),
+            HandoffDecision::Proceed(_)
+        ));
+        unix_pre_err
+            .handoff_failed_with_replacement(UpdateError::Io("extract failed".to_owned()), true);
+        assert_eq!(unix_pre_err.banner_view().phase, UpdatePhase::Failed);
+        assert!(unix_pre_err.staged().is_some());
+
+        // 3. Windows LaunchFailed (pre-replacement) still offers Retry (RelaunchFailed).
+        let mut win_model = UpdateModel::new(test_config(), true, Lang::En);
+        assert_eq!(
+            win_model.request_manual_check(Duration::from_secs(10)),
+            ManualCheckAction::StartWorker
+        );
+        win_model.finish_check(Duration::from_secs(11), 0, Ok(Some(staged)));
+        assert!(matches!(
+            win_model.begin_handoff_for_path(false, None),
+            HandoffDecision::Proceed(_)
+        ));
+        win_model.handoff_failed_with_replacement(
+            UpdateError::LaunchFailed("spawn failed".to_owned()),
+            false,
+        );
+        assert_eq!(win_model.banner_view().phase, UpdatePhase::RelaunchFailed);
+        assert!(win_model.staged().is_some());
+    }
+
+    #[test]
+    fn install_dir_safety_blocks_v092_office_and_odf_template_extensions() {
+        let root = std::env::temp_dir().join(format!("nosos-v092-exts-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let install = root.join("install");
+        fs::create_dir_all(&install).unwrap();
+
+        for ext in ["dotm", "dot", "ott", "xltx", "ppsx"] {
+            let file = install.join(format!("user-template.{ext}"));
+            fs::write(&file, b"template").unwrap();
+            match scan_install_dir_safety(&install) {
+                InstallDirSafety::ContainsUserFiles(found) => {
+                    assert!(
+                        found.iter().any(|p| p == &file),
+                        "expected {file:?} in ContainsUserFiles, got {found:?}"
+                    );
+                }
+                other => {
+                    panic!(
+                        "expected ContainsUserFiles for .{ext} file in install_dir, got {other:?}"
+                    );
+                }
+            }
+            fs::remove_file(&file).unwrap();
+        }
+
+        assert_eq!(scan_install_dir_safety(&install), InstallDirSafety::Clean);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_setup_tracker_never_spawns_duplicate_while_wait_pid_child_is_alive() {
+        use maktab_kit::update::WindowsHandoffResult;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let spawn_waiting_child = || {
+            Command::new("findstr.exe")
+                .arg("^$")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .expect("failed to spawn silent waiting child process")
+        };
+
+        let mut slot = None;
+        let mut spawn_count = 0usize;
+
+        // First handoff spawns installer and stores Child handle.
+        check_or_spawn_windows_setup(&mut slot, "0.2.0", None, || {
+            spawn_count += 1;
+            Ok(WindowsHandoffResult::Launched(spawn_waiting_child()))
+        })
+        .unwrap();
+        assert_eq!(spawn_count, 1);
+        assert!(slot.is_some());
+
+        // Retry while child is still alive reuses the waiting installer without spawning again.
+        check_or_spawn_windows_setup(&mut slot, "0.2.0", None, || {
+            spawn_count += 1;
+            Ok(WindowsHandoffResult::Launched(spawn_waiting_child()))
+        })
+        .unwrap();
+        assert_eq!(
+            spawn_count, 1,
+            "still-running --wait-pid installer must never be spawned twice"
+        );
+
+        // Different version while original installer is still alive is rejected fail-closed.
+        let conflict = check_or_spawn_windows_setup(&mut slot, "0.3.0", None, || {
+            spawn_count += 1;
+            Ok(WindowsHandoffResult::Launched(spawn_waiting_child()))
+        });
+        assert!(matches!(conflict, Err(UpdateError::LaunchFailed(_))));
+        assert_eq!(spawn_count, 1);
+        assert!(slot.is_some());
+
+        // Once the previous child exits, a new handoff spawns cleanly.
+        if let Some((_, child)) = slot.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        check_or_spawn_windows_setup(&mut slot, "0.2.0", None, || {
+            spawn_count += 1;
+            Ok(WindowsHandoffResult::Launched(spawn_waiting_child()))
+        })
+        .unwrap();
+        assert_eq!(spawn_count, 2);
+
+        if let Some((_, mut child)) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        // If try_wait() returns an error, keep the child and return an error without spawning.
+        struct ErrorChild;
+        impl SetupChild for ErrorChild {
+            fn poll_exit(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+                Err(std::io::Error::other("poll failed"))
+            }
+        }
+        let mut err_slot: Option<(String, ErrorChild)> = Some(("0.2.0".to_owned(), ErrorChild));
+        let mut err_spawns = 0usize;
+        let err_res = check_or_spawn_windows_setup_with(&mut err_slot, "0.2.0", None, || {
+            err_spawns += 1;
+            Ok(Some(ErrorChild))
+        });
+        assert!(matches!(err_res, Err(UpdateError::LaunchFailed(_))));
+        assert_eq!(err_spawns, 0, "must not spawn when try_wait errors");
+        assert!(
+            err_slot.is_some(),
+            "must keep the tracked child when try_wait errors"
+        );
     }
 }
