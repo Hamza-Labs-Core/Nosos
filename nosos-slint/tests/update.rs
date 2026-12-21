@@ -1462,3 +1462,76 @@ fn viewer_opened_on_install_dir_document_blocks_handoff() {
         let _ = std::fs::remove_dir_all(&dir2);
     });
 }
+
+#[test]
+fn pre_exit_revalidation_aborts_when_user_doc_appears_before_exit() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("pre-exit-revalidation-docs");
+        let cfg = test_config(&dir);
+        let install_dir = cfg.install_dir.clone();
+        let log_file = cfg.log_file.clone().unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+
+        let (entered_tx, entered_rx) = mpsc::channel::<()>();
+        let (proceed_tx, proceed_rx) = mpsc::channel::<()>();
+        let entered_tx = Mutex::new(Some(entered_tx));
+        let proceed_rx = Mutex::new(proceed_rx);
+
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_cfg, _staged, _lang| {
+                if let Some(tx) = entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = proceed_rx.lock().unwrap().recv();
+                Ok(())
+            },
+        );
+
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+
+        ui.invoke_install_update();
+        entered_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("handoff worker should enter");
+        assert!(ui.get_update_installing());
+
+        // Drop a user document into install_dir while handoff is returning Ok(()).
+        let late_doc = install_dir.join("dropped-before-exit.docx");
+        std::fs::write(&late_doc, b"precious").unwrap();
+        proceed_tx.send(()).unwrap();
+
+        // Pre-exit revalidation MUST abort exit, unfreeze editor, and show Blocked.
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Blocked
+        });
+        assert!(!ui.get_update_installing());
+        assert!(!ui.get_update_busy());
+        assert!(ui.window().is_visible());
+        assert!(ui
+            .get_update_message()
+            .contains("User documents were found"));
+        assert!(late_doc.is_file());
+
+        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
+        assert!(
+            log_text.contains("handoff_aborted_install_dir_docs"),
+            "log: {log_text}"
+        );
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
