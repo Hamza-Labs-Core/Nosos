@@ -311,6 +311,12 @@ pub fn scan_install_dir_for_user_docs_with_limits(
                     ));
                 }
             };
+            if file_type.is_symlink() {
+                return InstallDirScan::Incomplete(format!(
+                    "symlink found in install directory at {}",
+                    path.display()
+                ));
+            }
             if file_type.is_dir() {
                 if depth >= max_depth {
                     return InstallDirScan::Incomplete(format!(
@@ -617,16 +623,15 @@ pub fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
 }
 
 fn dir_has_install_marker(dir: &Path) -> bool {
-    if dir.join(maktab_kit::update::INSTALL_MARKER).is_file() {
-        return true;
-    }
+    let has_marker = dir.join(maktab_kit::update::INSTALL_MARKER).is_file();
     #[cfg(windows)]
     {
-        if dir.join("uninstall.exe").is_file() || dir.join("Uninstall.exe").is_file() {
-            return true;
-        }
+        has_marker || dir.join("uninstall.exe").is_file() || dir.join("Uninstall.exe").is_file()
     }
-    false
+    #[cfg(not(windows))]
+    {
+        has_marker
+    }
 }
 
 fn managed_install_dirs_for(
