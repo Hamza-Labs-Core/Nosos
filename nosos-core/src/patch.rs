@@ -295,6 +295,11 @@ struct Saver<'a> {
     styles: String,
     /// The next free number for a tracked change; zero until it is needed.
     next_id: u64,
+    /// The file asks that changes carry no name, as Word's "remove personal
+    /// information from file properties on save" does.
+    nameless: bool,
+    /// The file asks that changes carry no time.
+    timeless: bool,
 }
 
 /// The format of text that asks for nothing.
@@ -1768,9 +1773,13 @@ impl<'a> Saver<'a> {
                     Around::Mine => {
                         let id = self.fresh_id();
                         let mut author = String::new();
-                        escape_xml_attr(&crate::edit::author(), &mut author);
+                        let name = match self.nameless {
+                            true => std::sync::Arc::from(crate::edit::NO_AUTHOR),
+                            false => crate::edit::author(),
+                        };
+                        escape_xml_attr(&name, &mut author);
                         let _ = write!(out, "<w:ins w:id=\"{id}\" w:author=\"{author}\"");
-                        if let Some(date) = now() {
+                        if let Some(date) = now().filter(|_| !self.timeless) {
                             let _ = write!(out, " w:date=\"{date}\"");
                         }
                         out.push('>')
@@ -2188,11 +2197,11 @@ impl<'a> Placing<'_, 'a> {
         // the one who typed it, not of whoever inserted the text around it.
         // Inside a control inside the insertion, it stays in that insertion:
         // the control cannot be written twice.
-        let mut mine = new.format.change == Some(Change::Insertion);
-        if let Some(at) = path
+        let in_ins = path
             .iter()
-            .position(|w| matches!(self.wrappers[*w].tag, "ins" | "moveTo"))
-        {
+            .position(|w| matches!(self.wrappers[*w].tag, "ins" | "moveTo"));
+        let mut mine = new.format.change == Some(Change::Insertion) || in_ins.is_some();
+        if let Some(at) = in_ins {
             mine &= path[at..].iter().all(|w| reopens(self.wrappers[*w].tag));
         }
         if let Some(cut) = path.iter().enumerate().position(|(i, w)| {
@@ -2346,11 +2355,10 @@ pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
     let Ok(parts) = unpack(bytes) else {
         return false;
     };
-    let Some(settings) = parts
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("word/settings.xml"))
-        .and_then(|(_, data)| xml(data).ok())
-    else {
+    let Some(data) = settings(&parts) else {
+        return false;
+    };
+    let Ok(settings) = xml(data) else {
         return false;
     };
     settings
@@ -2360,6 +2368,27 @@ pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
             let on = |v: &str| matches!(v, "1" | "true" | "on");
             on(attribute(n, "enforcement")) && !matches!(attribute(n, "edit"), "" | "none")
         })
+}
+
+/// The settings part of the package.
+fn settings(parts: &Parts) -> Option<&[u8]> {
+    parts
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("word/settings.xml"))
+        .map(|(_, data)| &data[..])
+}
+
+/// Whether the settings of the package turn on the setting `tag`.
+fn setting_on(parts: &Parts, tag: &str) -> bool {
+    let Some(Ok(settings)) = settings(parts).map(xml) else {
+        return false;
+    };
+    let on = settings
+        .root_element()
+        .children()
+        .find(|n| name(*n) == tag)
+        .map(|n| !matches!(attribute(n, "val"), "0" | "false" | "off"));
+    on.unwrap_or(false)
 }
 
 /// The package without its digital signature: the parts of the signature,
@@ -2586,6 +2615,8 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         headings: Default::default(),
         styles: String::new(),
         next_id: 0,
+        nameless: setting_on(&parts, "removePersonalInformation"),
+        timeless: setting_on(&parts, "removeDateAndTime"),
     };
     let blocks = pieces(&read.blocks);
     let units: Vec<Unit<'_>> = trace
@@ -2633,14 +2664,17 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     }
     let types = no_template(&parts);
     if saver.edits.is_empty() {
-        return match types {
-            None => Ok(origin.0.to_vec()),
-            Some(types) => repack(
-                &origin.0,
-                BTreeMap::from([(TYPES.to_owned(), types.into_bytes())]),
-                false,
-            ),
+        let Some(types) = types else {
+            return Ok(origin.0.to_vec());
         };
+        // A template saved as a document is no longer the file that was
+        // signed: its signature would only fail, so it goes.
+        let mut changed = BTreeMap::from([(TYPES.to_owned(), types.into_bytes())]);
+        let unsigned = has_signature(&origin.0);
+        if unsigned {
+            unsign(&parts, &mut changed)?
+        }
+        return repack(&origin.0, changed, unsigned);
     }
     let mut declared = String::new();
     let relationships = if strict { STRICT } else { TRANSITIONAL };

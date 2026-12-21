@@ -1463,6 +1463,13 @@ pub(crate) fn write_temporary(
     let mut created: Option<(PathBuf, fs::File)> = None;
     for attempt in 0u32..64 {
         let candidate = parent.join(temporary_name(stem, pid, attempt));
+        // A backup the system left under this name holds the only copy of
+        // an earlier version, and replacing would write over it.
+        let mut backup = candidate.clone().into_os_string();
+        backup.push(".old");
+        if fs::symlink_metadata(&backup).is_ok() {
+            continue;
+        }
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]

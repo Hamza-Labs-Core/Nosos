@@ -363,12 +363,11 @@ fn edit(
     rtl: bool,
     recovery: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Tracked changes made here are recorded under the user's name, as Word does.
-    if let Some(name) = ["USERNAME", "USER", "LOGNAME"]
-        .iter()
-        .find_map(|var| std::env::var(var).ok().filter(|n| !n.trim().is_empty()))
-    {
-        nosos_core::edit::set_author(&name)
+    // Tracked changes made here are recorded under the name the user chose,
+    // and under Word's "Author" until they choose one: the name they log in
+    // with is never written into their files without being asked.
+    if let Some(folder) = nosos_slint::settings_folder() {
+        nosos_core::edit::set_author(&nosos_slint::author(&folder))
     }
     let mut controller = match path {
         Some(path) => {
@@ -384,12 +383,14 @@ fn edit(
     let window = nosos_slint::EditorWindow::new()?;
     window.set_ui_rtl(rtl);
     // It is held for as long as the window is open: it keeps the timer.
-    let _controller = controller.attach(&window);
+    let controller = controller.attach(&window);
     frame::shadow(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
     console::detach();
-    window.run()?;
+    let ran = window.run();
+    controller.borrow_mut().closed();
+    ran?;
     Ok(())
 }
 

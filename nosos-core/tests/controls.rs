@@ -598,43 +598,127 @@ fn a_split_tracked_change_gives_each_part_its_own_number() {
     }
 }
 
-#[test]
-fn text_typed_in_someone_elses_insertion_is_the_typers_own() {
-    set_author("Typist & Co");
-    let xml = format!(
-        r#"<w:ins w:id="3" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins>"#,
-        run("Inserted words")
-    );
-    let mut session = EditSession::open(&package(&body(&xml), None, false)).unwrap();
-    let at = "Before Inserted".len();
-    session
-        .insert_text(DocPos::new(0, at), "MINE", None, true)
-        .unwrap();
-    let saved = write_docx(session.document()).unwrap();
-    let xml = part(&saved, "word/document.xml");
-    let tree = roxmltree::Document::parse(&xml).unwrap();
-    let insertions: Vec<_> = tree
-        .descendants()
-        .filter(|n| n.tag_name().name() == "ins")
+/// Every tracked insertion of a part: who made it, the time and its text.
+fn insertions(xml: &str) -> Vec<(String, Option<String>, String)> {
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    tree.descendants()
+        .filter(|n| {
+            n.tag_name().name() == "ins"
+                && n.parent_element()
+                    .is_some_and(|p| !matches!(p.tag_name().name(), "rPr" | "trPr"))
+        })
         .map(|n| {
             let text: String = n
                 .descendants()
                 .filter(|t| t.tag_name().name() == "t")
                 .filter_map(|t| t.text())
                 .collect();
-            (n.attribute((W, "author")).unwrap().to_owned(), text)
+            (
+                n.attribute((W, "author")).unwrap().to_owned(),
+                n.attribute((W, "date")).map(str::to_owned),
+                text,
+            )
         })
-        .collect();
+        .collect()
+}
+/// Who made each insertion and its text.
+fn authors(xml: &str) -> Vec<(String, String)> {
+    insertions(xml)
+        .into_iter()
+        .map(|(author, _, text)| (author, text))
+        .collect()
+}
+const TYPIST: &str = "Typist & Co";
+fn someone(text: &str) -> (String, String) {
+    ("Someone".to_owned(), text.to_owned())
+}
+fn typist(text: &str) -> (String, String) {
+    (TYPIST.to_owned(), text.to_owned())
+}
+
+#[test]
+fn text_typed_in_someone_elses_insertion_is_the_typers_own() {
+    set_author(TYPIST);
+    let xml = format!(
+        r#"<w:ins w:id="3" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}</w:ins>"#,
+        run("Inserted words")
+    );
+    let type_in = |settings: Option<&str>| {
+        let mut session = EditSession::open(&package(&body(&xml), settings, false)).unwrap();
+        let at = "Before Inserted".len();
+        session
+            .insert_text(DocPos::new(0, at), "MINE", None, true)
+            .unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        let again = EditSession::open(&saved).unwrap();
+        assert_eq!(again.full_text(), session.full_text());
+        part(&saved, "word/document.xml")
+    };
+    let xml = type_in(None);
     assert_eq!(
-        insertions,
+        authors(&xml),
+        [someone("Inserted"), typist("MINE"), someone(" words")],
+        "{xml}"
+    );
+    assert!(insertions(&xml)[1].1.is_some(), "{xml}");
+    assert_unique_changes("typed", &xml);
+    // A file that asks for changes without a name or a time, as Word's
+    // "remove personal information" does, gets them so.
+    let xml = type_in(Some(
+        r#"<w:removePersonalInformation/><w:removeDateAndTime w:val="1"/>"#,
+    ));
+    let (author, date, text) = &insertions(&xml)[1];
+    assert_eq!(
+        (author.as_str(), date, text.as_str()),
+        ("Author", &None, "MINE"),
+        "{xml}"
+    );
+    let xml = type_in(Some(r#"<w:removePersonalInformation w:val="0"/>"#));
+    assert_eq!(insertions(&xml)[1].0, TYPIST, "{xml}");
+}
+
+/// A table that came in whole as one tracked insertion: typing in a cell of
+/// it is the typer's own insertion, as in a paragraph.
+#[test]
+fn text_typed_in_a_cell_of_someone_elses_insertion_is_the_typers_own() {
+    set_author(TYPIST);
+    let cell = |text: &str| {
+        format!(
+            r#"<w:tc><w:p><w:pPr><w:rPr><w:ins w:id="{id}" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="1{id}" w:author="Someone" w:date="2024-01-01T00:00:00Z">{run}</w:ins></w:p></w:tc>"#,
+            id = text.len(),
+            run = run(text)
+        )
+    };
+    let multi = format!(
+        r#"<w:tc><w:p><w:pPr><w:rPr><w:ins w:id="5" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="15" w:author="Someone" w:date="2024-01-01T00:00:00Z">{}{}</w:ins></w:p></w:tc>"#,
+        run("Two "),
+        run("runs")
+    );
+    let table = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:trPr><w:ins w:id="2" w:author="Someone" w:date="2024-01-01T00:00:00Z"/></w:trPr>{}{}</w:tr></w:tbl><w:p>{}</w:p>"#,
+        cell("Cell words"),
+        multi,
+        run("After.")
+    );
+    let bytes = package(&table, None, false);
+    let mut session = EditSession::open(&bytes).unwrap();
+    session.set_cell_text(0, 0, 0, "Cell MINE words").unwrap();
+    session.set_cell_text(0, 0, 1, "Two MINE runs").unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    assert_eq!(
+        authors(&xml),
         [
-            ("Someone".to_owned(), "Inserted".to_owned()),
-            ("Typist & Co".to_owned(), "MINE".to_owned()),
-            ("Someone".to_owned(), " words".to_owned()),
+            someone("Cell "),
+            typist("MINE "),
+            someone("words"),
+            someone("Two "),
+            typist("MINE "),
+            someone("runs"),
         ],
         "{xml}"
     );
-    assert_unique_changes("typed", &xml);
+    assert_unique_changes("cell", &xml);
     let again = EditSession::open(&saved).unwrap();
     assert_eq!(again.full_text(), session.full_text());
 }
@@ -670,6 +754,47 @@ fn a_signed_document_loses_its_signature_only_when_it_changes() {
     let again = EditSession::open(&saved).unwrap();
     assert_eq!(again.full_text(), session.full_text());
     assert!(!again.document().is_signed());
+}
+
+/// A signed template, saved as a document without an edit: the file is no
+/// longer the one that was signed, so the signature goes with the template.
+#[test]
+fn a_signed_template_saved_as_a_document_loses_its_signature() {
+    let signed = package(&body(&run("Signed text")), None, true);
+    // The same package, as a template.
+    let mut zip = zip::ZipArchive::new(Cursor::new(&signed)).unwrap();
+    let mut parts = vec![];
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let mut data = String::new();
+        file.read_to_string(&mut data).unwrap();
+        let data = data.replace("document.main+xml", "template.main+xml");
+        parts.push((file.name().unwrap().into_owned(), data));
+    }
+    let parts: Vec<_> = parts.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    let template = self::zip(&parts);
+    assert!(is_signed(&template));
+    let session = EditSession::open(&template).unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    assert!(!is_signed(&saved));
+    assert!(
+        names(&saved)
+            .iter()
+            .all(|n| !n.starts_with("_xmlsignatures")),
+        "{:?}",
+        names(&saved)
+    );
+    assert!(!part(&saved, "_rels/.rels").contains("digital-signature"));
+    let types = part(&saved, "[Content_Types].xml");
+    assert!(types.contains("document.main+xml"), "{types}");
+    assert!(
+        !types.contains("template.main+xml") && !types.contains("sigs"),
+        "{types}"
+    );
+    assert_eq!(
+        EditSession::open(&saved).unwrap().full_text(),
+        session.full_text()
+    );
 }
 
 #[test]

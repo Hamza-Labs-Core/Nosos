@@ -241,8 +241,11 @@ pub const PART_OF_LINKED_FIELD: &str = "the link can change only on all of a for
 /// its user's name. The host sets it once, before any edit is saved.
 static AUTHOR: std::sync::RwLock<Option<Arc<str>>> = std::sync::RwLock::new(None);
 
-/// Record tracked changes made from now on under `name`, such as the name of
-/// the user of the computer.
+/// The name of changes whose author gave none, as Word writes it.
+pub const NO_AUTHOR: &str = "Author";
+
+/// Record tracked changes made from now on under `name`, the one the user
+/// chose. A blank name records them under [`NO_AUTHOR`].
 pub fn set_author(name: &str) {
     let name = name.trim();
     let name = (!name.is_empty()).then(|| Arc::from(name));
@@ -257,7 +260,7 @@ pub fn author() -> Arc<str> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .unwrap_or_else(|| Arc::from("Nosos"))
+        .unwrap_or_else(|| Arc::from(NO_AUTHOR))
 }
 
 /// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
@@ -1441,19 +1444,53 @@ impl EditSession {
             fmt.generated_marker = false;
             let runs = if text.is_empty() {
                 Vec::new()
+            } else if let Some(para) = cell.paragraphs.first().filter(|p| {
+                cell.paragraphs.len() == 1
+                    && !p.runs.is_empty()
+                    && p.runs
+                        .iter()
+                        .all(|r| !r.format.generated_marker && r.picture.is_none())
+            }) {
+                let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+                let prefix = old
+                    .char_indices()
+                    .zip(text.char_indices())
+                    .take_while(|((_, a), (_, b))| a == b)
+                    .last()
+                    .map_or(0, |((i, c), _)| i + c.len_utf8());
+                let suffix: usize = old[prefix..]
+                    .chars()
+                    .rev()
+                    .zip(text[prefix..].chars().rev())
+                    .take_while(|(a, b)| a == b)
+                    .map(|(c, _)| c.len_utf8())
+                    .sum();
+                let end = old.len() - suffix;
+                let inserted = &text[prefix..text.len() - suffix];
+                let (mut left, mid_right) = split_runs_at(para, prefix);
+                let (_, right) = split_runs_at(para, end);
+                if !inserted.is_empty() {
+                    let run_fmt = inherited(
+                        [
+                            (prefix != end).then(|| mid_right.first()).flatten(),
+                            left.last(),
+                            mid_right.first(),
+                            right.first(),
+                        ],
+                        &fmt,
+                    );
+                    left.push(Run {
+                        text: inserted.to_string(),
+                        format: run_fmt,
+                        picture: None,
+                    });
+                }
+                left.extend(right);
+                coalesce_runs(left)
             } else {
                 vec![Run {
                     text: text.to_string(),
-                    format: cell
-                        .paragraphs
-                        .first()
-                        .and_then(|p| match p.runs.as_slice() {
-                            [r] if !r.format.generated_marker && r.picture.is_none() => {
-                                Some(r.format.clone())
-                            }
-                            _ => None,
-                        })
-                        .unwrap_or_else(|| fmt.clone()),
+                    format: fmt.clone(),
                     picture: None,
                 }]
             };

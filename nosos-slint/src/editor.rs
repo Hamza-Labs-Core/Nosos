@@ -78,7 +78,8 @@ pub(crate) fn passing(path: &Path) -> bool {
     };
     let begins = |start: &str| parts.iter().any(|p| p.starts_with(start));
     // Classic Outlook and the browser cache it uses, the new Outlook, Teams,
-    // Windows Mail and Apple Mail.
+    // Windows Mail, Apple Mail and Outlook on the Mac, whose copies are in
+    // its own folder or its "Outlook Temp".
     if has(&["content.outlook"])
         || has(&["inetcache"])
         || has(&["olk", "attachments"])
@@ -87,6 +88,8 @@ pub(crate) fn passing(path: &Path) -> bool {
         || begins("microsoft.windowscommunicationsapps_")
         || has(&["com.apple.mail"])
         || has(&["mail downloads"])
+        || has(&["containers", "com.microsoft.outlook"])
+        || has(&["outlook temp"])
     {
         return true;
     }
@@ -104,7 +107,8 @@ pub(crate) fn passing(path: &Path) -> bool {
         return true;
     }
     // What the system took out of an archive (Temp1_name.zip), what 7-Zip,
-    // WinRAR and WinZip took out, and Thunderbird's own folder.
+    // WinRAR, WinZip and Bandizip took out, Thunderbird's own folder and
+    // KMail's.
     let numbered = top.strip_prefix("temp").is_some_and(|tail| {
         let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
         digits > 0 && tail.as_bytes().get(digits) == Some(&b'_')
@@ -114,6 +118,8 @@ pub(crate) fn passing(path: &Path) -> bool {
         || top.starts_with("rar$ex")
         || top.starts_with("wz")
         || top.starts_with("mozilla_")
+        || top.starts_with("bnz.")
+        || top.starts_with("messageviewer_")
 }
 /// Where a document with no folder of its own is saved at first.
 fn documents() -> Option<PathBuf> {
@@ -172,6 +178,8 @@ pub struct EditorController {
     warned: bool,
     /// Why no recovery copy can be made, when none can.
     copy_failure: Option<Failure>,
+    /// The folder the user's choices are kept in.
+    settings: Option<PathBuf>,
     /// The folder recovery copies are kept in.
     copy_folder: Option<PathBuf>,
     /// The old file a save left under another name.
@@ -231,6 +239,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         (
             "تعذر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
+        ),
+        crate::settings::AUTHOR_NOT_KEPT => (
+            "تعذر حفظ اسم المؤلف. يبقى اسم التغييرات كما كان.",
+            "The author name could not be kept. Changes keep the name they had.",
         ),
         "some objects are not shown" => (
             "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
@@ -344,6 +356,7 @@ impl EditorController {
             signature_told: false,
             signature_removed: false,
             restricted: false,
+            settings: crate::settings::settings_folder(),
             offers: vec![],
             timer: None,
         };
@@ -1443,6 +1456,16 @@ impl EditorController {
         }
     }
 
+    /// The window is closed. A recovery copy still being written ends
+    /// first, so that the end of the app leaves none of work that was saved
+    /// or discarded.
+    pub fn closed(&mut self) {
+        self.timer = None;
+        if let Some(recovery) = &mut self.recovery {
+            recovery.finish()
+        }
+    }
+
     /// The document is in its file as it is now.
     fn settled(&mut self) {
         self.edit.mark_saved();
@@ -1535,7 +1558,8 @@ impl EditorController {
                 if let Some(recovery) = &mut self.recovery {
                     recovery.clear();
                 }
-                ui.hide().map_err(|_| "could not close editor")?
+                ui.hide().map_err(|_| "could not close editor")?;
+                self.timer = None;
             }
             "save" => {
                 self.closing = false;
@@ -1669,12 +1693,25 @@ impl EditorController {
                 self.ask_for_name(ui, "save")?
             }
             "export" => self.ask_for_name(ui, "export")?,
+            "author" => {
+                let folder = self.settings.as_deref();
+                let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
+                ui.set_destination(crate::settings::author(folder).as_str().into());
+                ui.set_dialog("author".into());
+            }
             "extension" => {
                 if !matches!(arg, "docx" | "html" | "md" | "txt") {
                     return Err("choose .docx, .md, .html or .txt");
                 }
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
+            }
+            "write" if ui.get_dialog() == "author" => {
+                let folder = self.settings.as_deref();
+                let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
+                crate::settings::set_author(folder, arg)?;
+                ui.set_dialog("".into());
+                ui.invoke_focus_editor();
             }
             "write" => {
                 let path = Path::new(arg);
@@ -1943,6 +1980,9 @@ mod tests {
             (temp.join("Temp1_report.zip").join("a.docx"), true),
             (temp.join("7zO1A2B3C").join("a.docx"), true),
             (temp.join("Rar$EXa1234.5678").join("a.docx"), true),
+            (temp.join("BNZ.62a3c7c1290c2b8").join("a.docx"), true),
+            // KMail's folder for the attachments it opens.
+            (temp.join("messageviewer_AbC123").join("a.docx"), true),
             // The user's own work kept under the temporary folder.
             (temp.join(format!("nosos-work-{}", std::process::id())).join("a.docx"), false),
             (temp.join("Template_1").join("a.docx"), false),
@@ -1956,7 +1996,10 @@ mod tests {
                 true,
             ),
             (home.join("Library/Containers/com.apple.mail/Data/Library/Mail Downloads/X/a.docx"), true),
+            (home.join("Library/Containers/com.microsoft.Outlook/Data/tmp/Outlook Temp/a.docx"), true),
+            (home.join("Library/Caches/TemporaryItems/Outlook Temp/a.docx"), true),
             (home.join("Documents/a.docx"), false),
+            (home.join("Documents/Containers/a.docx"), false),
             (home.join("Documents/Olk/a.docx"), false),
         ];
         for (path, expected) in &cases {
@@ -1978,6 +2021,42 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The only test of this crate that sets the author name, which is one
+    /// for the whole app.
+    #[test]
+    fn the_author_name_is_the_one_the_user_chose() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let mut e = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        let folder = std::env::temp_dir().join(format!("nosos-author-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        e.settings = Some(folder.clone());
+        let send = |e: &mut EditorController, cmd: &str, arg: &str| e.command(&ui, cmd, arg);
+        // None chosen yet: the field is empty, not the name of the login.
+        send(&mut e, "author", "").unwrap();
+        assert_eq!(ui.get_dialog(), "author");
+        assert_eq!(ui.get_destination(), "");
+        send(&mut e, "write", "  مها\tالكاتبة \n").unwrap();
+        assert_eq!(ui.get_dialog(), "");
+        assert_eq!(&*nosos_core::edit::author(), "مها الكاتبة");
+        // Kept for the next start.
+        assert_eq!(crate::settings::author(&folder), "مها الكاتبة");
+        send(&mut e, "author", "").unwrap();
+        assert_eq!(ui.get_destination(), "مها الكاتبة");
+        // Blank: changes carry Word's name for none.
+        send(&mut e, "write", "  ").unwrap();
+        assert_eq!(crate::settings::author(&folder), "");
+        assert_eq!(&*nosos_core::edit::author(), nosos_core::edit::NO_AUTHOR);
+        // Nowhere to keep it: it says so.
+        e.settings = None;
+        assert_eq!(
+            send(&mut e, "author", ""),
+            Err(crate::settings::AUTHOR_NOT_KEPT)
+        );
+        assert!(explained(crate::settings::AUTHOR_NOT_KEPT, true).is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

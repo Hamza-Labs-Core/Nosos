@@ -192,7 +192,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "suite" { root.launch(value.to-float()); }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog == "save" || root.dialog == "export" { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" { filename.focus(); }
     }
     // Opens the command palette (Ctrl+K).
     public function open-palette() {
@@ -251,6 +251,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 43, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
         { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
         { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
+        { id: 46, ar: "اسم المؤلف في التغييرات المتعقبة…", en: "Author name for tracked changes…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -300,6 +301,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "window-maximize", value: "" },
         { id: "window-close", value: "" },
         { id: "save-as", value: "" },
+        { id: "author", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -754,13 +756,16 @@ export component DocumentEditor inherits Rectangle {
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
                 text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
                     root.dialog == "close" ? (root.ar ? "هل تريد حفظ التغييرات؟" : "Save your changes?") :
+                    root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
                 x: 18px; y: 46px; width: parent.width - 36px; height: 26px; color: root.p.muted;
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: box.recover ? root.recovered :
-                    root.dialog == "close" ? root.state.name : root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+                    root.dialog == "close" ? root.state.name :
+                    root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
+                    root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
             }
             Rectangle {
                 visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;

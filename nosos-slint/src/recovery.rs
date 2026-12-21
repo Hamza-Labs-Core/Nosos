@@ -76,14 +76,22 @@ impl Drop for Place {
 pub(crate) struct Recovery {
     place: Arc<Place>,
     /// Goes up when the copy is removed, so that a worker which started
-    /// before takes away what it wrote. Nothing waits on a worker: the
-    /// window never stops for a copy being written.
+    /// before takes away what it wrote. Nothing waits on a worker while the
+    /// window is open: it never stops for a copy being written. Only the
+    /// end of the window waits, so that the end of the app does not stop a
+    /// worker before it takes away a copy of saved or discarded work.
     round: Arc<AtomicU32>,
     busy: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<Failure>>>,
     /// The revision of the last copy.
     copied: Option<u64>,
+    /// The copy was removed, and no copy was started since.
+    cleared: bool,
 }
+
+/// How long the end of a window waits for a copy being written: one that
+/// takes longer is on a drive that has stopped answering.
+const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn lock(folder: &Path, id: &str) -> Option<File> {
     let file = File::options()
@@ -133,6 +141,7 @@ impl Recovery {
             busy: Arc::default(),
             failed: Arc::default(),
             copied: None,
+            cleared: false,
         }
     }
 
@@ -146,6 +155,7 @@ impl Recovery {
             return;
         }
         self.copied = Some(edit.revision());
+        self.cleared = false;
         let round = self.round.load(Ordering::Acquire);
         let (place, rounds, busy, failed) = (
             self.place.clone(),
@@ -191,6 +201,7 @@ impl Recovery {
     /// The work is saved, or not wanted.
     pub fn clear(&mut self) {
         self.copied = None;
+        self.cleared = true;
         self.round.fetch_add(1, Ordering::AcqRel);
         self.place.remove();
     }
@@ -205,11 +216,36 @@ impl Recovery {
         *self.failed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Wait for a copy being written, for at most `limit`. Whether no copy
+    /// is being written now.
+    fn settle(&self, limit: std::time::Duration) -> bool {
+        let start = std::time::Instant::now();
+        while self.busy.load(Ordering::Acquire) {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5))
+        }
+        true
+    }
+
+    /// The window is closed: a copy being written ends first, and one of
+    /// work that was saved or discarded does not stay to be offered.
+    pub fn finish(&mut self) {
+        self.settle(LAST_COPY);
+        if self.cleared {
+            self.place.remove()
+        }
+    }
+
     #[cfg(test)]
     fn wait(&self) {
-        while self.busy.load(Ordering::Acquire) {
-            std::thread::yield_now()
-        }
+        self.settle(std::time::Duration::MAX);
+    }
+}
+impl Drop for Recovery {
+    fn drop(&mut self) {
+        self.finish()
     }
 }
 
@@ -410,6 +446,33 @@ mod tests {
             assert!(!window.kept());
         }
         drop(window);
+        assert!(recovered(&folder).is_empty());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_closes_while_a_copy_is_written_leaves_none() {
+        let folder = folder("closing");
+        let long = "كلمات لم تحفظ بعد. ".repeat(3_000);
+        for discarded in [true, false] {
+            let mut window = Recovery::start(&folder).unwrap();
+            window.copy(&typed(&long), None, None);
+            let busy = window.busy.clone();
+            if discarded {
+                // Discarded or saved, and the window closes at once.
+                window.clear();
+            }
+            drop(window);
+            assert!(!busy.load(Ordering::Acquire));
+            let found = recovered(&folder);
+            // Work that was neither saved nor discarded stays, whole.
+            assert_eq!(found.len(), usize::from(!discarded), "{discarded}");
+            for found in found {
+                let bytes = found.read().unwrap();
+                assert_eq!(EditSession::open(&bytes).unwrap().full_text(), long);
+                found.discard();
+            }
+        }
         assert!(recovered(&folder).is_empty());
         fs::remove_dir_all(folder).unwrap();
     }

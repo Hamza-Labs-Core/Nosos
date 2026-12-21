@@ -292,6 +292,11 @@ fn swap(new: &Path, old: &Path) -> Result<()> {
     let mut backup = new.as_os_str().to_owned();
     backup.push(".old");
     let backup = std::path::PathBuf::from(backup);
+    // A backup under this name already is the old file of a save that
+    // stopped halfway: the system would write over it without a word.
+    if fs::symlink_metadata(&backup).is_ok() {
+        return Err("failed to commit saved file");
+    }
     let (old_name, new_name, backup_name) = (wide(old), wide(new), wide(&backup));
     // SAFETY: the three names end in a NUL and outlive the call, and the
     // other pointers may be null.
@@ -555,6 +560,35 @@ mod tests {
         assert_eq!(halfway(&new, &gone_folder, &backup), Err(STRANDED_ERROR));
         assert_eq!(fs::read(&backup).unwrap(), b"old");
         assert_eq!(stranded(&old), Some(backup));
+    }
+
+    #[test]
+    fn a_later_save_keeps_the_old_file_an_earlier_one_left() {
+        let folder = Folder::new("stranded-again");
+        let path = folder.0.join("a.docx");
+        // An earlier save of this program stopped halfway and left the old
+        // file under the first temporary name.
+        let name = crate::write::temporary_name("a.docx", std::process::id(), 0);
+        let backup = folder.0.join(format!("{name}.old"));
+        fs::write(&backup, "older").unwrap();
+        fs::write(&path, "old").unwrap();
+        let stamp = replace_file(&path, b"new", &FileStamp::of(b"old")).unwrap();
+        replace_file(&path, b"newer", &stamp).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"newer");
+        assert_eq!(fs::read(&backup).unwrap(), b"older");
+        assert_eq!(stranded(&path), Some(backup.clone()));
+        let mut names = folder.names();
+        names.sort();
+        assert_eq!(names, [format!("{name}.old"), "a.docx".to_owned()]);
+        // The replacement itself does not write over a backup either.
+        #[cfg(windows)]
+        {
+            let new = folder.0.join(&name);
+            fs::write(&new, "newest").unwrap();
+            assert_eq!(swap(&new, &path), Err("failed to commit saved file"));
+            assert_eq!(fs::read(&backup).unwrap(), b"older");
+            assert_eq!(fs::read(&path).unwrap(), b"newer");
+        }
     }
 
     #[test]
