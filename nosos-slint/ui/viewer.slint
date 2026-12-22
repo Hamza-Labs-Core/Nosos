@@ -103,6 +103,7 @@ export component DocumentViewer inherits Rectangle {
     callback activate(int, float, float);
     private property <float> scale: zoom > 0 ? zoom : max(0.1, floor((book.width / 1px - 36) * 64 / max(1, paper-width)) / 64);
     private property <length> stride: paper-height * scale * 1px + root.gap;
+    in-out property <length> restart-y <=> book.content-y;
     private property <float> view-top: -book.content-y / 1px;
     // The part of the page list on screen. The warning has a place of its
     // own above the list, so it does not change this when it comes and goes.

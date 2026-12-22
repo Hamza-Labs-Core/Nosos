@@ -66,6 +66,7 @@ export component ViewerWindow inherits Window {
     // The interface is Arabic and laid out from the right, or English.
     in-out property <bool> rtl <=> view.rtl;
     // Pixels per point. Zero fits the page to the width of the window.
+    in-out property <length> restart-y <=> view.restart-y;
     in-out property <float> zoom <=> view.zoom;
     in property <bool> partial-notice <=> view.partial-notice;
     out property <string> partial-text: view.partial-text;
@@ -168,6 +169,7 @@ export component EditorWindow inherits Window {
     out property <length> maximize-width: view.maximize-width;
     out property <length> maximize-height: view.maximize-height;
     public function open-palette() { view.open-palette(); }
+    callback restart-view() -> string;
     in property <EditorState> state <=> view.state;
     in property <image> paper <=> view.paper;
     in property <[PaperMark]> marks <=> view.marks;

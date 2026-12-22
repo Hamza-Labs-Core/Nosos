@@ -2727,7 +2727,7 @@ dependencies = [
 [[package]]
 name = "maktab-kit"
 version = "0.9.4"
-source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?tag=v0.9.4#65342b5c5cb7d3d83441ccbac8aa9cda5f83e172"
+source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=e4517a49b874d6dc1e04f48bccf615ffacedab08#e4517a49b874d6dc1e04f48bccf615ffacedab08"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -2963,6 +2963,7 @@ dependencies = [
  "nosos-render",
  "nosos-text",
  "png",
+ "serde_json",
  "slint",
  "slint-build",
  "tracing",

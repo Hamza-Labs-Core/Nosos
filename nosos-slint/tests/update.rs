@@ -1624,3 +1624,61 @@ fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+#[test]
+fn reopen_after_update() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("restart");
+        let mut cfg = test_config(&dir);
+        let path = dir.join("ملف جديد.docx");
+        let session = EditSession::new_blank(false);
+        nosos_core::write::save_docx_atomic(session.document(), &path, None, false).unwrap();
+        let backend = ScriptedBackend::new(
+            |_, _, _| Ok(Some(sample_staged("0.2.0"))),
+            |cfg, _, _| {
+                assert_eq!(
+                    cfg.staging_dir.join("reopen").read_dir().unwrap().count(),
+                    1
+                );
+                Ok(())
+            },
+        );
+        let ui = EditorWindow::new().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _editor = EditorController::for_file(
+            EditSession::open(&bytes).unwrap(),
+            path.clone(),
+            &bytes,
+            false,
+        )
+        .unwrap()
+        .attach_with_updater(&ui, cfg.clone(), false, backend);
+        ui.invoke_command("zoom".into(), "10".into());
+        assert_eq!(ui.get_state().zoom, 110);
+        ui.invoke_check_updates();
+        wait_until(Duration::from_secs(5), || {
+            ui.get_update_phase() == UpdatePhase::Available
+        });
+        ui.invoke_install_update();
+        wait_until(Duration::from_secs(5), || {
+            cfg.staging_dir
+                .join("reopen")
+                .read_dir()
+                .is_ok_and(|mut d| d.next().is_some())
+        });
+        cfg.current_version = "0.2.0".into();
+        let (restored, view) = maktab_kit::update::reopen::startup(&cfg, false).unwrap();
+        assert_eq!(restored, path);
+        let bytes = std::fs::read(restored).unwrap();
+        let next = EditorWindow::new().unwrap();
+        let editor =
+            EditorController::for_file(EditSession::open(&bytes).unwrap(), path, &bytes, false)
+                .unwrap()
+                .attach(&next);
+        editor
+            .borrow_mut()
+            .resume_view(&next, view.splitn(3, ' ').nth(2).unwrap());
+        assert_eq!(next.get_state().zoom, 110);
+        assert!(maktab_kit::update::reopen::startup(&cfg, false).is_none());
+    });
+}

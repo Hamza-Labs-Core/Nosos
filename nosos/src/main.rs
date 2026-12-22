@@ -375,6 +375,7 @@ fn edit(
     copy: bool,
     rtl: bool,
     recovery: Option<&Path>,
+    resume: Option<(i32, &str)>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Tracked changes made here are recorded under the name the user chose,
     // and under Word's "Author" until they choose one: the name they log in
@@ -397,6 +398,10 @@ fn edit(
     window.set_ui_rtl(rtl);
     // It is held for as long as the window is open: it keeps the timer.
     let controller = controller.attach(&window);
+    if let Some((choice, data)) = resume {
+        window.global::<nosos_slint::PageView>().set_choice(choice);
+        controller.borrow_mut().resume_view(&window, data);
+    }
     frame::shadow(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
@@ -413,27 +418,94 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let recovery = nosos_slint::recovery_folder();
     // Work left by a crash is offered first, before another document is open.
     let left = |folder: &PathBuf| !nosos_slint::recovered(folder).is_empty();
-    let win = match start {
-        Start::Edit(path) => return edit(path, false, rtl, recovery.as_deref()),
-        Start::EditCopy(path) => return edit(Some(path), true, rtl, recovery.as_deref()),
-        Start::Welcome if recovery.as_ref().is_some_and(left) => {
-            return edit(None, false, rtl, recovery.as_deref())
-        }
-        Start::View(path) => {
-            let bytes = read_bounded(&path)?;
-            let win = match paginate(bytes) {
-                Ok(session) => nosos_slint::window_with_path(session, Some(path.clone()))?,
-                Err(e) => {
-                    let w = nosos_slint::ViewerWindow::new()?;
-                    nosos_slint::attach_chrome_with_path(&w, Some(path.clone()));
-                    w.set_error_text(e.into());
-                    w
+    let request = nosos_slint::update::default_update_config()
+        .ok()
+        .and_then(|config| {
+            maktab_kit::update::reopen::startup(
+                &config,
+                matches!(
+                    &start,
+                    Start::Edit(Some(_)) | Start::EditCopy(_) | Start::View(_)
+                ),
+            )
+        });
+    let notice = if rtl {
+        "تعذر إعادة فتح المستند بعد التحديث."
+    } else {
+        "Could not reopen the document after the update."
+    };
+    let win = if let Some((path, view)) = request {
+        let mut parts = view.splitn(3, ' ');
+        let mode = parts.next();
+        let choice = parts
+            .next()
+            .and_then(|s| s.parse::<i32>().ok())
+            .unwrap_or(-1)
+            .clamp(-1, 4);
+        let data = parts.next().unwrap_or_default();
+        if mode == Some("editor") {
+            if edit(
+                Some(path),
+                data.starts_with("[true,"),
+                rtl,
+                recovery.as_deref(),
+                Some((choice, data)),
+            )
+            .is_ok()
+            {
+                return Ok(());
+            }
+            let w = welcome()?;
+            w.set_error_text(notice.into());
+            w
+        } else if let Ok(session) = read_bounded(&path)
+            .map_err(|_| ())
+            .and_then(|bytes| paginate(bytes).map_err(|_| ()))
+        {
+            let w = nosos_slint::window_with_path(session, Some(path.clone()))?;
+            w.set_doc_title(title(&path).into());
+            w.global::<nosos_slint::PageView>().set_choice(choice);
+            if let Some((zoom, y)) = data.split_once(' ') {
+                if let Ok(z) = zoom.parse::<f32>() {
+                    if (0.0..=16.0).contains(&z) {
+                        w.set_zoom(z)
+                    }
                 }
-            };
-            win.set_doc_title(title(&path).into());
-            win
+                if let Ok(y) = y.parse::<f32>() {
+                    if y.is_finite() {
+                        w.set_restart_y(y.min(0.0))
+                    }
+                }
+            }
+            w
+        } else {
+            let w = welcome()?;
+            w.set_error_text(notice.into());
+            w
         }
-        Start::Welcome => welcome()?,
+    } else {
+        match start {
+            Start::Edit(path) => return edit(path, false, rtl, recovery.as_deref(), None),
+            Start::EditCopy(path) => return edit(Some(path), true, rtl, recovery.as_deref(), None),
+            Start::Welcome if recovery.as_ref().is_some_and(left) => {
+                return edit(None, false, rtl, recovery.as_deref(), None)
+            }
+            Start::View(path) => {
+                let bytes = read_bounded(&path)?;
+                let win = match paginate(bytes) {
+                    Ok(session) => nosos_slint::window_with_path(session, Some(path.clone()))?,
+                    Err(e) => {
+                        let w = nosos_slint::ViewerWindow::new()?;
+                        nosos_slint::attach_chrome_with_path(&w, Some(path.clone()));
+                        w.set_error_text(e.into());
+                        w
+                    }
+                };
+                win.set_doc_title(title(&path).into());
+                win
+            }
+            Start::Welcome => welcome()?,
+        }
     };
     win.set_rtl(rtl);
     frame::shadow(&win);

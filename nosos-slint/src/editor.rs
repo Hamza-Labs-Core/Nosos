@@ -619,6 +619,26 @@ impl EditorController {
         let installing_flag = self.update_installing.clone();
         let open_document_path = self.open_document_path.clone();
         let shared = Rc::new(RefCell::new(self));
+        let weak = Rc::downgrade(&shared);
+        ui.on_restart_view(move || {
+            let Some(editor) = weak.upgrade() else {
+                return Default::default();
+            };
+            let editor = editor.borrow();
+            let Cursor { range, cell, .. } = editor.cursor;
+            let copy = matches!(editor.protection, Some(Protection::Copy));
+            serde_json::to_string(&(
+                copy,
+                editor.zoom,
+                range.anchor.block,
+                range.anchor.offset,
+                range.focus.block,
+                range.focus.offset,
+                cell,
+            ))
+            .unwrap_or_default()
+            .into()
+        });
         if shared.borrow().recovery.is_some() {
             let timer = slint::Timer::default();
             let (editor, weak) = (Rc::downgrade(&shared), ui.as_weak());
@@ -1573,7 +1593,6 @@ impl EditorController {
     fn save(&mut self, path: &Path) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
-                path = %path.display(),
                 "refusing to save or export document inside managed installation directory"
             );
             return Err(INSTALL_DIR_SAVE_ERROR);
@@ -1648,10 +1667,7 @@ impl EditorController {
     fn save_in_place(&mut self, ui: &EditorWindow) -> Result<()> {
         if let Some(path) = self.place() {
             if self.is_in_managed_install_dir(path) {
-                tracing::warn!(
-                    path = %path.display(),
-                    "refusing in-place save inside managed installation directory"
-                );
+                tracing::warn!("refusing in-place save inside managed installation directory");
                 let _ = self.ask_for_name(ui, "save");
                 return Err(INSTALL_DIR_SAVE_ERROR);
             }
@@ -1910,6 +1926,44 @@ impl EditorController {
             _ => self.format(cmd, arg)?,
         }
         Ok(())
+    }
+
+    /// Validate both ends against the reopened text before moving the caret.
+    pub fn resume_view(&mut self, ui: &EditorWindow, data: &str) {
+        type Snapshot = (
+            bool,
+            i32,
+            usize,
+            usize,
+            usize,
+            usize,
+            Option<(usize, usize, usize)>,
+        );
+        let Ok((_, zoom, a, b, c, d, cell)) = serde_json::from_str::<Snapshot>(data) else {
+            return;
+        };
+        let old = self.cursor;
+        let range = DocRange::new(DocPos::new(a, b), DocPos::new(c, d));
+        if cell.is_some() && a != c {
+            return;
+        }
+        for pos in [range.anchor, range.focus] {
+            self.cursor = Cursor {
+                cell,
+                ..Cursor::at(pos)
+            };
+            if !self.lines.iter().any(|line| self.cursor.matches(line))
+                || !self
+                    .text()
+                    .is_ok_and(|text| text.is_char_boundary(pos.offset))
+            {
+                self.cursor = old;
+                return;
+            }
+        }
+        self.cursor.range = range;
+        self.zoom = zoom.clamp(30, 250);
+        self.sync(ui, None);
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {

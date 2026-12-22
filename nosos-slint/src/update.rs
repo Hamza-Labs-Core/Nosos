@@ -247,21 +247,14 @@ fn guard_install_dirs_before_replacement(dirs: &[PathBuf]) -> Result<(), UpdateE
     match scan_install_dirs_safety(dirs) {
         InstallDirSafety::Clean => Ok(()),
         InstallDirSafety::ContainsUserFiles(docs) => {
-            let sample: Vec<String> = docs
-                .iter()
-                .take(5)
-                .map(|p| p.display().to_string())
-                .collect();
             tracing::warn!(
                 dirs = ?dirs,
                 count = docs.len(),
-                sample = %sample.join(", "),
                 "aborting update replacement: user documents found inside install directory"
             );
             Err(UpdateError::UnsafePath(format!(
-                "{INSTALL_DIR_DOCS_ERR_PREFIX} {} document(s): {}",
-                docs.len(),
-                sample.join(", ")
+                "{INSTALL_DIR_DOCS_ERR_PREFIX} {} document(s)",
+                docs.len()
             )))
         }
         InstallDirSafety::Incomplete(reason) => {
@@ -1077,6 +1070,7 @@ impl UpdateModel {
 }
 
 trait UpdateHost: ComponentHandle + 'static {
+    fn restart_view(&self) -> String;
     fn is_rtl(&self) -> bool;
     fn is_dirty(&self) -> bool;
     fn is_composing(&self) -> bool;
@@ -1090,6 +1084,14 @@ trait UpdateHost: ComponentHandle + 'static {
 }
 
 impl UpdateHost for ViewerWindow {
+    fn restart_view(&self) -> String {
+        format!(
+            "viewer {} {} {}",
+            self.global::<crate::PageView>().get_choice(),
+            self.get_zoom(),
+            self.get_restart_y()
+        )
+    }
     fn is_rtl(&self) -> bool {
         self.get_rtl()
     }
@@ -1126,6 +1128,13 @@ impl UpdateHost for ViewerWindow {
 }
 
 impl UpdateHost for EditorWindow {
+    fn restart_view(&self) -> String {
+        format!(
+            "editor {} {}",
+            self.global::<crate::PageView>().get_choice(),
+            self.invoke_restart_view()
+        )
+    }
     fn is_rtl(&self) -> bool {
         self.get_ui_rtl()
     }
@@ -1444,7 +1453,7 @@ impl<W: UpdateHost> UpdateRuntime<W> {
         let flushed = ui.flush_before_update();
         let dirty = !flushed || ui.is_dirty() || ui.is_composing();
         let lang = Lang::from_rtl(ui.is_rtl());
-        let decision = {
+        let (decision, document) = {
             let Ok(mut state) = self.state.lock() else {
                 return;
             };
@@ -1468,19 +1477,13 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                     );
                 }
                 HandoffDecision::BlockedInstallDirDocs(docs) => {
-                    let sample: Vec<String> = docs
-                        .iter()
-                        .take(5)
-                        .map(|p| p.display().to_string())
-                        .collect();
                     log_update_event(
                         log_file.as_deref(),
                         "WARN",
                         "handoff_blocked_install_dir_docs",
                         &format!(
-                            "found {} user document(s) inside installation directory: {}",
-                            docs.len(),
-                            sample.join(", ")
+                            "found {} user document(s) inside installation directory",
+                            docs.len()
                         ),
                     );
                 }
@@ -1512,8 +1515,9 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                 HandoffDecision::Busy | HandoffDecision::NoStagedUpdate => {}
             }
             state.sync_ui(&ui);
-            decision
+            (decision, open_doc)
         };
+        let window = document.map(|path| (path, ui.restart_view()));
 
         let HandoffDecision::Proceed(staged) = decision else {
             return;
@@ -1543,9 +1547,12 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                 return;
             }
             let replaced_in_place = backend.handoff_replaces_in_place();
-            let outcome = backend.handoff(&config, &staged, lang);
+            let outcome =
+                maktab_kit::update::reopen::handoff(&config, &staged.version, window, || {
+                    backend.handoff(&config, &staged, lang)
+                });
             let _ = weak_win.upgrade_in_event_loop(move |ui| match outcome {
-                Ok(()) => {
+                Ok(pending) => {
                     if replaced_in_place {
                         // On Unix, `handoff_unix_archive` has already verified
                         // the previous directory atomically post-rename, swapped
@@ -1580,7 +1587,8 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                             ui.set_installing(false);
                             return;
                         }
-                        let _ = ui.hide();
+                        pending.accepted();
+                    let _ = ui.hide();
                         let _ = slint::quit_event_loop();
                         return;
                     }
@@ -1616,19 +1624,13 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                                     state.installing_flag.store(false, Ordering::SeqCst);
                                     state.model.handoff_aborted_install_dir_docs();
                                     let log_file = state.model.config().log_file.clone();
-                                    let sample: Vec<String> = docs
-                                        .iter()
-                                        .take(5)
-                                        .map(|p| p.display().to_string())
-                                        .collect();
                                     log_update_event(
                                         log_file.as_deref(),
                                         "WARN",
                                         "handoff_aborted_install_dir_docs",
                                         &format!(
-                                            "found {} user document(s) inside install directory before exit: {}; aborting close and unfreezing",
-                                            docs.len(),
-                                            sample.join(", ")
+                                            "found {} user document(s) inside install directory before exit; aborting close and unfreezing",
+                                            docs.len()
                                         ),
                                     );
                                     state.sync_ui(&ui);
@@ -1683,6 +1685,7 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                             state.shutdown.store(true, Ordering::SeqCst);
                         }
                     }
+                    pending.accepted();
                     let _ = ui.hide();
                     let _ = slint::quit_event_loop();
                 }
