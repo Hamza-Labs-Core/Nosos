@@ -717,19 +717,93 @@ impl EditSession {
             {
                 return Err("paragraph text exceeds 128 KiB layout limit");
             }
-            let (head_fmt, mut left, mid_right) = {
+            let (mut head_fmt, mut left, mid_right) = {
                 let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
                 let (left, mid_right) = split_runs_at(para, start.offset);
                 (para.format.clone(), left, mid_right)
             };
-            let right = {
+            let (right, tail_graphics) = {
                 let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
                     return Err("end position is not inside a paragraph");
                 };
-                split_runs_at(para, end.offset).1
+                (
+                    split_runs_at(para, end.offset).1,
+                    para.format.graphics.clone(),
+                )
             };
+            let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
+            let shift_after = text.len() + del_len;
+            if start.block == end.block {
+                if let Some(existing) = head_fmt.graphics.as_deref() {
+                    let removed = end.offset.saturating_sub(start.offset);
+                    let kept: Vec<crate::Graphic> = existing
+                        .iter()
+                        .filter(|g| {
+                            g.placeholder.is_some()
+                                || !(g.text_offset > start.offset && g.text_offset < end.offset)
+                        })
+                        .cloned()
+                        .map(|mut g| {
+                            if g.text_offset > end.offset
+                                || (g.text_offset == end.offset
+                                    && (end.offset > start.offset
+                                        || (!text.is_empty() && start.offset > 0)))
+                            {
+                                g.text_offset = g.text_offset.saturating_sub(removed) + shift_after;
+                            } else if g.text_offset > start.offset {
+                                g.text_offset = start.offset + shift_after;
+                            }
+                            g
+                        })
+                        .collect();
+                    head_fmt.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
+                }
+            } else {
+                let middle_placeholders: Vec<crate::Graphic> = staged.doc.blocks
+                    [start.block + 1..end.block]
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Paragraph(p) => p.format.graphics.as_deref(),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|g| g.placeholder.is_some())
+                    .cloned()
+                    .collect();
+                let mut merged_graphics: Vec<crate::Graphic> = head_fmt
+                    .graphics
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|g| g.placeholder.is_some() || g.text_offset <= start.offset)
+                    .cloned()
+                    .map(|mut g| {
+                        if g.text_offset > start.offset {
+                            g.text_offset = start.offset + shift_after;
+                        }
+                        g
+                    })
+                    .collect();
+                for mut g in middle_placeholders {
+                    g.text_offset = start.offset + shift_after;
+                    merged_graphics.push(g);
+                }
+                if let Some(extra) = tail_graphics.as_deref() {
+                    for g in extra {
+                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                            let mut g = g.clone();
+                            g.text_offset = start.offset
+                                + shift_after
+                                + g.text_offset.saturating_sub(end.offset);
+                            merged_graphics.push(g);
+                        }
+                    }
+                }
+                head_fmt.graphics =
+                    (!merged_graphics.is_empty()).then(|| Arc::from(merged_graphics));
+            }
             if !text.is_empty() {
                 let fmt = format
                     .cloned()
@@ -782,18 +856,21 @@ impl EditSession {
             // Split both boundary paragraphs against their original grapheme boundaries
             // before constructing the replacement paragraphs so cross-paragraph and
             // multiline edits never temporarily merge regional indicators or combining marks.
-            let (head_fmt, first_runs, mid_right) = {
+            let (mut head_fmt, first_runs, mid_right) = {
                 let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
                 let (left, mid_right) = split_runs_at(para, start.offset);
                 (para.format.clone(), left, mid_right)
             };
-            let tail_runs = {
+            let (tail_runs, tail_graphics) = {
                 let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
                     return Err("end position is not inside a paragraph");
                 };
-                split_runs_at(para, end.offset).1
+                (
+                    split_runs_at(para, end.offset).1,
+                    para.format.graphics.clone(),
+                )
             };
 
             let mut next_para_fmt = head_fmt.clone();
@@ -803,6 +880,61 @@ impl EditSession {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
             }
+            let middle_placeholders: Vec<crate::Graphic> = if end.block > start.block + 1 {
+                staged.doc.blocks[start.block + 1..end.block]
+                    .iter()
+                    .filter_map(|b| match b {
+                        Block::Paragraph(p) => p.format.graphics.as_deref(),
+                        _ => None,
+                    })
+                    .flatten()
+                    .filter(|g| g.placeholder.is_some())
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut head_graphics: Vec<crate::Graphic> = Vec::new();
+            let mut end_graphics: Vec<crate::Graphic> = Vec::new();
+            if let Some(existing) = head_fmt.graphics.as_deref() {
+                for g in existing {
+                    let stays_head = g.text_offset < start.offset
+                        || (has_removal && g.text_offset == start.offset);
+                    if stays_head {
+                        head_graphics.push(g.clone());
+                    } else if start.block == end.block {
+                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                            let mut moved = g.clone();
+                            moved.text_offset =
+                                last.len() + moved.text_offset.saturating_sub(end.offset);
+                            end_graphics.push(moved);
+                        }
+                    } else if g.placeholder.is_some() {
+                        let mut moved = g.clone();
+                        moved.text_offset = last.len();
+                        end_graphics.push(moved);
+                    }
+                }
+            }
+            for mut g in middle_placeholders {
+                g.text_offset = last.len();
+                end_graphics.push(g);
+            }
+            if start.block != end.block {
+                if let Some(extra) = tail_graphics.as_deref() {
+                    for g in extra {
+                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                            let mut moved = g.clone();
+                            moved.text_offset =
+                                last.len() + moved.text_offset.saturating_sub(end.offset);
+                            end_graphics.push(moved);
+                        }
+                    }
+                }
+            }
+            head_fmt.graphics = (!head_graphics.is_empty()).then(|| Arc::from(head_graphics));
+            let mut end_para_fmt = next_para_fmt.clone();
+            end_para_fmt.graphics = (!end_graphics.is_empty()).then(|| Arc::from(end_graphics));
 
             let head_run_fmt = format
                 .cloned()
@@ -879,7 +1011,7 @@ impl EditSession {
             }
             end_runs.extend(tail_runs);
             new_blocks.push(Block::Paragraph(Box::new(Paragraph {
-                format: next_para_fmt,
+                format: end_para_fmt,
                 runs: coalesce_runs(end_runs),
             })));
             staged
@@ -1091,6 +1223,23 @@ impl EditSession {
             let mut next_fmt = para.format.clone();
             next_fmt.page_break = false;
             next_fmt.graphics = None;
+            if let Some(existing) = para.format.graphics.as_deref() {
+                let mut left_g = Vec::new();
+                let mut right_g = Vec::new();
+                for g in existing {
+                    let stays_left = g.text_offset < clamped.offset
+                        || (g.text_offset == clamped.offset && at_end);
+                    if stays_left {
+                        left_g.push(g.clone());
+                    } else {
+                        let mut moved = g.clone();
+                        moved.text_offset = moved.text_offset.saturating_sub(clamped.offset);
+                        right_g.push(moved);
+                    }
+                }
+                para.format.graphics = (!left_g.is_empty()).then(|| Arc::from(left_g));
+                next_fmt.graphics = (!right_g.is_empty()).then(|| Arc::from(right_g));
+            }
             if at_end && next_fmt.heading > 0 {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
@@ -1100,6 +1249,18 @@ impl EditSession {
             let list = (marker > 0).then(|| para.format.list.clone());
             if list.is_some() {
                 if let Some(first) = para.runs.iter().find(|r| r.format.generated_marker) {
+                    let m_len = first.text.len();
+                    if let Some(rg) = next_fmt.graphics.as_deref() {
+                        let shifted: Vec<crate::Graphic> = rg
+                            .iter()
+                            .cloned()
+                            .map(|mut g| {
+                                g.text_offset = g.text_offset.saturating_add(m_len);
+                                g
+                            })
+                            .collect();
+                        next_fmt.graphics = Some(Arc::from(shifted));
+                    }
                     runs.insert(0, first.clone());
                 }
             }
@@ -1834,6 +1995,23 @@ fn insert_into_paragraph(
     });
     left.extend(right);
     para.runs = coalesce_runs(left);
+    if !text.is_empty() {
+        if let Some(existing) = para.format.graphics.as_deref() {
+            let shift = text.len();
+            let updated: Vec<crate::Graphic> = existing
+                .iter()
+                .cloned()
+                .map(|mut g| {
+                    if (offset == 0 && g.text_offset > 0) || (offset > 0 && g.text_offset >= offset)
+                    {
+                        g.text_offset = g.text_offset.saturating_add(shift);
+                    }
+                    g
+                })
+                .collect();
+            para.format.graphics = Some(Arc::from(updated));
+        }
+    }
     offset + text.len()
 }
 

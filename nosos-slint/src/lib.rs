@@ -864,24 +864,25 @@ pub fn undrawn_notice(
             [] => String::new(),
         }
     };
+    let only_linked = entries.len() == 1 && entries[0].0 == nosos_core::UndrawnKind::LinkedPicture;
     if arabic {
-        if entries.len() == 1 && entries[0].0 == nosos_core::UndrawnKind::LinkedPicture {
+        if only_linked {
             if total == 1 {
                 if editing {
-                    format!("{list} غير معروضة هنا، وتبقى محفوظة في الملف عند الحفظ.")
+                    format!("{list} غير معروضة هنا، ويبقى رابطها في المستند عند الحفظ.")
                 } else {
-                    format!("{list} غير معروضة هنا، لكنها محفوظة في الملف كما هي.")
+                    format!("{list} غير معروضة هنا، لكن رابطها يبقى في المستند كما هو.")
                 }
             } else if total == 2 {
                 if editing {
-                    format!("{list} غير معروضتين هنا، وتبقيان محفوظتين في الملف عند الحفظ.")
+                    format!("{list} غير معروضتين هنا، ويبقى رابطاهما في المستند عند الحفظ.")
                 } else {
-                    format!("{list} غير معروضتين هنا، لكنهما محفوظتان في الملف كما هما.")
+                    format!("{list} غير معروضتين هنا، لكن رابطيهما يبقيان في المستند كما هما.")
                 }
             } else if editing {
-                format!("{list} غير معروضة هنا، وتبقى محفوظة في الملف عند الحفظ.")
+                format!("{list} غير معروضة هنا، وتبقى روابطها في المستند عند الحفظ.")
             } else {
-                format!("{list} غير معروضة هنا، لكنها محفوظة في الملف كما هي.")
+                format!("{list} غير معروضة هنا، لكن روابطها تبقى في المستند كما هي.")
             }
         } else if total == 1 {
             if editing {
@@ -899,6 +900,18 @@ pub fn undrawn_notice(
             format!("لا تظهر {list} هنا، وتبقى محفوظة في الملف عند الحفظ.")
         } else {
             format!("لا تظهر {list} هنا، لكنها محفوظة في الملف كما هي.")
+        }
+    } else if only_linked {
+        if total == 1 {
+            if editing {
+                format!("{list} isn't shown here. Its link stays in the document when you save.")
+            } else {
+                format!("{list} isn't shown here. Its link stays in the document.")
+            }
+        } else if editing {
+            format!("{list} aren't shown here. Their links stay in the document when you save.")
+        } else {
+            format!("{list} aren't shown here. Their links stay in the document.")
         }
     } else if total == 1 {
         if editing {

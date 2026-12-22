@@ -208,6 +208,8 @@ pub struct Graphic {
     pub placeholder: Option<UndrawnKind>,
     /// Byte offset in the owning paragraph's text where this graphic appeared.
     pub text_offset: usize,
+    /// Byte offset of the source `<w:pict>` element in the main document XML (`0` if synthetic or non-main).
+    pub source_id: usize,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {

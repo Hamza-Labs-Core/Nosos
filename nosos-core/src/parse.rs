@@ -983,7 +983,8 @@ impl<'a> Reader<'a> {
                                 self.note_undrawn(UndrawnKind::Shape);
                             }
                             let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
-                            push_graphics(&mut p.format, graphics, text_offset);
+                            let source_id = if self.main { n.range().start } else { 0 };
+                            push_graphics(&mut p.format, graphics, text_offset, source_id);
                             return Ok(());
                         }
                     }
@@ -1011,7 +1012,8 @@ impl<'a> Reader<'a> {
                             self.note_undrawn(kind);
                             if let Some(ph) = undrawn_placeholder(n, kind) {
                                 let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
-                                push_graphics(&mut p.format, vec![ph], text_offset);
+                                let source_id = if self.main { n.range().start } else { 0 };
+                                push_graphics(&mut p.format, vec![ph], text_offset, source_id);
                             }
                             return Ok(());
                         };
@@ -2183,12 +2185,13 @@ fn classify_undrawn(n: Node<'_>) -> UndrawnKind {
     UndrawnKind::Drawing
 }
 
-fn push_graphics(format: &mut Format, mut new: Vec<Graphic>, text_offset: usize) {
+fn push_graphics(format: &mut Format, mut new: Vec<Graphic>, text_offset: usize, source_id: usize) {
     if new.is_empty() {
         return;
     }
     for g in &mut new {
         g.text_offset = text_offset;
+        g.source_id = source_id;
     }
     let mut all = format
         .graphics
@@ -2266,5 +2269,6 @@ fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
         textboxes: vec![],
         placeholder: Some(kind),
         text_offset: 0,
+        source_id: 0,
     })
 }

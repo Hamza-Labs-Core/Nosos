@@ -191,27 +191,39 @@ fn editor_opens_undrawn_charts_and_uses_exact_counts_and_arabic_plurals() {
     let lp3_ar = undrawn_notice(&[(UndrawnKind::LinkedPicture, 3)], false, true);
     let lp11_ar = undrawn_notice(&[(UndrawnKind::LinkedPicture, 11)], false, true);
     assert!(
-        lp1_en.contains("1 linked picture isn't shown") && !has_arabic(&lp1_en),
+        lp1_en.contains("1 linked picture isn't shown")
+            && lp1_en.contains("Its link stays in the document")
+            && !has_arabic(&lp1_en),
         "{lp1_en}"
     );
     assert!(
-        lp3_en.contains("3 linked pictures aren't shown") && !has_arabic(&lp3_en),
+        lp3_en.contains("3 linked pictures aren't shown")
+            && lp3_en.contains("Their links stay in the document")
+            && !has_arabic(&lp3_en),
         "{lp3_en}"
     );
     assert!(
-        lp1_ar.contains("صورة مرتبطة واحدة غير معروضة") && !has_latin_word(&lp1_ar),
+        lp1_ar.contains("صورة مرتبطة واحدة غير معروضة")
+            && lp1_ar.contains("رابطها")
+            && !has_latin_word(&lp1_ar),
         "{lp1_ar}"
     );
     assert!(
-        lp2_ar.contains("صورتان مرتبطتان غير معروضتين") && !has_latin_word(&lp2_ar),
+        lp2_ar.contains("صورتان مرتبطتان غير معروضتين")
+            && lp2_ar.contains("رابطيهما")
+            && !has_latin_word(&lp2_ar),
         "{lp2_ar}"
     );
     assert!(
-        lp3_ar.contains("3 صور مرتبطة غير معروضة") && !has_latin_word(&lp3_ar),
+        lp3_ar.contains("3 صور مرتبطة غير معروضة")
+            && lp3_ar.contains("روابطها")
+            && !has_latin_word(&lp3_ar),
         "{lp3_ar}"
     );
     assert!(
-        lp11_ar.contains("11 صورة مرتبطة غير معروضة") && !has_latin_word(&lp11_ar),
+        lp11_ar.contains("11 صورة مرتبطة غير معروضة")
+            && lp11_ar.contains("روابطها")
+            && !has_latin_word(&lp11_ar),
         "{lp11_ar}"
     );
 
@@ -232,4 +244,23 @@ fn editor_opens_undrawn_charts_and_uses_exact_counts_and_arabic_plurals() {
         "{list_ar}"
     );
     assert!(!has_arabic(&list_en) && !has_latin_word(&list_ar));
+}
+
+#[test]
+fn notices_all_truncation_kinds_and_counts() {
+    use nosos_core::TruncationKind::*;
+    for k in [LocalOmission, LayoutStopped, IncompleteRead] {
+        for n in [1, 2, 3] {
+            let ar = truncation_notice(k, n, true);
+            let en = truncation_notice(k, n, false);
+            assert!(!ar.is_empty() && !en.is_empty());
+        }
+    }
+    assert!(truncated_notice(2, true).contains("الصفحتان"));
+    for n in [1, 2, 3, 11, 100] {
+        for k in [UndrawnKind::Chart, UndrawnKind::LinkedPicture] {
+            assert!(!undrawn_notice(&[(k, n)], true, true).is_empty());
+            assert!(!undrawn_notice(&[(k, n)], false, false).is_empty());
+        }
+    }
 }

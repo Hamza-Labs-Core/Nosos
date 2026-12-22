@@ -195,9 +195,13 @@ enum Mark {
     Stop(&'static str),
     /// Only a hint of the last program, such as a spelling mark.
     Hint,
-    /// A drawing or VML graphic kept with surrounding text, dropped when
-    /// everything around it is deleted.
-    Graphic,
+    /// A VML `<w:pict>` graphic identified by its source XML byte offset.
+    /// Unsupported/mixed graphics (`keep == true`) are never dropped on save;
+    /// fully drawn graphics (`keep == false`) are dropped when removed from `doc`.
+    Graphic {
+        id: usize,
+        keep: bool,
+    },
     Other,
 }
 
@@ -361,6 +365,14 @@ fn same_paragraph_format(a: &Format, b: &Format) -> bool {
 fn is_no_list(list: &str) -> bool {
     list.is_empty() || is_zero_list_id(list)
 }
+fn same_graphics(a: &Format, b: &Format) -> bool {
+    let ga = a.graphics.as_deref().unwrap_or(&[]);
+    let gb = b.graphics.as_deref().unwrap_or(&[]);
+    ga.len() == gb.len()
+        && ga.iter().zip(gb).all(|(x, y)| {
+            x.source_id == y.source_id && x.placeholder.is_some() == y.placeholder.is_some()
+        })
+}
 fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
     let written = |p: &Paragraph| {
         coalesce_runs(
@@ -371,13 +383,16 @@ fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
                 .collect(),
         )
     };
-    a.format.source == b.format.source && same_paragraph_format(&a.format, &b.format) && {
-        let (a, b) = (written(a), written(b));
-        a.len() == b.len()
-            && a.iter()
-                .zip(&b)
-                .all(|(a, b)| a.text == b.text && formats_match(&a.format, &b.format))
-    }
+    a.format.source == b.format.source
+        && same_paragraph_format(&a.format, &b.format)
+        && same_graphics(&a.format, &b.format)
+        && {
+            let (a, b) = (written(a), written(b));
+            a.len() == b.len()
+                && a.iter()
+                    .zip(&b)
+                    .all(|(a, b)| a.text == b.text && formats_match(&a.format, &b.format))
+        }
 }
 fn same_piece(a: &Piece<'_>, b: &Piece<'_>) -> bool {
     match (a, b) {
@@ -694,6 +709,63 @@ impl<'a> Saver<'a> {
         if used.is_empty() {
             used.push(0)
         }
+        // If any paragraph holds a graphic whose source `<w:pict>` lives in
+        // another unit, merge the spanning paragraph buckets so `place` sees both.
+        let mut merge = true;
+        while merge {
+            merge = false;
+            for idx in 0..used.len() {
+                let base = used[idx];
+                let from = if idx == 0 { 0 } else { base };
+                let to = used.get(idx + 1).copied().unwrap_or(units.len());
+                let b_start = slots
+                    .iter()
+                    .position(|s| s.unwrap_or(first) == base)
+                    .unwrap_or(0);
+                let b_count = slots.iter().filter(|s| s.unwrap_or(first) == base).count();
+                for piece in &new[b_start..b_start + b_count] {
+                    let Piece::Paragraph(p) = piece else {
+                        continue;
+                    };
+                    for gr in p.format.graphics.as_deref().unwrap_or(&[]) {
+                        if gr.source_id == 0 {
+                            continue;
+                        }
+                        let Some(owner_unit) =
+                            units.iter().position(|u| u.range.contains(&gr.source_id))
+                        else {
+                            continue;
+                        };
+                        if owner_unit < from || owner_unit >= to {
+                            let target_idx =
+                                used.partition_point(|&u| u <= owner_unit).saturating_sub(1);
+                            let lo = idx.min(target_idx);
+                            let hi = idx.max(target_idx);
+                            let span_from = if lo == 0 { 0 } else { used[lo] };
+                            let span_to = used.get(hi + 1).copied().unwrap_or(units.len());
+                            if lo < hi && units[span_from..span_to].iter().all(|u| u.paragraph != 0)
+                            {
+                                let keep_base = used[lo];
+                                let drop_bases: Vec<usize> = used.drain(lo + 1..=hi).collect();
+                                for v in slots.iter_mut().flatten() {
+                                    if drop_bases.contains(v) {
+                                        *v = keep_base;
+                                    }
+                                }
+                                merge = true;
+                                break;
+                            }
+                        }
+                    }
+                    if merge {
+                        break;
+                    }
+                }
+                if merge {
+                    break;
+                }
+            }
+        }
         for (i, &base) in used.iter().enumerate() {
             let from = if i == 0 { 0 } else { base };
             let to = used.get(i + 1).copied().unwrap_or(units.len());
@@ -859,6 +931,54 @@ impl<'a> Saver<'a> {
             match contents.last_mut() {
                 Some(last) => last.append(&mut rest),
                 None => return Err("this edit would delete an object the page does not show"),
+            }
+        }
+        // Keep every `<w:pict>` in the exact paragraph that owns it in `self.doc`,
+        // so screen layout and saved+reopened layout always agree on drawing position.
+        let mut target_para: HashMap<usize, usize> = HashMap::new();
+        let mut g_idx = 0usize;
+        for output in &outputs {
+            if let Output::Group(g) = output {
+                if let Some(fmt) = g.format {
+                    for gr in fmt.graphics.as_deref().unwrap_or(&[]) {
+                        if gr.source_id != 0 {
+                            target_para.entry(gr.source_id).or_insert(g_idx);
+                        }
+                    }
+                }
+                g_idx += 1;
+            }
+        }
+        if !target_para.is_empty() {
+            let mut moved: Vec<Vec<Out>> = (0..contents.len()).map(|_| Vec::new()).collect();
+            for (p_idx, para_out) in contents.iter_mut().enumerate() {
+                let mut kept = Vec::with_capacity(para_out.len());
+                for out in std::mem::take(para_out) {
+                    let dst = out
+                        .item
+                        .and_then(|idx| match items[idx].kind {
+                            Kind::Mark(Mark::Graphic { id, .. }) => target_para.get(&id).copied(),
+                            _ => None,
+                        })
+                        .filter(|&t| {
+                            t != p_idx
+                                && t < moved.len()
+                                && !out.around.iter().any(
+                                    |a| matches!(a, Around::Source(w) if wrappers[*w].tag == "sdt"),
+                                )
+                        });
+                    if let Some(t) = dst {
+                        moved[t].push(out);
+                    } else {
+                        kept.push(out);
+                    }
+                }
+                *para_out = kept;
+            }
+            for (p_idx, mut extras) in moved.into_iter().enumerate() {
+                if !extras.is_empty() {
+                    contents[p_idx].append(&mut extras);
+                }
             }
         }
         let mut contents = contents.into_iter();
@@ -1098,7 +1218,10 @@ impl<'a> Saver<'a> {
                         "instrText" | "delInstrText" => Mark::Instruction,
                         "lastRenderedPageBreak" => Mark::Hint,
                         "t" | "delText" if n.text().unwrap_or_default().is_empty() => Mark::Hint,
-                        "pict" => Mark::Graphic,
+                        "pict" => Mark::Graphic {
+                            id: n.range().start,
+                            keep: !crate::vml::is_fully_drawn_pict(n),
+                        },
                         _ => Mark::Other,
                     })
                 }
@@ -1158,7 +1281,10 @@ impl<'a> Saver<'a> {
                 "permStart" => Mark::Start("perm"),
                 "permEnd" => Mark::Stop("perm"),
                 "proofErr" => Mark::Hint,
-                "pict" => Mark::Graphic,
+                "pict" => Mark::Graphic {
+                    id: n.range().start,
+                    keep: !crate::vml::is_fully_drawn_pict(n),
+                },
                 _ => Mark::Other,
             });
             items.push(item)
@@ -1175,7 +1301,19 @@ impl<'a> Saver<'a> {
     /// Which marks go with the text that was removed: a field whose whole
     /// result is gone, a bookmark around nothing, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
-    fn dropped(items: &[Item<'_>], old: &[Token], removed: &[bool]) -> Vec<bool> {
+    fn dropped(&self, items: &[Item<'_>], old: &[Token], removed: &[bool]) -> Vec<bool> {
+        let live_graphics: HashSet<usize> = self
+            .doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => p.format.graphics.as_deref(),
+                _ => None,
+            })
+            .flatten()
+            .filter(|g| g.source_id != 0)
+            .map(|g| g.source_id)
+            .collect();
         let mut out = vec![false; items.len()];
         let all_gone =
             |from: usize, to: usize| from < to && removed[from..to].iter().all(|gone| *gone);
@@ -1226,10 +1364,8 @@ impl<'a> Saver<'a> {
                     out[i] = (item.at == 0 || removed[item.at - 1])
                         && removed.get(item.at).copied().unwrap_or(true)
                 }
-                Kind::Mark(Mark::Graphic) => {
-                    let before_gone = item.at > 0 && removed[item.at - 1];
-                    let after_gone = removed.get(item.at).copied().unwrap_or(false);
-                    out[i] = before_gone && after_gone;
+                Kind::Mark(Mark::Graphic { id, keep }) => {
+                    out[i] = !keep && !live_graphics.contains(&id);
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.
@@ -1259,7 +1395,7 @@ impl<'a> Saver<'a> {
         for m in matched.iter().flatten() {
             removed[*m] = false
         }
-        let dropped = Self::dropped(items, old, &removed);
+        let dropped = self.dropped(items, old, &removed);
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
         let mut runs: HashMap<u32, usize> = HashMap::new();

@@ -1195,6 +1195,7 @@ pub(crate) fn parse_pict<'a>(
             textboxes,
             placeholder: (elem_undrawn > 0).then_some(crate::UndrawnKind::Shape),
             text_offset: 0,
+            source_id: 0,
         });
     }
 
@@ -1203,6 +1204,81 @@ pub(crate) fn parse_pict<'a>(
     } else {
         Ok(None)
     }
+}
+
+/// Returns `true` only when `<w:pict>` contains at least one supported VML
+/// vector element, has no raster image (`blip`/`imagedata`), and has zero
+/// unsupported visual elements or children. Unsupported or mixed `<w:pict>`
+/// nodes return `false` so `patch.rs` treats them as preserved `Mark::Other`
+/// and never drops them on surrounding text edits.
+pub(crate) fn is_fully_drawn_pict(pict: Node<'_, '_>) -> bool {
+    if pict
+        .descendants()
+        .any(|x| matches!(tag(x), "blip" | "imagedata"))
+    {
+        return false;
+    }
+    fn check_node(node: Node<'_, '_>, depth: usize) -> bool {
+        if depth > MAX_VML_DEPTH {
+            return false;
+        }
+        let style = StyleMap::parse(attr(node, "style"));
+        if style
+            .get("visibility")
+            .is_some_and(|v| v.eq_ignore_ascii_case("hidden"))
+        {
+            return true;
+        }
+        match tag(node) {
+            "group" => {
+                let mut any = false;
+                for c in node.children().filter(|c| c.is_element()) {
+                    match tag(c) {
+                        "group" | "line" | "shape" | "rect" | "oval" | "roundrect" | "polyline"
+                        | "arc" => {
+                            if !check_node(c, depth + 1) {
+                                return false;
+                            }
+                            any = true;
+                        }
+                        "wrap" | "anchorlock" | "lock" | "shapetype" | "stroke" | "fill"
+                        | "shadow" | "formulas" | "handles" | "path" | "imagedata"
+                        | "extrusion" | "skew" | "callout" | "clippath" | "bordertop"
+                        | "borderbottom" | "borderleft" | "borderright" => {}
+                        _ => return false,
+                    }
+                }
+                any
+            }
+            "line" | "rect" | "oval" | "roundrect" | "arc" => true,
+            "polyline" => {
+                let raw = attr(node, "points");
+                raw.split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|t| !t.is_empty())
+                    .count()
+                    >= 4
+            }
+            "shape" => {
+                !attr(node, "type").trim().is_empty()
+                    || !attr(node, "path").trim().is_empty()
+                    || child(node, "path").is_some_and(|p| !attr(p, "v").trim().is_empty())
+                    || child(node, "textbox").is_some()
+            }
+            _ => false,
+        }
+    }
+    let mut saw_visual = false;
+    for c in pict.children().filter(|c| c.is_element()) {
+        let name = tag(c);
+        if matches!(name, "shapetype" | "binData" | "control") {
+            continue;
+        }
+        saw_visual = true;
+        if !check_node(c, 0) {
+            return false;
+        }
+    }
+    saw_visual
 }
 
 #[cfg(test)]

@@ -466,3 +466,235 @@ fn externally_linked_vml_picture_is_never_loaded_and_is_reported() {
         .any(|i| matches!(i, Item::Image(_, None))));
     assert!(pages[0].undrawn);
 }
+
+#[test]
+fn unsupported_vml_pict_is_preserved_when_surrounding_text_is_deleted() {
+    let body = r#"<w:p><w:r><w:t>ABC</w:t><w:pict><v:curve style="width:20pt;height:20pt"/></w:pict><w:t>DEF</w:t></w:r></w:p>"#;
+    let bytes = pack(&[("word/document.xml", &word(body, SECT))]);
+    let mut session = EditSession::open(&bytes).unwrap();
+    assert!(session.document().undrawn);
+    session
+        .delete_range(nosos_core::edit::DocRange::new(
+            DocPos::new(0, 2),
+            DocPos::new(0, 4),
+        ))
+        .unwrap();
+    let saved = write_docx(session.document()).unwrap();
+    let xml = part_xml(&saved, "word/document.xml");
+    assert!(
+        xml.contains("<v:curve"),
+        "unsupported w:pict must never be dropped on save: {xml}"
+    );
+}
+
+#[test]
+fn inserting_text_before_drawing_shifts_offset_for_subsequent_deletes() {
+    let body = r#"<w:p><w:r><w:t>ABC</w:t><w:pict><v:rect style="width:20pt;height:20pt"/></w:pict><w:t>DEF</w:t></w:r></w:p>"#;
+    let bytes = pack(&[("word/document.xml", &word(body, SECT))]);
+    let count_paths = |d: &nosos_core::Document| {
+        layout(d).unwrap()[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count()
+    };
+
+    // Case 1: Insert before drawing, then delete earlier text -> drawing stays in screen and file.
+    let mut s1 = EditSession::open(&bytes).unwrap();
+    s1.insert_text(DocPos::new(0, 0), "12345", None, false)
+        .unwrap();
+    s1.delete_range(nosos_core::edit::DocRange::new(
+        DocPos::new(0, 2),
+        DocPos::new(0, 4),
+    ))
+    .unwrap();
+    let saved1 = write_docx(s1.document()).unwrap();
+    assert_eq!(
+        (
+            count_paths(s1.document()),
+            count_paths(&parse(&saved1).unwrap())
+        ),
+        (1, 1)
+    );
+
+    // Case 2: Insert before drawing, then delete the text enclosing the shifted drawing -> gone in both.
+    let mut s2 = EditSession::open(&bytes).unwrap();
+    s2.insert_text(DocPos::new(0, 0), "12345", None, false)
+        .unwrap();
+    s2.delete_range(nosos_core::edit::DocRange::new(
+        DocPos::new(0, 7),
+        DocPos::new(0, 9),
+    ))
+    .unwrap();
+    let saved2 = write_docx(s2.document()).unwrap();
+    assert_eq!(
+        (
+            count_paths(s2.document()),
+            count_paths(&parse(&saved2).unwrap())
+        ),
+        (0, 0)
+    );
+}
+
+#[test]
+fn page_field_after_natural_break_in_paragraph_and_table_updates_to_new_page() {
+    // 1. Multi-line paragraph overflowing naturally onto page 2 with PAGE at the end.
+    let para_body = format!(
+        r#"<w:p><w:r>{}</w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
+        "<w:t>Line</w:t><w:br/>".repeat(45)
+    );
+    let pages =
+        layout(&parse(&pack(&[("word/document.xml", &word(&para_body, SECT))])).unwrap()).unwrap();
+    assert_eq!(pages.len(), 2);
+    assert!(
+        pages[1].text.trim().ends_with('2'),
+        "paragraph PAGE field on page 2 should read 2, got {:?}",
+        pages[1].text
+    );
+
+    // 2. Multi-row table overflowing onto page 2 with PAGE in every row.
+    let tbl_rows: String = (0..45)
+        .map(|i| {
+            format!(
+                r#"<w:tr><w:tc><w:p><w:r><w:t xml:space="preserve">Row {i} p</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr>"#
+            )
+        })
+        .collect();
+    let tbl_body = format!("<w:tbl>{tbl_rows}</w:tbl>");
+    let pages =
+        layout(&parse(&pack(&[("word/document.xml", &word(&tbl_body, SECT))])).unwrap()).unwrap();
+    assert!(pages.len() >= 2, "table should span at least 2 pages");
+    assert!(
+        pages[1].text.contains("p2") && !pages[1].text.contains("p1"),
+        "table rows on page 2 must show page 2, got {:?}",
+        pages[1].text
+    );
+}
+
+#[test]
+fn random_edits_keep_screen_and_saved_drawings_identical() {
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n.max(1) as u64) as usize
+        }
+    }
+
+    let body = concat!(
+        r##"<w:p><w:r><w:t>Alpha </w:t><w:pict><v:rect style="width:18pt;height:12pt" fillcolor="#933634"/></w:pict><w:t> Beta</w:t></w:r></w:p>"##,
+        r##"<w:p><w:r><w:t>Gamma </w:t><w:pict><v:oval style="width:22pt;height:14pt" strokecolor="#612322"/></w:pict><w:t> Delta</w:t></w:r></w:p>"##,
+        r##"<w:p><w:r><w:t>Keep </w:t><w:pict><v:curve style="width:16pt;height:10pt"/></w:pict><w:t> Curve</w:t></w:r></w:p>"##,
+        r##"<w:p><w:r><w:t>One </w:t><w:pict><v:line from="0,0" to="30pt,0" strokecolor="#333333"/></w:pict><w:t> Two</w:t></w:r></w:p>"##,
+    );
+    let bytes = pack(&[("word/document.xml", &word(body, SECT))]);
+
+    // Extract rendered drawing signature: (page_idx, kind_tag, rounded_x, rounded_y)
+    let drawing_sig = |doc: &nosos_core::Document| -> Vec<(usize, u8, i32, i32)> {
+        let mut sig = Vec::new();
+        for (pi, page) in layout(doc).unwrap().iter().enumerate() {
+            for item in &page.items {
+                match item {
+                    Item::Path { commands, .. } => {
+                        if let Some(nosos_core::PathCommand::MoveTo(pt)) = commands.first() {
+                            sig.push((
+                                pi,
+                                commands.len().min(255) as u8,
+                                (pt[0] * 10.0).round() as i32,
+                                (pt[1] * 10.0).round() as i32,
+                            ));
+                        }
+                    }
+                    Item::Placeholder(r) => {
+                        sig.push((
+                            pi,
+                            0,
+                            (r.x * 10.0).round() as i32,
+                            (r.y * 10.0).round() as i32,
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        sig
+    };
+
+    for seed in 1..=60u64 {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut session = EditSession::open(&bytes).unwrap();
+        let mut log = Vec::new();
+
+        for _ in 0..(2 + rng.next(7)) {
+            let n = session.block_count();
+            let b = rng.next(n);
+            let Some(txt) = session.paragraph_text(b) else {
+                continue;
+            };
+            let pick = |rng: &mut Rng, s: &str| {
+                let c = rng.next(s.chars().count() + 1);
+                s.char_indices().nth(c).map_or(s.len(), |(i, _)| i)
+            };
+            let a = pick(&mut rng, &txt);
+            let op = rng.next(8);
+            log.push((op, b, a));
+            let _ = match op {
+                0 | 1 => session
+                    .insert_text(
+                        DocPos::new(b, a),
+                        ["x", "123", "hi "][rng.next(3)],
+                        None,
+                        false,
+                    )
+                    .map(|_| ()),
+                2 => {
+                    let b2 = rng.next(n);
+                    let txt2 = session.paragraph_text(b2).unwrap_or_default();
+                    let a2 = pick(&mut rng, &txt2);
+                    session
+                        .delete_range(nosos_core::edit::DocRange::new(
+                            DocPos::new(b, a),
+                            DocPos::new(b2, a2),
+                        ))
+                        .map(|_| ())
+                }
+                3 => {
+                    let a2 = pick(&mut rng, &txt);
+                    session
+                        .replace_selection(
+                            nosos_core::edit::DocRange::new(DocPos::new(b, a), DocPos::new(b, a2)),
+                            ["Z", "p\nq", ""][rng.next(3)],
+                            None,
+                        )
+                        .map(|_| ())
+                }
+                4 => session.split_paragraph(DocPos::new(b, a)).map(|_| ()),
+                5 => session.merge_with_previous(b).map(|_| ()),
+                6 => {
+                    session.undo();
+                    Ok(())
+                }
+                _ => {
+                    session.redo();
+                    Ok(())
+                }
+            };
+        }
+
+        let saved = write_docx(session.document()).unwrap();
+        let xml = part_xml(&saved, "word/document.xml");
+        assert!(
+            xml.contains("<v:curve"),
+            "seed {seed} {log:?}: unsupported v:curve was lost on save"
+        );
+        let reopened = parse(&saved).unwrap();
+        let screen_sig = drawing_sig(session.document());
+        let saved_sig = drawing_sig(&reopened);
+        assert_eq!(
+            screen_sig, saved_sig,
+            "seed {seed} {log:?}: drawings on screen differ from saved+reopened"
+        );
+    }
+}

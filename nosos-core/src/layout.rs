@@ -1081,11 +1081,12 @@ impl<'a> Pager<'a> {
             }
             return Ok(());
         }
-        let flowed_page = self.pages.len();
+        let mut flowed_page = self.pages.len();
         if p.format.keep {
             self.room(rows.iter().map(|r| r.h).sum::<f32>() + 26.)?
         }
         if has_page_field && self.pages.len() != flowed_page {
+            flowed_page = self.pages.len();
             rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
         }
         let n = rows.len();
@@ -1099,13 +1100,16 @@ impl<'a> Pager<'a> {
             }
             self.crowded(row.line.glyphs.len())?;
             self.clear_exclusions(h)?;
-            let page_before = self.pages.len();
             self.room(h)?;
-            if has_page_field && i == 0 && self.pages.len() != page_before {
+            if has_page_field && self.pages.len() != flowed_page {
+                flowed_page = self.pages.len();
                 let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
-                if !reflowed.is_empty() {
-                    let mut it = reflowed.into_iter().peekable();
-                    row = it.next().unwrap();
+                let mut it = reflowed.into_iter().peekable();
+                for _ in 0..i {
+                    it.next();
+                }
+                if let Some(updated) = it.next() {
+                    row = updated;
                     rows = it;
                 }
             }
@@ -1117,6 +1121,18 @@ impl<'a> Pager<'a> {
                 // topAndBottom drawing it owns itself.
                 self.clear_exclusions(row.h)?;
                 self.room(row.h)?;
+                if has_page_field && self.pages.len() != flowed_page {
+                    flowed_page = self.pages.len();
+                    let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                    let mut it = reflowed.into_iter().peekable();
+                    for _ in 0..i {
+                        it.next();
+                    }
+                    if let Some(updated) = it.next() {
+                        row = updated;
+                        rows = it;
+                    }
+                }
             }
             self.reserve_notes(&row)?;
             let y = self.y;
@@ -1166,6 +1182,15 @@ impl<'a> Pager<'a> {
             if self.budget > BUDGET {
                 return Err("table limit");
             }
+            let mut flowed_page = self.pages.len();
+            let row_has_page_field = self.sources.is_none()
+                && cells.iter().any(|c| {
+                    c.paragraphs.iter().any(|p| {
+                        p.runs
+                            .iter()
+                            .any(|r| r.format.field == Some(PageField::Page))
+                    })
+                });
             let mut parts = vec![];
             let mut pending = 0;
             let mut x = self.left;
@@ -1209,6 +1234,8 @@ impl<'a> Pager<'a> {
                     w,
                     c,
                     content.into_iter().peekable(),
+                    ci,
+                    0usize,
                 ));
                 x += w;
             }
@@ -1220,7 +1247,7 @@ impl<'a> Pager<'a> {
                 }
                 let h = parts
                     .iter_mut()
-                    .filter_map(|(_, _, _, it)| {
+                    .filter_map(|(_, _, _, it, _, _)| {
                         it.peek()
                             .map(|entry| entry.0.as_ref().map_or(0., |r| r.h) + entry.4)
                     })
@@ -1243,15 +1270,60 @@ impl<'a> Pager<'a> {
                 self.crowded(glyphs)?;
                 self.clear_exclusions(h)?;
                 self.room(h)?;
+                if row_has_page_field && self.pages.len() != flowed_page {
+                    flowed_page = self.pages.len();
+                    for (_, w, c, it, ci, consumed) in &mut parts {
+                        let cell_has_page = c.paragraphs.iter().any(|p| {
+                            p.runs
+                                .iter()
+                                .any(|r| r.format.field == Some(PageField::Page))
+                        });
+                        if !cell_has_page {
+                            continue;
+                        }
+                        let mut content = vec![];
+                        for (pi, p) in c.paragraphs.iter().enumerate() {
+                            let rows = self.flow(p, (*w - 10.).max(1.), [0.; 2], usize::MAX)?;
+                            let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
+                            if rows.is_empty() && !graphics.is_empty() {
+                                let inline_h: f32 = graphics
+                                    .iter()
+                                    .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                    .map(|g| g.height.max(1.))
+                                    .sum();
+                                content.push((None, *ci, pi, graphics, inline_h));
+                            } else {
+                                let last_idx = rows.len().saturating_sub(1);
+                                for (idx, r) in rows.into_iter().enumerate() {
+                                    let attached = if idx == last_idx { graphics } else { &[] };
+                                    let inline_h: f32 = attached
+                                        .iter()
+                                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                        .map(|g| g.height.max(1.))
+                                        .sum();
+                                    content.push((Some(r), *ci, pi, attached, inline_h));
+                                }
+                            }
+                        }
+                        let mut next_it = content.into_iter().peekable();
+                        for _ in 0..*consumed {
+                            next_it.next();
+                        }
+                        *it = next_it;
+                    }
+                }
                 for part in &mut parts {
                     if let Some((Some(row), _, _, _, _)) = part.3.peek() {
                         self.reserve_notes(row)?
                     }
                 }
                 let y = self.y;
-                for (x, w, c, it) in &mut parts {
+                for (x, w, c, it, _, consumed) in &mut parts {
                     let (x, w) = (*x, *w);
                     let entry = it.next();
+                    if entry.is_some() {
+                        *consumed += 1;
+                    }
                     let last = it.peek().is_none();
                     let page = self.page();
                     if let Some(fill) = c.fill {
