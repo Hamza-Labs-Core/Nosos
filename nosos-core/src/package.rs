@@ -7,9 +7,9 @@ use std::{
 pub type Parts = BTreeMap<String, Arc<[u8]>>;
 const MB: usize = 1024 * 1024;
 /// Nodes in one parsed part.
-const NODES: usize = 300_000;
+const NODES: usize = 900_000;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
-    if bytes.len() > 32 * MB || bytes.len() < 22 {
+    if bytes.len() > 64 * MB || bytes.len() < 22 {
         return Err("invalid package size");
     }
     // Restrict to ordinary single-disk ZIP. Check the directory before allocating an index.
@@ -67,11 +67,11 @@ pub fn unpack(bytes: &[u8]) -> Result<Parts> {
             return Err("unsafe entry");
         }
         let size = file.size();
-        if size > 8 * MB as u64 || size > file.compressed_size().saturating_mul(200) {
+        if size > 24 * MB as u64 || size > file.compressed_size().saturating_mul(200) {
             return Err("entry limit");
         }
         total += size;
-        if total > 32 * MB as u64 {
+        if total > 64 * MB as u64 {
             return Err("expanded size limit");
         }
         let mut data = Vec::new();
@@ -118,11 +118,11 @@ pub fn xml(data: &[u8]) -> Result<roxmltree::Document<'_>> {
 /// its own: a header, the notes, the comments, a relationship part.
 pub const PART: usize = 16 * MB;
 /// Estimated memory for the main document part.
-pub const MAIN: usize = 48 * MB;
+pub const MAIN: usize = 56 * MB;
 /// Estimated memory for every parsed part alive at one time: the main part,
 /// the parts that stay parsed beside it (styles, settings, numbering and its
 /// relationships), and the one part being read on its own.
-pub const SHARED: usize = 64 * MB;
+pub const SHARED: usize = 72 * MB;
 /// The share of [`SHARED`] kept back for the part being read on its own, so
 /// that a large body and large styles cannot leave nothing for the notes.
 pub const RESERVE: usize = 8 * MB;

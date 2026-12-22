@@ -451,7 +451,8 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
 fn exceeding_page_limit_preserves_undo_and_redo_branches() {
     i_slint_backend_testing::init_no_event_loop();
     let mut doc = EditSession::new_blank(false).document().clone();
-    doc.blocks.extend(std::iter::repeat_n(Block::Break, 511));
+    doc.blocks
+        .extend(std::iter::repeat_n(Block::Break, nosos_core::MAX_PAGES - 1));
     let ui = EditorWindow::new().unwrap();
     let editor = EditorController::new(EditSession::from_document(doc), None)
         .unwrap()
@@ -460,10 +461,10 @@ fn exceeding_page_limit_preserves_undo_and_redo_branches() {
     send("text", "first");
     send("text", "second");
     send("undo", "");
-    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().pages, nosos_core::MAX_PAGES as i32);
     send("break", "");
     assert!(!ui.get_notice().is_empty());
-    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().pages, nosos_core::MAX_PAGES as i32);
     assert_eq!(ui.get_state().page, 0);
     assert!(ui.get_state().undo && ui.get_state().redo);
     send("redo", "");
@@ -622,4 +623,91 @@ fn alexandria_mixed_script_round_trip() {
         }
     }
     assert_ne!(widths[0], widths[1]);
+}
+
+#[test]
+fn thousand_page_document_edits_first_and_last_page_smoothly() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(true).document().clone();
+    doc.blocks.clear();
+    for i in 0..1_000usize {
+        if i > 0 {
+            doc.blocks.push(Block::Break);
+        }
+        doc.blocks
+            .push(Block::Paragraph(Box::new(nosos_core::Paragraph {
+                format: nosos_core::Format {
+                    bidi: Some(true),
+                    rtl: true,
+                    ..Default::default()
+                },
+                runs: vec![nosos_core::Run {
+                    text: format!("الصفحة {i} من المستند الطويل"),
+                    format: nosos_core::Format {
+                        rtl: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                }],
+            })));
+    }
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    assert!(ui.get_notice().is_empty());
+    assert_eq!(ui.get_state().pages, 1_000);
+    assert_eq!(ui.get_state().page, 0);
+
+    // Type on page 0 without laying out all 1,000 pages.
+    send("text", "بداية ");
+    assert!(ui.get_notice().is_empty());
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(0)
+        .unwrap()
+        .starts_with("بداية "));
+
+    // Jump to the final page (page 999) and edit it too.
+    send("page", "999");
+    assert_eq!(ui.get_state().page, 999);
+    send("text", "ختام ");
+    assert!(ui.get_notice().is_empty());
+    let last_block = editor.borrow().session().block_count() - 1;
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+
+    // Undo and redo both work cleanly on the 1,000-page document.
+    send("undo", "");
+    assert!(!editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+    send("redo", "");
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+
+    // Save to DOCX and verify nothing was lost.
+    let saved = nosos_core::write::write_docx(editor.borrow().session().document()).unwrap();
+    let reopened = nosos_core::parse(&saved).unwrap();
+    assert!(!reopened.truncated);
+    let rs = EditSession::from_document(reopened);
+    assert!(rs.paragraph_text(0).unwrap().starts_with("بداية "));
+    assert!(rs
+        .paragraph_text(rs.block_count() - 1)
+        .unwrap()
+        .starts_with("ختام "));
+    ui.hide().unwrap();
 }

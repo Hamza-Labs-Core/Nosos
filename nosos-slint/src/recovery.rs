@@ -171,8 +171,7 @@ impl Recovery {
             self.busy.clone(),
             self.failed.clone(),
         );
-        // The session shares the document, so this copies no text.
-        let edit = edit.clone();
+        let doc = edit.document().clone();
         let note = format!(
             "{}\n{}\n",
             stamp.map_or_else(String::new, FileStamp::to_text),
@@ -182,7 +181,7 @@ impl Recovery {
         let pause_after_idle = self.pause_after_idle.take();
         let work = move || {
             let current = || rounds.load(Ordering::Acquire) == round;
-            let failure = match write_docx(edit.document()) {
+            let failure = match write_docx(&doc) {
                 Err(reason) => Some(Failure::Document(reason)),
                 Ok(_) if !current() => None,
                 Ok(bytes) => {

@@ -17,9 +17,9 @@ pub const MAX_HISTORY_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BLOCKS: usize = 100_000;
 /// Maximum UTF-8 bytes permitted in a single paragraph (matches `layout.rs` 128 KiB cap).
 pub const MAX_PARAGRAPH_BYTES: usize = 128 * 1024;
-/// Maximum aggregate text bytes allowed across an edited document (4 MiB, safely under the 8 MiB
+/// Maximum aggregate text bytes allowed across an edited document (16 MiB, safely under the 24 MiB
 /// XML part cap in `package.rs`).
-pub const MAX_DOC_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DOC_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum bytes accepted in a single `insert_text` call.
 pub const MAX_INSERT_BYTES: usize = MAX_PARAGRAPH_BYTES;
 /// Maximum rows in a newly inserted table.
@@ -227,11 +227,80 @@ impl ParaFormatPatch {
     }
 }
 
+/// Block-level summary of the most recent mutation, undo, or redo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditChange {
+    /// First block index affected.
+    pub start_block: usize,
+    /// Number of blocks that stood at `start_block` before the change.
+    pub old_len: usize,
+    /// Number of blocks that now stand at `start_block` after the change.
+    pub new_len: usize,
+}
+
+type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
+
+#[derive(Clone, Debug)]
+enum UndoPayload {
+    Blocks {
+        start: usize,
+        old_blocks: Vec<Block>,
+        new_len: usize,
+        old_sections: Option<Vec<(usize, Section)>>,
+        old_text_bytes: usize,
+        old_word_count: usize,
+        markers: Vec<MarkerDelta>,
+    },
+}
+
+impl UndoPayload {
+    fn approx_bytes(&self) -> usize {
+        match self {
+            UndoPayload::Blocks {
+                old_blocks,
+                old_sections,
+                markers,
+                ..
+            } => {
+                let mut total = std::mem::size_of::<UndoPayload>();
+                for b in old_blocks {
+                    total = total.saturating_add(approx_block_bytes(b));
+                }
+                if let Some(secs) = old_sections {
+                    for (_, s) in secs {
+                        total = total.saturating_add(approx_section_bytes(s));
+                    }
+                }
+                for (_, _, s) in markers {
+                    total = total.saturating_add(32 + s.len());
+                }
+                total
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct UndoEntry {
-    doc: Arc<Document>,
+    payload: UndoPayload,
     revision: u64,
     approx_bytes: usize,
+}
+
+#[derive(Clone, Debug)]
+struct TxnState {
+    revision: u64,
+    next_revision: u64,
+    saved_revision: u64,
+    last_typing_pos: Option<DocPos>,
+    last_typing_explicit_fmt: Option<Format>,
+    last_change: Option<EditChange>,
+    history_bytes: usize,
+    undo_pushed: usize,
+    undo_evicted: Vec<UndoEntry>,
+    saved_redo: Option<VecDeque<UndoEntry>>,
+    saved_undo: Option<VecDeque<UndoEntry>>,
+    inverse: Vec<UndoPayload>,
 }
 
 /// A link change covers part of a form field that sits inside a link.
@@ -263,12 +332,13 @@ pub fn author() -> Arc<str> {
         .unwrap_or_else(|| Arc::from(NO_AUTHOR))
 }
 
-/// Interactive rich-text editing session wrapping a [`Document`] with bounded undo/redo history.
-/// Clones share immutable document snapshots, including the current revision. This
-/// allows a caller to validate an edit before committing it even with no undo budget.
+/// Interactive rich-text editing session wrapping a [`Document`] with bounded
+/// block-delta undo/redo history and O(touched blocks) rollback transactions.
 #[derive(Clone, Debug)]
 pub struct EditSession {
-    doc: Arc<Document>,
+    doc: Document,
+    text_bytes: usize,
+    word_count: usize,
     revision: u64,
     next_revision: u64,
     saved_revision: u64,
@@ -277,6 +347,8 @@ pub struct EditSession {
     history_bytes: usize,
     last_typing_pos: Option<DocPos>,
     last_typing_explicit_fmt: Option<Format>,
+    last_change: Option<EditChange>,
+    txn: Option<TxnState>,
 }
 
 /// Eight points after each paragraph and 1.15 times the natural line height.
@@ -321,8 +393,12 @@ impl EditSession {
         if doc.blocks.is_empty() && !doc.truncated {
             doc.blocks.push(Block::Paragraph(Box::default()));
         }
+        let text_bytes = document_text_bytes(&doc);
+        let word_count = document_word_count(&doc);
         Self {
-            doc: Arc::new(doc),
+            doc,
+            text_bytes,
+            word_count,
             revision: 0,
             next_revision: 1,
             saved_revision: 0,
@@ -331,6 +407,8 @@ impl EditSession {
             history_bytes: 0,
             last_typing_pos: None,
             last_typing_explicit_fmt: None,
+            last_change: None,
+            txn: None,
         }
     }
 
@@ -342,8 +420,78 @@ impl EditSession {
         Ok(())
     }
 
+    /// Cached total word count of the document, maintained incrementally in O(1).
+    pub fn word_count(&self) -> usize {
+        self.word_count
+    }
+
+    /// Block range touched by the latest edit, undo, or redo.
+    pub fn last_change(&self) -> Option<EditChange> {
+        self.last_change
+    }
+
+    /// Begin a lightweight transaction that can be rolled back in O(touched blocks)
+    /// without cloning the whole document.
+    pub fn begin_transaction(&mut self) {
+        self.txn = Some(TxnState {
+            revision: self.revision,
+            next_revision: self.next_revision,
+            saved_revision: self.saved_revision,
+            last_typing_pos: self.last_typing_pos,
+            last_typing_explicit_fmt: self.last_typing_explicit_fmt.clone(),
+            last_change: self.last_change,
+            history_bytes: self.history_bytes,
+            undo_pushed: 0,
+            undo_evicted: Vec::new(),
+            saved_redo: None,
+            saved_undo: None,
+            inverse: Vec::new(),
+        });
+    }
+
+    /// Commit an active transaction, discarding rollback metadata.
+    pub fn commit_transaction(&mut self) {
+        self.txn = None;
+    }
+
+    /// Roll back all mutations performed since [`begin_transaction`](Self::begin_transaction),
+    /// restoring the document, undo stack, redo stack, and revision identically.
+    pub fn rollback_transaction(&mut self) {
+        let Some(txn) = self.txn.take() else {
+            return;
+        };
+        for payload in txn.inverse.into_iter().rev() {
+            let _ = apply_undo_payload(
+                &mut self.doc,
+                &mut self.text_bytes,
+                &mut self.word_count,
+                payload,
+            );
+        }
+        if let Some(undo) = txn.saved_undo {
+            self.undo_stack = undo;
+        } else {
+            for _ in 0..txn.undo_pushed {
+                self.undo_stack.pop_back();
+            }
+            for evicted in txn.undo_evicted.into_iter().rev() {
+                self.undo_stack.push_front(evicted);
+            }
+        }
+        if let Some(redo) = txn.saved_redo {
+            self.redo_stack = redo;
+        }
+        self.revision = txn.revision;
+        self.next_revision = txn.next_revision;
+        self.saved_revision = txn.saved_revision;
+        self.last_typing_pos = txn.last_typing_pos;
+        self.last_typing_explicit_fmt = txn.last_typing_explicit_fmt;
+        self.last_change = txn.last_change;
+        self.history_bytes = txn.history_bytes;
+    }
+
     fn doc_mut(&mut self) -> &mut Document {
-        Arc::make_mut(&mut self.doc)
+        &mut self.doc
     }
 
     /// Revisions still reachable by undo or redo, for associated editor state.
@@ -396,42 +544,82 @@ impl EditSession {
 
     /// Undo the most recent editing operation.
     pub fn undo(&mut self) -> bool {
+        if self.undo_stack.is_empty() {
+            return false;
+        }
+        if let Some(txn) = &mut self.txn {
+            if txn.saved_undo.is_none() {
+                txn.saved_undo = Some(self.undo_stack.clone());
+            }
+            if txn.saved_redo.is_none() {
+                txn.saved_redo = Some(self.redo_stack.clone());
+            }
+        }
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
         self.history_bytes = self.history_bytes.saturating_sub(prev.approx_bytes);
-        let cur_bytes = approx_document_bytes(&self.doc);
+        let (inverse, change) = apply_undo_payload(
+            &mut self.doc,
+            &mut self.text_bytes,
+            &mut self.word_count,
+            prev.payload,
+        );
+        if let Some(txn) = &mut self.txn {
+            txn.inverse.push(inverse.clone());
+        }
+        let cur_bytes = inverse.approx_bytes();
         let current = UndoEntry {
-            doc: self.doc.clone(),
+            payload: inverse,
             revision: self.revision,
             approx_bytes: cur_bytes,
         };
         self.history_bytes = self.history_bytes.saturating_add(cur_bytes);
         self.redo_stack.push_back(current);
-        self.doc = prev.doc;
         self.revision = prev.revision;
         self.last_typing_pos = None;
+        self.last_change = Some(change);
         self.trim_history();
         true
     }
 
     /// Redo the most recently undone editing operation.
     pub fn redo(&mut self) -> bool {
+        if self.redo_stack.is_empty() {
+            return false;
+        }
+        if let Some(txn) = &mut self.txn {
+            if txn.saved_undo.is_none() {
+                txn.saved_undo = Some(self.undo_stack.clone());
+            }
+            if txn.saved_redo.is_none() {
+                txn.saved_redo = Some(self.redo_stack.clone());
+            }
+        }
         let Some(next) = self.redo_stack.pop_back() else {
             return false;
         };
         self.history_bytes = self.history_bytes.saturating_sub(next.approx_bytes);
-        let cur_bytes = approx_document_bytes(&self.doc);
+        let (inverse, change) = apply_undo_payload(
+            &mut self.doc,
+            &mut self.text_bytes,
+            &mut self.word_count,
+            next.payload,
+        );
+        if let Some(txn) = &mut self.txn {
+            txn.inverse.push(inverse.clone());
+        }
+        let cur_bytes = inverse.approx_bytes();
         let current = UndoEntry {
-            doc: self.doc.clone(),
+            payload: inverse,
             revision: self.revision,
             approx_bytes: cur_bytes,
         };
         self.history_bytes = self.history_bytes.saturating_add(cur_bytes);
         self.undo_stack.push_back(current);
-        self.doc = next.doc;
         self.revision = next.revision;
         self.last_typing_pos = None;
+        self.last_change = Some(change);
         self.trim_history();
         true
     }
@@ -443,6 +631,19 @@ impl EditSession {
     }
 
     fn clear_redo(&mut self) {
+        if self.redo_stack.is_empty() {
+            return;
+        }
+        if let Some(txn) = &mut self.txn {
+            if txn.saved_redo.is_none() {
+                let old = std::mem::take(&mut self.redo_stack);
+                for evicted in &old {
+                    self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+                }
+                txn.saved_redo = Some(old);
+                return;
+            }
+        }
         for evicted in self.redo_stack.drain(..) {
             self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
         }
@@ -452,6 +653,11 @@ impl EditSession {
         while self.undo_stack.len() > MAX_UNDO_STEPS {
             if let Some(evicted) = self.undo_stack.pop_front() {
                 self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+                if let Some(txn) = &mut self.txn {
+                    if txn.saved_undo.is_none() {
+                        txn.undo_evicted.push(evicted);
+                    }
+                }
             }
         }
         while self.redo_stack.len() > MAX_UNDO_STEPS {
@@ -464,29 +670,56 @@ impl EditSession {
                 self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
             } else if let Some(evicted) = self.undo_stack.pop_front() {
                 self.history_bytes = self.history_bytes.saturating_sub(evicted.approx_bytes);
+                if let Some(txn) = &mut self.txn {
+                    if txn.saved_undo.is_none() {
+                        txn.undo_evicted.push(evicted);
+                    }
+                }
             } else {
                 break;
             }
         }
     }
 
-    fn push_undo_checkpoint(&mut self) {
-        self.clear_redo();
-        let bytes = approx_document_bytes(&self.doc);
-        if bytes <= MAX_HISTORY_BYTES {
-            self.history_bytes = self.history_bytes.saturating_add(bytes);
-            self.undo_stack.push_back(UndoEntry {
-                doc: self.doc.clone(),
-                revision: self.revision,
-                approx_bytes: bytes,
-            });
-            self.trim_history();
+    fn record_change(&mut self, payload: UndoPayload, checkpoint: bool) {
+        let change = change_from_payload(&payload);
+        self.last_change = Some(change);
+        if checkpoint {
+            self.clear_redo();
+            let bytes = payload.approx_bytes();
+            if let Some(txn) = &mut self.txn {
+                txn.inverse.push(payload.clone());
+            }
+            if bytes <= MAX_HISTORY_BYTES {
+                self.history_bytes = self.history_bytes.saturating_add(bytes);
+                self.undo_stack.push_back(UndoEntry {
+                    payload,
+                    revision: self.revision,
+                    approx_bytes: bytes,
+                });
+                if let Some(txn) = &mut self.txn {
+                    if txn.saved_undo.is_none() {
+                        txn.undo_pushed += 1;
+                    }
+                }
+                self.trim_history();
+            } else {
+                if let Some(txn) = &mut self.txn {
+                    if txn.saved_undo.is_none() {
+                        txn.saved_undo = Some(self.undo_stack.clone());
+                    }
+                }
+                self.undo_stack.clear();
+                self.history_bytes = 0;
+            }
+            self.revision = self.alloc_revision();
         } else {
-            // Do not retain stale pre-gap snapshots that would make undo jump across skipped edits.
-            self.undo_stack.clear();
-            self.history_bytes = 0;
+            self.clear_redo();
+            if let Some(txn) = &mut self.txn {
+                txn.inverse.push(payload);
+            }
+            self.revision = self.alloc_revision();
         }
-        self.revision = self.alloc_revision();
     }
 
     /// Return the flat UTF-8 text of paragraph `block`, or `None` if `block` is not a paragraph.
@@ -561,7 +794,7 @@ impl EditSession {
         if current_para_bytes.saturating_add(text.len()) > MAX_PARAGRAPH_BYTES {
             return Err("paragraph text exceeds 128 KiB layout limit");
         }
-        if document_text_bytes(&self.doc).saturating_add(text.len()) > MAX_DOC_BYTES {
+        if self.text_bytes.saturating_add(text.len()) > MAX_DOC_BYTES {
             return Err("document text exceeds size limit");
         }
         let coalescible_grapheme =
@@ -576,17 +809,45 @@ impl EditSession {
             && same_explicit_fmt
             && self.last_typing_pos == Some(clamped)
             && !self.undo_stack.is_empty());
-        if should_checkpoint {
-            self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_block_bytes = block_text_bytes(&self.doc.blocks[clamped.block]);
+        let old_block_words = block_word_count(&self.doc.blocks[clamped.block]);
+        let old_blocks = if should_checkpoint || self.txn.is_some() {
+            vec![self.doc.blocks[clamped.block].clone()]
         } else {
-            self.clear_redo();
-            self.revision = self.alloc_revision();
-        }
+            Vec::new()
+        };
 
         let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
+        let new_block_bytes = block_text_bytes(&self.doc.blocks[clamped.block]);
+        let new_block_words = block_word_count(&self.doc.blocks[clamped.block]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_block_bytes)
+            .saturating_add(new_block_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_block_words)
+            .saturating_add(new_block_words);
+        let payload = UndoPayload::Blocks {
+            start: clamped.block,
+            old_blocks,
+            new_len: 1,
+            old_sections: None,
+            old_text_bytes,
+            old_word_count,
+            markers: Vec::new(),
+        };
+        self.record_change(payload, should_checkpoint);
+        self.last_change = Some(EditChange {
+            start_block: clamped.block,
+            old_len: 1,
+            new_len: 1,
+        });
         let next_pos = DocPos::new(clamped.block, end_offset);
         if coalesce_typing && coalescible_grapheme {
             self.last_typing_pos = Some(next_pos);
@@ -599,7 +860,7 @@ impl EditSession {
     }
 
     /// Replace a selection, including paragraph breaks, as one undo step.
-    /// Validate on a private copy so a rejected paste cannot delete the selection.
+    /// Validates everything before mutating so a rejected paste cannot delete the selection.
     pub fn replace_selection(
         &mut self,
         range: DocRange,
@@ -611,19 +872,18 @@ impl EditSession {
             return Err("inserted text exceeds size limit");
         }
         let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
-        let mut staged = Self::from_document((*self.doc).clone());
         let (raw_start, raw_end) = range.ordered();
-        let mut start = staged.clamp_pos(raw_start)?;
-        let end = staged.clear_of_objects(staged.clamp_pos(raw_end)?, true);
+        let mut start = self.clamp_pos(raw_start)?;
+        let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         // An object is replaced whole. A caret inside one moves past it.
-        start = staged.clear_of_objects(start, raw_start == raw_end);
+        start = self.clear_of_objects(start, raw_start == raw_end);
         // Inside a form field, lines become line breaks, or spaces where the
         // field holds one line: a paragraph break cannot be written there.
         let mut in_field = false;
         if text.contains('\n') {
             if let (Some(Block::Paragraph(head)), Some(Block::Paragraph(tail))) = (
-                staged.doc.blocks.get(start.block),
-                staged.doc.blocks.get(end.block),
+                self.doc.blocks.get(start.block),
+                self.doc.blocks.get(end.block),
             ) {
                 let (mut left, mid_right) = split_runs_at(head, start.offset);
                 let right = split_runs_at(tail, end.offset).1;
@@ -664,45 +924,37 @@ impl EditSession {
         } else {
             text.matches('\n').count()
         };
-        let deletions = staged.kept_deletions(start, end);
+        let deletions = self.kept_deletions(start, end);
         let removed_blocks = end.block - start.block;
         let has_removal = start != end;
         let removed_bytes = if start.block == end.block {
             end.offset.saturating_sub(start.offset)
         } else {
-            let start_para_bytes = match staged.doc.blocks.get(start.block) {
+            let start_para_bytes = match self.doc.blocks.get(start.block) {
                 Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
                 _ => return Err("position is not inside a paragraph"),
             };
             let mut total = start_para_bytes.saturating_sub(start.offset);
-            for b in &staged.doc.blocks[start.block + 1..end.block] {
-                total = total.saturating_add(match b {
-                    Block::Paragraph(p) => paragraph_text_bytes(p),
-                    Block::Table(rows) => rows
-                        .iter()
-                        .flat_map(|r| r.iter())
-                        .flat_map(|c| c.paragraphs.iter())
-                        .map(paragraph_text_bytes)
-                        .fold(0usize, usize::saturating_add),
-                    Block::Break => 0,
-                });
+            for b in &self.doc.blocks[start.block + 1..end.block] {
+                total = total.saturating_add(block_text_bytes(b));
             }
             total.saturating_add(end.offset)
         };
-        let tail_para_bytes = match staged.doc.blocks.get(end.block) {
+        let tail_para_bytes = match self.doc.blocks.get(end.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
             _ => return Err("end position is not inside a paragraph"),
         };
         let tail_bytes = tail_para_bytes.saturating_sub(end.offset);
 
-        let net_blocks = staged
+        let net_blocks = self
             .block_count()
             .saturating_sub(removed_blocks)
             .saturating_add(breaks);
         if net_blocks > MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        if document_text_bytes(&staged.doc)
+        if self
+            .text_bytes
             .saturating_sub(removed_bytes)
             .saturating_add(text.len() - breaks)
             > MAX_DOC_BYTES
@@ -710,9 +962,11 @@ impl EditSession {
             return Err("document text exceeds size limit");
         }
 
-        let pos = if !has_removal && text.is_empty() {
-            start
-        } else if breaks == 0 {
+        if !has_removal && text.is_empty() {
+            return Ok(start);
+        }
+
+        let (replacement_blocks, pos) = if breaks == 0 {
             if start
                 .offset
                 .saturating_add(text.len())
@@ -722,14 +976,14 @@ impl EditSession {
                 return Err("paragraph text exceeds 128 KiB layout limit");
             }
             let (mut head_fmt, mut left, mid_right) = {
-                let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
+                let Block::Paragraph(ref para) = self.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
                 let (left, mid_right) = split_runs_at(para, start.offset);
                 (para.format.clone(), left, mid_right)
             };
             let (right, tail_graphics) = {
-                let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
+                let Block::Paragraph(ref para) = self.doc.blocks[end.block] else {
                     return Err("end position is not inside a paragraph");
                 };
                 (
@@ -765,7 +1019,7 @@ impl EditSession {
                     head_fmt.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
                 }
             } else {
-                let middle_graphics: Vec<crate::Graphic> = staged.doc.blocks
+                let middle_graphics: Vec<crate::Graphic> = self.doc.blocks
                     [start.block + 1..end.block]
                     .iter()
                     .filter_map(|b| match b {
@@ -835,19 +1089,10 @@ impl EditSession {
                 format: head_fmt,
                 runs: coalesce_runs(left),
             }));
-            staged
-                .doc_mut()
-                .blocks
-                .splice(start.block..=end.block, std::iter::once(merged));
-            if removed_blocks > 0 {
-                rebase_sections_remove(
-                    &mut staged.doc_mut().sections,
-                    start.block + 1,
-                    removed_blocks,
-                );
-            }
-            staged.revision = staged.alloc_revision();
-            DocPos::new(start.block, start.offset + text.len())
+            (
+                vec![merged],
+                DocPos::new(start.block, start.offset + text.len()),
+            )
         } else {
             let mut parts = text.split('\n');
             let first = parts.next().unwrap_or_default();
@@ -861,14 +1106,14 @@ impl EditSession {
             // before constructing the replacement paragraphs so cross-paragraph and
             // multiline edits never temporarily merge regional indicators or combining marks.
             let (mut head_fmt, first_runs, mid_right) = {
-                let Block::Paragraph(ref para) = staged.doc.blocks[start.block] else {
+                let Block::Paragraph(ref para) = self.doc.blocks[start.block] else {
                     return Err("position is not inside a paragraph");
                 };
                 let (left, mid_right) = split_runs_at(para, start.offset);
                 (para.format.clone(), left, mid_right)
             };
             let (tail_runs, tail_graphics) = {
-                let Block::Paragraph(ref para) = staged.doc.blocks[end.block] else {
+                let Block::Paragraph(ref para) = self.doc.blocks[end.block] else {
                     return Err("end position is not inside a paragraph");
                 };
                 (
@@ -885,7 +1130,7 @@ impl EditSession {
                 next_para_fmt.heading = 0;
             }
             let middle_graphics: Vec<crate::Graphic> = if end.block > start.block + 1 {
-                staged.doc.blocks[start.block + 1..end.block]
+                self.doc.blocks[start.block + 1..end.block]
                     .iter()
                     .filter_map(|b| match b {
                         Block::Paragraph(p) => p.format.graphics.as_deref(),
@@ -1018,26 +1263,50 @@ impl EditSession {
                 format: end_para_fmt,
                 runs: coalesce_runs(end_runs),
             })));
-            staged
-                .doc_mut()
-                .blocks
-                .splice(start.block..=end.block, new_blocks);
-            if removed_blocks > 0 {
-                rebase_sections_remove(
-                    &mut staged.doc_mut().sections,
-                    start.block + 1,
-                    removed_blocks,
-                );
-            }
-            rebase_sections_insert(&mut staged.doc_mut().sections, start.block + 1, breaks);
-            staged.revision = staged.alloc_revision();
-            DocPos::new(start.block + breaks, last.len())
+            (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
-        if staged.revision != 0 {
-            self.push_undo_checkpoint();
-            self.last_typing_pos = None;
-            self.doc = staged.doc;
+
+        let new_len = replacement_blocks.len();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_range_bytes = blocks_text_bytes(&self.doc.blocks[start.block..=end.block]);
+        let old_range_words = blocks_word_count(&self.doc.blocks[start.block..=end.block]);
+        let new_range_bytes = blocks_text_bytes(&replacement_blocks);
+        let new_range_words = blocks_word_count(&replacement_blocks);
+        let sections_changed = (removed_blocks > 0 || breaks > 0) && !self.doc.sections.is_empty();
+        let old_sections = sections_changed.then(|| self.doc.sections.clone());
+        let old_blocks: Vec<Block> = self
+            .doc
+            .blocks
+            .splice(start.block..=end.block, replacement_blocks)
+            .collect();
+        if removed_blocks > 0 {
+            rebase_sections_remove(&mut self.doc.sections, start.block + 1, removed_blocks);
         }
+        if breaks > 0 {
+            rebase_sections_insert(&mut self.doc.sections, start.block + 1, breaks);
+        }
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_range_bytes)
+            .saturating_add(new_range_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_range_words)
+            .saturating_add(new_range_words);
+        self.last_typing_pos = None;
+        self.record_change(
+            UndoPayload::Blocks {
+                start: start.block,
+                old_blocks,
+                new_len,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(pos)
     }
 
@@ -1050,7 +1319,9 @@ impl EditSession {
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
         let rtl = self.section_rtl_at(block);
         let mut p = Paragraph::default();
@@ -1060,6 +1331,18 @@ impl EditSession {
             .blocks
             .insert(block + 1, Block::Paragraph(Box::new(p)));
         rebase_sections_insert(&mut self.doc_mut().sections, block + 1, 1);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: block + 1,
+                old_blocks: Vec::new(),
+                new_len: 1,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(DocPos::new(block + 1, 0))
     }
 
@@ -1096,7 +1379,13 @@ impl EditSession {
                 return Err("merged paragraph exceeds 128 KiB layout limit");
             }
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = self.doc.blocks[start.block..=end.block].to_vec();
+        let old_range_bytes = blocks_text_bytes(&old_blocks);
+        let old_range_words = blocks_word_count(&old_blocks);
+        let old_sections = (start.block != end.block && !self.doc.sections.is_empty())
+            .then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
         if start.block == end.block {
@@ -1125,6 +1414,28 @@ impl EditSession {
                 para.format.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
             }
             delete_in_paragraph(para, start.offset, end.offset, deletions);
+            let new_bytes = block_text_bytes(&self.doc.blocks[start.block]);
+            let new_words = block_word_count(&self.doc.blocks[start.block]);
+            self.text_bytes = self
+                .text_bytes
+                .saturating_sub(old_range_bytes)
+                .saturating_add(new_bytes);
+            self.word_count = self
+                .word_count
+                .saturating_sub(old_range_words)
+                .saturating_add(new_words);
+            self.record_change(
+                UndoPayload::Blocks {
+                    start: start.block,
+                    old_blocks,
+                    new_len: 1,
+                    old_sections: None,
+                    old_text_bytes,
+                    old_word_count,
+                    markers: Vec::new(),
+                },
+                true,
+            );
             return Ok(start);
         }
 
@@ -1191,6 +1502,28 @@ impl EditSession {
         let remove_count = end.block - start.block;
         self.doc_mut().blocks.drain(remove_start..=end.block);
         rebase_sections_remove(&mut self.doc_mut().sections, remove_start, remove_count);
+        let new_bytes = block_text_bytes(&self.doc.blocks[start.block]);
+        let new_words = block_word_count(&self.doc.blocks[start.block]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_range_bytes)
+            .saturating_add(new_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_range_words)
+            .saturating_add(new_words);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: start.block,
+                old_blocks,
+                new_len: 1,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(start)
     }
 
@@ -1211,7 +1544,12 @@ impl EditSession {
                 None => (),
             }
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = vec![self.doc.blocks[clamped.block].clone()];
+        let old_range_bytes = blocks_text_bytes(&old_blocks);
+        let old_range_words = blocks_word_count(&old_blocks);
+        let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
         let (new_para, list) = {
@@ -1282,12 +1620,40 @@ impl EditSession {
             .insert(next_block, Block::Paragraph(Box::new(new_para)));
         rebase_sections_insert(&mut self.doc_mut().sections, next_block, 1);
         let mut offset = 0;
+        let mut markers = Vec::new();
         if let Some(list) = list {
-            relabel_list_markers(self.doc_mut(), &[list]);
+            markers =
+                relabel_list_markers(self.doc_mut(), &[list], clamped.block..clamped.block + 2);
             if let Block::Paragraph(ref para) = self.doc.blocks[next_block] {
                 offset = marker_len(para);
             }
         }
+        let new_range_bytes = blocks_text_bytes(&self.doc.blocks[clamped.block..clamped.block + 2]);
+        let new_range_words = blocks_word_count(&self.doc.blocks[clamped.block..clamped.block + 2]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_range_bytes)
+            .saturating_add(new_range_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_range_words)
+            .saturating_add(new_range_words);
+        if !markers.is_empty() {
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
+        self.record_change(
+            UndoPayload::Blocks {
+                start: clamped.block,
+                old_blocks,
+                new_len: 2,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers,
+            },
+            true,
+        );
         Ok(DocPos::new(next_block, offset))
     }
 
@@ -1307,15 +1673,35 @@ impl EditSession {
             }
             (Block::Break, Block::Paragraph(_)) => {
                 // Backspace right after a page break deletes the page break.
-                self.push_undo_checkpoint();
+                let old_text_bytes = self.text_bytes;
+                let old_word_count = self.word_count;
+                let old_sections =
+                    (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
                 self.last_typing_pos = None;
-                self.doc_mut().blocks.remove(block - 1);
+                let removed = self.doc_mut().blocks.remove(block - 1);
                 rebase_sections_remove(&mut self.doc_mut().sections, block - 1, 1);
+                self.record_change(
+                    UndoPayload::Blocks {
+                        start: block - 1,
+                        old_blocks: vec![removed],
+                        new_len: 0,
+                        old_sections,
+                        old_text_bytes,
+                        old_word_count,
+                        markers: Vec::new(),
+                    },
+                    true,
+                );
                 return Ok(DocPos::new(block - 1, 0));
             }
             _ => return Err("adjacent block is not mergeable"),
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = self.doc.blocks[block - 1..=block].to_vec();
+        let old_range_bytes = blocks_text_bytes(&old_blocks);
+        let old_range_words = blocks_word_count(&old_blocks);
+        let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
         let Block::Paragraph(removed) = self.doc_mut().blocks.remove(block) else {
@@ -1350,7 +1736,33 @@ impl EditSession {
         );
         prev.runs = coalesce_runs(std::mem::take(&mut prev.runs));
         // Items after it count one fewer.
-        relabel_list_markers(self.doc_mut(), &lists);
+        let markers = relabel_list_markers(self.doc_mut(), &lists, block - 1..block);
+        let new_bytes = block_text_bytes(&self.doc.blocks[block - 1]);
+        let new_words = block_word_count(&self.doc.blocks[block - 1]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_range_bytes)
+            .saturating_add(new_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_range_words)
+            .saturating_add(new_words);
+        if !markers.is_empty() {
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
+        self.record_change(
+            UndoPayload::Blocks {
+                start: block - 1,
+                old_blocks,
+                new_len: 1,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers,
+            },
+            true,
+        );
         Ok(DocPos::new(block - 1, join_offset))
     }
 
@@ -1417,7 +1829,9 @@ impl EditSession {
         if !any_change {
             return Ok(());
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = self.doc.blocks[start.block..=end.block].to_vec();
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
@@ -1461,6 +1875,18 @@ impl EditSession {
             tmp.runs.clear();
             para.runs = coalesce_runs(rebuilt);
         }
+        self.record_change(
+            UndoPayload::Blocks {
+                start: start.block,
+                old_blocks,
+                new_len: end.block - start.block + 1,
+                old_sections: None,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(())
     }
 
@@ -1523,7 +1949,11 @@ impl EditSession {
         if !any_change {
             return Ok(());
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = self.doc.blocks[lo..=hi].to_vec();
+        let old_range_bytes = blocks_text_bytes(&old_blocks);
+        let old_range_words = blocks_word_count(&old_blocks);
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
@@ -1556,9 +1986,36 @@ impl EditSession {
                 }
             }
         }
+        let mut markers = Vec::new();
         if !lists.is_empty() {
-            relabel_list_markers(self.doc_mut(), &lists);
+            markers = relabel_list_markers(self.doc_mut(), &lists, lo..hi + 1);
         }
+        let new_range_bytes = blocks_text_bytes(&self.doc.blocks[lo..=hi]);
+        let new_range_words = blocks_word_count(&self.doc.blocks[lo..=hi]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_range_bytes)
+            .saturating_add(new_range_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_range_words)
+            .saturating_add(new_range_words);
+        if !markers.is_empty() {
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
+        self.record_change(
+            UndoPayload::Blocks {
+                start: lo,
+                old_blocks,
+                new_len: hi - lo + 1,
+                old_sections: None,
+                old_text_bytes,
+                old_word_count,
+                markers,
+            },
+            true,
+        );
         Ok(())
     }
 
@@ -1571,7 +2028,9 @@ impl EditSession {
         if self.doc.blocks.len().saturating_add(2) > MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
         let rtl = self.section_rtl_at(after_block);
@@ -1590,6 +2049,18 @@ impl EditSession {
             })),
         );
         rebase_sections_insert(&mut self.doc_mut().sections, insert_at, 2);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: insert_at,
+                old_blocks: Vec::new(),
+                new_len: 2,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(insert_at + 1)
     }
 
@@ -1605,7 +2076,9 @@ impl EditSession {
         if self.doc.blocks.len().saturating_add(1) > MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
 
         let rtl = self.section_rtl_at(after_block);
@@ -1637,6 +2110,18 @@ impl EditSession {
         let idx = after_block + 1;
         self.doc_mut().blocks.insert(idx, Block::Table(table_rows));
         rebase_sections_insert(&mut self.doc_mut().sections, idx, 1);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: idx,
+                old_blocks: Vec::new(),
+                new_len: 1,
+                old_sections,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(idx)
     }
 
@@ -1669,13 +2154,18 @@ impl EditSession {
             },
             _ => return Err("table cell out of bounds"),
         };
-        let next_doc_bytes = document_text_bytes(&self.doc)
+        let next_doc_bytes = self
+            .text_bytes
             .saturating_sub(old_cell_bytes)
             .saturating_add(text.len());
         if next_doc_bytes > MAX_DOC_BYTES {
             return Err("document text exceeds size limit");
         }
-        self.push_undo_checkpoint();
+        let old_text_bytes = self.text_bytes;
+        let old_word_count = self.word_count;
+        let old_blocks = vec![self.doc.blocks[block].clone()];
+        let old_block_bytes = block_text_bytes(&old_blocks[0]);
+        let old_block_words = block_word_count(&old_blocks[0]);
         self.last_typing_pos = None;
 
         if let Some(Block::Table(rows)) = self.doc_mut().blocks.get_mut(block) {
@@ -1742,6 +2232,28 @@ impl EditSession {
             };
             cell.paragraphs = vec![Paragraph { format: fmt, runs }];
         }
+        let new_block_bytes = block_text_bytes(&self.doc.blocks[block]);
+        let new_block_words = block_word_count(&self.doc.blocks[block]);
+        self.text_bytes = self
+            .text_bytes
+            .saturating_sub(old_block_bytes)
+            .saturating_add(new_block_bytes);
+        self.word_count = self
+            .word_count
+            .saturating_sub(old_block_words)
+            .saturating_add(new_block_words);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: block,
+                old_blocks,
+                new_len: 1,
+                old_sections: None,
+                old_text_bytes,
+                old_word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
         Ok(())
     }
 
@@ -1859,20 +2371,208 @@ fn paragraph_text_bytes(p: &Paragraph) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
-fn document_text_bytes(doc: &Document) -> usize {
-    doc.blocks
+fn paragraph_word_count(p: &Paragraph) -> usize {
+    let mut words = 0usize;
+    let mut in_word = false;
+    for r in &p.runs {
+        for ch in r.text.chars() {
+            if ch.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                words += 1;
+                in_word = true;
+            }
+        }
+    }
+    words
+}
+
+fn block_text_bytes(b: &Block) -> usize {
+    match b {
+        Block::Paragraph(p) => paragraph_text_bytes(p),
+        Block::Table(rows) => rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .flat_map(|c| c.paragraphs.iter())
+            .map(paragraph_text_bytes)
+            .fold(0usize, usize::saturating_add),
+        Block::Break => 0,
+    }
+}
+
+fn blocks_text_bytes(blocks: &[Block]) -> usize {
+    blocks
         .iter()
-        .map(|b| match b {
-            Block::Paragraph(p) => paragraph_text_bytes(p),
-            Block::Table(rows) => rows
-                .iter()
-                .flat_map(|r| r.iter())
-                .flat_map(|c| c.paragraphs.iter())
-                .map(paragraph_text_bytes)
-                .fold(0usize, usize::saturating_add),
-            Block::Break => 0,
-        })
+        .map(block_text_bytes)
         .fold(0usize, usize::saturating_add)
+}
+
+fn block_word_count(b: &Block) -> usize {
+    match b {
+        Block::Paragraph(p) => paragraph_word_count(p),
+        Block::Table(rows) => rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .flat_map(|c| c.paragraphs.iter())
+            .map(paragraph_word_count)
+            .fold(0usize, usize::saturating_add),
+        Block::Break => 0,
+    }
+}
+
+fn blocks_word_count(blocks: &[Block]) -> usize {
+    blocks
+        .iter()
+        .map(block_word_count)
+        .fold(0usize, usize::saturating_add)
+}
+
+fn document_text_bytes(doc: &Document) -> usize {
+    blocks_text_bytes(&doc.blocks)
+}
+
+fn document_word_count(doc: &Document) -> usize {
+    blocks_word_count(&doc.blocks)
+}
+
+fn approx_block_bytes(b: &Block) -> usize {
+    let mut total = std::mem::size_of::<Block>();
+    match b {
+        Block::Paragraph(p) => total = total.saturating_add(approx_para_bytes(p)),
+        Block::Table(rows) => {
+            total =
+                total.saturating_add(rows.len().saturating_mul(std::mem::size_of::<Vec<Cell>>()));
+            for r in rows {
+                for c in r {
+                    total = total.saturating_add(std::mem::size_of::<Cell>());
+                    for p in &c.paragraphs {
+                        total = total.saturating_add(approx_para_bytes(p));
+                    }
+                }
+            }
+        }
+        Block::Break => {}
+    }
+    total
+}
+
+fn change_from_payload(payload: &UndoPayload) -> EditChange {
+    match payload {
+        UndoPayload::Blocks {
+            start,
+            old_blocks,
+            new_len,
+            markers,
+            ..
+        } => {
+            let mut s = *start;
+            let mut old_l = old_blocks.len();
+            let mut new_l = *new_len;
+            if !markers.is_empty() {
+                let min_m = markers.iter().map(|(b, _, _)| *b).min().unwrap_or(s);
+                let max_m = markers.iter().map(|(b, _, _)| *b).max().unwrap_or(s);
+                let end_new = (s + new_l).max(max_m + 1);
+                let new_start = s.min(min_m);
+                let shift_left = s - new_start;
+                let shift_right = end_new.saturating_sub(s + new_l);
+                s = new_start;
+                old_l += shift_left + shift_right;
+                new_l += shift_left + shift_right;
+            }
+            EditChange {
+                start_block: s,
+                old_len: old_l,
+                new_len: new_l,
+            }
+        }
+    }
+}
+
+fn apply_undo_payload(
+    doc: &mut Document,
+    text_bytes: &mut usize,
+    word_count: &mut usize,
+    payload: UndoPayload,
+) -> (UndoPayload, EditChange) {
+    match payload {
+        UndoPayload::Blocks {
+            start,
+            old_blocks,
+            new_len,
+            old_sections,
+            old_text_bytes,
+            old_word_count,
+            markers,
+        } => {
+            let cur_text_bytes = *text_bytes;
+            let cur_word_count = *word_count;
+            let restored_len = old_blocks.len();
+            let delta = restored_len as isize - new_len as isize;
+            let mut inv_markers = Vec::with_capacity(markers.len());
+            for (b_idx, cell_loc, old_label) in markers {
+                let para = match (doc.blocks.get_mut(b_idx), cell_loc) {
+                    (Some(Block::Paragraph(p)), None) => Some(p.as_mut()),
+                    (Some(Block::Table(rows)), Some((r, c, pi))) => rows
+                        .get_mut(r)
+                        .and_then(|row| row.get_mut(c))
+                        .and_then(|cell| cell.paragraphs.get_mut(pi)),
+                    _ => None,
+                };
+                if let Some(para) = para {
+                    if let Some(m) = para.runs.iter_mut().find(|r| r.format.generated_marker) {
+                        let prev_label = std::mem::replace(&mut m.text, old_label);
+                        let inv_idx = if b_idx >= start + new_len {
+                            (b_idx as isize + delta) as usize
+                        } else {
+                            b_idx
+                        };
+                        inv_markers.push((inv_idx, cell_loc, prev_label));
+                    }
+                }
+            }
+            let replaced: Vec<Block> = doc
+                .blocks
+                .splice(start..start + new_len, old_blocks)
+                .collect();
+            let inv_sections = old_sections.map(|secs| std::mem::replace(&mut doc.sections, secs));
+            *text_bytes = old_text_bytes;
+            *word_count = old_word_count;
+            let inverse = UndoPayload::Blocks {
+                start,
+                old_blocks: replaced,
+                new_len: restored_len,
+                old_sections: inv_sections,
+                old_text_bytes: cur_text_bytes,
+                old_word_count: cur_word_count,
+                markers: inv_markers,
+            };
+            let mut change_start = start;
+            let mut change_old_len = new_len;
+            let mut change_new_len = restored_len;
+            let UndoPayload::Blocks {
+                markers: ref inv_m, ..
+            } = inverse;
+            if !inv_m.is_empty() {
+                let min_m = inv_m.iter().map(|(b, _, _)| *b).min().unwrap_or(start);
+                let max_m = inv_m.iter().map(|(b, _, _)| *b).max().unwrap_or(start);
+                let end_new = (start + restored_len).max(max_m + 1);
+                let new_start = start.min(min_m);
+                let shift_left = start - new_start;
+                let shift_right = end_new.saturating_sub(start + restored_len);
+                change_start = new_start;
+                change_old_len += shift_left + shift_right;
+                change_new_len += shift_left + shift_right;
+            }
+            (
+                inverse,
+                EditChange {
+                    start_block: change_start,
+                    old_len: change_old_len,
+                    new_len: change_new_len,
+                },
+            )
+        }
+    }
 }
 
 fn approx_format_heap_bytes(f: &Format) -> usize {
@@ -1911,6 +2611,7 @@ fn approx_section_bytes(s: &Section) -> usize {
     total
 }
 
+#[cfg(test)]
 pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
     let mut total =
         std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
@@ -2193,7 +2894,11 @@ fn marker_len(para: &Paragraph) -> usize {
 /// from each list's own levels, exactly as the reader labels them on open: an
 /// item's number counts on at its level and starts again under each item of a
 /// shallower one. Lists the document does not define keep their markers.
-fn relabel_list_markers(doc: &mut Document, lists: &[Arc<str>]) {
+fn relabel_list_markers(
+    doc: &mut Document,
+    lists: &[Arc<str>],
+    skip_blocks: std::ops::Range<usize>,
+) -> Vec<MarkerDelta> {
     let Document {
         blocks,
         lists: styles,
@@ -2204,9 +2909,13 @@ fn relabel_list_markers(doc: &mut Document, lists: &[Arc<str>]) {
         .iter()
         .filter_map(|list| styles.get(list).map(|style| style.count_key(list)))
         .collect();
+    if counters.is_empty() {
+        return Vec::new();
+    }
     let mut counts: std::collections::HashMap<Arc<str>, [usize; 9]> =
         std::collections::HashMap::new();
-    let mut relabel = |para: &mut Paragraph| {
+    let mut changed: Vec<MarkerDelta> = Vec::new();
+    let mut relabel = |b_idx: usize, cell: Option<(usize, usize, usize)>, para: &mut Paragraph| {
         let Some(style) = styles.get(&para.format.list) else {
             return;
         };
@@ -2218,23 +2927,29 @@ fn relabel_list_markers(doc: &mut Document, lists: &[Arc<str>]) {
         let (label, _) = style.next_label(count, para.format.level);
         if let Some(marker) = para.runs.iter_mut().find(|r| r.format.generated_marker) {
             if marker.text != label {
-                marker.text = label;
+                let prev = std::mem::replace(&mut marker.text, label);
+                if !skip_blocks.contains(&b_idx) {
+                    changed.push((b_idx, cell, prev));
+                }
             }
         }
     };
-    for block in blocks.iter_mut() {
+    for (b_idx, block) in blocks.iter_mut().enumerate() {
         match block {
-            Block::Paragraph(para) => relabel(para),
+            Block::Paragraph(para) => relabel(b_idx, None, para),
             Block::Table(rows) => {
-                for cell in rows.iter_mut().flatten() {
-                    for para in &mut cell.paragraphs {
-                        relabel(para);
+                for (ri, row) in rows.iter_mut().enumerate() {
+                    for (ci, cell) in row.iter_mut().enumerate() {
+                        for (pi, para) in cell.paragraphs.iter_mut().enumerate() {
+                            relabel(b_idx, Some((ri, ci, pi)), para);
+                        }
                     }
                 }
             }
             Block::Break => {}
         }
     }
+    changed
 }
 
 #[cfg(test)]
@@ -2372,5 +3087,36 @@ mod tests {
         // Backspace right after page break removes the break.
         let merged = s.merge_with_previous(after_br).unwrap();
         assert_eq!(merged, DocPos::new(tbl + 1, 0));
+    }
+
+    #[test]
+    fn transaction_rollback_preserves_document_words_and_undo_redo_stacks() {
+        let mut s = EditSession::new_blank(false);
+        let p = s
+            .insert_text(DocPos::default(), "hello world", None, false)
+            .unwrap();
+        let p = s.insert_text(p, " again", None, false).unwrap();
+        assert_eq!(s.word_count(), 3);
+        assert!(s.undo());
+        assert_eq!(s.full_text(), "hello world");
+        assert_eq!(s.word_count(), 2);
+        assert!(s.can_undo() && s.can_redo());
+
+        // Roll back a multi-step transaction (insert + split) and verify exact restoration.
+        s.begin_transaction();
+        let p2 = s.insert_text(DocPos::new(0, 5), "X", None, true).unwrap();
+        s.split_paragraph(p2).unwrap();
+        assert_eq!(s.block_count(), 2);
+        s.rollback_transaction();
+        assert_eq!(s.block_count(), 1);
+        assert_eq!(s.full_text(), "hello world");
+        assert_eq!(s.word_count(), 2);
+        assert!(s.can_undo() && s.can_redo());
+
+        // Redo must still restore "hello world again" verbatim.
+        assert!(s.redo());
+        assert_eq!(s.full_text(), "hello world again");
+        assert_eq!(s.word_count(), 3);
+        let _ = p;
     }
 }

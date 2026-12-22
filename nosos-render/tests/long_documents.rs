@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: MPL-2.0
+#![cfg(feature = "bundled-fonts")]
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession},
+    layout, layout_for_editing, parse,
+    write::write_docx,
+    Block, DocumentLayout, TruncationKind, MAX_PAGES,
+};
+use std::io::{Cursor, Write};
+use std::time::Instant;
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+
+fn pack_docx(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut w = ZipWriter::new(Cursor::new(Vec::new()));
+    let opt = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    for (name, data) in parts {
+        w.start_file(*name, opt).unwrap();
+        w.write_all(data).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn minimal_png() -> Vec<u8> {
+    let mut pix = tiny_skia::Pixmap::new(8, 8).unwrap();
+    pix.fill(tiny_skia::Color::from_rgba8(24, 96, 168, 255));
+    pix.encode_png().unwrap()
+}
+
+fn build_20k_paragraph_docx() -> Vec<u8> {
+    let mut xml = String::with_capacity(2_000_000);
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    );
+    for i in 0..20_000usize {
+        xml.push_str("<w:p><w:r><w:t>Paragraph ");
+        xml.push_str(&i.to_string());
+        xml.push_str(" sample body text.</w:t></w:r></w:p>");
+    }
+    xml.push_str(
+        r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#,
+    );
+    let ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    pack_docx(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels),
+        ("word/document.xml", xml.as_bytes()),
+    ])
+}
+
+fn build_arabic_pages_docx(target_pages: usize) -> Vec<u8> {
+    let png = minimal_png();
+    let mut xml = String::with_capacity(target_pages * 5_800);
+    xml.push_str(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>"#,
+    );
+    for p in 0..target_pages {
+        if p > 0 {
+            xml.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
+        }
+        xml.push_str(&format!(
+            r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>الفصل {p}: نص عربي طويل لاختبار تنسيق المستندات الكبيرة دون انقطاع أو تباطؤ أثناء الكتابة والتنقل بين الصفحات.</w:t></w:r></w:p>"#,
+        ));
+        for k in 0..6 {
+            xml.push_str(&format!(
+                r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>فقرة رقم {k} في الصفحة {p}: يحتوي هذا المستند على نصوص عربية متصلة وجداول وصور مدمجة للتحقق من فتح المستند حتى الصفحة الأخيرة وحفظ التعديلات بأمان.</w:t></w:r></w:p>"#,
+            ));
+        }
+        if p.is_multiple_of(20) {
+            xml.push_str(&format!(
+                r#"<w:tbl><w:tblPr><w:bidiVisual/></w:tblPr><w:tr><w:tc><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>البند {p}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>القيمة 100</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+            ));
+        }
+        if p.is_multiple_of(50) {
+            xml.push_str(
+                r#"<w:p><w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#,
+            );
+        }
+    }
+    xml.push_str(
+        r#"<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>نهاية المستند الكامل</w:t></w:r></w:p>"#,
+    );
+    xml.push_str(
+        r#"<w:sectPr><w:bidi/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#,
+    );
+    let ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img1.png"/></Relationships>"#;
+    pack_docx(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels),
+        ("word/document.xml", xml.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels),
+        ("word/media/img1.png", &png),
+    ])
+}
+
+#[test]
+fn twenty_thousand_paragraph_docx_opens_edits_and_saves_losslessly() {
+    let bytes = build_20k_paragraph_docx();
+    let doc = parse(&bytes).unwrap();
+    assert!(!doc.truncated, "20,000-paragraph doc must parse in full");
+    assert_eq!(doc.blocks.len(), 20_000);
+
+    // Lazy first-page layout does not lay out the whole document upfront.
+    let mut engine = DocumentLayout::new(&doc, true).unwrap();
+    assert!(engine.ensure_page(&doc, 0).unwrap());
+    assert!(!engine.is_finished());
+    assert!(engine.pages().len() < 10);
+
+    // Completing layout reaches the final paragraph with zero truncation.
+    engine.ensure_all(&doc).unwrap();
+    assert!(!engine.layout_stopped());
+    assert_eq!(engine.truncation(&doc), TruncationKind::None);
+    let last_text = &engine.pages().last().unwrap().text;
+    assert!(
+        last_text.contains("Paragraph 19999"),
+        "last page missing final paragraph: {last_text:?}"
+    );
+
+    // Edit start and end paragraphs via EditSession (O(1) delta undo + incremental relayout).
+    let mut session = EditSession::from_document(doc);
+    let words_before = session.word_count();
+    session
+        .insert_text(DocPos::new(0, 0), "START ", None, true)
+        .unwrap();
+    assert_eq!(session.word_count(), words_before + 1);
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    assert!(engine.pages()[0].text.starts_with("START Paragraph 0"));
+
+    session
+        .insert_text(DocPos::new(19_999, 0), "END ", None, false)
+        .unwrap();
+    assert_eq!(session.word_count(), words_before + 2);
+    assert!(session.can_undo());
+
+    // Save and reopen: nothing missing.
+    let saved = write_docx(session.document()).unwrap();
+    let reopened = parse(&saved).unwrap();
+    assert!(!reopened.truncated);
+    assert_eq!(reopened.blocks.len(), 20_000);
+    let reopened_session = EditSession::from_document(reopened);
+    assert!(reopened_session
+        .paragraph_text(0)
+        .unwrap()
+        .starts_with("START Paragraph 0"));
+    assert!(reopened_session
+        .paragraph_text(19_999)
+        .unwrap()
+        .starts_with("END Paragraph 19999"));
+}
+
+#[test]
+fn thousand_page_arabic_docx_with_tables_and_pictures_opens_edits_and_saves() {
+    let bytes = build_arabic_pages_docx(1_000);
+    let t_parse = Instant::now();
+    let doc = parse(&bytes).unwrap();
+    let parse_ms = t_parse.elapsed();
+    assert!(!doc.truncated, "1,000-page Arabic doc must parse in full");
+
+    let t_first = Instant::now();
+    let mut engine = DocumentLayout::new(&doc, true).unwrap();
+    assert!(engine.ensure_page(&doc, 0).unwrap());
+    let first_page_ms = t_first.elapsed();
+    assert!(!engine.is_finished());
+
+    let t_all = Instant::now();
+    engine.ensure_all(&doc).unwrap();
+    let all_pages_ms = t_all.elapsed();
+    assert!(!engine.layout_stopped());
+    assert!(
+        engine.pages().len() >= 1_000,
+        "expected >= 1000 pages, got {}",
+        engine.pages().len()
+    );
+    let last_text = &engine.pages().last().unwrap().text;
+    assert!(
+        last_text.contains("نهاية المستند الكامل"),
+        "last page missing Arabic end marker"
+    );
+
+    // Render first and last pages cleanly.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let p_first = nosos_render::render_checked(&engine.pages()[0], 1.0, &cancel)
+        .unwrap()
+        .pixmap;
+    let p_last = nosos_render::render_checked(engine.pages().last().unwrap(), 1.0, &cancel)
+        .unwrap()
+        .pixmap;
+    assert!(p_first.width() > 0 && p_last.width() > 0);
+
+    // Incremental typing on page 0 must be fast and keep undo working.
+    let mut session = EditSession::from_document(doc);
+    let t_type = Instant::now();
+    for ch in ["ت", "ع", "د", "ي", "ل", " "] {
+        let len = session.paragraph_text(0).unwrap().len();
+        session
+            .insert_text(DocPos::new(0, len), ch, None, true)
+            .unwrap();
+        engine
+            .apply_edit(session.document(), session.last_change(), 0)
+            .unwrap();
+    }
+    let type_6_chars = t_type.elapsed();
+    assert!(session.can_undo());
+    eprintln!(
+        "1000p Arabic: parse={parse_ms:?} first_page={first_page_ms:?} all_pages={all_pages_ms:?} (pages={}) type_6_chars={type_6_chars:?}",
+        engine.pages().len()
+    );
+
+    // Save and reopen without data loss.
+    let saved = write_docx(session.document()).unwrap();
+    let reopened = parse(&saved).unwrap();
+    assert!(!reopened.truncated);
+    let last_block = reopened.blocks.len() - 1;
+    let rs = EditSession::from_document(reopened);
+    assert!(rs.paragraph_text(0).unwrap().ends_with("تعديل "));
+    assert_eq!(
+        rs.paragraph_text(last_block).as_deref(),
+        Some("نهاية المستند الكامل")
+    );
+}
+
+#[test]
+fn incremental_relayout_matches_full_layout_across_edits_and_undo_redo() {
+    let bytes = build_arabic_pages_docx(8);
+    let doc = parse(&bytes).unwrap();
+    let mut session = EditSession::from_document(doc);
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_all(session.document()).unwrap();
+
+    let assert_matches_full = |engine: &mut DocumentLayout, session: &EditSession, step: &str| {
+        engine.ensure_all(session.document()).unwrap();
+        let (full_pages, full_lines) = layout_for_editing(session.document()).unwrap();
+        assert_eq!(
+            engine.pages().len(),
+            full_pages.len(),
+            "{step}: page count mismatch"
+        );
+        for (pi, (inc, full)) in engine.pages().iter().zip(full_pages.iter()).enumerate() {
+            assert_eq!(inc.text, full.text, "{step}: page {pi} text mismatch");
+            assert_eq!(
+                inc.lines.len(),
+                full.lines.len(),
+                "{step}: page {pi} line count mismatch"
+            );
+            for (li, (a, b)) in inc.lines.iter().zip(full.lines.iter()).enumerate() {
+                assert!(
+                    (a.bounds.x - b.bounds.x).abs() < 0.01
+                        && (a.bounds.y - b.bounds.y).abs() < 0.01,
+                    "{step}: page {pi} line {li} bounds mismatch: {:?} vs {:?}",
+                    a.bounds,
+                    b.bounds
+                );
+            }
+        }
+        assert_eq!(
+            engine.all_lines().len(),
+            full_lines.len(),
+            "{step}: BodyLine count mismatch"
+        );
+        assert_eq!(
+            session.word_count(),
+            session.full_text().split_whitespace().count(),
+            "{step}: incremental word_count mismatch"
+        );
+    };
+
+    // 1. Insert text on page 0 (in-place convergence).
+    session
+        .insert_text(DocPos::new(0, 0), "مقدمة ", None, true)
+        .unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    assert_matches_full(&mut engine, &session, "insert page 0");
+
+    // 2. Split paragraph mid-document (block count +1).
+    let pos = session.split_paragraph(DocPos::new(2, 4)).unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    assert_matches_full(&mut engine, &session, "split paragraph");
+
+    // 3. Multi-paragraph paste with newlines.
+    session
+        .replace_selection(
+            DocRange::collapsed(pos),
+            "سطر أول\nسطر ثاني\nسطر ثالث",
+            None,
+        )
+        .unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 1)
+        .unwrap();
+    assert_matches_full(&mut engine, &session, "multiline paste");
+
+    // 4. Delete across paragraphs.
+    session
+        .delete_range(DocRange::new(DocPos::new(2, 0), DocPos::new(4, 2)))
+        .unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    assert_matches_full(&mut engine, &session, "delete range");
+
+    // 5. Merge with previous.
+    session.merge_with_previous(3).unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    assert_matches_full(&mut engine, &session, "merge with previous");
+
+    // 6. Undo all the way back and redo forward.
+    let mut step = 0;
+    while session.undo() {
+        step += 1;
+        engine
+            .apply_edit(session.document(), session.last_change(), 0)
+            .unwrap();
+        assert_matches_full(&mut engine, &session, &format!("undo {step}"));
+    }
+    while session.redo() {
+        step += 1;
+        engine
+            .apply_edit(session.document(), session.last_change(), 0)
+            .unwrap();
+        assert_matches_full(&mut engine, &session, &format!("redo {step}"));
+    }
+}
+
+#[test]
+fn page_limit_stops_safely_for_hostile_page_break_bomb() {
+    let mut doc = EditSession::new_blank(false).document().clone();
+    doc.blocks
+        .extend(std::iter::repeat_n(Block::Break, MAX_PAGES + 50));
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages.len(), MAX_PAGES);
+    assert!(pages[0].truncated);
+    assert_eq!(pages[0].truncation, TruncationKind::LayoutStopped);
+}
+
+#[test]
+fn multipage_paragraph_cursor_lookup_finds_all_pages() {
+    let mut session = EditSession::new_blank(false);
+    let long_para = "word ".repeat(3_500);
+    session
+        .insert_text(DocPos::new(0, 0), &long_para, None, false)
+        .unwrap();
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    assert!(
+        engine.pages().len() >= 3,
+        "expected >= 3 pages for long paragraph, got {}",
+        engine.pages().len()
+    );
+    assert_eq!(engine.find_first_line_of_block(0), Some((0, 0)));
+    let mid_page = engine.pages().len() / 2;
+    let mid_start = engine.pages()[mid_page].lines[0].line.range.start;
+    assert_eq!(
+        engine.find_line_for_cursor(0, None, mid_start),
+        Some((mid_page, 0))
+    );
+    let last_page = engine.pages().len() - 1;
+    let last_start = engine.pages()[last_page].lines[0].line.range.start;
+    assert_eq!(
+        engine.find_line_for_cursor(0, None, last_start),
+        Some((last_page, 0))
+    );
+}
+
+#[test]
+fn numbered_list_split_merge_undo_redo_keeps_markers_in_sync() {
+    let numbering = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#;
+    let document = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second</w:t></w:r></w:p><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Third</w:t></w:r></w:p></w:body></w:document>"#;
+    let ct = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#;
+    let rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc_rels = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
+    let bytes = pack_docx(&[
+        ("[Content_Types].xml", ct),
+        ("_rels/.rels", rels),
+        ("word/document.xml", document),
+        ("word/_rels/document.xml.rels", doc_rels),
+        ("word/numbering.xml", numbering),
+    ]);
+    let mut s = EditSession::open(&bytes).unwrap();
+    let mut engine = DocumentLayout::new(s.document(), true).unwrap();
+    engine.ensure_all(s.document()).unwrap();
+
+    let markers = |s: &EditSession| -> Vec<String> {
+        (0..s.block_count())
+            .filter_map(|i| s.paragraph_text(i))
+            .collect()
+    };
+    assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
+
+    let split_pos = s.paragraph_text(0).unwrap().len();
+    s.split_paragraph(DocPos::new(0, split_pos)).unwrap();
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(
+        markers(&s),
+        vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
+    );
+
+    assert!(s.undo());
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
+
+    assert!(s.redo());
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(
+        markers(&s),
+        vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
+    );
+
+    s.merge_with_previous(2).unwrap();
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
+    assert!(s.undo());
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(
+        markers(&s),
+        vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
+    );
+    assert!(s.redo());
+    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
+}

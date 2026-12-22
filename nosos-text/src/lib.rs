@@ -372,12 +372,56 @@ struct Paragraph<'a> {
     tab_stops: &'a [f32],
     units: Vec<Unit>,
     rtl: bool,
-    /// Shaping plans by font, direction, script and language. Words and the
-    /// spaces between them are separate runs when their fonts differ, so a
-    /// long paragraph has tens of thousands of runs and a handful of plans.
-    plans: std::cell::RefCell<std::collections::HashMap<PlanKey, ShapePlan>>,
 }
-type PlanKey = (u8, bool, rustybuzz::Script, Option<&'static str>);
+type PlanKey = (
+    usize,
+    bool,
+    rustybuzz::Script,
+    Option<&'static str>,
+    usize,
+    usize,
+);
+thread_local! {
+    /// Process-stable shaping plans reused across paragraphs on the current thread.
+    static SHAPE_PLANS: std::cell::RefCell<std::collections::HashMap<PlanKey, ShapePlan>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+fn shape_with_cached_plan(
+    rtl: bool,
+    language: Option<&'static str>,
+    features: &'static [Feature],
+    face: &'static Face<'static>,
+    buf: UnicodeBuffer,
+) -> rustybuzz::GlyphBuffer {
+    let key: PlanKey = (
+        std::ptr::from_ref(face) as usize,
+        rtl,
+        buf.script(),
+        language,
+        if features.is_empty() {
+            0
+        } else {
+            features.as_ptr() as usize
+        },
+        features.len(),
+    );
+    SHAPE_PLANS.with(|cell| {
+        let mut plans = cell.borrow_mut();
+        if plans.len() >= 256 && !plans.contains_key(&key) {
+            plans.clear();
+        }
+        let plan = plans.entry(key).or_insert_with(|| {
+            ShapePlan::new(
+                face,
+                buf.direction(),
+                Some(buf.script()),
+                buf.language().as_ref(),
+                features,
+            )
+        });
+        rustybuzz::shape_with_plan(face, plan, buf)
+    })
+}
 /// Urdu is set in Nastaliq, which is never stretched with a kashida.
 fn urdu(language: Option<&str>) -> bool {
     language.is_some_and(|lang| {
@@ -500,19 +544,7 @@ impl Paragraph<'_> {
             };
             grow(&mut line.metrics, u.font.metrics(u.style.size));
             let scale = u.style.size / face.units_per_em() as f32;
-            let mut plans = self.plans.borrow_mut();
-            let plan = plans
-                .entry((u.font.0, rtl, buf.script(), language))
-                .or_insert_with(|| {
-                    ShapePlan::new(
-                        face,
-                        buf.direction(),
-                        Some(buf.script()),
-                        buf.language().as_ref(),
-                        self.options.features,
-                    )
-                });
-            let shaped = rustybuzz::shape_with_plan(face, plan, buf);
+            let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -1006,7 +1038,6 @@ pub fn layout_with_tabs(
         tab_stops,
         units,
         rtl,
-        plans: Default::default(),
     };
     let units = &p.units;
     let empty = HashSet::new();

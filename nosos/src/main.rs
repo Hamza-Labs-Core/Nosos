@@ -102,7 +102,7 @@ mod frame {
 fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     File::open(path)?
-        .take((32 << 20) + 1)
+        .take((64 << 20) + 1)
         .read_to_end(&mut bytes)?;
     Ok(bytes)
 }

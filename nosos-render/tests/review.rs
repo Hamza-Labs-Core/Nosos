@@ -866,9 +866,10 @@ fn no_orphan_headers() {
 }
 #[test]
 fn overflow_notice() {
-    let p = rendered(doc(
-        &"<w:p><w:r><w:t>ok</w:t><w:br w:type='page'/></w:r></w:p>".repeat(514),
-    ));
+    let body: String = (0..nosos_core::MAX_PAGES + 2)
+        .map(|i| format!("<w:p><w:r><w:t>{i}</w:t><w:br w:type='page'/></w:r></w:p>"))
+        .collect();
+    let p = rendered(doc(&body));
     assert!(p.first().unwrap().truncated);
     assert!(!p.first().unwrap().text.contains("Display limit reached"));
 }
@@ -941,7 +942,7 @@ fn more_than_one_hundred_images() {
 #[test]
 fn huge_xml_keeps_prefix() {
     let mut xml = String::from("<w:p><w:r><w:t>opening</w:t></w:r></w:p>");
-    for i in 0..34_000 {
+    for i in 0..180_000 {
         xml.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r></w:p>"))
     }
     let pages = rendered(doc(&xml));
@@ -1035,7 +1036,7 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..320000)
+        (0..520_000)
             .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );

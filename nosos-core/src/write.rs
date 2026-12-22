@@ -10,10 +10,10 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-/// Maximum single XML part size (matches `package.rs` 8 MiB cap).
-pub(crate) const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum XML nodes per part (safely under `package.rs:202`'s 291,808-node cap).
-pub(crate) const MAX_XML_NODES: u32 = 290_000;
+/// Maximum single XML part size (matches `package.rs` 24 MiB cap).
+pub(crate) const MAX_XML_ENTRY_BYTES: usize = 24 * 1024 * 1024;
+/// Maximum XML nodes per part (safely under `package.rs`'s 891,808-node cap).
+pub(crate) const MAX_XML_NODES: u32 = 880_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
 pub(crate) const MAX_SAFE_RATIO: u64 = 150;
 
@@ -2414,19 +2414,19 @@ mod tests {
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
-        // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
+        // 5. XML node budget (>880_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
         let chunk = "\t".repeat(100_000);
         let mut pos = DocPos::new(0, 0);
-        for i in 0..3 {
+        for i in 0..9 {
             pos = big.insert_text(pos, &chunk, None, false).unwrap();
-            if i < 2 {
+            if i < 8 {
                 pos = big.split_paragraph(pos).unwrap();
             }
         }
         assert!(
             write_docx(big.document()).is_err(),
-            "document exceeding reader 300k XML node cap must fail closed"
+            "document exceeding reader 900k XML node cap must fail closed"
         );
 
         // 6. No-op formatting patch must not dirty a clean session.
@@ -2640,19 +2640,23 @@ mod tests {
         hdoc.blocks.push(Block::Paragraph(Box::default()));
         hdoc.section.headers[0] = Some("H".repeat(9 * 1024 * 1024));
         let mut sec2 = crate::Section::default();
-        sec2.footers[0] = Some("F".repeat(9 * 1024 * 1024));
+        sec2.footers[0] = Some("F".repeat(17 * 1024 * 1024));
         hdoc.sections.push((1, sec2));
         assert!(
             crate::edit::approx_document_bytes(&hdoc) >= 18 * 1024 * 1024,
             "approx_document_bytes must account for section header/footer strings"
         );
         let mut h_sess = EditSession::from_document(hdoc);
+        // Delta undo for a single paragraph edit stays tiny and succeeds without copying sections.
         h_sess
             .insert_text(DocPos::new(0, 0), "x", None, false)
             .unwrap();
+        assert!(h_sess.can_undo());
+        // A structural split that has to snapshot >16 MiB of sections must not exceed history budget.
+        h_sess.split_paragraph(DocPos::new(0, 1)).unwrap();
         assert!(
             !h_sess.can_undo(),
-            "document >16 MiB due to section headers/footers must not exceed history budget"
+            "undo delta >16 MiB due to section headers/footers must not exceed history budget"
         );
 
         // 10. Multi-section direction during insert_table and insert_page_break uses the target section.
@@ -2735,15 +2739,15 @@ mod tests {
         let mut eq_s = EditSession::new_blank(false);
         let eq_chunk = "=".repeat(120_000);
         let mut eq_pos = DocPos::new(0, 0);
-        for i in 0..6 {
+        for i in 0..9 {
             eq_pos = eq_s.insert_text(eq_pos, &eq_chunk, None, false).unwrap();
-            if i < 5 {
+            if i < 8 {
                 eq_pos = eq_s.split_paragraph(eq_pos).unwrap();
             }
         }
         assert!(
             write_docx(eq_s.document()).is_err(),
-            "6x120k '=' exceeding 48 MiB reader attribute budget must fail closed"
+            "9x120k '=' exceeding 56 MiB reader attribute budget must fail closed"
         );
     }
 
