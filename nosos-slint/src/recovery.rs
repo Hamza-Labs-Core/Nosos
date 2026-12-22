@@ -89,6 +89,8 @@ pub(crate) struct Recovery {
     cleared: bool,
     /// `finish` already settled this window, so `Drop` does not wait again.
     finished: bool,
+    #[cfg(test)]
+    pause_after_idle: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 /// How long the end of a window waits for a copy being written: one that
@@ -145,6 +147,8 @@ impl Recovery {
             copied: None,
             cleared: false,
             finished: false,
+            #[cfg(test)]
+            pause_after_idle: None,
         }
     }
 
@@ -174,6 +178,8 @@ impl Recovery {
             stamp.map_or_else(String::new, FileStamp::to_text),
             path.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
         );
+        #[cfg(test)]
+        let pause_after_idle = self.pause_after_idle.take();
         let work = move || {
             let current = || rounds.load(Ordering::Acquire) == round;
             let failure = match write_docx(edit.document()) {
@@ -194,7 +200,13 @@ impl Recovery {
                 }
             };
             *failed.lock().unwrap_or_else(PoisonError::into_inner) = failure;
+            // An idle worker must not keep a closed window's recovery file locked.
+            drop(place);
             busy.store(false, Ordering::Release);
+            #[cfg(test)]
+            if let Some(done) = pause_after_idle {
+                let _ = done.send(());
+            }
         };
         if std::thread::Builder::new().spawn(work).is_err() {
             self.busy.store(false, Ordering::Release);
@@ -474,11 +486,15 @@ mod tests {
     }
 
     #[test]
-    fn a_window_that_closes_while_a_copy_is_written_leaves_none() {
+    fn closing_a_window_keeps_only_undiscarded_work() {
         let folder = folder("closing");
         let long = "كلمات لم تحفظ بعد. ".repeat(3_000);
         for discarded in [true, false] {
             let mut window = Recovery::start(&folder).unwrap();
+            // Hold the worker at the idle signal until after the scan. A
+            // worker still holding the lock would hide the unsaved copy.
+            let (done, resume) = std::sync::mpsc::sync_channel(0);
+            window.pause_after_idle = Some(done);
             window.copy(&typed(&long), None, None);
             let busy = window.busy.clone();
             if discarded {
@@ -488,6 +504,7 @@ mod tests {
             drop(window);
             assert!(!busy.load(Ordering::Acquire));
             let found = recovered(&folder);
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
             // Work that was neither saved nor discarded stays, whole.
             assert_eq!(found.len(), usize::from(!discarded), "{discarded}");
             for found in found {
