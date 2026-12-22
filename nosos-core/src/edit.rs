@@ -967,22 +967,85 @@ impl EditSession {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[start.block] else {
                 return Err("position is not inside a paragraph");
             };
+            if let Some(existing) = para.format.graphics.as_deref() {
+                let del_len = deletions.iter().map(|r| r.text.len()).sum::<usize>();
+                let removed = end.offset.saturating_sub(start.offset);
+                let kept: Vec<crate::Graphic> = existing
+                    .iter()
+                    .filter(|g| {
+                        g.placeholder.is_some()
+                            || !(g.text_offset > start.offset && g.text_offset < end.offset)
+                    })
+                    .cloned()
+                    .map(|mut g| {
+                        if g.text_offset >= end.offset {
+                            g.text_offset = g.text_offset.saturating_sub(removed) + del_len;
+                        } else if g.text_offset > start.offset {
+                            g.text_offset = start.offset + del_len;
+                        }
+                        g
+                    })
+                    .collect();
+                para.format.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
+            }
             delete_in_paragraph(para, start.offset, end.offset, deletions);
             return Ok(start);
         }
 
         // Cross-paragraph deletion: keep prefix of `start.block` + suffix of `end.block`, remove middle.
-        let tail_runs = match &self.doc.blocks[end.block] {
+        let (tail_runs, tail_graphics) = match &self.doc.blocks[end.block] {
             Block::Paragraph(p) => {
                 let (_, right) = split_runs_at(p, end.offset);
-                right
+                (right, p.format.graphics.clone())
             }
             _ => return Err("end position is not inside a paragraph"),
         };
+        let middle_placeholders: Vec<crate::Graphic> = self.doc.blocks[start.block + 1..end.block]
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => p.format.graphics.as_deref(),
+                _ => None,
+            })
+            .flatten()
+            .filter(|g| g.placeholder.is_some())
+            .cloned()
+            .collect();
         {
             let Block::Paragraph(ref mut p_start) = self.doc_mut().blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
+            let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
+            let mut merged_graphics: Vec<crate::Graphic> = p_start
+                .format
+                .graphics
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|g| g.placeholder.is_some() || g.text_offset <= start.offset)
+                .cloned()
+                .map(|mut g| {
+                    if g.text_offset > start.offset {
+                        g.text_offset = start.offset + del_len;
+                    }
+                    g
+                })
+                .collect();
+            for mut g in middle_placeholders {
+                g.text_offset = start.offset + del_len;
+                merged_graphics.push(g);
+            }
+            if let Some(extra) = tail_graphics.as_deref() {
+                for g in extra {
+                    if g.placeholder.is_some() || g.text_offset >= end.offset {
+                        let mut g = g.clone();
+                        g.text_offset =
+                            start.offset + del_len + g.text_offset.saturating_sub(end.offset);
+                        merged_graphics.push(g);
+                    }
+                }
+            }
+            p_start.format.graphics =
+                (!merged_graphics.is_empty()).then(|| Arc::from(merged_graphics));
             let (mut left, _) = split_runs_at(p_start, start.offset);
             left.extend(deletions);
             left.extend(tail_runs);
@@ -1101,12 +1164,17 @@ impl EditSession {
         // The joined paragraph's marker goes with it: its text is the item's now.
         let lists = [prev.format.list.clone(), removed.format.list.clone()];
         if let Some(extra) = removed.format.graphics.as_deref() {
+            let base: usize = prev.runs.iter().map(|r| r.text.len()).sum();
             let mut all = prev
                 .format
                 .graphics
                 .as_deref()
                 .map_or_else(Vec::new, <[crate::Graphic]>::to_vec);
-            all.extend_from_slice(extra);
+            for g in extra {
+                let mut g = g.clone();
+                g.text_offset += base;
+                all.push(g);
+            }
             prev.format.graphics = Some(Arc::from(all));
         }
         prev.runs.extend(

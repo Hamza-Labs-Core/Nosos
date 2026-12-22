@@ -195,6 +195,9 @@ enum Mark {
     Stop(&'static str),
     /// Only a hint of the last program, such as a spelling mark.
     Hint,
+    /// A drawing or VML graphic kept with surrounding text, dropped when
+    /// everything around it is deleted.
+    Graphic,
     Other,
 }
 
@@ -1095,6 +1098,7 @@ impl<'a> Saver<'a> {
                         "instrText" | "delInstrText" => Mark::Instruction,
                         "lastRenderedPageBreak" => Mark::Hint,
                         "t" | "delText" if n.text().unwrap_or_default().is_empty() => Mark::Hint,
+                        "pict" => Mark::Graphic,
                         _ => Mark::Other,
                     })
                 }
@@ -1154,6 +1158,7 @@ impl<'a> Saver<'a> {
                 "permStart" => Mark::Start("perm"),
                 "permEnd" => Mark::Stop("perm"),
                 "proofErr" => Mark::Hint,
+                "pict" => Mark::Graphic,
                 _ => Mark::Other,
             });
             items.push(item)
@@ -1220,6 +1225,11 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Hint) => {
                     out[i] = (item.at == 0 || removed[item.at - 1])
                         && removed.get(item.at).copied().unwrap_or(true)
+                }
+                Kind::Mark(Mark::Graphic) => {
+                    let before_gone = item.at > 0 && removed[item.at - 1];
+                    let after_gone = removed.get(item.at).copied().unwrap_or(false);
+                    out[i] = before_gone && after_gone;
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.

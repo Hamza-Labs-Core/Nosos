@@ -650,6 +650,11 @@ impl<'a> Reader<'a> {
         if !self.doc.undrawn_kinds.contains(&kind) {
             self.doc.undrawn_kinds.push(kind);
         }
+        if let Some((_, count)) = self.doc.undrawn_counts.iter_mut().find(|(k, _)| *k == kind) {
+            *count = count.saturating_add(1);
+        } else {
+            self.doc.undrawn_counts.push((kind, 1));
+        }
     }
     fn branch<'b>(&mut self, n: Node<'b>) -> Option<Node<'b>> {
         let choice = n
@@ -811,11 +816,11 @@ impl<'a> Reader<'a> {
                     text = n.text().unwrap_or_default().into();
                     if let ("t", Some((instr, true, emitted))) = (tag(n), self.fields.last_mut()) {
                         if let Some(kind) = page_field_kind(instr) {
+                            f.field = Some(kind);
                             if !*emitted {
-                                f.field = Some(kind);
                                 *emitted = true;
-                            } else if !self.main {
-                                text.clear();
+                            } else {
+                                f.field_continuation = true;
                             }
                         }
                     }
@@ -873,7 +878,10 @@ impl<'a> Reader<'a> {
                 }
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
-                    if let ("fldSimple", Some(kind)) = (tag(n), page_field_kind(attr(n, "instr"))) {
+                    let simple_field = (tag(n) == "fldSimple")
+                        .then(|| page_field_kind(attr(n, "instr")))
+                        .flatten();
+                    if let Some(kind) = simple_field {
                         f.field = Some(kind);
                     }
                     let lines = tag(n) == "fldSimple"
@@ -911,6 +919,30 @@ impl<'a> Reader<'a> {
                     } else {
                         f.control_lines &= lines
                     }
+                    if let Some(kind) = simple_field {
+                        let start = p.runs.len();
+                        for c in n.children() {
+                            self.inline(c, &f, p)?;
+                        }
+                        let mut seen = false;
+                        for r in &mut p.runs[start..] {
+                            if r.format.field == Some(kind) {
+                                if seen {
+                                    r.format.field_continuation = true;
+                                } else {
+                                    seen = true;
+                                }
+                            }
+                        }
+                        if !seen && !self.main {
+                            p.runs.push(Run {
+                                text: "1".into(),
+                                format: f,
+                                picture: None,
+                            });
+                        }
+                        return Ok(());
+                    }
                 }
                 "hyperlink" | "a" => {
                     let href = if self.word {
@@ -946,8 +978,12 @@ impl<'a> Reader<'a> {
                             res
                         });
                         self.shapetypes = types;
-                        if let Some(graphics) = parsed? {
-                            push_graphics(&mut p.format, graphics);
+                        if let Some((graphics, undrawn_count)) = parsed? {
+                            for _ in 0..undrawn_count {
+                                self.note_undrawn(UndrawnKind::Shape);
+                            }
+                            let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
+                            push_graphics(&mut p.format, graphics, text_offset);
                             return Ok(());
                         }
                     }
@@ -974,7 +1010,8 @@ impl<'a> Reader<'a> {
                             let kind = classify_undrawn(n);
                             self.note_undrawn(kind);
                             if let Some(ph) = undrawn_placeholder(n, kind) {
-                                push_graphics(&mut p.format, vec![ph]);
+                                let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
+                                push_graphics(&mut p.format, vec![ph], text_offset);
                             }
                             return Ok(());
                         };
@@ -999,6 +1036,9 @@ impl<'a> Reader<'a> {
                         )
                     };
                     let path = if external || target.len() > 512 {
+                        if external {
+                            self.note_undrawn(UndrawnKind::LinkedPicture);
+                        }
                         String::new()
                     } else if self.word && !target.starts_with('/') {
                         format!("{}{target}", self.directory)
@@ -2143,9 +2183,12 @@ fn classify_undrawn(n: Node<'_>) -> UndrawnKind {
     UndrawnKind::Drawing
 }
 
-fn push_graphics(format: &mut Format, mut new: Vec<Graphic>) {
+fn push_graphics(format: &mut Format, mut new: Vec<Graphic>, text_offset: usize) {
     if new.is_empty() {
         return;
+    }
+    for g in &mut new {
+        g.text_offset = text_offset;
     }
     let mut all = format
         .graphics
@@ -2222,5 +2265,6 @@ fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
         paths: vec![],
         textboxes: vec![],
         placeholder: Some(kind),
+        text_offset: 0,
     })
 }

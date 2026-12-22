@@ -45,6 +45,9 @@ pub struct TextLine {
 #[derive(Debug)]
 pub struct Page {
     pub truncated: bool,
+    /// Specific reason the document or page is incomplete, separating a local
+    /// omission from an early layout stop and from an incomplete file read.
+    pub truncation: TruncationKind,
     /// One or more objects on this page could not be drawn (kept in the file).
     pub undrawn: bool,
     pub width: f32,
@@ -152,6 +155,7 @@ fn lines(
     directed: bool,
     editing: bool,
     page_num: Option<usize>,
+    total_pages: Option<usize>,
 ) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -192,12 +196,29 @@ fn lines(
         }
         let offset = text.len();
         let dynamic;
-        let run_text: &str = if !editing && r.format.field == Some(PageField::Page) {
-            if let Some(n) = page_num {
-                dynamic = n.to_string();
-                &dynamic
+        let run_text: &str = if !editing && r.format.field.is_some() {
+            if r.format.field_continuation {
+                ""
             } else {
-                &r.text
+                match r.format.field {
+                    Some(PageField::Page) => {
+                        if let Some(n) = page_num {
+                            dynamic = n.to_string();
+                            &dynamic
+                        } else {
+                            &r.text
+                        }
+                    }
+                    Some(PageField::NumPages) => {
+                        if let Some(n) = total_pages {
+                            dynamic = n.to_string();
+                            &dynamic
+                        } else {
+                            &r.text
+                        }
+                    }
+                    _ => &r.text,
+                }
             }
         } else {
             &r.text
@@ -418,6 +439,10 @@ struct Pager<'a> {
     pending: Vec<(Row<'a>, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
+    /// Final page count supplied on a second pass when any `NUMPAGES` field is present.
+    total_pages: Option<usize>,
+    /// `true` if any paragraph, header/footer, table cell, or textbox evaluated a `NUMPAGES` field.
+    saw_numpages: bool,
 }
 impl<'a> Pager<'a> {
     fn flow<'b>(
@@ -428,7 +453,8 @@ impl<'a> Pager<'a> {
         max_lines: usize,
     ) -> Result<Vec<Row<'b>>> {
         let editing = self.sources.is_some() && self.block.is_some();
-        self.flow_with(p, width, bleed, max_lines, editing, None)
+        let page = (!editing && !self.pages.is_empty()).then_some(self.pages.len());
+        self.flow_with(p, width, bleed, max_lines, editing, page)
     }
     fn flow_with<'b>(
         &mut self,
@@ -439,6 +465,13 @@ impl<'a> Pager<'a> {
         editing: bool,
         page_num: Option<usize>,
     ) -> Result<Vec<Row<'b>>> {
+        if !editing
+            && p.runs
+                .iter()
+                .any(|r| r.format.field == Some(PageField::NumPages))
+        {
+            self.saw_numpages = true;
+        }
         // Every row costs at least ten units to place, so the rest of the
         // budget bounds the rows worth shaping.
         let max = max_lines.min(BUDGET.saturating_sub(self.budget) / 10 + 1);
@@ -451,6 +484,7 @@ impl<'a> Pager<'a> {
             self.doc.directed_runs,
             editing,
             page_num,
+            self.total_pages,
         ) {
             Err("paragraph limit") => {
                 self.clipped = true;
@@ -655,6 +689,7 @@ impl<'a> Pager<'a> {
         let s = self.section;
         self.pages.push(Page {
             truncated: false,
+            truncation: TruncationKind::None,
             undrawn: false,
             width: s.width,
             height: s.height,
@@ -767,10 +802,25 @@ impl<'a> Pager<'a> {
                 }
                 self.running[&key].clone()
             };
-            if rows.is_empty() {
+            let inline_graphics: Vec<(&Graphic, f32)> = set
+                .iter()
+                .flat_map(|p| {
+                    let indent = p.format.indent[0].max(0.);
+                    p.format
+                        .graphics
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                        .map(move |g| (g, indent))
+                })
+                .collect();
+            if rows.is_empty() && inline_graphics.is_empty() {
                 continue;
             }
-            let height = rows.iter().map(|r| r.h).sum::<f32>();
+            let text_height = rows.iter().map(|r| r.h).sum::<f32>();
+            let gfx_height: f32 = inline_graphics.iter().map(|(g, _)| g.height.max(1.)).sum();
+            let height = (text_height + gfx_height).min(limit);
             let mut pos = if header {
                 self.top = self.top.max(height + 12.);
                 8.
@@ -783,6 +833,11 @@ impl<'a> Pager<'a> {
                 let h = row.h;
                 self.draw(row, self.left, pos)?;
                 pos += h
+            }
+            for (g, indent) in inline_graphics {
+                let gh = g.height.max(1.);
+                self.draw_graphic(g, self.left + indent, pos, false)?;
+                pos += gh;
             }
         }
         self.y = self.top;
@@ -1009,7 +1064,11 @@ impl<'a> Pager<'a> {
             self.new_page()?
         }
         self.y += p.format.spacing[0].unwrap_or(0.);
-        let rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+        let has_page_field = self.sources.is_none()
+            && p.runs
+                .iter()
+                .any(|r| r.format.field == Some(PageField::Page));
+        let mut rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
         self.floats(p)?;
         let n = rows.len();
         if n == 0 {
@@ -1022,24 +1081,42 @@ impl<'a> Pager<'a> {
             }
             return Ok(());
         }
+        let flowed_page = self.pages.len();
         if p.format.keep {
             self.room(rows.iter().map(|r| r.h).sum::<f32>() + 26.)?
         }
+        if has_page_field && self.pages.len() != flowed_page {
+            rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+        }
+        let n = rows.len();
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
         let mut anchored_placed = false;
-        while let Some(row) = rows.next() {
+        while let Some(mut row) = rows.next() {
             let mut h = row.h;
             if i == 0 || i + 2 == n {
                 h += rows.peek().map_or(0., |r| r.h)
             }
             self.crowded(row.line.glyphs.len())?;
             self.clear_exclusions(h)?;
+            let page_before = self.pages.len();
             self.room(h)?;
+            if has_page_field && i == 0 && self.pages.len() != page_before {
+                let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                if !reflowed.is_empty() {
+                    let mut it = reflowed.into_iter().peekable();
+                    row = it.next().unwrap();
+                    rows = it;
+                }
+            }
             if !anchored_placed {
                 let para_y = self.y;
                 self.place_anchored_graphics(p, para_y)?;
                 anchored_placed = true;
+                // Re-check exclusions so text of the same paragraph clears any
+                // topAndBottom drawing it owns itself.
+                self.clear_exclusions(row.h)?;
+                self.room(row.h)?;
             }
             self.reserve_notes(&row)?;
             let y = self.y;
@@ -1102,7 +1179,26 @@ impl<'a> Pager<'a> {
                     if pending + self.budget > BUDGET {
                         return Err("table content limit");
                     }
-                    content.extend(rows.into_iter().map(|r| (r, ci, pi)))
+                    let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
+                    if rows.is_empty() && !graphics.is_empty() {
+                        let inline_h: f32 = graphics
+                            .iter()
+                            .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                            .map(|g| g.height.max(1.))
+                            .sum();
+                        content.push((None, ci, pi, graphics, inline_h));
+                    } else {
+                        let last_idx = rows.len().saturating_sub(1);
+                        for (idx, r) in rows.into_iter().enumerate() {
+                            let attached = if idx == last_idx { graphics } else { &[] };
+                            let inline_h: f32 = attached
+                                .iter()
+                                .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                .map(|g| g.height.max(1.))
+                                .sum();
+                            content.push((Some(r), ci, pi, attached, inline_h));
+                        }
+                    }
                 }
                 parts.push((
                     if c.mirrored {
@@ -1124,31 +1220,38 @@ impl<'a> Pager<'a> {
                 }
                 let h = parts
                     .iter_mut()
-                    .filter_map(|(_, _, _, it)| it.peek().map(|r| r.0.h))
+                    .filter_map(|(_, _, _, it)| {
+                        it.peek()
+                            .map(|entry| entry.0.as_ref().map_or(0., |r| r.h) + entry.4)
+                    })
                     .fold(16., f32::max)
                     + 6.;
-                if parts
-                    .iter_mut()
-                    .any(|p| p.3.peek().is_some_and(|r| r.0.page_break))
-                {
+                if parts.iter_mut().any(|p| {
+                    p.3.peek()
+                        .is_some_and(|e| e.0.as_ref().is_some_and(|r| r.page_break))
+                }) {
                     self.new_page()?
                 }
                 let glyphs = parts
                     .iter_mut()
-                    .filter_map(|p| p.3.peek().map(|r| r.0.line.glyphs.len()))
+                    .filter_map(|p| {
+                        p.3.peek()
+                            .and_then(|e| e.0.as_ref())
+                            .map(|r| r.line.glyphs.len())
+                    })
                     .sum();
                 self.crowded(glyphs)?;
                 self.clear_exclusions(h)?;
                 self.room(h)?;
                 for part in &mut parts {
-                    if let Some((row, _, _)) = part.3.peek() {
+                    if let Some((Some(row), _, _, _, _)) = part.3.peek() {
                         self.reserve_notes(row)?
                     }
                 }
                 let y = self.y;
                 for (x, w, c, it) in &mut parts {
                     let (x, w) = (*x, *w);
-                    let row = it.next();
+                    let entry = it.next();
                     let last = it.peek().is_none();
                     let page = self.page();
                     if let Some(fill) = c.fill {
@@ -1164,9 +1267,42 @@ impl<'a> Pager<'a> {
                             page.items.push(Item::Line(a, b, color))
                         }
                     }
-                    if let Some((r, ci, pi)) = row {
-                        self.draw(r, x + 5., y + 3.)?;
-                        self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
+                    if let Some((row, ci, pi, graphics, _)) = entry {
+                        let mut gy = y + 3.;
+                        if let Some(r) = row {
+                            let rh = r.h;
+                            self.draw(r, x + 5., gy)?;
+                            self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
+                            gy += rh;
+                        }
+                        for g in graphics {
+                            match g.placement {
+                                GraphicPlacement::Inline => {
+                                    self.draw_graphic(g, x + 5., gy, false)?;
+                                    gy += g.height.max(1.);
+                                }
+                                GraphicPlacement::Anchored {
+                                    x: ax,
+                                    y: ay,
+                                    ref_x,
+                                    ref_y,
+                                    behind,
+                                    ..
+                                } => {
+                                    let gx = match ref_x {
+                                        AnchorRef::Page => ax,
+                                        AnchorRef::Margin => self.left + ax,
+                                        AnchorRef::Paragraph => x + 5. + ax,
+                                    };
+                                    let anchor_y = match ref_y {
+                                        AnchorRef::Page => ay,
+                                        AnchorRef::Margin => self.section.margins[0] + ay,
+                                        AnchorRef::Paragraph => y + 3. + ay,
+                                    };
+                                    self.draw_graphic(g, gx, anchor_y, behind)?;
+                                }
+                            }
+                        }
                     }
                 }
                 first = false;
@@ -1191,6 +1327,25 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
 }
 
 fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)> {
+    let (pages, sources, saw_numpages) = paginate_once(doc, editing, None)?;
+    if !editing && saw_numpages {
+        let n1 = pages.len();
+        let (pages2, sources2, _) = paginate_once(doc, editing, Some(n1))?;
+        if pages2.len() != n1 {
+            let n2 = pages2.len();
+            let (pages3, sources3, _) = paginate_once(doc, editing, Some(n2))?;
+            return Ok((pages3, sources3));
+        }
+        return Ok((pages2, sources2));
+    }
+    Ok((pages, sources))
+}
+
+fn paginate_once(
+    doc: &Document,
+    editing: bool,
+    total_pages: Option<usize>,
+) -> Result<(Vec<Page>, Vec<BodyLine>, bool)> {
     let mut notes = std::collections::HashMap::<String, Vec<&Paragraph>>::new();
     for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
         let key = p
@@ -1225,6 +1380,8 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         pending: vec![],
         behind: vec![],
         exclusions: vec![],
+        total_pages,
+        saw_numpages: false,
     };
     let mut start = 0;
     let result = (|| -> Result<()> {
@@ -1279,19 +1436,32 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         }
         pager.finish()
     })();
-    let truncated = match result {
-        // Only a real read or layout limit sets `truncated`. Undrawn objects
-        // are reported separately via `doc.undrawn` / `page.undrawn` and never
-        // draw a notice inside the page.
-        Ok(()) => pager.clipped || doc.truncated,
-        Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
+    let truncation = match result {
+        // Keep three cases distinct: an incomplete file read (blocks saving),
+        // an early layout stop after page N, and a local omission (e.g. a tall
+        // header or footnote clipped while every page is still shown).
+        Ok(()) if doc.truncated => TruncationKind::IncompleteRead,
+        Ok(()) if pager.clipped => TruncationKind::LocalOmission,
+        Ok(()) => TruncationKind::None,
+        Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => {
+            if doc.truncated {
+                TruncationKind::IncompleteRead
+            } else {
+                TruncationKind::LayoutStopped
+            }
+        }
         Err(e) => return Err(e),
     };
-    if let (true, Some(first)) = (truncated, pager.pages.first_mut()) {
+    if let (true, Some(first)) = (truncation != TruncationKind::None, pager.pages.first_mut()) {
         first.truncated = true;
+        first.truncation = truncation;
     }
     if let (true, Some(first)) = (doc.undrawn, pager.pages.first_mut()) {
         first.undrawn = true;
     }
-    Ok((pager.pages, pager.sources.unwrap_or_default()))
+    Ok((
+        pager.pages,
+        pager.sources.unwrap_or_default(),
+        pager.saw_numpages,
+    ))
 }

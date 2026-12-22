@@ -228,3 +228,241 @@ fn undrawn_chart_gets_quiet_placeholder_keeps_editing_and_never_sets_truncated()
     assert!(xml.contains("Intro text"));
     assert!(xml.contains("<c:chart r:id=\"rId1\"/>"));
 }
+
+#[test]
+fn body_page_and_footer_numpages_evaluate_dynamically_including_reflow() {
+    let footer = format!(
+        r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:ftr {NS}><w:p><w:r><w:pict><v:shapetype id="_x0000_t202" coordsize="21600,21600" path="m,l,21600r21600,l21600,xe"/><v:shape id="s_page" type="#_x0000_t202" style="position:absolute;margin-left:550pt;margin-top:710pt;width:48pt;height:16pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" filled="f" stroked="f"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>77</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>99</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:txbxContent></v:textbox><w10:wrap anchorx="page" anchory="page"/></v:shape></w:pict></w:r></w:p></w:ftr>"##
+    );
+    // Multi-run fldSimple in body must substitute once ("1", not "11" or "98").
+    let body = concat!(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>9</w:t></w:r><w:r><w:t>8</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
+        r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t xml:space="preserve">Now on </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>55</w:t></w:r></w:fldSimple></w:p>"#,
+        r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:t>Last page</w:t></w:r></w:p>"#,
+    );
+    let sect = format!(r#"<w:footerReference w:type="default" r:id="f1"/>{SECT}"#);
+    let bytes = pack(&[
+        ("word/document.xml", &word(body, &sect)),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="f1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/></Relationships>"#,
+        ),
+        ("word/footer1.xml", &footer),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages.len(), 3);
+    assert!(pages[0].text.contains("Page 1 of 3"), "{:?}", pages[0].text);
+    assert!(!pages[0].text.contains("98") && !pages[0].text.contains("99"));
+    assert!(pages[1].text.contains("Now on 2"), "{:?}", pages[1].text);
+    for (idx, p) in pages.iter().enumerate() {
+        let expect = format!("{} of 3", idx + 1);
+        assert!(
+            p.text.contains(&expect),
+            "page {} missing {expect:?}: {:?}",
+            idx + 1,
+            p.text
+        );
+        assert!(!p.text.contains("99") && !p.text.contains("77"));
+    }
+}
+
+#[test]
+fn vml_oval_roundrect_polyline_arc_draw_and_mixed_unsupported_group_is_reported() {
+    let shapes = concat!(
+        r##"<w:p><w:r><w:pict><v:group style="width:120pt;height:60pt" coordsize="120,60">"##,
+        r##"<v:oval style="left:0;top:0;width:30;height:30" fillcolor="#933634"/>"##,
+        r##"<v:roundrect style="left:35;top:0;width:30;height:30" arcsize="0.25" strokecolor="#612322"/>"##,
+        r##"<v:polyline points="70,5 85,25 100,5" strokecolor="#612322"/>"##,
+        r##"<v:arc style="left:90;top:20;width:25;height:25" startangle="0" endangle="180" strokecolor="#612322"/>"##,
+        r##"</v:group></w:pict></w:r></w:p>"##,
+    );
+    let doc = parse(&pack(&[("word/document.xml", &word(shapes, SECT))])).unwrap();
+    assert!(!doc.undrawn && !doc.truncated);
+    let pages = layout(&doc).unwrap();
+    let path_count = pages[0]
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::Path { .. }))
+        .count();
+    assert_eq!(
+        path_count, 4,
+        "expected oval, roundrect, polyline, and arc paths"
+    );
+
+    // A mixed group containing a drawn rect AND two unsupported children must report each child.
+    let mixed = r#"<w:p><w:r><w:pict><v:group style="width:100pt;height:100pt"><v:rect style="width:20;height:20"/><v:curve from="0,0" to="100,100"/><v:curve from="0,50" to="100,50"/></v:group></w:pict></w:r></w:p>"#;
+    let doc_mixed = parse(&pack(&[("word/document.xml", &word(mixed, SECT))])).unwrap();
+    assert!(
+        doc_mixed.undrawn,
+        "unsupported siblings inside v:group must be reported"
+    );
+    assert_eq!(doc_mixed.undrawn_counts, [(UndrawnKind::Shape, 2)]);
+}
+
+#[test]
+fn table_cell_and_header_inline_drawings_are_rendered() {
+    let hdr = format!(
+        r##"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr {NS}><w:p><w:r><w:pict><v:rect style="width:20pt;height:20pt" strokecolor="#612322"/></w:pict></w:r></w:p></w:hdr>"##
+    );
+    let body = r##"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t><w:pict><v:rect style="width:20pt;height:20pt" strokecolor="#933634"/></w:pict></w:r></w:p></w:tc></w:tr></w:tbl>"##;
+    let sect = format!(r#"<w:headerReference w:type="default" r:id="h1"/>{SECT}"#);
+    let bytes = pack(&[
+        ("word/document.xml", &word(body, &sect)),
+        ("word/header1.xml", &hdr),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="h1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#,
+        ),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    let path_count = pages[0]
+        .items
+        .iter()
+        .filter(|i| matches!(i, Item::Path { .. }))
+        .count();
+    assert_eq!(
+        path_count, 2,
+        "expected both header inline rect and table cell rect"
+    );
+}
+
+#[test]
+fn delete_range_preserves_joined_drawing_and_deletes_enclosed_drawing_in_file_too() {
+    // 1. Delete paragraph break between p0 and p1: p1's drawing stays on screen, across undo/redo, and in file.
+    let body_join = r#"<w:p><w:r><w:t>AAA</w:t></w:r></w:p><w:p><w:r><w:pict><v:rect style="width:20pt;height:20pt"/></w:pict><w:t>BBB</w:t></w:r></w:p>"#;
+    let bytes = pack(&[("word/document.xml", &word(body_join, SECT))]);
+    let mut s = EditSession::open(&bytes).unwrap();
+    s.delete_range(nosos_core::edit::DocRange::new(
+        DocPos::new(0, 3),
+        DocPos::new(1, 0),
+    ))
+    .unwrap();
+    let path_count = |d: &nosos_core::Document| {
+        layout(d).unwrap()[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count()
+    };
+    assert_eq!(path_count(s.document()), 1);
+    let saved = write_docx(s.document()).unwrap();
+    assert_eq!(path_count(&parse(&saved).unwrap()), 1);
+    assert!(s.undo());
+    assert_eq!(path_count(s.document()), 1);
+    assert!(s.redo());
+    assert_eq!(path_count(s.document()), 1);
+
+    // 2. Delete across an entire middle paragraph containing a drawing: gone on screen AND in saved file.
+    let body_mid = r#"<w:p><w:r><w:t>AAA</w:t></w:r></w:p><w:p><w:r><w:pict><v:rect style="width:20pt;height:20pt"/></w:pict><w:t>MID</w:t></w:r></w:p><w:p><w:r><w:t>CCC</w:t></w:r></w:p>"#;
+    let bytes2 = pack(&[("word/document.xml", &word(body_mid, SECT))]);
+    let mut s2 = EditSession::open(&bytes2).unwrap();
+    s2.delete_range(nosos_core::edit::DocRange::new(
+        DocPos::new(0, 3),
+        DocPos::new(2, 0),
+    ))
+    .unwrap();
+    assert_eq!(path_count(s2.document()), 0);
+    let saved2 = write_docx(s2.document()).unwrap();
+    assert_eq!(path_count(&parse(&saved2).unwrap()), 0);
+    assert!(s2.undo());
+    assert_eq!(path_count(s2.document()), 1);
+}
+
+#[test]
+fn dotted_lines_stay_visibly_dotted_in_true_colour_at_1x_and_2x_and_half_pixels() {
+    // Include both integer-aligned (34pt) and half-pixel-aligned (34.25pt -> 68.5px at 2x) 0.5pt dotted rules.
+    let body = concat!(
+        r##"<w:p><w:r><w:pict><v:shape style="position:absolute;margin-left:34pt;margin-top:40pt;width:200pt;height:.1pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" coordorigin="0,0" coordsize="4000,0" path="m0,0r4000,e" filled="f" strokecolor="#612322" strokeweight=".5pt"><v:stroke dashstyle="1 1"/></v:shape></w:pict></w:r></w:p>"##,
+        r##"<w:p><w:r><w:pict><v:shape style="position:absolute;margin-left:34.25pt;margin-top:80.25pt;width:200pt;height:.1pt;mso-position-horizontal-relative:page;mso-position-vertical-relative:page" coordorigin="0,0" coordsize="4000,0" path="m0,0r4000,e" filled="f" strokecolor="#612322" strokeweight=".5pt"><v:stroke dashstyle="1 1"/></v:shape></w:pict></w:r></w:p>"##,
+    );
+    let doc = parse(&pack(&[("word/document.xml", &word(body, SECT))])).unwrap();
+    let pages = layout(&doc).unwrap();
+    for scale in [1.0f32, 2.0f32] {
+        let rendered =
+            nosos_render::render_checked(&pages[0], scale, &AtomicBool::new(false)).unwrap();
+        let pix = &rendered.pixmap;
+        for line_y_pt in [40.0f32, 80.25f32] {
+            let y_center = (line_y_pt * scale).round() as u32;
+            let mut found_dotted = false;
+            for y in y_center.saturating_sub(2)..=(y_center + 2).min(pix.height() - 1) {
+                let mut red_dots = 0usize;
+                let mut white_gaps = 0usize;
+                let x0 = (40.0 * scale) as u32;
+                let x1 = (200.0 * scale) as u32;
+                for x in x0..x1 {
+                    let p = pix.pixel(x, y).unwrap();
+                    if p.red() > p.green().saturating_add(40)
+                        && p.red() > p.blue().saturating_add(40)
+                    {
+                        red_dots += 1;
+                    } else if p.red() == 255 && p.green() == 255 && p.blue() == 255 {
+                        white_gaps += 1;
+                    }
+                }
+                if red_dots >= 20 && white_gaps >= 20 {
+                    found_dotted = true;
+                    break;
+                }
+            }
+            assert!(
+                found_dotted,
+                "dotted line at y={line_y_pt}pt scale={scale} must have alternating dark-red dots and white gaps"
+            );
+        }
+    }
+}
+
+#[test]
+fn same_paragraph_top_and_bottom_drawing_pushes_own_text_clear() {
+    let body = r#"<w:p><w:r><w:pict><v:rect style="position:absolute;width:450pt;height:36pt;margin-top:0pt;mso-position-vertical-relative:text"><w10:wrap type="topAndBottom"/></v:rect></w:pict><w:t>Covered</w:t></w:r></w:p>"#;
+    let doc = parse(&pack(&[("word/document.xml", &word(body, SECT))])).unwrap();
+    let pages = layout(&doc).unwrap();
+    let line = &pages[0].lines[0];
+    let y = pages[0]
+        .items
+        .iter()
+        .find_map(|i| {
+            if let Item::Path { commands, .. } = i {
+                if let nosos_core::PathCommand::MoveTo(pt) = commands[0] {
+                    Some(pt[1])
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(
+        line.bounds.y >= y + 36.0 || line.bounds.y + line.bounds.h <= y,
+        "line {:?} overlaps its own topAndBottom drawing at y={y}",
+        line.bounds
+    );
+}
+
+#[test]
+fn externally_linked_vml_picture_is_never_loaded_and_is_reported() {
+    let body = r#"<w:p><w:r><w:pict><v:shape style="width:50pt;height:20pt"><v:imagedata r:id="img"/></v:shape></w:pict></w:r></w:p>"#;
+    let bytes = pack(&[
+        ("word/document.xml", &word(body, SECT)),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="img" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.invalid/logo.png" TargetMode="External"/></Relationships>"#,
+        ),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    assert!(!doc.truncated);
+    assert!(doc.undrawn);
+    assert_eq!(doc.undrawn_counts, [(UndrawnKind::LinkedPicture, 1)]);
+    assert_eq!(doc.external.len(), 1);
+    let pages = layout(&doc).unwrap();
+    assert!(pages[0]
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::Image(_, None))));
+    assert!(pages[0].undrawn);
+}

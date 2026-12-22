@@ -470,17 +470,70 @@ pub fn render_display(
                         } else {
                             ink(s.color, false)
                         };
-                        let dash = if s.dash.is_empty() {
-                            None
+                        let axis_line = match commands.as_slice() {
+                            [PathCommand::MoveTo(a), PathCommand::LineTo(b)]
+                                if (a[1] - b[1]).abs() < 0.05 || (a[0] - b[0]).abs() < 0.05 =>
+                            {
+                                Some((*a, *b))
+                            }
+                            _ => None,
+                        };
+                        if let (Some((a, b)), false) = (axis_line, s.dash.is_empty()) {
+                            // Snap axis-aligned dashed/dotted lines to device pixels so
+                            // thin patterns (such as 0.5pt `1 1`) stay visibly dotted in
+                            // their true colour at 1x, 2x, and any subpixel coordinate.
+                            let p = paint(color);
+                            let thick = (s.width * scale).round().max(1.0);
+                            let horizontal = (a[1] - b[1]).abs() < 0.05;
+                            let dashes: Vec<f32> = s
+                                .dash
+                                .iter()
+                                .map(|&d| (d * scale).round().max(1.0))
+                                .collect();
+                            let (mut cur, end, fixed) = if horizontal {
+                                let lo = (a[0].min(b[0]) * scale).round().max(0.0);
+                                let hi = (a[0].max(b[0]) * scale).round().min(w as f32);
+                                let y = (a[1] * scale - thick * 0.5).round();
+                                (lo, hi, y)
+                            } else {
+                                let lo = (a[1].min(b[1]) * scale).round().max(0.0);
+                                let hi = (a[1].max(b[1]) * scale).round().min(h as f32);
+                                let x = (a[0] * scale - thick * 0.5).round();
+                                (lo, hi, x)
+                            };
+                            let mut idx = 0usize;
+                            while cur < end {
+                                let step = dashes[idx % dashes.len()];
+                                let next = (cur + step).min(end);
+                                if idx.is_multiple_of(2) && next > cur {
+                                    let seg = if horizontal {
+                                        tiny_skia::Rect::from_xywh(cur, fixed, next - cur, thick)
+                                    } else {
+                                        tiny_skia::Rect::from_xywh(fixed, cur, thick, next - cur)
+                                    };
+                                    if let Some(seg) = seg {
+                                        canvas.map.fill_rect(seg, &p, Transform::identity(), None);
+                                    }
+                                }
+                                cur = next;
+                                idx += 1;
+                            }
                         } else {
-                            StrokeDash::new(s.dash.clone(), 0.)
-                        };
-                        let st = Stroke {
-                            width: s.width.max(0.1),
-                            dash,
-                            ..Default::default()
-                        };
-                        canvas.map.stroke_path(&path, &paint(color), &st, t, None);
+                            let dash = if s.dash.is_empty() {
+                                None
+                            } else {
+                                let min_pt = (1.0 / scale).max(0.1);
+                                let scaled: Vec<f32> =
+                                    s.dash.iter().map(|&d| d.max(min_pt)).collect();
+                                StrokeDash::new(scaled, 0.)
+                            };
+                            let st = Stroke {
+                                width: s.width.max(0.1),
+                                dash,
+                                ..Default::default()
+                            };
+                            canvas.map.stroke_path(&path, &paint(color), &st, t, None);
+                        }
                     } else {
                         canvas.partial = true;
                     }

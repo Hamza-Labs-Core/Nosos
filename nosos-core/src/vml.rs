@@ -605,6 +605,157 @@ fn parse_textbox<'a>(
     Ok(Some(GraphicTextBox { rect, paragraphs }))
 }
 
+fn oval_commands(r: Rect) -> Vec<PathCommand> {
+    const K: f32 = 0.552_284_8;
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.5;
+    let rx = r.w * 0.5;
+    let ry = r.h * 0.5;
+    let kx = rx * K;
+    let ky = ry * K;
+    vec![
+        PathCommand::MoveTo([cx + rx, cy]),
+        PathCommand::CubicTo([cx + rx, cy + ky], [cx + kx, cy + ry], [cx, cy + ry]),
+        PathCommand::CubicTo([cx - kx, cy + ry], [cx - rx, cy + ky], [cx - rx, cy]),
+        PathCommand::CubicTo([cx - rx, cy - ky], [cx - kx, cy - ry], [cx, cy - ry]),
+        PathCommand::CubicTo([cx + kx, cy - ry], [cx + rx, cy - ky], [cx + rx, cy]),
+        PathCommand::Close,
+    ]
+}
+
+fn roundrect_commands(r: Rect, arcsize: f32) -> Vec<PathCommand> {
+    const K: f32 = 0.552_284_8;
+    let radius = (r.w.min(r.h) * arcsize.clamp(0.0, 0.5))
+        .min(r.w * 0.5)
+        .min(r.h * 0.5);
+    if radius <= 0.01 {
+        return vec![
+            PathCommand::MoveTo([r.x, r.y]),
+            PathCommand::LineTo([r.x + r.w, r.y]),
+            PathCommand::LineTo([r.x + r.w, r.y + r.h]),
+            PathCommand::LineTo([r.x, r.y + r.h]),
+            PathCommand::Close,
+        ];
+    }
+    let x0 = r.x;
+    let y0 = r.y;
+    let x1 = r.x + r.w;
+    let y1 = r.y + r.h;
+    let c = radius * K;
+    vec![
+        PathCommand::MoveTo([x0 + radius, y0]),
+        PathCommand::LineTo([x1 - radius, y0]),
+        PathCommand::CubicTo(
+            [x1 - radius + c, y0],
+            [x1, y0 + radius - c],
+            [x1, y0 + radius],
+        ),
+        PathCommand::LineTo([x1, y1 - radius]),
+        PathCommand::CubicTo(
+            [x1, y1 - radius + c],
+            [x1 - radius + c, y1],
+            [x1 - radius, y1],
+        ),
+        PathCommand::LineTo([x0 + radius, y1]),
+        PathCommand::CubicTo(
+            [x0 + radius - c, y1],
+            [x0, y1 - radius + c],
+            [x0, y1 - radius],
+        ),
+        PathCommand::LineTo([x0, y0 + radius]),
+        PathCommand::CubicTo(
+            [x0, y0 + radius - c],
+            [x0 + radius - c, y0],
+            [x0 + radius, y0],
+        ),
+        PathCommand::Close,
+    ]
+}
+
+fn arc_commands(r: Rect, start_deg: f32, end_deg: f32) -> Vec<PathCommand> {
+    // VML angles are measured clockwise from 12 o'clock (0° = top, 90° = right).
+    let cx = r.x + r.w * 0.5;
+    let cy = r.y + r.h * 0.5;
+    let rx = r.w * 0.5;
+    let ry = r.h * 0.5;
+    let a0 = (start_deg - 90.0).to_radians();
+    let mut sweep = (end_deg - start_deg).to_radians();
+    if sweep.abs() < 1e-4 {
+        return vec![];
+    }
+    let max_sweep = std::f32::consts::TAU;
+    if sweep.abs() > max_sweep {
+        sweep = max_sweep.copysign(sweep);
+    }
+    let steps = (sweep.abs() / (std::f32::consts::FRAC_PI_2))
+        .ceil()
+        .clamp(1.0, 8.0) as usize;
+    let step = sweep / steps as f32;
+    let mut cmds = Vec::with_capacity(steps + 1);
+    let mut cur = a0;
+    cmds.push(PathCommand::MoveTo([
+        cx + rx * cur.cos(),
+        cy + ry * cur.sin(),
+    ]));
+    for _ in 0..steps {
+        let next = cur + step;
+        let alpha = (4.0 / 3.0) * (step * 0.25).tan();
+        let (s0, c0) = cur.sin_cos();
+        let (s1, c1) = next.sin_cos();
+        let p1 = [cx + rx * (c0 - alpha * s0), cy + ry * (s0 + alpha * c0)];
+        let p2 = [cx + rx * (c1 + alpha * s1), cy + ry * (s1 - alpha * c1)];
+        let p3 = [cx + rx * c1, cy + ry * s1];
+        cmds.push(PathCommand::CubicTo(p1, p2, p3));
+        cur = next;
+    }
+    cmds
+}
+
+fn parse_arcsize(raw: &str) -> f32 {
+    let s = raw.trim();
+    if s.is_empty() {
+        return 0.2;
+    }
+    if let Some(f) = s.strip_suffix('f').or_else(|| s.strip_suffix('F')) {
+        return parse_f32(f).map_or(0.2, |v| (v / 65536.0).clamp(0.0, 0.5));
+    }
+    parse_f32(s).map_or(0.2, |v| v.clamp(0.0, 0.5))
+}
+
+fn parse_polyline_points(raw: &str, parent_space: Option<Space>, elem_box: Rect) -> Vec<[f32; 2]> {
+    let tokens: Vec<&str> = raw
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|t| !t.is_empty())
+        .take(MAX_PATH_COMMANDS * 2)
+        .collect();
+    let mut pts = Vec::new();
+    for &[xs, ys] in tokens.as_chunks::<2>().0 {
+        let px = parse_css_length(xs);
+        let py = parse_css_length(ys);
+        let pt = match (px, py) {
+            (Some(x), Some(y)) => {
+                if parent_space.is_some() {
+                    [elem_box.x + x, elem_box.y + y]
+                } else {
+                    [x, y]
+                }
+            }
+            _ => {
+                let (Some(x), Some(y)) = (parse_f32(xs), parse_f32(ys)) else {
+                    continue;
+                };
+                if let Some(ps) = parent_space {
+                    ps.map(x, y)
+                } else {
+                    [elem_box.x + x, elem_box.y + y]
+                }
+            }
+        };
+        pts.push(pt);
+    }
+    pts
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_element<'a>(
     node: Node<'a, 'a>,
@@ -614,9 +765,11 @@ fn collect_element<'a>(
     types: &HashMap<String, Shapetype>,
     paths: &mut Vec<VectorPath>,
     textboxes: &mut Vec<GraphicTextBox>,
+    undrawn: &mut usize,
     parse_para: &mut impl FnMut(Node<'a, 'a>) -> Result<Paragraph>,
 ) -> Result<bool> {
     if depth > MAX_VML_DEPTH || paths.len() >= MAX_VML_PATHS {
+        *undrawn += 1;
         return Ok(false);
     }
     let style = StyleMap::parse(attr(node, "style"));
@@ -674,7 +827,9 @@ fn collect_element<'a>(
             let mut any = false;
             for c in node.children().filter(|c| c.is_element()) {
                 match tag(c) {
-                    "group" | "line" | "shape" | "rect" => {
+                    "group" | "line" | "shape" | "rect" | "oval" | "roundrect" | "polyline"
+                    | "arc" => {
+                        let before = *undrawn;
                         if collect_element(
                             c,
                             Some(space),
@@ -683,13 +838,21 @@ fn collect_element<'a>(
                             types,
                             paths,
                             textboxes,
+                            undrawn,
                             parse_para,
                         )? {
                             any = true;
+                        } else if *undrawn == before {
+                            *undrawn += 1;
                         }
                     }
-                    "wrap" | "anchorlock" | "lock" | "shapetype" => {}
-                    _ => {}
+                    "wrap" | "anchorlock" | "lock" | "shapetype" | "stroke" | "fill" | "shadow"
+                    | "formulas" | "handles" | "path" | "imagedata" | "extrusion" | "skew"
+                    | "callout" | "clippath" | "bordertop" | "borderbottom" | "borderleft"
+                    | "borderright" => {}
+                    _ => {
+                        *undrawn += 1;
+                    }
                 }
             }
             Ok(any)
@@ -738,6 +901,69 @@ fn collect_element<'a>(
                         PathCommand::LineTo([x, y + h]),
                         PathCommand::Close,
                     ],
+                    fill,
+                    stroke,
+                });
+            }
+            if let Some(tb) = parse_textbox(node, elem_box, parse_para)? {
+                textboxes.push(tb);
+            }
+            Ok(true)
+        }
+        "oval" => {
+            let (fill, stroke) = resolve_fill_stroke(node, None, true);
+            if fill.is_some() || stroke.is_some() {
+                paths.push(VectorPath {
+                    commands: oval_commands(elem_box),
+                    fill,
+                    stroke,
+                });
+            }
+            if let Some(tb) = parse_textbox(node, elem_box, parse_para)? {
+                textboxes.push(tb);
+            }
+            Ok(true)
+        }
+        "roundrect" => {
+            let (fill, stroke) = resolve_fill_stroke(node, None, true);
+            if fill.is_some() || stroke.is_some() {
+                let arc = parse_arcsize(attr(node, "arcsize"));
+                paths.push(VectorPath {
+                    commands: roundrect_commands(elem_box, arc),
+                    fill,
+                    stroke,
+                });
+            }
+            if let Some(tb) = parse_textbox(node, elem_box, parse_para)? {
+                textboxes.push(tb);
+            }
+            Ok(true)
+        }
+        "polyline" => {
+            let (fill, stroke) = resolve_fill_stroke(node, None, false);
+            let pts = parse_polyline_points(attr(node, "points"), parent_space, elem_box);
+            if pts.len() >= 2 && (fill.is_some() || stroke.is_some()) {
+                let mut commands = Vec::with_capacity(pts.len());
+                commands.push(PathCommand::MoveTo(pts[0]));
+                for &pt in &pts[1..] {
+                    commands.push(PathCommand::LineTo(pt));
+                }
+                paths.push(VectorPath {
+                    commands,
+                    fill,
+                    stroke,
+                });
+            }
+            Ok(pts.len() >= 2)
+        }
+        "arc" => {
+            let (fill, stroke) = resolve_fill_stroke(node, None, false);
+            let start = parse_f32(attr(node, "startangle")).unwrap_or(0.0);
+            let end = parse_f32(attr(node, "endangle")).unwrap_or(90.0);
+            let commands = arc_commands(elem_box, start, end);
+            if !commands.is_empty() && (fill.is_some() || stroke.is_some()) {
+                paths.push(VectorPath {
+                    commands,
                     fill,
                     stroke,
                 });
@@ -811,7 +1037,10 @@ fn collect_element<'a>(
             }
             Ok(drew_anything)
         }
-        _ => Ok(false),
+        _ => {
+            *undrawn += 1;
+            Ok(false)
+        }
     }
 }
 
@@ -826,13 +1055,14 @@ fn parse_anchor_ref(s: &str, default: AnchorRef) -> AnchorRef {
 }
 
 /// Try to parse a `<w:pict>` node into one or more vector [`Graphic`]s.
-/// Returns `Ok(Some(graphics))` if all visual elements in `<w:pict>` were understood,
-/// or `Ok(None)` if the `<w:pict>` holds no supported VML geometry.
+/// Returns `Ok(Some((graphics, undrawn_count)))` if at least one visual element
+/// was parsed (with `undrawn_count` counting every sibling or child element
+/// that could not be drawn), or `Ok(None)` if nothing in `<w:pict>` could be drawn.
 pub(crate) fn parse_pict<'a>(
     pict: Node<'a, 'a>,
     types: &mut HashMap<String, Shapetype>,
     parse_para: &mut impl FnMut(Node<'a, 'a>) -> Result<Paragraph>,
-) -> Result<Option<Vec<Graphic>>> {
+) -> Result<Option<(Vec<Graphic>, usize)>> {
     for c in pict.children().filter(|c| c.is_element()) {
         if tag(c) == "shapetype" {
             register_shapetype(c, types);
@@ -840,7 +1070,7 @@ pub(crate) fn parse_pict<'a>(
     }
     let mut graphics = Vec::new();
     let mut saw_visual = false;
-    let mut all_supported = true;
+    let mut undrawn_count = 0usize;
 
     for c in pict.children().filter(|c| c.is_element()) {
         let name = tag(c);
@@ -848,8 +1078,11 @@ pub(crate) fn parse_pict<'a>(
             continue;
         }
         saw_visual = true;
-        if !matches!(name, "group" | "line" | "shape" | "rect") {
-            all_supported = false;
+        if !matches!(
+            name,
+            "group" | "line" | "shape" | "rect" | "oval" | "roundrect" | "polyline" | "arc"
+        ) {
+            undrawn_count += 1;
             continue;
         }
         let style = StyleMap::parse(attr(c, "style"));
@@ -935,6 +1168,7 @@ pub(crate) fn parse_pict<'a>(
         };
         let mut paths = Vec::new();
         let mut textboxes = Vec::new();
+        let mut elem_undrawn = 0usize;
         let supported = collect_element(
             c,
             None,
@@ -943,10 +1177,14 @@ pub(crate) fn parse_pict<'a>(
             types,
             &mut paths,
             &mut textboxes,
+            &mut elem_undrawn,
             parse_para,
         )?;
+        undrawn_count += elem_undrawn;
         if !supported {
-            all_supported = false;
+            if elem_undrawn == 0 {
+                undrawn_count += 1;
+            }
             continue;
         }
         graphics.push(Graphic {
@@ -955,12 +1193,13 @@ pub(crate) fn parse_pict<'a>(
             placement,
             paths,
             textboxes,
-            placeholder: None,
+            placeholder: (elem_undrawn > 0).then_some(crate::UndrawnKind::Shape),
+            text_offset: 0,
         });
     }
 
-    if saw_visual && all_supported && !graphics.is_empty() {
-        Ok(Some(graphics))
+    if saw_visual && !graphics.is_empty() {
+        Ok(Some((graphics, undrawn_count)))
     } else {
         Ok(None)
     }

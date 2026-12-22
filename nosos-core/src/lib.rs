@@ -86,6 +86,9 @@ pub struct Format {
     pub control_in_link: bool,
     /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
     pub field: Option<PageField>,
+    /// `true` on the second and later runs of a multi-run page field result so
+    /// dynamic evaluation replaces the whole field once without duplicating it.
+    pub field_continuation: bool,
     /// Vector graphics (e.g. VML shapes, dividers, and text boxes) and quiet
     /// placeholders attached to a paragraph.
     pub graphics: Option<Arc<[Graphic]>>,
@@ -100,6 +103,22 @@ pub enum UndrawnKind {
     Shape,
     Drawing,
     EmbeddedObject,
+    LinkedPicture,
+}
+
+/// Why a document or page is incomplete.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TruncationKind {
+    #[default]
+    None,
+    /// A local piece (such as a tall header, footnote, picture, or oversized
+    /// paragraph) could not be laid out, while every page of the document is present.
+    LocalOmission,
+    /// Layout stopped early after hitting a page or work budget limit.
+    LayoutStopped,
+    /// The file itself was not read in full; editing and saving are disabled.
+    IncompleteRead,
 }
 
 /// Dynamic field evaluated per page during layout.
@@ -187,6 +206,8 @@ pub struct Graphic {
     pub textboxes: Vec<GraphicTextBox>,
     /// When `Some`, this graphic is a quiet placeholder for an undrawn object.
     pub placeholder: Option<UndrawnKind>,
+    /// Byte offset in the owning paragraph's text where this graphic appeared.
+    pub text_offset: usize,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -293,6 +314,8 @@ pub struct Document {
     pub undrawn: bool,
     /// Kinds of undrawn objects present in the document, deduplicated in encounter order.
     pub undrawn_kinds: Vec<UndrawnKind>,
+    /// Count of undrawn objects per kind, in encounter order.
+    pub undrawn_counts: Vec<(UndrawnKind, usize)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,

@@ -364,12 +364,21 @@ fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)>
     Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
 }
 
+fn layout_stopped(pages: &[Page]) -> bool {
+    pages.iter().any(|p| {
+        matches!(
+            p.truncation,
+            nosos_core::TruncationKind::LayoutStopped | nosos_core::TruncationKind::IncompleteRead
+        )
+    })
+}
+
 impl EditorController {
     pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
         super::document_fonts()?;
         edit.ensure_editable()?;
         let (pages, lines) = layout_for_editing(edit.document())?;
-        if pages.iter().any(|p| p.truncated) {
+        if layout_stopped(&pages) {
             return Err("cannot edit incomplete layout");
         }
         let open_document_path = Arc::new(Mutex::new(source.clone()));
@@ -573,7 +582,7 @@ impl EditorController {
         let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
         edit.ensure_editable().map_err(|_| ERROR)?;
         let (pages, lines) = layout_for_editing(edit.document())?;
-        if pages.iter().any(|p| p.truncated) || lines.is_empty() {
+        if layout_stopped(&pages) || lines.is_empty() {
             return Err(ERROR);
         }
         edit.mark_unsaved();
@@ -847,7 +856,7 @@ impl EditorController {
                 return Err(SIGN_FIRST);
             }
             let (pages, lines) = layout_for_editing(self.edit.document())?;
-            if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
+            if layout_stopped(&pages) || !lines.iter().any(|s| self.cursor.matches(s)) {
                 return Err("Edit exceeds layout limits. The document is unchanged.");
             }
             self.pages = pages;
@@ -2002,7 +2011,22 @@ impl EditorController {
                 told.as_str()
             }
             UNDRAWN => {
-                told = super::undrawn_notice(&self.edit.document().undrawn_kinds, true, ar);
+                told = super::undrawn_notice(&self.edit.document().undrawn_counts, true, ar);
+                told.as_str()
+            }
+            INCOMPLETE_LAYOUT => {
+                let kind = if self.edit.document().truncated {
+                    nosos_core::TruncationKind::IncompleteRead
+                } else if self
+                    .pages
+                    .iter()
+                    .any(|p| p.truncation == nosos_core::TruncationKind::LayoutStopped)
+                {
+                    nosos_core::TruncationKind::LayoutStopped
+                } else {
+                    nosos_core::TruncationKind::LocalOmission
+                };
+                told = super::truncation_notice(kind, self.pages.len(), ar);
                 told.as_str()
             }
             store::STRANDED_ERROR => {
