@@ -154,7 +154,7 @@ fn screenshots() {
         }
         slint::platform::update_timers_and_animations();
         CLOCK.set(CLOCK.get() + Duration::from_millis(250));
-        let path = folder.join(format!("editor-{name}.png"));
+        let path = folder.join(format!("library-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
         if dark {
@@ -191,6 +191,7 @@ fn screenshots() {
     save(&surface, &folder.join("editor-ar-light-tooltip.png"));
     away(editor.window());
     editor.hide().unwrap();
+    reports(&surface, folder);
     samples(&surface, folder);
 
     let viewer = ViewerWindow::new().unwrap();
@@ -404,4 +405,71 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
         });
     }
     ui.hide().unwrap();
+}
+
+// Open the same files that readers can try, choosing Graphite only in dark captures.
+fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
+    for (lang, name, bytes) in [
+        (
+            "ar",
+            "دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+        ),
+        (
+            "en",
+            "Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+        ),
+    ] {
+        let session = EditSession::open(bytes).unwrap();
+        let pages = nosos_core::layout(session.document()).unwrap();
+        assert_eq!(pages.len(), 1, "{name}");
+        let ui = EditorWindow::new().unwrap();
+        let _controller = EditorController::new(session, Some(name.into()))
+            .unwrap()
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        view.set_choice(-1);
+        ui.show().unwrap();
+        if ui.get_ui_rtl() != (lang == "ar") {
+            ui.invoke_dispatch("language".into(), "".into());
+        }
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            let mode = if dark { 1 } else { -1 };
+            view.set_choice(mode);
+            save(surface, &folder.join(format!("editor-{lang}-{theme}.png")));
+            assert_eq!(view.get_active(), mode.max(0));
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let rendered = match maktab_kit::paper::theme(mode) {
+                None => nosos_render::render_checked(&pages[0], 2., &stop),
+                Some(p) => nosos_render::render_display(
+                    &pages[0],
+                    2.,
+                    &stop,
+                    p.page,
+                    |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
+                    |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+                ),
+            }
+            .unwrap();
+            assert!(!rendered.partial);
+            let page = rendered.pixmap;
+            let file =
+                std::fs::File::create(folder.join(format!("report-{lang}-{theme}.png"))).unwrap();
+            let mut encoder =
+                png::Encoder::new(std::io::BufWriter::new(file), page.width(), page.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(page.data())
+                .unwrap();
+        }
+        ui.hide().unwrap();
+    }
 }
