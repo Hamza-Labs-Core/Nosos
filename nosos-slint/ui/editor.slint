@@ -582,7 +582,10 @@ export component DocumentEditor inherits Rectangle {
                         x: (scroll.content-width - self.width) / 2; y: 36px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
-                        background: white; border-color: root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
+                        drop-shadow-color: Tokens.dark ? #00000055 : transparent;
+                        drop-shadow-blur: Tokens.dark ? 10px : 0px;
+                        drop-shadow-offset-y: Tokens.dark ? 3px : 0px;
+                        background: white; border-color: Tokens.dark ? Tokens.border-strong : root.p.outer; border-width: 1px; border-radius: 10px; clip: true;
                         // The native input owns composition and accessibility. Rich text and
                         // selection are painted by the document renderer in front of it.
                         keys := TextInput {
