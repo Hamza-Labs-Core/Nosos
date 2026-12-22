@@ -235,7 +235,7 @@ export component TitleBar inherits Rectangle {
         ? PageView.commands(root.filter(root.commands, root.query), root.query, PageView.active > 0)
         : root.filter(root.commands, root.query);
     private property <bool> show-field: root.width >= 900px;
-    private property <length> center-width: root.show-field ? clamp(min(root.width * 0.34, root.width - 682px), 220px, 540px) : 0px;
+    private property <length> center-width: root.show-field ? clamp(min(root.width * 0.34, root.width - (root.width < 1360px ? 742px : 972px)), 158px, 540px) : 0px;
     private property <length> zone-width: (root.width - 20px - root.center-width - (root.show-field ? 24px : 12px)) / 2;
     private property <SuiteApp> me: Suite.apps[root.app];
     private property <bool> editing;
@@ -458,14 +458,14 @@ export component TitleBar inherits Rectangle {
         if PageView.available: PaperMenu { compact: root.width < 1360px; }
         Button {
             label: KitText.theme-hint; pill: true;
-            width: root.width < 1200px ? 62px : 102px; height: 28px;
+            width: root.width < 1200px ? 78px : 120px; height: 28px;
             trigger => { root.toggle-theme(); }
             Text { text: Tokens.rtl ? "المظهر" : root.width < 1200px ? "Theme" : "Appearance";
                 font-size: 13px; color: Tokens.ink; horizontal-alignment: center; vertical-alignment: center; }
         }
         if root.show-language: Button {
             label: KitText.language-hint; pill: true;
-            width: 58px; height: 28px;
+            width: 80px; height: 28px;
             trigger => { root.toggle-language(); }
             Text { text: Tokens.rtl ? "عربي" : "English"; font-size: 13px; color: Tokens.ink;
                 horizontal-alignment: center; vertical-alignment: center; }
