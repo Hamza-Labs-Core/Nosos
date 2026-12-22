@@ -165,7 +165,7 @@ pub struct EditorController {
     typing: Option<Format>,
     history: HashMap<u64, Cursor>,
     zoom: i32,
-    frame: Option<(u64, usize, i32, bool)>,
+    frame: Option<(u64, usize, i32, i32)>,
     partial: bool,
     clipboard: Option<arboard::Clipboard>,
     /// What the file being edited held when it was read or written last. A
@@ -330,9 +330,9 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(items)).into()
 }
 
-fn render(page: &Page, scale: f32, dark: bool) -> Result<(Image, bool)> {
+fn render(page: &Page, scale: f32, dark: i32) -> Result<(Image, bool)> {
     let k = super::job(0, page, scale, false).scale;
-    let rendered = nosos_render::render_paper(page, k, &AtomicBool::new(false), dark)?;
+    let rendered = super::display(page, k, &AtomicBool::new(false), dark)?;
     let map = rendered.pixmap;
     let pixels = super::Pixels::clone_from_slice(map.data(), map.width(), map.height());
     Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
@@ -611,6 +611,7 @@ impl EditorController {
             Arc<Mutex<Option<PathBuf>>>,
         ) -> Option<crate::update::UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
+        maktab_kit::install_page_view!(ui, Nosos, crate);
         self.sync_open_document_path();
         self.sync(ui, None);
         self.offer(ui);
@@ -639,6 +640,7 @@ impl EditorController {
         }
         let c = shared.clone();
         let weak = ui.as_weak();
+        let previous = RefCell::new(None);
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
@@ -648,6 +650,28 @@ impl EditorController {
                             cmd = %cmd,
                             "blocked editor command while update installation is in progress"
                         );
+                    }
+                    return;
+                }
+                // Do not re-publish the editing state: that would scroll the
+                // viewport back to the caret, even when it is off screen.
+                if cmd == "paper-preview" {
+                    if let Some(old) = editor.frame {
+                        let mode = ui.global::<crate::PageView>().get_active();
+                        let key = (old.0, old.1, old.2, mode);
+                        if key != old {
+                            let cached = previous.take().filter(|(k, _)| *k == key);
+                            let next = cached.map(|(_, image)| image).or_else(|| {
+                                render(editor.pages.get(old.1)?, old.2 as f32 * 0.0124, mode)
+                                    .ok()
+                                    .map(|v| v.0)
+                            });
+                            if let Some(image) = next {
+                                previous.replace(Some((old, ui.get_paper())));
+                                ui.set_paper(image);
+                                editor.frame = Some(key);
+                            }
+                        }
                     }
                     return;
                 }
@@ -713,12 +737,20 @@ impl EditorController {
             }
         });
         let c = shared.clone();
+        let viewer = ui.as_weak();
         ui.on_thumbnail(move |i, dark, _| {
+            let mode = if dark {
+                viewer
+                    .upgrade()
+                    .map_or(0, |ui| ui.global::<crate::PageView>().get_active())
+            } else {
+                0
+            };
             c.try_borrow()
                 .ok()
                 .and_then(|e| {
                     let page = e.pages.get(i as usize)?;
-                    let (image, partial) = render(page, 132. / page.width, dark).ok()?;
+                    let (image, partial) = render(page, 132. / page.width, mode).ok()?;
                     (!partial).then_some(image)
                 })
                 .unwrap_or_default()
@@ -1987,9 +2019,18 @@ impl EditorController {
         let index = self.current().ok_or("no editable line")?;
         let src = self.lines[index];
         let page = &self.pages[src.page];
-        let key = (self.edit.revision(), src.page, self.zoom, ui.get_dark());
+        let key = (
+            self.edit.revision(),
+            src.page,
+            self.zoom,
+            ui.global::<crate::PageView>().get_active(),
+        );
         if self.frame != Some(key) {
-            let (image, partial) = render(page, self.zoom as f32 * 0.0124, ui.get_dark())?;
+            let (image, partial) = render(
+                page,
+                self.zoom as f32 * 0.0124,
+                ui.global::<crate::PageView>().get_active(),
+            )?;
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {

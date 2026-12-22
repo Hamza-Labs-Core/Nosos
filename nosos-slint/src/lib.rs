@@ -25,6 +25,7 @@ pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Job {
+    mode: i32,
     page: usize,
     scale: f32,
     thumbnail: bool,
@@ -156,10 +157,12 @@ impl Cache {
     /// The raster the view shows for a request: the one asked for, or, until
     /// that is drawn, the newest one of the same page at another scale.
     fn shown(&self, key: Job) -> Option<&(Job, Pixels, bool)> {
-        self.entries
-            .iter()
-            .find(|e| e.0 == key)
-            .or_else(|| self.entries.iter().rev().find(|e| e.0.page == key.page))
+        self.entries.iter().find(|e| e.0 == key).or_else(|| {
+            self.entries
+                .iter()
+                .rev()
+                .find(|e| e.0.page == key.page && e.0.mode == key.mode)
+        })
     }
     fn insert(&mut self, key: Job, pixels: Pixels, partial: bool) {
         let max = if key.thumbnail { 12 << 20 } else { 96 << 20 };
@@ -181,7 +184,30 @@ fn raster(page: &Page, scale: f32) -> Result<(Pixels, bool)> {
 }
 /// The pixels of a page, and whether part of it was left out.
 fn raster_with(page: &Page, scale: f32, stop: &AtomicBool) -> Result<(Pixels, bool)> {
-    let rendered = nosos_render::render_checked(page, scale, stop)?;
+    raster_mode(page, scale, stop, 0)
+}
+
+fn display(
+    page: &Page,
+    scale: f32,
+    stop: &AtomicBool,
+    mode: i32,
+) -> Result<nosos_render::Rendered> {
+    match maktab_kit::paper::theme(mode) {
+        None => nosos_render::render_checked(page, scale, stop),
+        Some(p) => nosos_render::render_display(
+            page,
+            scale,
+            stop,
+            p.page,
+            |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
+            |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+        ),
+    }
+}
+
+fn raster_mode(page: &Page, scale: f32, stop: &AtomicBool, mode: i32) -> Result<(Pixels, bool)> {
+    let rendered = display(page, scale, stop, mode)?;
     let map = &rendered.pixmap;
     Ok((
         Pixels::clone_from_slice(map.data(), map.width(), map.height()),
@@ -199,6 +225,7 @@ fn job(i: usize, p: &Page, scale: f32, thumbnail: bool) -> Job {
         .min((15_000_000. / (p.width * p.height)).sqrt())
         .min(8000. / p.width.max(p.height));
     Job {
+        mode: 0,
         page: i,
         scale,
         thumbnail,
@@ -572,6 +599,7 @@ pub fn attach_chrome(win: &ViewerWindow) {
 /// tracking `document_path` so update handoff blocks if the open document
 /// resides inside the managed installation folder.
 pub fn attach_chrome_with_path(win: &ViewerWindow, document_path: Option<std::path::PathBuf>) {
+    maktab_kit::install_page_view!(win, Nosos, crate);
     // The words typed in the palette, for its first row: find them.
     let typed = Rc::new(RefCell::new(String::new()));
     let words = typed.clone();
@@ -701,7 +729,7 @@ fn bind(win: &ViewerWindow, session: Session, probe: Arc<Probe>) {
                 let Some((key, stop)) = next else { break };
                 watch.note(Step::Started, key);
                 watch.wait(key, &stop);
-                let result = raster_with(&pages[key.page], key.scale, &stop);
+                let result = raster_mode(&pages[key.page], key.scale, &stop, key.mode);
                 if stop.load(Ordering::Relaxed) {
                     // Abandoned: the replacement is already queued, or the
                     // page was scrolled out of view.
@@ -792,13 +820,17 @@ fn bind(win: &ViewerWindow, session: Session, probe: Arc<Probe>) {
         tell()
     });
     let s = session.clone();
+    let view = win.as_weak();
     win.on_raster(move |i, k, thumb, _| {
         let mut state = s.borrow_mut();
         let i = i as usize;
         let Some(p) = state.pages.get(i) else {
             return Image::default();
         };
-        let key = job(i, p, k, thumb);
+        let mut key = job(i, p, k, thumb);
+        key.mode = view
+            .upgrade()
+            .map_or(0, |ui| ui.global::<PageView>().get_active());
         let handed = state.hand_out(key);
         drop(state);
         if handed.exact {
@@ -895,6 +927,7 @@ mod cache_tests {
         let pixels = Pixels::new(1, 1);
         let mut stores = [Cache::default(), Cache::default()];
         let key = |page| Job {
+            mode: 0,
             page,
             scale: 1.,
             thumbnail: false,
@@ -926,6 +959,7 @@ mod cache_tests {
 #[test]
 fn oversized_preview() {
     let k = Job {
+        mode: 0,
         page: 0,
         scale: 1.,
         thumbnail: true,
@@ -943,6 +977,7 @@ fn fold_variants() {
 fn pending_zoom_and_scroll() {
     let mut q = Requests::default();
     let old = Job {
+        mode: 0,
         page: 0,
         scale: 1.,
         thumbnail: false,
@@ -966,6 +1001,7 @@ fn pending_zoom_and_scroll() {
 fn stale_render_is_abandoned() {
     let mut q = Requests::default();
     let old = Job {
+        mode: 0,
         page: 0,
         scale: 1.,
         thumbnail: false,
@@ -988,6 +1024,7 @@ fn stale_render_is_abandoned() {
 #[test]
 fn scrolling_drops_renders_outside_the_view() {
     let job = |page| Job {
+        mode: 0,
         page,
         scale: 1.,
         thumbnail: false,
@@ -1253,6 +1290,7 @@ fn warning_holds_when_two_visible_rasters_exceed_the_cache() {
 #[test]
 fn probe_is_inert_by_default() {
     let job = |page, thumbnail| Job {
+        mode: 0,
         page,
         scale: 1.,
         thumbnail,

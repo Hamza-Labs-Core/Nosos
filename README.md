@@ -101,7 +101,7 @@ Import `DocumentViewer` from [viewer.slint](nosos-slint/ui/viewer.slint) in the 
 
 Page::hit returns a caret with page-relative x, a UTF-8 byte offset in Page::text and affinity. Run Session::open on a worker and move the result to the event loop. The standalone application uses a worker for parsing and a background render queue that prioritizes recent requests and supersedes older scales for each page. Its LRU caches target 96 MiB for pages and 12 MiB for thumbnails. Each keeps at least the most recent image. The synchronous Session::raster adapter is available to hosts with their own rendering strategy. Use classify_link before allowing any URL and apply your host policy. No link opens automatically.
 
-Use Ctrl+F for search, Previous or Next to move between matches and Ctrl+C to copy a selection. Matching folds case, Arabic diacritics, tatweel, common hamza forms and Eastern digits while preserving offsets into the original text. Page sizes follow section geometry. The RTL workspace pans from the right and keeps paper white in dark mode.
+Use Ctrl+F for search, Previous or Next to move between matches and Ctrl+C to copy a selection. Matching folds case, Arabic diacritics, tatweel, common hamza forms and Eastern digits while preserving offsets into the original text. Page sizes follow section geometry. The RTL workspace pans from the right and opens on white paper by default.
 
 Both readers handle styled runs, lists, inline pictures, page breaks, tables and simple revisions. PNG, JPEG, GIF and BMP images are decoded subject to budgets. Other formats and broken pictures show placeholders. Word headers and footers are selected by section and page type. Footnotes and endnotes reserve space on their reference page. Comments follow the body.
 
@@ -133,3 +133,9 @@ Tests build their own DOCX and ODT packages from XML. Golden PNGs are rendered a
 Nosos code is distributed under [MPL-2.0](LICENSE). The bundled fonts retain their own SIL Open Font Licenses in [nosos-text/fonts](nosos-text/fonts). Carlito and Caladea substitute for Calibri and Cambria. Liberation Sans and Serif substitute for Arial and Times New Roman. Noto Naskh Arabic provides Arabic shaping. Noto Emoji, Noto Sans Symbols 2 and Liberation Mono cover common symbols, monochrome emoji and monospace text. The interface itself is set in Alexandria, which comes with the shared Maktab chrome ([Maktab-Kit](https://github.com/Hamza-Labs-Core/Maktab-Kit)) under its own SIL Open Font License; it is used only for the app chrome, never for document text. **Hosts must ship the OFL texts and copyright notices for all fonts they distribute, including those in external packs.** Carlito, Caladea and Noto Naskh Arabic come from Google Fonts. Liberation comes from Debian's fonts-liberation2 2.1.5-1 package.
 
 Slint is used under its royalty-free license. The standalone viewer includes the AboutSlint widget in its About dialog. The reusable nosos-slint component does not require a badge of its own. Applications embedding it must meet [Slint's license terms](https://slint.dev/pricing.html), including applicable attribution requirements.
+
+## Page view and shortcuts
+
+White is the default. In dark mode, press **Ctrl+Shift+9** (macOS **⌘⇧9**) or choose **Dark page** in the title toolbar. **White page** shows the original colours. Open the adjacent **Page view** arrow to choose Graphite, Slate or Warm charcoal. The app remembers the last choice. Press **Ctrl+K** to find the same commands by name.
+
+في المظهر الداكن، اضغط **Ctrl+Shift+9** (macOS **⌘⇧9**) للتبديل بين **صفحة داكنة** و**صفحة بيضاء**. افتح قائمة **عرض الصفحة** لاختيار رمادي أو أزرق رمادي أو بنّي دافئ. يحفظ التطبيق اختيارك. لا تتغيّر ألوان المستند عند الحفظ أو الطباعة.

@@ -113,6 +113,7 @@ export component DocumentViewer inherits Rectangle {
     changed scale => { root.report(); }
     background: Tokens.canvas;
     in property <bool> standalone;
+    in property <int> paper-mode;
     init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     function jump(page: int, y: float) {
@@ -377,7 +378,7 @@ export component DocumentViewer inherits Rectangle {
                         x: max(0px, (parent.width - self.width) / 2) - pan.value * max(0px, self.width - parent.width);
                         width: root.page-width(i) * root.scale * 1px;
                         height: root.page-height(i) * root.scale * 1px;
-                        source: root.raster(i, root.scale * root.dpr, false, 2*i < root.versions.length ? root.versions[2*i] : 0);
+                        source: root.raster(i, root.scale * root.dpr, false, root.paper-mode + (2*i < root.versions.length ? root.versions[2*i] : 0));
                         image-fit: fill;
                         for mark in root.highlights(i, i < root.marks.length ? root.marks[i] : 0): Rectangle {
                             x: mark.x * root.scale * 1px;
@@ -422,12 +423,12 @@ export component DocumentViewer inherits Rectangle {
                         x: 6px;
                         width: 96px;
                         height: 96px * root.page-height(i) / root.page-width(i);
-                        source: root.raster(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0);
+                        source: root.raster(i, 96 * root.dpr / root.page-width(i), true, root.paper-mode + (2*i+1 < root.versions.length ? root.versions[2*i+1] : 0));
                         // The small page shown here has part of it left out.
                         // One answer for the mark and for the tip. The raster
                         // is read first, so the host answers for the raster
                         // it has just handed over.
-                        private property <bool> incomplete: self.source.width >= 0 && root.partial(i, 96 * root.dpr / root.page-width(i), true, 2*i+1 < root.versions.length ? root.versions[2*i+1] : 0);
+                        private property <bool> incomplete: self.source.width >= 0 && root.partial(i, 96 * root.dpr / root.page-width(i), true, root.paper-mode + (2*i+1 < root.versions.length ? root.versions[2*i+1] : 0));
                     }
                     Text {
                         y: thumb.height;

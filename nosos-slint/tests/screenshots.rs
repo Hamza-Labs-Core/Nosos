@@ -103,6 +103,9 @@ fn screenshots() {
     let controller = EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
         .attach(&editor);
+    let view = editor.global::<nosos_slint::PageView>();
+    view.on_remember(|_| {});
+    view.set_choice(-1);
     editor.show().unwrap();
     for text in [
         "مكتبة الواحة  |  تقرير الربع الأول",
@@ -133,6 +136,7 @@ fn screenshots() {
         (
             write_docx(doc).unwrap(),
             export_text(doc, ExportFormat::Html).unwrap(),
+            state.session().full_text(),
         )
     };
     let original = outputs();
@@ -153,6 +157,23 @@ fn screenshots() {
         let path = folder.join(format!("editor-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
+        if dark {
+            let state = editor.get_state();
+            for id in 1..=3 {
+                view.invoke_choose(id);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(view.get_active(), id);
+                let after = editor.get_state();
+                assert_eq!(
+                    (state.page, state.x, state.y),
+                    (after.page, after.x, after.y)
+                );
+                assert!(original == outputs());
+                view.invoke_choose(0);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(view.get_active(), 0);
+            }
+        }
         if !dark {
             let tokens = editor.global::<nosos_slint::Tokens>();
             let actual = std::fs::read(&path).unwrap();
@@ -170,9 +191,16 @@ fn screenshots() {
     save(&surface, &folder.join("editor-ar-light-tooltip.png"));
     away(editor.window());
     editor.hide().unwrap();
+    samples(&surface, folder);
 
     let viewer = ViewerWindow::new().unwrap();
+    viewer.set_dark(true);
+    let embedded = viewer.global::<nosos_slint::PageView>();
+    embedded.invoke_choose(2);
+    assert!(!embedded.get_available());
+    assert_eq!(embedded.get_active(), 0);
     nosos_slint::attach_chrome(&viewer);
+    embedded.set_choice(-1);
     viewer.set_doc_title("تقرير.docx".into());
     viewer.set_pages(2);
     viewer.set_paper_width(595.);
@@ -196,4 +224,184 @@ fn screenshots() {
     hover(viewer.window(), "Zoom in");
     save(&surface, &folder.join("viewer-en-light-tooltip.png"));
     viewer.hide().unwrap();
+}
+
+// The JPEG is an original, generated illustration for this fictional report.
+fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
+    use nosos_core::{Block, Cell, Format, Paragraph, Picture, Run};
+    use slint::platform::{Key, PointerEventButton};
+    let mut doc = EditSession::new_blank(false).document().clone();
+    let para = |text: &str, format: Format| Paragraph {
+        format: Format::default(),
+        runs: vec![Run {
+            text: text.into(),
+            format,
+            picture: None,
+        }],
+    };
+    let heading = |text: &str, size, color| {
+        Block::Paragraph(Box::new(para(
+            text,
+            Format {
+                size: Some(size),
+                color: Some(color),
+                bold: true,
+                ..Default::default()
+            },
+        )))
+    };
+    let rows = [
+        ["Month   /   الشهر", "Loans   /   الإعارة"],
+        ["January   /   يناير", "3,200"],
+        ["February   /   فبراير", "3,650"],
+        ["March   /   مارس", "4,100"],
+    ];
+    let table = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            row.into_iter()
+                .enumerate()
+                .map(|(column, s)| Cell {
+                    column,
+                    span: 1,
+                    rows: 1,
+                    width: Some(210.),
+                    border: Some([83, 121, 151]),
+                    fill: Some(if i == 0 {
+                        [177, 209, 232]
+                    } else if i % 2 == 1 {
+                        [219, 237, 246]
+                    } else {
+                        [234, 244, 241]
+                    }),
+                    paragraphs: vec![para(
+                        s,
+                        Format {
+                            bold: i == 0,
+                            ..Default::default()
+                        },
+                    )],
+                    ..Default::default()
+                })
+                .collect()
+        })
+        .collect();
+    let mut photo = para("￼", Format::default());
+    photo.runs[0].picture = Some(Picture {
+        data: Some(include_bytes!("library.jpg").as_slice().into()),
+        width: 186.,
+        height: 124.,
+        anchor: None,
+        source: "library.jpg".into(),
+    });
+    doc.blocks = vec![
+        heading("مكتبة الواحة  |  Oasis Library", 22., [21, 58, 104]),
+        heading(
+            "تقرير الربع الأول  |  First quarter review",
+            16.,
+            [9, 98, 90],
+        ),
+        Block::Paragraph(Box::new(para(
+            "Visits rose after evening hours were extended.",
+            Format::default(),
+        ))),
+        Block::Paragraph(Box::new(photo)),
+        heading("الإعارة  |  Books borrowed", 15., [34, 76, 152]),
+        Block::Table(table),
+        Block::Paragraph(Box::new(para(
+            "Monthly loans grew by 28%.",
+            Format {
+                highlight: Some([255, 238, 110]),
+                ..Default::default()
+            },
+        ))),
+        Block::Paragraph(Box::new(para(
+            "مواعيد الورش  |  Workshop calendar",
+            Format {
+                link: Some("https://example.org/library".into()),
+                underline: true,
+                color: Some([5, 62, 180]),
+                ..Default::default()
+            },
+        ))),
+    ];
+    let ui = EditorWindow::new().unwrap();
+    let ctrl = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let view = ui.global::<nosos_slint::PageView>();
+    view.on_remember(|_| {});
+    view.set_choice(-1);
+    ui.show().unwrap();
+    if !ui.get_dark() {
+        ui.invoke_dispatch("theme".into(), "".into());
+    }
+    let original = || {
+        let c = ctrl.borrow();
+        let doc = c.session().document();
+        let page = nosos_core::layout(doc).unwrap();
+        nosos_render::render_checked(&page[0], 1., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap
+            .data()
+            .to_vec()
+    };
+    let baseline = original();
+    let source = || {
+        let c = ctrl.borrow();
+        let doc = c.session().document();
+        let Block::Paragraph(p) = &doc.blocks[3] else {
+            unreachable!()
+        };
+        let photo = p.runs[0].picture.as_ref().unwrap();
+        assert_eq!(
+            photo.data.as_deref().unwrap(),
+            include_bytes!("library.jpg").as_slice()
+        );
+        c.session().full_text()
+    };
+    let copied = source();
+    for (lang, rtl) in [("en", false), ("ar", true)] {
+        if ui.get_ui_rtl() != rtl {
+            ui.invoke_dispatch("language".into(), "".into());
+        }
+        view.set_choice(-1);
+        for (id, name) in [
+            (-1, "white"),
+            (1, "graphite"),
+            (2, "slate"),
+            (3, "warm-charcoal"),
+        ] {
+            view.set_choice(id);
+            save(surface, &folder.join(format!("paper-{lang}-{name}.png")));
+            assert!(original() == baseline);
+            assert_eq!(source(), copied);
+        }
+        let (x, y) = find(
+            ui.window(),
+            if rtl {
+                "عرض الصفحة"
+            } else {
+                "Page view"
+            },
+        )
+        .unwrap();
+        let position = LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button });
+        ui.window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button });
+        save(surface, &folder.join(format!("paper-{lang}-menu.png")));
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Escape.into(),
+        });
+        ui.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Escape.into(),
+        });
+    }
+    ui.hide().unwrap();
 }
