@@ -414,22 +414,13 @@ fn edit(
 }
 
 fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let request =
+        maktab_kit::update::reopen::plain_start(&args, nosos_slint::update::default_update_config);
     let (start, language) = start(args)?;
     let rtl = interface_is_arabic(language.as_deref());
     let recovery = nosos_slint::recovery_folder();
     // Work left by a crash is offered first, before another document is open.
     let left = |folder: &PathBuf| !nosos_slint::recovered(folder).is_empty();
-    let request = nosos_slint::update::default_update_config()
-        .ok()
-        .and_then(|config| {
-            maktab_kit::update::reopen::startup(
-                &config,
-                matches!(
-                    &start,
-                    Start::Edit(Some(_)) | Start::EditCopy(_) | Start::View(_)
-                ),
-            )
-        });
     let notice = if rtl {
         "تعذر إعادة فتح المستند بعد التحديث."
     } else {

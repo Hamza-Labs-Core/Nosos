@@ -1089,7 +1089,15 @@ impl RestartView {
     pub fn decode(data: &str) -> Option<Self> {
         let (mode, dark, choice, payload): (String, bool, i32, String) =
             serde_json::from_str(data).ok()?;
-        let choice = choice.clamp(-1, 4);
+        let choice = if choice
+            .checked_abs()
+            .and_then(maktab_kit::paper::theme)
+            .is_some()
+        {
+            choice
+        } else {
+            -1
+        };
         match mode.as_str() {
             "editor" => {
                 let values: serde_json::Value = serde_json::from_str(&payload).ok()?;
@@ -1106,8 +1114,16 @@ impl RestartView {
                 Some(Self::Viewer {
                     dark,
                     choice,
-                    zoom: zoom.clamp(0., 16.),
-                    y: y.min(0.),
+                    zoom: if zoom.is_finite() {
+                        zoom.clamp(0., 16.)
+                    } else {
+                        0.
+                    },
+                    y: if y.is_finite() {
+                        y.clamp(-100_000_000., 0.)
+                    } else {
+                        0.
+                    },
                 })
             }
             _ => None,
@@ -1600,6 +1616,7 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                 maktab_kit::update::reopen::handoff(&config, &staged.version, window, || {
                     backend.handoff(&config, &staged, lang)
                 });
+            let outcome = outcome.map(|pending| pending.after_launch(replaced_in_place));
             let _ = weak_win.upgrade_in_event_loop(move |ui| match outcome {
                 Ok(pending) => {
                     if replaced_in_place {
@@ -1910,7 +1927,7 @@ impl ProductionUpdateBackend {
 fn run_platform_handoff(
     updater: &Updater,
     staged: &StagedUpdate,
-    lang: Lang,
+    _lang: Lang,
 ) -> Result<(), UpdateError> {
     let protected_dirs =
         protected_install_dirs_for(&updater.config().install_dir, &managed_install_dirs());
@@ -1923,7 +1940,6 @@ fn run_platform_handoff(
         "installed Unix update archive; launching updated executable"
     );
     std::process::Command::new(&exe)
-        .arg(lang.setup_flag())
         .spawn()
         .map_err(|e| UpdateError::LaunchFailed(e.to_string()))?;
     Ok(())

@@ -1703,3 +1703,19 @@ fn reopen_after_update() {
         assert!(maktab_kit::update::reopen::startup(&cfg, false).is_none());
     });
 }
+
+#[test]
+fn bounded_restart_view() {
+    use nosos_slint::update::RestartView;
+    for (input, expected) in [(-2, -2), (0, -1), (4, -1), (i32::MIN, -1), (3, 3)] {
+        let encoded = serde_json::to_string(&("viewer", true, input, "[1e40,-1e40]")).unwrap();
+        let Some(RestartView::Viewer {
+            choice, zoom, y, ..
+        }) = RestartView::decode(&encoded)
+        else {
+            panic!("viewer")
+        };
+        assert_eq!(choice, expected);
+        assert_eq!((zoom, y), (0., 0.));
+    }
+}
