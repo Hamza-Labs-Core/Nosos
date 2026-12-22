@@ -3,10 +3,10 @@
 // bar, tokens, window behaviour, suite switcher, command field) is the
 // shared Maktab kit; the documents are drawn by the app.
 import { AboutSlint } from "std-widgets.slint";
-import { Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
 import { DocumentViewer, Highlight, SheetSize } from "viewer.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
-export { Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
+export { PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
 
 export component ViewerWindow inherits Window {
     title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
@@ -93,6 +93,7 @@ export component ViewerWindow inherits Window {
     ChromeKeys {
         open-palette => { view.open-palette(); }
         view := DocumentViewer {
+            paper-mode: PageView.active;
                 standalone: true;
             maximized: root.maximized;
             about => { about-popup.show(); }
@@ -193,7 +194,13 @@ export component EditorWindow inherits Window {
     forward-focus: view;
     ChromeKeys {
         open-palette => { view.open-palette(); }
-        view := DocumentEditor { maximized: root.maximized; }
+        view := DocumentEditor {
+            maximized: root.maximized;
+            paper-mode: PageView.active;
+            page-color: PageView.active > 0 ? PageView.current.page : white;
+            page-ink: PageView.active > 0 ? PageView.current.ink : #080808;
+            page-selection: PageView.active > 0 ? PageView.current.selection.with-alpha(0.7) : #2686eb40;
+        }
     }
     if !root.maximized: Rectangle {
         border-width: 1px;

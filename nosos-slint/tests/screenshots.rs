@@ -103,6 +103,9 @@ fn screenshots() {
     let controller = EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
         .attach(&editor);
+    let view = editor.global::<nosos_slint::PageView>();
+    view.on_remember(|_| {});
+    view.set_choice(-1);
     editor.show().unwrap();
     for text in [
         "مكتبة الواحة  |  تقرير الربع الأول",
@@ -153,6 +156,23 @@ fn screenshots() {
         let path = folder.join(format!("editor-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
+        if dark {
+            let state = editor.get_state();
+            for id in 1..=3 {
+                view.invoke_choose(id);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(view.get_active(), id);
+                let after = editor.get_state();
+                assert_eq!(
+                    (state.page, state.x, state.y),
+                    (after.page, after.x, after.y)
+                );
+                assert!(original == outputs());
+                view.invoke_choose(0);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(view.get_active(), 0);
+            }
+        }
         if !dark {
             let tokens = editor.global::<nosos_slint::Tokens>();
             let actual = std::fs::read(&path).unwrap();
