@@ -540,7 +540,7 @@ fn inserting_text_before_drawing_shifts_offset_for_subsequent_deletes() {
 fn page_field_after_natural_break_in_paragraph_and_table_updates_to_new_page() {
     // 1. Multi-line paragraph overflowing naturally onto page 2 with PAGE at the end.
     let para_body = format!(
-        r#"<w:p><w:r>{}</w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r>{}</w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
         "<w:t>Line</w:t><w:br/>".repeat(45)
     );
     let pages =

@@ -581,8 +581,13 @@ fn write_para_xml(
                     ((-l).clamp(0.1, 10.0) * 240.0).round() as i64
                 ));
             } else {
+                let rule = if f.line_rule_at_least {
+                    "atLeast"
+                } else {
+                    "exact"
+                };
                 ppr.push_str(&format!(
-                    " w:line=\"{}\" w:lineRule=\"exact\"",
+                    " w:line=\"{}\" w:lineRule=\"{rule}\"",
                     (l.clamp(0.0, 1000.0) * 20.0).round() as i64
                 ));
             }
@@ -782,6 +787,67 @@ pub(crate) fn table_xml<'p>(
     out.push_str("</w:tbl>");
 }
 
+const APP_REL: &str = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>"#;
+const APP_TYPE: &str = r#"<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>"#;
+const APP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Nosos</Application></Properties>"#;
+const PARAGRAPH_DEFAULTS: &str = r#"<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>"#;
+
+fn root_relationships(properties: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Relationships xmlns=\"{REL_NS}\">\
+         <Relationship Id=\"rId1\" Type=\"{OFFICE_DOC_REL_TYPE}\" Target=\"word/document.xml\"/>\
+         {properties}</Relationships>"
+    )
+}
+
+fn content_types_xml(media_types: &str, properties: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <Types xmlns=\"{CT_NS}\">\
+         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+         {media_types}\
+         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
+         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\
+         {properties}</Types>"
+    )
+}
+
+fn styles_xml(defaults: &str) -> String {
+    let mut styles = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:styles xmlns:w=\"{W_NS}\">\
+         {defaults}\
+         <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/>\
+         <w:rPr><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr>\
+         </w:style>"
+    );
+    for i in 0..6 {
+        styles.push_str(&heading_style_xml(&format!("Heading{}", i + 1), i + 1));
+    }
+    styles.push_str("</w:styles>");
+
+    styles
+}
+
+/// Older packages had no producer marker. Compare the writer's fixed parts
+/// as bytes, without trimming, normalizing XML or guessing from style names.
+pub(crate) fn legacy_nosos(parts: &crate::package::Parts) -> bool {
+    !parts.contains_key("docProps/app.xml")
+        && parts
+            .get("_rels/.rels")
+            .is_some_and(|b| b.as_ref() == root_relationships("").as_bytes())
+        && parts
+            .get("[Content_Types].xml")
+            .is_some_and(|b| b.as_ref() == content_types_xml("", "").as_bytes())
+        && parts
+            .get("word/styles.xml")
+            .is_some_and(|b| b.as_ref() == styles_xml("").as_bytes())
+}
+
 /// Serialize `doc` into an OOXML `.docx` ZIP package. A document read from one is
 /// saved into it: only the edited paragraphs change, and the rest of the package
 /// stays as it was. Any other document gets a package of its own, and one that
@@ -869,13 +935,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     write_sect_pr_xml(&doc.section, &mut body);
     body.push_str("</w:body></w:document>");
 
-    let root_rels = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Relationships xmlns=\"{REL_NS}\">\
-         <Relationship Id=\"rId1\" Type=\"{OFFICE_DOC_REL_TYPE}\" Target=\"word/document.xml\"/>\
-         </Relationships>"
-    );
-
+    let root_rels = root_relationships(APP_REL);
     let mut doc_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <Relationships xmlns=\"{REL_NS}\">\
@@ -891,18 +951,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     doc_rels.push_str("</Relationships>");
 
-    let mut styles = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <w:styles xmlns:w=\"{W_NS}\">\
-         <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
-         <w:name w:val=\"Normal\"/>\
-         <w:rPr><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/></w:rPr>\
-         </w:style>"
-    );
-    for i in 0..6 {
-        styles.push_str(&heading_style_xml(&format!("Heading{}", i + 1), i + 1));
-    }
-    styles.push_str("</w:styles>");
+    let styles = styles_xml(PARAGRAPH_DEFAULTS);
 
     // Picture bullets keep their pictures, with the namespaces their XML uses
     // declared on the numbering part's root. One that no longer fits what the
@@ -1056,20 +1105,11 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         numbering_rels.push_str("\"/>");
     }
     numbering_rels.push_str("</Relationships>");
-    let content_types = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-         <Types xmlns=\"{CT_NS}\">\
-         <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-         {media_types}\
-         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
-         <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\
-         <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\
-         </Types>"
-    );
+    let content_types = content_types_xml(&media_types, APP_TYPE);
     let mut entries: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
         ("_rels/.rels", root_rels.as_bytes()),
+        ("docProps/app.xml", APP_XML.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/styles.xml", styles.as_bytes()),
         ("word/numbering.xml", numbering.as_bytes()),

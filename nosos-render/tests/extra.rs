@@ -147,7 +147,7 @@ fn undrawn_kept() {
 #[test]
 fn field_after_natural_break() {
     let body = format!(
-        r#"<w:p><w:r>{}</w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
+        r#"<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr><w:r>{}</w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p>"#,
         "<w:t>Line</w:t><w:br/>".repeat(40)
     );
     let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
