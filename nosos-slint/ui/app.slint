@@ -69,6 +69,10 @@ export component ViewerWindow inherits Window {
     in-out property <float> zoom <=> view.zoom;
     in property <bool> partial-notice <=> view.partial-notice;
     out property <string> partial-text: view.partial-text;
+    in property <bool> document-truncated <=> view.document-truncated;
+    in property <string> document-notice-en <=> view.document-notice-en;
+    in property <string> document-notice-ar <=> view.document-notice-ar;
+    out property <string> document-notice: view.document-notice;
     // What the mark on a small page says, for a page counted from zero.
     public pure function incomplete-text(page: int) -> string {
         return view.incomplete-text(page);

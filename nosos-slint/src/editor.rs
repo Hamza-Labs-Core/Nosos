@@ -213,6 +213,12 @@ const SIGN_FIRST: &str = "an edit removes the signature";
 const SIGNATURE_REMOVED: &str = "the signature was removed";
 /// Word's "Restrict editing" is on.
 const RESTRICTED: &str = "editing is restricted";
+/// Some objects in the document could not be drawn, while text is intact.
+const UNDRAWN: &str = "some objects are not shown";
+/// Layout did not complete for all content.
+const INCOMPLETE_LAYOUT: &str = "incomplete layout";
+/// Part of the page in view could not be rasterized within budget.
+const PARTIAL_RENDER: &str = "partial render";
 
 fn untitled(arabic: bool) -> &'static str {
     if arabic {
@@ -255,8 +261,16 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Couldn't save the author name. Tracked changes will still show the previous name.",
         ),
         "some objects are not shown" => (
-            "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
-            "Some objects, such as charts and shapes, are not shown here. They stay in the file when you save.",
+            "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
+            "Some objects couldn't be shown here. They stay in the file when you save.",
+        ),
+        INCOMPLETE_LAYOUT => (
+            "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
+            "This document couldn't be laid out in full. Your file hasn't been changed.",
+        ),
+        PARTIAL_RENDER => (
+            nosos_render::PARTIAL_NOTICE[1],
+            nosos_render::PARTIAL_NOTICE[0],
         ),
         nosos_core::edit::PART_OF_LINKED_FIELD => (
             "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
@@ -1748,7 +1762,7 @@ impl EditorController {
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         let range = self.cursor.range;
         let pos = range.focus;
-        if cmd != "refresh" {
+        if !matches!(cmd, "refresh" | "language") {
             self.hint = None;
         }
         match cmd {
@@ -1966,9 +1980,9 @@ impl EditorController {
             );
         }
         let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
-            Some("Incomplete layout · تراجع عن آخر تعديل")
+            Some(INCOMPLETE_LAYOUT)
         } else if self.partial {
-            Some("Partial render · العرض غير مكتمل")
+            Some(PARTIAL_RENDER)
         } else {
             None
         };
@@ -1985,6 +1999,10 @@ impl EditorController {
         let message = match message {
             NO_COPY => {
                 told = self.no_copy(ar);
+                told.as_str()
+            }
+            UNDRAWN => {
+                told = super::undrawn_notice(&self.edit.document().undrawn_kinds, true, ar);
                 told.as_str()
             }
             store::STRANDED_ERROR => {

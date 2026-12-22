@@ -798,6 +798,7 @@ impl EditSession {
 
             let mut next_para_fmt = head_fmt.clone();
             next_para_fmt.page_break = false;
+            next_para_fmt.graphics = None;
             if tail_runs.is_empty() && next_para_fmt.heading > 0 {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
@@ -1026,6 +1027,7 @@ impl EditSession {
             para.runs = coalesce_runs(left);
             let mut next_fmt = para.format.clone();
             next_fmt.page_break = false;
+            next_fmt.graphics = None;
             if at_end && next_fmt.heading > 0 {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
@@ -1098,6 +1100,15 @@ impl EditSession {
         let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
         // The joined paragraph's marker goes with it: its text is the item's now.
         let lists = [prev.format.list.clone(), removed.format.list.clone()];
+        if let Some(extra) = removed.format.graphics.as_deref() {
+            let mut all = prev
+                .format
+                .graphics
+                .as_deref()
+                .map_or_else(Vec::new, <[crate::Graphic]>::to_vec);
+            all.extend_from_slice(extra);
+            prev.format.graphics = Some(Arc::from(all));
+        }
         prev.runs.extend(
             removed
                 .runs
@@ -1895,6 +1906,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.run == b.run
         && a.control == b.control
         && a.generated_marker == b.generated_marker
+        && a.field == b.field
 }
 
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

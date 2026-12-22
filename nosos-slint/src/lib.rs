@@ -277,6 +277,10 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
 }
 pub struct Session {
     pub truncated: bool,
+    /// One or more objects in the document could not be drawn, while text is intact.
+    pub undrawn: bool,
+    /// Kinds of undrawn objects in the document, deduplicated in encounter order.
+    pub undrawn_kinds: Vec<nosos_core::UndrawnKind>,
     pages: Arc<Vec<Page>>,
     cache: [Cache; 2],
     selection: Selection,
@@ -309,6 +313,8 @@ impl Session {
         let pages = Arc::new(nosos_core::layout(doc)?);
         Ok(Self {
             truncated: doc.truncated || pages.iter().any(|p| p.truncated),
+            undrawn: doc.undrawn || pages.iter().any(|p| p.undrawn),
+            undrawn_kinds: doc.undrawn_kinds.clone(),
             pages,
             cache: Default::default(),
             selection: Selection::default(),
@@ -325,6 +331,8 @@ impl Session {
     pub fn reload_document(&mut self, doc: &nosos_core::Document) -> Result<()> {
         let pages = Arc::new(nosos_core::layout(doc)?);
         self.truncated = doc.truncated || pages.iter().any(|p| p.truncated);
+        self.undrawn = doc.undrawn || pages.iter().any(|p| p.undrawn);
+        self.undrawn_kinds = doc.undrawn_kinds.clone();
         self.pages = pages;
         self.cache = Default::default();
         self.selection = Selection::default();
@@ -692,10 +700,100 @@ fn open(
     bind(&win, session, probe);
     Ok(win)
 }
+/// Format the compact info-bar notice for a document with undrawn objects,
+/// naming what could not be shown, in one language only.
+pub fn undrawn_notice(kinds: &[nosos_core::UndrawnKind], editing: bool, arabic: bool) -> String {
+    use nosos_core::UndrawnKind;
+    let names: Vec<&'static str> = kinds
+        .iter()
+        .map(|k| match (k, arabic) {
+            (UndrawnKind::Chart, false) => "charts",
+            (UndrawnKind::Chart, true) => "المخططات",
+            (UndrawnKind::SmartArt, false) => "SmartArt diagrams",
+            (UndrawnKind::SmartArt, true) => "رسوم SmartArt",
+            (UndrawnKind::Shape, false) => "shapes",
+            (UndrawnKind::Shape, true) => "الأشكال",
+            (UndrawnKind::Drawing, false) => "drawings",
+            (UndrawnKind::Drawing, true) => "الرسومات",
+            (UndrawnKind::EmbeddedObject, false) => "embedded objects",
+            (UndrawnKind::EmbeddedObject, true) => "العناصر المضمّنة",
+            (_, false) => "objects",
+            (_, true) => "العناصر",
+        })
+        .collect();
+    if names.is_empty() {
+        return if arabic {
+            if editing {
+                "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.".to_owned()
+            } else {
+                "لا تظهر بعض العناصر هنا، لكنها محفوظة في الملف كما هي.".to_owned()
+            }
+        } else if editing {
+            "Some objects couldn't be shown here. They stay in the file when you save.".to_owned()
+        } else {
+            "Some objects couldn't be shown here. They remain in the file.".to_owned()
+        };
+    }
+    let list = if arabic {
+        names.join(" و")
+    } else {
+        match names.as_slice() {
+            [only] => (*only).to_owned(),
+            [a, b] => format!("{a} and {b}"),
+            [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+            [] => String::new(),
+        }
+    };
+    if arabic {
+        if editing {
+            format!("لا تظهر بعض {list} هنا، وتبقى محفوظة في الملف عند الحفظ.")
+        } else {
+            format!("لا تظهر بعض {list} هنا، لكنها محفوظة في الملف كما هي.")
+        }
+    } else if editing {
+        format!("Some {list} couldn't be shown here. They stay in the file when you save.")
+    } else {
+        format!("Some {list} couldn't be shown here. They remain in the file.")
+    }
+}
+
+/// Format the compact info-bar notice for a document that hit a read or layout limit.
+pub fn truncated_notice(pages_shown: usize, arabic: bool) -> String {
+    if arabic {
+        if pages_shown <= 1 {
+            "هذا المستند أكبر من أن يُفتح بالكامل؛ تُعرض الصفحة الأولى فقط، ولم يتغيّر ملفك.".to_owned()
+        } else {
+            format!(
+                "هذا المستند أكبر من أن يُفتح بالكامل؛ تُعرض الصفحات 1–{pages_shown} فقط، ولم يتغيّر ملفك."
+            )
+        }
+    } else if pages_shown <= 1 {
+        "This document is too large to open in full. You're seeing page 1 only. Your file hasn't been changed.".to_owned()
+    } else {
+        format!(
+            "This document is too large to open in full. You're seeing pages 1–{pages_shown}. Your file hasn't been changed."
+        )
+    }
+}
+
+/// Document-level notice text for the viewer's compact info bar, in one language.
+pub fn document_notice(session: &Session, arabic: bool) -> String {
+    if session.truncated {
+        truncated_notice(session.pages.len(), arabic)
+    } else if session.undrawn {
+        undrawn_notice(&session.undrawn_kinds, false, arabic)
+    } else {
+        String::new()
+    }
+}
+
 /// Connects the pages of the document to the window, and starts the worker
 /// that draws them.
 fn bind(win: &ViewerWindow, session: Session, probe: Arc<Probe>) {
     win.set_welcome(false);
+    win.set_document_truncated(session.truncated);
+    win.set_document_notice_en(document_notice(&session, false).into());
+    win.set_document_notice_ar(document_notice(&session, true).into());
     win.set_pages(session.pages.len() as i32);
     win.set_paper_width(session.pages[0].width);
     win.set_paper_height(session.pages[0].height);

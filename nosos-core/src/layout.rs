@@ -27,6 +27,14 @@ pub enum Item {
     Line([f32; 2], [f32; 2], Color),
     Image(Rect, Option<Arc<[u8]>>),
     Link(Rect, Arc<str>),
+    /// A filled and/or stroked vector path (e.g. from VML), in page points.
+    Path {
+        commands: Vec<PathCommand>,
+        fill: Option<Color>,
+        stroke: Option<StrokeStyle>,
+    },
+    /// A quiet placeholder box for an object that could not be drawn.
+    Placeholder(Rect),
 }
 #[derive(Debug)]
 pub struct TextLine {
@@ -37,6 +45,8 @@ pub struct TextLine {
 #[derive(Debug)]
 pub struct Page {
     pub truncated: bool,
+    /// One or more objects on this page could not be drawn (kept in the file).
+    pub undrawn: bool,
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,
@@ -132,6 +142,7 @@ fn min_row(p: &Paragraph) -> f32 {
 /// `bleed` is the room outside the column that an outdent may use on the
 /// physical left and right, so text never leaves the page. `directed` says
 /// that the source records a direction for every run.
+#[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
     width: f32,
@@ -140,6 +151,7 @@ fn lines(
     max_lines: usize,
     directed: bool,
     editing: bool,
+    page_num: Option<usize>,
 ) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -179,12 +191,23 @@ fn lines(
             source = (format.run, source.1 + 1)
         }
         let offset = text.len();
-        if offset + r.text.len() > 131072 {
+        let dynamic;
+        let run_text: &str = if !editing && r.format.field == Some(PageField::Page) {
+            if let Some(n) = page_num {
+                dynamic = n.to_string();
+                &dynamic
+            } else {
+                &r.text
+            }
+        } else {
+            &r.text
+        };
+        if offset + run_text.len() > 131072 {
             return Err("paragraph limit");
         }
-        text.push_str(&r.text);
+        text.push_str(run_text);
         let mut prev = None;
-        for (pos, c) in r.text.char_indices() {
+        for (pos, c) in run_text.char_indices() {
             let script = if matches!(c,'\u{600}'..='\u{8ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}')
             {
                 1
@@ -243,8 +266,8 @@ fn lines(
             }
         }
     }
-    // The caret needs a line to stand on beside a floating picture.
-    if text.is_empty() && !gaps.is_empty() && !editing {
+    // The caret needs a line to stand on beside a floating picture or VML graphic.
+    if text.is_empty() && (!gaps.is_empty() || p.format.graphics.is_some()) && !editing {
         return Ok(vec![]);
     }
     let options = Options {
@@ -393,6 +416,8 @@ struct Pager<'a> {
     clipped: bool,
     behind: Vec<Item>,
     pending: Vec<(Row<'a>, f32)>,
+    /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
+    exclusions: Vec<(f32, f32)>,
 }
 impl<'a> Pager<'a> {
     fn flow<'b>(
@@ -401,6 +426,18 @@ impl<'a> Pager<'a> {
         width: f32,
         bleed: [f32; 2],
         max_lines: usize,
+    ) -> Result<Vec<Row<'b>>> {
+        let editing = self.sources.is_some() && self.block.is_some();
+        self.flow_with(p, width, bleed, max_lines, editing, None)
+    }
+    fn flow_with<'b>(
+        &mut self,
+        p: &'b Paragraph,
+        width: f32,
+        bleed: [f32; 2],
+        max_lines: usize,
+        editing: bool,
+        page_num: Option<usize>,
     ) -> Result<Vec<Row<'b>>> {
         // Every row costs at least ten units to place, so the rest of the
         // budget bounds the rows worth shaping.
@@ -412,8 +449,8 @@ impl<'a> Pager<'a> {
             bleed,
             max,
             self.doc.directed_runs,
-            // Only body text has source positions.
-            self.sources.is_some() && self.block.is_some(),
+            editing,
+            page_num,
         ) {
             Err("paragraph limit") => {
                 self.clipped = true;
@@ -618,12 +655,14 @@ impl<'a> Pager<'a> {
         let s = self.section;
         self.pages.push(Page {
             truncated: false,
+            undrawn: false,
             width: s.width,
             height: s.height,
             items: vec![],
             lines: vec![],
             text: String::new(),
         });
+        self.exclusions.clear();
         self.bottom = s.height - s.margins[2];
         self.top = s.margins[0];
         self.page_glyphs = 0;
@@ -666,43 +705,68 @@ impl<'a> Pager<'a> {
             for p in anchored {
                 self.floats(p)?;
             }
+            for p in set {
+                self.place_anchored_graphics(p, if header { self.top } else { self.bottom })?;
+            }
             let limit = if header {
                 self.bottom - 44.
             } else {
                 s.height - self.top - 44.
             };
             let limit = (s.height * 0.45).min(limit);
+            let dynamic = set
+                .iter()
+                .any(|p| p.runs.iter().any(|r| r.format.field.is_some()));
             // The flowed rows depend only on these, not on the section, so
             // sections that repeat a header do not shape it again.
             let bleed = self.bleed();
-            let key: Running = (
-                set.as_ptr() as usize,
-                set.len(),
-                self.width.to_bits(),
-                limit.to_bits(),
-                s.rtl,
-                [bleed[0].to_bits(), bleed[1].to_bits()],
-            );
-            if !self.running.contains_key(&key) {
+            let rows = if dynamic {
                 let mut rows = vec![];
                 let mut height = 0.;
                 let mut glyphs = 0;
-                'running: for p in set {
-                    // Shape no more rows than the remaining height can show.
+                'running_dyn: for p in set {
                     let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                    for row in self.flow(p, self.width, bleed, fit)? {
+                    for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
                         height += row.h;
                         glyphs += row.line.glyphs.len();
                         if height > limit || glyphs > PAGE_GLYPHS / 4 {
                             self.clipped = true;
-                            break 'running;
+                            break 'running_dyn;
                         }
                         rows.push(row);
                     }
                 }
-                self.running.insert(key, rows);
-            }
-            let rows = self.running[&key].clone();
+                rows
+            } else {
+                let key: Running = (
+                    set.as_ptr() as usize,
+                    set.len(),
+                    self.width.to_bits(),
+                    limit.to_bits(),
+                    s.rtl,
+                    [bleed[0].to_bits(), bleed[1].to_bits()],
+                );
+                if !self.running.contains_key(&key) {
+                    let mut rows = vec![];
+                    let mut height = 0.;
+                    let mut glyphs = 0;
+                    'running: for p in set {
+                        // Shape no more rows than the remaining height can show.
+                        let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
+                        for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
+                            height += row.h;
+                            glyphs += row.line.glyphs.len();
+                            if height > limit || glyphs > PAGE_GLYPHS / 4 {
+                                self.clipped = true;
+                                break 'running;
+                            }
+                            rows.push(row);
+                        }
+                    }
+                    self.running.insert(key, rows);
+                }
+                self.running[&key].clone()
+            };
             if rows.is_empty() {
                 continue;
             }
@@ -793,6 +857,153 @@ impl<'a> Pager<'a> {
             });
         }
     }
+    fn clear_exclusions(&mut self, h: f32) -> Result<()> {
+        let mut i = 0;
+        while i < self.exclusions.len() {
+            let (top, bottom) = self.exclusions[i];
+            if self.y < bottom - 0.01 && self.y + h > top + 0.01 {
+                let pages = self.pages.len();
+                self.y = bottom;
+                self.room(h)?;
+                if self.pages.len() != pages {
+                    return Ok(());
+                }
+                i = 0;
+                continue;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+    fn draw_graphic(
+        &mut self,
+        g: &Graphic,
+        origin_x: f32,
+        origin_y: f32,
+        behind: bool,
+    ) -> Result<()> {
+        self.budget += g.paths.len() * 4 + 10;
+        if self.budget > BUDGET {
+            return Err("layout limit");
+        }
+        if g.placeholder.is_some() {
+            let rect = Rect {
+                x: origin_x,
+                y: origin_y,
+                w: g.width.max(12.),
+                h: g.height.max(12.),
+            };
+            self.page().undrawn = true;
+            if behind {
+                self.behind.push(Item::Placeholder(rect));
+            } else {
+                self.page().items.push(Item::Placeholder(rect));
+            }
+        }
+        for vp in &g.paths {
+            let commands = vp
+                .commands
+                .iter()
+                .map(|c| match *c {
+                    PathCommand::MoveTo([x, y]) => {
+                        PathCommand::MoveTo([origin_x + x, origin_y + y])
+                    }
+                    PathCommand::LineTo([x, y]) => {
+                        PathCommand::LineTo([origin_x + x, origin_y + y])
+                    }
+                    PathCommand::CubicTo([x1, y1], [x2, y2], [x3, y3]) => PathCommand::CubicTo(
+                        [origin_x + x1, origin_y + y1],
+                        [origin_x + x2, origin_y + y2],
+                        [origin_x + x3, origin_y + y3],
+                    ),
+                    PathCommand::Close => PathCommand::Close,
+                })
+                .collect();
+            let item = Item::Path {
+                commands,
+                fill: vp.fill,
+                stroke: vp.stroke.clone(),
+            };
+            if behind {
+                self.behind.push(item);
+            } else {
+                self.page().items.push(item);
+            }
+        }
+        let page_num = self.pages.len();
+        for tb in &g.textboxes {
+            let mut ty = origin_y + tb.rect.y;
+            let tx = origin_x + tb.rect.x;
+            let tw = tb.rect.w.max(1.);
+            let max_y = origin_y + tb.rect.y + tb.rect.h.max(1.);
+            for tp in &tb.paragraphs {
+                ty += tp.format.spacing[0].unwrap_or(0.);
+                let rows = self.flow_with(tp, tw, [0.; 2], 64, false, Some(page_num))?;
+                for row in rows {
+                    let rh = row.h;
+                    self.draw(row, tx, ty)?;
+                    ty += rh;
+                    if ty > max_y + rh {
+                        break;
+                    }
+                }
+                ty += tp.format.spacing[1].unwrap_or(0.);
+            }
+        }
+        Ok(())
+    }
+    fn place_anchored_graphics(&mut self, p: &Paragraph, para_y: f32) -> Result<()> {
+        let Some(graphics) = p.format.graphics.as_deref() else {
+            return Ok(());
+        };
+        for g in graphics {
+            if let GraphicPlacement::Anchored {
+                x,
+                y,
+                ref_x,
+                ref_y,
+                wrap,
+                wrap_top,
+                wrap_bottom,
+                behind,
+            } = g.placement
+            {
+                let gx = match ref_x {
+                    AnchorRef::Page => x,
+                    AnchorRef::Margin | AnchorRef::Paragraph => self.left + x,
+                };
+                let gy = match ref_y {
+                    AnchorRef::Page => y,
+                    AnchorRef::Margin => self.section.margins[0] + y,
+                    AnchorRef::Paragraph => para_y + y,
+                };
+                self.draw_graphic(g, gx, gy, behind)?;
+                if wrap == WrapMode::TopAndBottom {
+                    self.exclusions
+                        .push((gy - wrap_top, gy + g.height + wrap_bottom));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn place_inline_graphics(&mut self, p: &Paragraph) -> Result<()> {
+        let Some(graphics) = p.format.graphics.as_deref() else {
+            return Ok(());
+        };
+        for g in graphics {
+            if matches!(g.placement, GraphicPlacement::Inline) {
+                let h = g.height.max(1.);
+                self.clear_exclusions(h)?;
+                self.room(h)?;
+                let gx = self.left + p.format.indent[0].max(0.);
+                let gy = self.y;
+                self.draw_graphic(g, gx, gy, false)?;
+                self.y += h;
+                self.placed = true;
+            }
+        }
+        Ok(())
+    }
     fn paragraph(&mut self, p: &Paragraph) -> Result<()> {
         if p.format.page_break && self.y > self.top {
             self.new_page()?
@@ -801,18 +1012,35 @@ impl<'a> Pager<'a> {
         let rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
         self.floats(p)?;
         let n = rows.len();
+        if n == 0 {
+            let para_y = self.y;
+            self.place_anchored_graphics(p, para_y)?;
+            self.place_inline_graphics(p)?;
+            self.y += p.format.spacing[1].unwrap_or(0.);
+            if p.format.break_after {
+                self.new_page()?
+            }
+            return Ok(());
+        }
         if p.format.keep {
             self.room(rows.iter().map(|r| r.h).sum::<f32>() + 26.)?
         }
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
+        let mut anchored_placed = false;
         while let Some(row) = rows.next() {
             let mut h = row.h;
             if i == 0 || i + 2 == n {
                 h += rows.peek().map_or(0., |r| r.h)
             }
             self.crowded(row.line.glyphs.len())?;
+            self.clear_exclusions(h)?;
             self.room(h)?;
+            if !anchored_placed {
+                let para_y = self.y;
+                self.place_anchored_graphics(p, para_y)?;
+                anchored_placed = true;
+            }
             self.reserve_notes(&row)?;
             let y = self.y;
             self.y += row.h;
@@ -821,6 +1049,7 @@ impl<'a> Pager<'a> {
             self.placed = true;
             i += 1
         }
+        self.place_inline_graphics(p)?;
         self.y += p.format.spacing[1].unwrap_or(6.);
         if p.format.break_after {
             self.new_page()?
@@ -909,6 +1138,7 @@ impl<'a> Pager<'a> {
                     .filter_map(|p| p.3.peek().map(|r| r.0.line.glyphs.len()))
                     .sum();
                 self.crowded(glyphs)?;
+                self.clear_exclusions(h)?;
                 self.room(h)?;
                 for part in &mut parts {
                     if let Some((row, _, _)) = part.3.peek() {
@@ -994,6 +1224,7 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         clipped: false,
         pending: vec![],
         behind: vec![],
+        exclusions: vec![],
     };
     let mut start = 0;
     let result = (|| -> Result<()> {
@@ -1049,76 +1280,18 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         pager.finish()
     })();
     let truncated = match result {
-        // An editor says itself that objects are left out of the view.
-        Ok(()) => {
-            pager.clipped
-                || if editing {
-                    doc.incomplete()
-                } else {
-                    doc.truncated
-                }
-        }
+        // Only a real read or layout limit sets `truncated`. Undrawn objects
+        // are reported separately via `doc.undrawn` / `page.undrawn` and never
+        // draw a notice inside the page.
+        Ok(()) => pager.clipped || doc.truncated,
         Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
         Err(e) => return Err(e),
     };
-    if truncated {
-        let f = Format {
-            bold: true,
-            color: Some([132, 42, 10]),
-            size: Some(11.),
-            ..Default::default()
-        };
-        let notice = Paragraph {
-            format: Format::default(),
-            runs: vec![Run {
-                format: f,
-                text: "Display limit reached · بلغ العرض حدّ الأمان".into(),
-                picture: None,
-            }],
-        };
-        pager.budget = 0;
-        pager.pages.reverse();
-        let page = pager.page();
-        page.truncated = true;
-        let y = 0.;
-        // Add a banner above the page, keeping text, links and hit geometry together.
-        page.height += 24.;
-        for item in &mut page.items {
-            match item {
-                Item::Glyphs { origin, .. } => origin[1] += 24.,
-                Item::Line(a, b, _) => {
-                    a[1] += 24.;
-                    b[1] += 24.
-                }
-                Item::Rect(r, _) | Item::Highlight(r, _) | Item::Image(r, _) | Item::Link(r, _) => {
-                    r.y += 24.
-                }
-            }
-        }
-        for l in &mut page.lines {
-            l.bounds.y += 24.;
-        }
-        page.items.push(Item::Rect(
-            Rect {
-                x: 0.,
-                y,
-                w: page.width,
-                h: 24.,
-            },
-            [255, 232, 196],
-        ));
-        for row in lines(
-            &notice,
-            400.,
-            Some(false),
-            [0.; 2],
-            usize::MAX,
-            false,
-            false,
-        )? {
-            pager.draw(row, 8., y + 1.)?
-        }
-        pager.pages.reverse();
+    if let (true, Some(first)) = (truncated, pager.pages.first_mut()) {
+        first.truncated = true;
+    }
+    if let (true, Some(first)) = (doc.undrawn, pager.pages.first_mut()) {
+        first.undrawn = true;
     }
     Ok((pager.pages, pager.sources.unwrap_or_default()))
 }

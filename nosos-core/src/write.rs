@@ -233,7 +233,11 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     {
         return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
     }
-    if doc.any_paragraph(|p| p.runs.iter().any(|r| r.picture.is_some())) {
+    if doc.undrawn
+        || doc.any_paragraph(|p| {
+            p.format.graphics.is_some() || p.runs.iter().any(|r| r.picture.is_some())
+        })
+    {
         return Err("refusing lossy docx save: embedded pictures are not yet serializable");
     }
     Ok(())
