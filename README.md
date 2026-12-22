@@ -136,6 +136,6 @@ Slint is used under its royalty-free license. The standalone viewer includes the
 
 ## Page view and shortcuts
 
-White is the default. In dark mode, press **Ctrl+Alt+Shift+P** or choose **Dark page** in the title toolbar. **White page** shows the original colours. Open the adjacent **Page view** arrow to choose Graphite, Slate or Warm charcoal. The app remembers the last choice. Press **Ctrl+K** to find the same commands by name.
+White is the default. In dark mode, press **Ctrl+Shift+9** (macOS **⌘⇧9**) or choose **Dark page** in the title toolbar. **White page** shows the original colours. Open the adjacent **Page view** arrow to choose Graphite, Slate or Warm charcoal. The app remembers the last choice. Press **Ctrl+K** to find the same commands by name.
 
-في المظهر الداكن، اضغط **Ctrl+Alt+Shift+P** للتبديل بين **صفحة داكنة** و**صفحة بيضاء**. افتح قائمة **عرض الصفحة** لاختيار رمادي أو أزرق رمادي أو بنّي دافئ. يحفظ التطبيق اختيارك. لا تتغيّر ألوان المستند عند الحفظ أو الطباعة.
+في المظهر الداكن، اضغط **Ctrl+Shift+9** (macOS **⌘⇧9**) للتبديل بين **صفحة داكنة** و**صفحة بيضاء**. افتح قائمة **عرض الصفحة** لاختيار رمادي أو أزرق رمادي أو بنّي دافئ. يحفظ التطبيق اختيارك. لا تتغيّر ألوان المستند عند الحفظ أو الطباعة.

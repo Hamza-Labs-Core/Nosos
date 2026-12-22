@@ -62,5 +62,6 @@ jobs:
           path: |
             ${{ runner.temp }}/website/editor-??-dark.png
             ${{ runner.temp }}/website/editor-??-light.png
+            ${{ runner.temp }}/website/paper-*.png
           if-no-files-found: error
       - run: cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
