@@ -113,7 +113,7 @@ component Pick inherits Rectangle {
 }
 
 component Caption inherits Text {
-    color: Tokens.ink-muted; font-size: 11px; font-weight: 600;
+    color: Tokens.ink-body; font-size: 11px; font-weight: 600;
     vertical-alignment: center;
     horizontal-alignment: Tokens.rtl ? right : left;
 }
@@ -148,7 +148,7 @@ export component DocumentEditor inherits Rectangle {
         stage: Tokens.canvas, hover: Tokens.control,
         chip: Tokens.card, primary: Tokens.ink,
         strong: Tokens.ink, icon: Tokens.ink-secondary,
-        muted: Tokens.ink-body, caption: Tokens.ink-muted,
+        muted: Tokens.ink-body, caption: Tokens.ink-body,
         outer: Tokens.border-card, divider: Tokens.border-card,
         inner: Tokens.border-control, accent: Tokens.accent, cursor: root.paper-mode > 0 ? root.page-ink : #2f6fe4,
         green-bg: Tokens.valid-bg, green: Tokens.valid-ink,
@@ -470,7 +470,7 @@ export component DocumentEditor inherits Rectangle {
             Pick {
                 before-open => { return !root.update-installing && root.flush-composition(); }
                 p: root.p; chip: true; x: root.at(14px,self.width); y: 8px; width: 186px; height: 30px; rtl: root.ar;
-                choices: ["Noto Naskh Arabic","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
+                choices: ["Noto Naskh Arabic","Alexandria","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                 hint: root.ar ? "نوع الخط" : "Font family";
                 value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
             }

@@ -426,10 +426,10 @@ export component TitleBar inherits Rectangle {
                 width: parent.width - shortcut.width - 8px;
                 height: 26px;
                 gap: 7px;
-                Glyph { width: 13px; height: 13px; stroke: Tokens.ink-muted; commands: IconPaths.search; }
+                Glyph { width: 13px; height: 13px; stroke: Tokens.ink-body; commands: IconPaths.search; }
                 Text {
                     text: KitText.command-field;
-                    color: field-area.has-hover ? Tokens.ink-secondary : Tokens.ink-muted;
+                    color: field-area.has-hover ? Tokens.ink-secondary : Tokens.ink-body;
                     font-size: 13px;
                     vertical-alignment: center;
                     overflow: elide;
@@ -455,7 +455,7 @@ export component TitleBar inherits Rectangle {
         height: parent.height;
         gap: 4px;
         pack: end;
-        if PageView.available: PaperMenu { compact: true; }
+        if PageView.available: PaperMenu { compact: root.width < 1360px; }
         Button {
             label: KitText.theme-hint; pill: true;
             width: root.width < 1200px ? 62px : 102px; height: 28px;
@@ -537,7 +537,7 @@ export component TitleBar inherits Rectangle {
                     x: 8px;
                     width: parent.width - 16px;
                     text: KitText.switcher-title;
-                    color: Tokens.ink-muted;
+                    color: Tokens.ink-body;
                     font-size: 11px;
                     vertical-alignment: center;
                     horizontal-alignment: Tokens.rtl ? right : left;
@@ -576,7 +576,7 @@ export component TitleBar inherits Rectangle {
                     }
                     Text {
                         text: present ? app.tag : KitText.not-installed;
-                        color: Tokens.ink-muted;
+                        color: Tokens.ink-body;
                         font-size: 10px;
                         vertical-alignment: center;
                     }
@@ -646,7 +646,7 @@ export component TitleBar inherits Rectangle {
                             width: parent.width - esc.width - 8px;
                             height: 30px;
                             gap: 8px;
-                            Glyph { width: 15px; height: 15px; stroke: Tokens.ink-muted; stroke-width: 2px; commands: IconPaths.search; }
+                            Glyph { width: 15px; height: 15px; stroke: Tokens.ink-body; stroke-width: 2px; commands: IconPaths.search; }
                             Rectangle {
                                 width: parent.width - 23px;
                                 height: 30px;
@@ -667,7 +667,7 @@ export component TitleBar inherits Rectangle {
                                 // Inset from the caret, which sits at the start edge.
                                 if root.query == "": Text {
                                     text: KitText.type-command;
-                                    color: Tokens.ink-muted;
+                                    color: Tokens.ink-body;
                                     font-size: 13px;
                                     vertical-alignment: center;
                                     x: Tokens.rtl ? 0px : 4px;
@@ -686,7 +686,7 @@ export component TitleBar inherits Rectangle {
                         width: list.width;
                         height: 32px;
                         text: KitText.no-match;
-                        color: Tokens.ink-muted;
+                        color: Tokens.ink-body;
                         font-size: 13px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
