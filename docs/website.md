@@ -1,0 +1,1 @@
+Loom Yard.docx and دار الخزف.docx are original, fictional reports under MPL-2.0. The documents use native text and tables and request Noto Sans and Noto Naskh Arabic (SIL OFL 1.1). No fonts or external images are embedded. CI captures both editor themes on white paper and renders a high-resolution page for each detail view.
