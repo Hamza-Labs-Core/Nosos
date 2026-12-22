@@ -4,6 +4,11 @@
 //! import it as `@maktab-kit/kit.slint`.
 fn main() {
     let kit = std::env::var_os("DEP_MAKTAB_KIT_UI_DIR").expect("maktab-kit is a dependency");
+    let font_size = std::path::Path::new(&kit)
+        .join("fonts/Alexandria-UI.ttf")
+        .metadata()
+        .unwrap()
+        .len();
     let config = slint_build::CompilerConfiguration::new().with_library_paths(
         std::collections::HashMap::from([("maktab-kit".to_string(), kit.into())]),
     );
@@ -19,7 +24,11 @@ fn main() {
         .expect("Slint must embed the kit's Alexandria font");
     let (declaration, bytes) = resource.split_once('=').expect("Slint font static");
     assert!(declaration.contains("static SLINT_EMBEDDED_RESOURCE_"));
-    let mut source = source.replacen(resource, &format!("{declaration}= crate::ALEXANDRIA;"), 1);
-    source.push_str(&format!("\nstatic ALEXANDRIA: &[u8] = {bytes}\n"));
+    let mut source = source.replacen(resource, &format!("{declaration}= &crate::ALEXANDRIA;"), 1);
+    // A slice static can be promoted separately by each codegen unit.
+    // Store the array itself so both clients reference its single address.
+    source.push_str(&format!(
+        "\nstatic ALEXANDRIA: [u8; {font_size}] = *{bytes}\n"
+    ));
     std::fs::write(file, source).unwrap();
 }
