@@ -2913,7 +2913,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let main = splice(raw, outermost(edits));
     if main.len() > MAX_XML_ENTRY_BYTES {
-        return Err("serialized document.xml exceeds reader 8 MiB part limit");
+        return Err("serialized document.xml exceeds reader 24 MiB part limit");
     }
     let limited = roxmltree::ParsingOptions {
         allow_dtd: false,

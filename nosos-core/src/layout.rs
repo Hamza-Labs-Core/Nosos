@@ -2,7 +2,7 @@
 use super::*;
 use nosos_text::{Font, Glyph, Line, Options, Span, Style};
 use std::ops::Range;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -14,7 +14,7 @@ impl Rect {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Glyphs {
         origin: [f32; 2],
@@ -36,13 +36,13 @@ pub enum Item {
     /// A quiet placeholder box for an object that could not be drawn.
     Placeholder(Rect),
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct TextLine {
     pub bounds: Rect,
     pub line: Line,
     pub start: usize,
 }
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Page {
     pub truncated: bool,
     /// Specific reason the document or page is incomplete, separating a local
@@ -121,6 +121,8 @@ pub const MAX_PAGES: usize = 10_000;
 /// Glyphs and rows placed on a single page (per-page bound so long documents
 /// paginate to the end while hostile single-page inputs stay bounded).
 const PAGE_BUDGET: usize = 120_000;
+/// Bound retained rows and drawing items across pages, including repeated headers.
+const DOCUMENT_BUDGET: usize = 3_000_000;
 /// Glyphs and rows shaped per page, including clipped headers and notes.
 const PAGE_SHAPED: usize = 200_000;
 /// Total uncached header/footer shaping across a layout pass, preventing a
@@ -532,8 +534,8 @@ struct PageStart {
     first_page: usize,
     suppress_before: bool,
     skip_first_before: bool,
-    /// Note IDs consumed on pages strictly before this page (empty for documents without notes).
-    used_notes: Option<Arc<[String]>>,
+    /// Work retained on this page, charged when the page is finished.
+    cost: usize,
 }
 /// Continuation cursor at the lazy frontier of a [`DocumentLayout`].
 #[derive(Clone, Debug)]
@@ -543,7 +545,6 @@ struct Frontier {
     first_page: usize,
     suppress_before: bool,
     skip_first_before: bool,
-    used_notes: Option<Arc<[String]>>,
     finished: bool,
     stopped: bool,
     clipped: bool,
@@ -567,7 +568,7 @@ const STOP_LAZY_PAUSE: &str = "__nosos_lazy_pause";
 const STOP_CONVERGED: &str = "__nosos_converged";
 /// A body line and its source. The shaped line range is paragraph-relative.
 /// Running headers, notes and other non-editable text have no entry.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodyLine {
     pub page: usize,
     pub line: usize,
@@ -594,8 +595,8 @@ struct Pager<'a> {
     top: f32,
     running: std::collections::HashMap<Running, Vec<(OwnedRow, &'a Paragraph)>>,
     floating: std::collections::HashMap<usize, Vec<&'a Paragraph>>,
-    notes: std::collections::HashMap<String, Vec<&'a Paragraph>>,
-    used_notes: Vec<String>,
+    notes: std::collections::BTreeMap<String, Vec<&'a Paragraph>>,
+    completed_cost: usize,
     budget: usize,
     shaped: usize,
     running_shaped: usize,
@@ -644,9 +645,6 @@ struct Pager<'a> {
     has_even_headers: bool,
 }
 impl<'a> Pager<'a> {
-    fn snapshot_used_notes(&self) -> Option<Arc<[String]>> {
-        (!self.used_notes.is_empty()).then(|| Arc::from(self.used_notes.as_slice()))
-    }
     fn maybe_stop_at_clean_page(&mut self) -> Result<()> {
         let q = self.pages.len().saturating_sub(1);
         if q <= self.resume_page {
@@ -664,10 +662,15 @@ impl<'a> Pager<'a> {
                 let target_old = ps.block_idx as isize - tail.delta_blocks;
                 if target_old >= 0 {
                     let old_block = target_old as usize;
+                    let first = tail
+                        .page_starts
+                        .partition_point(|start| start.block_idx < old_block);
                     let found = tail
                         .page_starts
                         .iter()
                         .enumerate()
+                        .skip(first)
+                        .take_while(|(_, start)| start.block_idx == old_block)
                         .find(|(idx, old_ps)| {
                             let old_page = tail.base_old_page + *idx;
                             old_ps.clean_boundary
@@ -676,7 +679,7 @@ impl<'a> Pager<'a> {
                                 && old_ps.block_idx == old_block
                                 && old_ps.suppress_before == ps.suppress_before
                                 && old_ps.skip_first_before == ps.skip_first_before
-                                && old_ps.used_notes == ps.used_notes
+                                && q + tail.pages.len() - *idx <= MAX_PAGES
                                 && (!self.has_even_headers
                                     || q.is_multiple_of(2) == old_page.is_multiple_of(2))
                                 && (!self.section.first
@@ -888,6 +891,16 @@ impl<'a> Pager<'a> {
             items.append(&mut self.page().items);
             self.page().items = items;
         }
+        if let Some(start) = self.page_starts.last_mut() {
+            // The last page of a resumed prefix was already finalized.
+            if self.pages.len() > self.resume_page {
+                start.cost = self.budget;
+                self.completed_cost += self.budget;
+                if self.completed_cost > DOCUMENT_BUDGET {
+                    return Err("layout limit");
+                }
+            }
+        }
         Ok(())
     }
     fn page(&mut self) -> &mut Page {
@@ -1020,7 +1033,7 @@ impl<'a> Pager<'a> {
             first_page: self.first_page,
             suppress_before: false,
             skip_first_before: false,
-            used_notes: self.snapshot_used_notes(),
+            cost: 0,
         });
         self.budget = 0;
         self.shaped = 0;
@@ -1213,7 +1226,6 @@ impl<'a> Pager<'a> {
         for g in &row.line.glyphs {
             if let Some(id) = &para.runs[g.span.ok_or("missing span")?].format.note {
                 if let Some(found) = self.notes.remove(&**id) {
-                    self.used_notes.push((**id).to_owned());
                     for note in found {
                         let limit = self.section.height * 0.6;
                         let fit = ((limit - height).max(0.) / min_row(note)) as usize + 2;
@@ -1322,7 +1334,11 @@ impl<'a> Pager<'a> {
         origin_y: f32,
         behind: bool,
     ) -> Result<()> {
-        self.budget += g.paths.len() * 4 + 10;
+        self.budget += 10
+            + g.paths
+                .iter()
+                .map(|path| 4 + path.commands.len())
+                .sum::<usize>();
         if self.budget > PAGE_BUDGET {
             return Err("layout limit");
         }
@@ -1907,8 +1923,6 @@ pub struct DocumentLayout {
     para_cache: Vec<Option<CachedPara>>,
     frontier: Frontier,
     total_pages: Option<usize>,
-    total_blocks: usize,
-    remaining_breaks: usize,
 }
 
 fn validate_section(s: &Section) -> Result<f32> {
@@ -1967,15 +1981,12 @@ impl DocumentLayout {
                 first_page: 0,
                 suppress_before: false,
                 skip_first_before: false,
-                used_notes: None,
                 finished: false,
                 stopped: false,
                 clipped: false,
                 saw_numpages: false,
             },
             total_pages: None,
-            total_blocks: doc.blocks.len(),
-            remaining_breaks: 0,
         })
     }
 
@@ -2020,21 +2031,6 @@ impl DocumentLayout {
         }
     }
 
-    /// Exact page count once pagination finished, or a smooth estimate while lazy.
-    pub fn estimated_page_count(&self) -> usize {
-        if self.frontier.finished || self.pages.is_empty() || self.frontier.block_idx == 0 {
-            return self.pages.len();
-        }
-        let min_pages = self
-            .pages
-            .len()
-            .saturating_add(1)
-            .saturating_add(self.remaining_breaks);
-        let ratio = self.total_blocks as f64 / self.frontier.block_idx as f64;
-        let est = (self.pages.len() as f64 * ratio).ceil() as usize;
-        est.max(min_pages).min(MAX_PAGES)
-    }
-
     /// Ensure pages `0..=target_page` are laid out (returns whether `target_page` exists).
     pub fn ensure_page(&mut self, doc: &Document, target_page: usize) -> Result<bool> {
         if self.pages.len() > target_page || self.frontier.finished {
@@ -2052,12 +2048,12 @@ impl DocumentLayout {
         Ok(target_block < doc.blocks.len())
     }
 
-    /// Finish laying out all remaining pages (and resolve `NUMPAGES` in viewer mode).
+    /// Finish laying out all remaining pages and resolve dynamic page totals.
     pub fn ensure_all(&mut self, doc: &Document) -> Result<()> {
         if !self.frontier.finished {
             self.run_from(doc, None, None, None)?;
         }
-        if !self.editing && self.frontier.saw_numpages && self.total_pages.is_none() {
+        if self.frontier.saw_numpages && self.total_pages.is_none() {
             let n1 = self.pages.len();
             self.reset_pages(Some(n1));
             self.run_from(doc, None, None, None)?;
@@ -2080,7 +2076,22 @@ impl DocumentLayout {
         change: Option<crate::edit::EditChange>,
         keep_through_page: usize,
     ) -> Result<()> {
-        self.total_blocks = doc.blocks.len();
+        // Page totals, note reservations and clipping can depend on distant pages.
+        // Rebuild these documents so no stale field or omission survives an edit.
+        if !self.editing
+            || !doc.footnotes.is_empty()
+            || !doc.endnotes.is_empty()
+            || self.frontier.clipped
+            || self.frontier.stopped
+            || self.frontier.saw_numpages
+        {
+            self.para_cache.fill(None);
+            if self.editing {
+                self.para_cache.resize(doc.blocks.len(), None);
+            }
+            self.reset_pages(None);
+            return self.ensure_all(doc);
+        }
         let Some(change) = change else {
             self.para_cache = if self.editing {
                 vec![None; doc.blocks.len()]
@@ -2129,7 +2140,7 @@ impl DocumentLayout {
             first_page: 0,
             suppress_before: false,
             skip_first_before: false,
-            used_notes: None,
+            cost: 0,
         });
         self.frontier = Frontier {
             section_idx: resume_start.section_idx,
@@ -2137,7 +2148,6 @@ impl DocumentLayout {
             first_page: resume_start.first_page,
             suppress_before: resume_start.suppress_before,
             skip_first_before: resume_start.skip_first_before,
-            used_notes: resume_start.used_notes,
             finished: false,
             stopped: false,
             clipped: false,
@@ -2279,7 +2289,6 @@ impl DocumentLayout {
             first_page: 0,
             suppress_before: false,
             skip_first_before: false,
-            used_notes: None,
             finished: false,
             stopped: false,
             clipped: false,
@@ -2306,7 +2315,7 @@ impl DocumentLayout {
         mut convergence_tail: Option<OldTail>,
     ) -> Result<()> {
         let resume_page = self.pages.len();
-        let mut notes = std::collections::HashMap::<String, Vec<&Paragraph>>::new();
+        let mut notes = std::collections::BTreeMap::<String, Vec<&Paragraph>>::new();
         for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
             let key = p
                 .format
@@ -2315,13 +2324,14 @@ impl DocumentLayout {
                 .map_or_else(|| (i + 1).to_string(), str::to_owned);
             notes.entry(key).or_default().push(p);
         }
-        let mut used_notes = Vec::new();
-        if let Some(prev_used) = &self.frontier.used_notes {
-            for k in prev_used.iter() {
-                notes.remove(k);
-                used_notes.push(k.clone());
-            }
-        }
+        // A footnote can move its reference to the next page. Keep its reservation
+        // in the same pass, without copying a growing set of IDs at every boundary.
+        let stop_after_page = if notes.is_empty() {
+            stop_after_page
+        } else {
+            None
+        };
+        let completed_cost = self.page_starts.iter().map(|p| p.cost).sum();
         let num_sections = doc.sections.len() + 1;
         let start_sec_idx = self
             .frontier
@@ -2375,7 +2385,7 @@ impl DocumentLayout {
             running: Default::default(),
             floating: Default::default(),
             notes,
-            used_notes,
+            completed_cost,
             budget: 0,
             shaped: 0,
             running_shaped: 0,
@@ -2500,7 +2510,6 @@ impl DocumentLayout {
                 self.frontier.stopped = false;
                 self.frontier.clipped |= clipped;
                 self.frontier.saw_numpages |= saw_numpages;
-                self.remaining_breaks = 0;
                 self.stamp_first_page_flags(doc);
                 Ok(())
             }
@@ -2531,6 +2540,10 @@ impl DocumentLayout {
                 self.pages.extend(tail_pages);
                 self.page_lines.extend(tail_lines);
                 self.page_starts.extend(tail_starts);
+                if self.page_starts.iter().map(|p| p.cost).sum::<usize>() > DOCUMENT_BUDGET {
+                    self.reset_pages(None);
+                    return self.ensure_all(doc);
+                }
                 self.frontier = tail.frontier;
                 if !self.frontier.finished {
                     self.frontier.block_idx =
@@ -2542,28 +2555,17 @@ impl DocumentLayout {
                 }
                 self.frontier.clipped |= clipped;
                 self.frontier.saw_numpages |= saw_numpages;
-                self.remaining_breaks = if self.frontier.finished {
-                    0
-                } else {
-                    doc.blocks.get(self.frontier.block_idx..).map_or(0, |tail| {
-                        tail.iter().filter(|b| matches!(b, Block::Break)).count()
-                    })
-                };
                 self.stamp_first_page_flags(doc);
                 Ok(())
             }
             Err(STOP_LAZY_PAUSE) => {
                 let ps = paused_at.expect("lazy pause boundary present");
-                self.remaining_breaks = doc.blocks.get(ps.block_idx..).map_or(0, |tail| {
-                    tail.iter().filter(|b| matches!(b, Block::Break)).count()
-                });
                 self.frontier = Frontier {
                     section_idx: ps.section_idx,
                     block_idx: ps.block_idx,
                     first_page: ps.first_page,
                     suppress_before: ps.suppress_before,
                     skip_first_before: ps.skip_first_before,
-                    used_notes: ps.used_notes,
                     finished: false,
                     stopped: false,
                     clipped: self.frontier.clipped || clipped,

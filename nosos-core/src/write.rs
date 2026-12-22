@@ -892,7 +892,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
 
     for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
-            return Err("serialized document.xml exceeds reader 8 MiB part limit");
+            return Err("serialized document.xml exceeds reader 24 MiB part limit");
         }
         let sec_at_end: Vec<&crate::Section> = doc
             .sections
@@ -1125,7 +1125,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     for &(_, bytes) in &entries {
         if bytes.len() > MAX_XML_ENTRY_BYTES {
-            return Err("serialized XML part exceeds reader 8 MiB limit");
+            return Err("serialized XML part exceeds reader 24 MiB limit");
         }
     }
     // Enforce `package.rs`'s XML node-count cutoff so written documents never reopen truncated.
@@ -1178,7 +1178,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     } else {
         candidate
     };
-    // Validate full reader compatibility (including package.rs bounded_xml 48 MiB budget) before returning.
+    // Validate full reader compatibility (including package.rs bounded_xml 56 MiB budget) before returning.
     let reopened = crate::parse(&final_bytes)?;
     if reopened.truncated {
         return Err("serialized docx exceeds reader budgets");

@@ -99,6 +99,23 @@ mod frame {
         });
     }
 }
+fn open_error(error: &str, arabic: bool) -> String {
+    if nosos_core::error_kind(error) == nosos_core::ErrorKind::Limit
+        || matches!(
+            error,
+            "cannot edit incomplete layout" | "cannot edit truncated document"
+        )
+    {
+        if arabic {
+            "هذا المستند كبير أو معقّد جدًا. يمكن عرض ما يصل إلى ١٠٬٠٠٠ صفحة، وقد يقلّ هذا العدد إذا كثرت التفاصيل. لم يتغيّر ملفك. جرّب تقسيمه إلى ملفات أصغر."
+        } else {
+            "This document is too large or complex to open in full. Nosos can show up to 10,000 pages, fewer for complex documents. Your file is unchanged. Try splitting it into smaller files."
+        }.to_owned()
+    } else {
+        error.to_owned()
+    }
+}
+
 fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut bytes = vec![];
     File::open(path)?
@@ -281,7 +298,7 @@ fn opens(
                         win.set_doc_title(title(&path).into());
                         nosos_slint::show_with_path(&win, session, path);
                     }
-                    Err(error) => win.set_error_text(error.into()),
+                    Err(error) => win.set_error_text(open_error(&error, win.get_rtl()).into()),
                 }
             });
         });
@@ -385,8 +402,9 @@ fn edit(
     let mut controller = match path {
         Some(path) => {
             let bytes = read_bounded(&path)?;
-            let session = EditSession::open(&bytes)?;
-            nosos_slint::EditorController::for_file(session, path, &bytes, copy)?
+            let session = EditSession::open(&bytes).map_err(|e| open_error(e, rtl))?;
+            nosos_slint::EditorController::for_file(session, path, &bytes, copy)
+                .map_err(|e| open_error(e, rtl))?
         }
         None => nosos_slint::EditorController::new(EditSession::new_blank(rtl), None)?,
     };
@@ -426,7 +444,7 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
                 Err(e) => {
                     let w = nosos_slint::ViewerWindow::new()?;
                     nosos_slint::attach_chrome_with_path(&w, Some(path.clone()));
-                    w.set_error_text(e.into());
+                    w.set_error_text(open_error(&e, rtl).into());
                     w
                 }
             };

@@ -271,7 +271,7 @@ impl Default for Options {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub font: Font,
     pub size: f32,
@@ -282,13 +282,13 @@ pub struct Glyph {
     pub advance: f32,
     pub span: Option<usize>,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
     pub affinity: Affinity,
     pub x: f32,
     pub byte: usize,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub metrics: Metrics,
     pub truncated: bool,

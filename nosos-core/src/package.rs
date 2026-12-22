@@ -9,7 +9,10 @@ const MB: usize = 1024 * 1024;
 /// Nodes in one parsed part.
 const NODES: usize = 900_000;
 pub fn unpack(bytes: &[u8]) -> Result<Parts> {
-    if bytes.len() > 64 * MB || bytes.len() < 22 {
+    if bytes.len() > 64 * MB {
+        return Err("expanded size limit");
+    }
+    if bytes.len() < 22 {
         return Err("invalid package size");
     }
     // Restrict to ordinary single-disk ZIP. Check the directory before allocating an index.

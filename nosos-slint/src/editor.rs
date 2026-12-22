@@ -265,6 +265,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
             "Some objects couldn't be shown here. They stay in the file when you save.",
         ),
+        "Edit exceeds layout limits. The document is unchanged." => (
+            "لم يُطبّق التعديل لأن المستند سيصبح أطول من ١٠٬٠٠٠ صفحة أو أعقد من أن يُعرض بالكامل. جرّب تقسيمه إلى ملفات أصغر.",
+            "This edit would take the document past 10,000 pages or make it too complex to display in full. Try splitting it into smaller files.",
+        ),
+        m if nosos_core::error_kind(m) == nosos_core::ErrorKind::Limit && m.starts_with("serialized") => (
+            "تعذّر حفظ المستند بهذا الحجم. بقي الملف الأصلي كما هو. جرّب تقسيم المستند إلى ملفات أصغر.",
+            "This document is too large to save safely. The original file is unchanged. Try splitting the document into smaller files.",
+        ),
         INCOMPLETE_LAYOUT => (
             "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
             "This document couldn't be laid out in full. Your file hasn't been changed.",
@@ -379,11 +387,8 @@ fn init_layout(doc: &Document) -> Result<DocumentLayout> {
         return Err("cannot edit incomplete layout");
     }
     let mut layout = DocumentLayout::new(doc, true)?;
-    if doc.blocks.len() <= 512 {
-        layout.ensure_all(doc)?;
-    } else {
-        layout.ensure_page(doc, 4)?;
-    }
+    // Publish an exact page count and validate the entire file before enabling edits.
+    layout.ensure_all(doc)?;
     if layout.layout_stopped() {
         return Err("cannot edit incomplete layout");
     }
@@ -809,11 +814,10 @@ impl EditorController {
             } else {
                 0
             };
-            c.try_borrow_mut()
+            c.try_borrow()
                 .ok()
-                .and_then(|mut e| {
+                .and_then(|e| {
                     let idx = i as usize;
-                    let _ = e.layout.ensure_page(e.edit.document(), idx);
                     let page = e.layout.page(idx)?;
                     let dpr = viewer.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
@@ -894,8 +898,7 @@ impl EditorController {
             let keep_page = before_page;
             self.layout
                 .apply_edit(self.edit.document(), change, keep_page)?;
-            self.layout
-                .ensure_block(self.edit.document(), self.cursor.range.focus.block)?;
+            self.layout.ensure_all(self.edit.document())?;
             if self.layout.layout_stopped()
                 || !self
                     .layout
@@ -942,9 +945,7 @@ impl EditorController {
             self.cursor = before;
             self.typing = typing;
             if layout_touched {
-                let _ = self
-                    .layout
-                    .apply_edit(self.edit.document(), None, before_page);
+                self.layout = init_layout(self.edit.document())?;
             }
         }
         result
@@ -1163,21 +1164,13 @@ impl EditorController {
             }
             _ => cmd == "down" || cmd == "next",
         };
-        if forward
-            && !self.layout.is_finished()
-            && (page + 2 >= self.layout.pages().len() || self.layout.next_line(page, li).is_none())
-        {
-            let target_page = self.layout.pages().len().max(page + 2);
-            let _ = self.layout.ensure_page(self.edit.document(), target_page);
-        }
         let target = if matches!(cmd, "next" | "previous") {
             // Rows are drawn one visual line at a time across all columns.
             // Tab visits each logical cell once, including multi-paragraph cells.
             let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
             let here = key(&cur_src);
-            let lo_page = page.saturating_sub(2);
-            let hi_page = (page + 2).min(self.layout.pages().len().saturating_sub(1));
-            let candidates = (lo_page..=hi_page).flat_map(|p| {
+            // One cell may span many pages. Search the entire table in logical order.
+            let candidates = (0..self.layout.pages().len()).flat_map(|p| {
                 self.layout
                     .page_lines(p)
                     .iter()
@@ -1980,7 +1973,6 @@ impl EditorController {
                         .ok_or("missing paragraph")?
                         .len()
                 };
-                self.layout.ensure_block(self.edit.document(), last)?;
                 self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
                 self.cursor.visual = None;
                 self.typing = None;
@@ -2004,12 +1996,10 @@ impl EditorController {
             "block" | "page" => {
                 let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
                 let (tp, tli) = if cmd == "block" {
-                    self.layout.ensure_block(self.edit.document(), target)?;
                     self.layout
                         .find_first_line_of_block(target)
                         .ok_or("no editable text on page")?
                 } else {
-                    self.layout.ensure_page(self.edit.document(), target)?;
                     if self.layout.page_lines(target).is_empty() {
                         return Err("no editable text on page");
                     }
@@ -2236,7 +2226,7 @@ impl EditorController {
         let row = self.line(&src);
         let para = &self.paragraph()?.format;
         let run = self.run()?;
-        state.pages = self.layout.estimated_page_count() as i32;
+        state.pages = self.layout.pages().len() as i32;
         state.page = src.page as i32;
         state.block = src.block as i32;
         state.zoom = self.zoom;

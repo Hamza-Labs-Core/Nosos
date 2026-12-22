@@ -26,12 +26,12 @@ fn minimal_png() -> Vec<u8> {
     pix.encode_png().unwrap()
 }
 
-fn build_20k_paragraph_docx() -> Vec<u8> {
+fn paragraph_docx(count: usize) -> Vec<u8> {
     let mut xml = String::with_capacity(2_000_000);
     xml.push_str(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
     );
-    for i in 0..20_000usize {
+    for i in 0..count {
         xml.push_str("<w:p><w:r><w:t>Paragraph ");
         xml.push_str(&i.to_string());
         xml.push_str(" sample body text.</w:t></w:r></w:p>");
@@ -97,7 +97,7 @@ fn build_arabic_pages_docx(target_pages: usize) -> Vec<u8> {
 
 #[test]
 fn twenty_thousand_paragraph_docx_opens_edits_and_saves_losslessly() {
-    let bytes = build_20k_paragraph_docx();
+    let bytes = paragraph_docx(20_000);
     let doc = parse(&bytes).unwrap();
     assert!(!doc.truncated, "20,000-paragraph doc must parse in full");
     assert_eq!(doc.blocks.len(), 20_000);
@@ -142,6 +142,7 @@ fn twenty_thousand_paragraph_docx_opens_edits_and_saves_losslessly() {
     assert!(!reopened.truncated);
     assert_eq!(reopened.blocks.len(), 20_000);
     let reopened_session = EditSession::from_document(reopened);
+    assert_eq!(session.full_text(), reopened_session.full_text());
     assert!(reopened_session
         .paragraph_text(0)
         .unwrap()
@@ -216,6 +217,20 @@ fn thousand_page_arabic_docx_with_tables_and_pictures_opens_edits_and_saves() {
     assert!(!reopened.truncated);
     let last_block = reopened.blocks.len() - 1;
     let rs = EditSession::from_document(reopened);
+    assert_eq!(rs.full_text(), session.full_text());
+    let pictures = |s: &EditSession| {
+        s.document()
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => p.runs.iter().find_map(|r| r.picture.as_ref()?.data.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let originals = pictures(&session);
+    assert_eq!(originals.len(), 20);
+    assert_eq!(pictures(&rs), originals);
     assert!(rs.paragraph_text(0).unwrap().ends_with("تعديل "));
     assert_eq!(
         rs.paragraph_text(last_block).as_deref(),
@@ -427,4 +442,168 @@ fn numbered_list_split_merge_undo_redo_keeps_markers_in_sync() {
     assert!(s.redo());
     engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
     assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
+}
+
+#[test]
+fn random_edits_match_fresh_pages_and_caret_maps() {
+    // Fixed seed for reproducibility. Alternate between nearby and distant edits,
+    // including edits beyond the initial page and changes that shift page breaks.
+    let mut seed = 0x3785_62adu32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as usize
+    };
+    let mut session = EditSession::open(&paragraph_docx(320)).unwrap();
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_page(session.document(), 0).unwrap();
+    for step in 0..80 {
+        let b = next() % session.block_count();
+        let text = session.paragraph_text(b).unwrap();
+        let mut offsets: Vec<_> = text.char_indices().map(|(i, _)| i).collect();
+        offsets.push(text.len());
+        let i = next() % offsets.len();
+        let at = DocPos::new(b, offsets[i]);
+        match next() % 8 {
+            0 if session.can_undo() => {
+                assert!(session.undo());
+            }
+            1 if session.can_redo() => {
+                assert!(session.redo());
+            }
+            2 => {
+                session.split_paragraph(at).unwrap();
+            }
+            3 if b > 0 => {
+                session.merge_with_previous(b).unwrap();
+            }
+            4 if i > 0 => {
+                session
+                    .delete_range(DocRange::new(DocPos::new(b, offsets[i - 1]), at))
+                    .unwrap();
+            }
+            5 => {
+                session
+                    .replace_selection(DocRange::collapsed(at), "سطر أول\nsecond line", None)
+                    .unwrap();
+            }
+            _ => {
+                let insert = "نص mixed ".repeat(1 + next() % 30);
+                session.insert_text(at, &insert, None, false).unwrap();
+            }
+        }
+        engine
+            .apply_edit(session.document(), session.last_change(), next() % 3)
+            .unwrap();
+        engine.ensure_all(session.document()).unwrap();
+        let (fresh, lines) = layout_for_editing(session.document()).unwrap();
+        assert_eq!(engine.pages().len(), fresh.len(), "step {step}");
+        for (page, (actual, expected)) in engine.pages().iter().zip(&fresh).enumerate() {
+            assert_eq!(actual, expected, "step {step}, block {b}, page {page}");
+        }
+        assert_eq!(engine.all_lines(), lines, "step {step}");
+        assert_eq!(
+            session.word_count(),
+            session.full_text().split_whitespace().count()
+        );
+    }
+}
+
+#[test]
+fn page_fields_and_notes_follow_repagination() {
+    use nosos_core::{Format, PageField, Paragraph, Run};
+    let mut doc = parse(&paragraph_docx(160)).unwrap();
+    let run = |text: &str, field| Run {
+        text: text.to_owned(),
+        format: Format {
+            field,
+            ..Format::default()
+        },
+        picture: None,
+    };
+    doc.header.push(Paragraph {
+        runs: vec![
+            run("0", Some(PageField::Page)),
+            run("/", None),
+            run("0", Some(PageField::NumPages)),
+        ],
+        ..Paragraph::default()
+    });
+    let mut note = Paragraph {
+        runs: vec![run("note body", None)],
+        ..Paragraph::default()
+    };
+    note.format.note = Some("9".into());
+    doc.footnotes.push(note);
+    let Block::Paragraph(p) = &mut doc.blocks[99] else {
+        unreachable!()
+    };
+    let mut reference = run("[9]", None);
+    reference.format.note = Some("9".into());
+    p.runs.push(reference);
+    let mut session = EditSession::from_document(doc);
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    let original = engine.pages().len();
+    session
+        .replace_selection(
+            DocRange::collapsed(DocPos::new(0, 0)),
+            &"new line\n".repeat(100),
+            None,
+        )
+        .unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    let pages = engine.pages();
+    assert!(pages.len() > original);
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.text.starts_with(&format!("{}/{}", i + 1, pages.len())),
+            "{}",
+            page.text
+        );
+        assert_eq!(page.text.contains("[9]"), page.text.contains("note body"));
+    }
+    assert_eq!(
+        pages
+            .iter()
+            .filter(|p| p.text.contains("note body"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn editing_a_table_spanning_pages_keeps_every_cell_addressable() {
+    let rows: String = (0..150)
+        .map(|i| format!("<w:tr><w:tc><w:p><w:r><w:t>row {i}</w:t></w:r></w:p></w:tc></w:tr>"))
+        .collect();
+    let xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl>{rows}</w:tbl></w:body></w:document>"#
+    );
+    let bytes = pack_docx(&[("word/document.xml", xml.as_bytes())]);
+    let mut session = EditSession::open(&bytes).unwrap();
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_page(session.document(), 0).unwrap();
+    session.set_cell_text(0, 120, 0, "تعديل").unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    assert!(engine.pages().len() > 1);
+    for row in 0..150 {
+        let (page, idx) = engine
+            .find_line_for_cursor(0, Some((row, 0, 0)), 0)
+            .unwrap();
+        assert_eq!(engine.page_lines(page)[idx].cell.unwrap().0, row);
+        if row == 120 {
+            assert!(engine.pages()[page].text.contains("تعديل"));
+        }
+    }
+    let (fresh, lines) = layout_for_editing(session.document()).unwrap();
+    assert_eq!(engine.pages(), fresh);
+    assert_eq!(lines, engine.all_lines());
 }
