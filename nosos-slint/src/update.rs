@@ -1069,6 +1069,52 @@ impl UpdateModel {
     }
 }
 
+/// Window-specific state. Decode before deciding which normal open path to use.
+pub enum RestartView {
+    Editor {
+        dark: bool,
+        choice: i32,
+        copy: bool,
+        data: String,
+    },
+    Viewer {
+        dark: bool,
+        choice: i32,
+        zoom: f32,
+        y: f32,
+    },
+}
+
+impl RestartView {
+    pub fn decode(data: &str) -> Option<Self> {
+        let (mode, dark, choice, payload): (String, bool, i32, String) =
+            serde_json::from_str(data).ok()?;
+        let choice = choice.clamp(-1, 4);
+        match mode.as_str() {
+            "editor" => {
+                let values: serde_json::Value = serde_json::from_str(&payload).ok()?;
+                let copy = values.get(0)?.as_bool()?;
+                Some(Self::Editor {
+                    dark,
+                    choice,
+                    copy,
+                    data: payload,
+                })
+            }
+            "viewer" => {
+                let (zoom, y): (f32, f32) = serde_json::from_str(&payload).ok()?;
+                Some(Self::Viewer {
+                    dark,
+                    choice,
+                    zoom: zoom.clamp(0., 16.),
+                    y: y.min(0.),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 trait UpdateHost: ComponentHandle + 'static {
     fn restart_view(&self) -> String;
     fn is_rtl(&self) -> bool;
@@ -1085,12 +1131,13 @@ trait UpdateHost: ComponentHandle + 'static {
 
 impl UpdateHost for ViewerWindow {
     fn restart_view(&self) -> String {
-        format!(
-            "viewer {} {} {}",
+        serde_json::to_string(&(
+            "viewer",
+            self.get_dark(),
             self.global::<crate::PageView>().get_choice(),
-            self.get_zoom(),
-            self.get_restart_y()
-        )
+            serde_json::to_string(&(self.get_zoom(), self.get_restart_y())).unwrap_or_default(),
+        ))
+        .unwrap_or_default()
     }
     fn is_rtl(&self) -> bool {
         self.get_rtl()
@@ -1129,11 +1176,13 @@ impl UpdateHost for ViewerWindow {
 
 impl UpdateHost for EditorWindow {
     fn restart_view(&self) -> String {
-        format!(
-            "editor {} {}",
+        serde_json::to_string(&(
+            "editor",
+            self.get_dark(),
             self.global::<crate::PageView>().get_choice(),
-            self.invoke_restart_view()
-        )
+            self.invoke_restart_view().to_string(),
+        ))
+        .unwrap_or_default()
     }
     fn is_rtl(&self) -> bool {
         self.get_ui_rtl()

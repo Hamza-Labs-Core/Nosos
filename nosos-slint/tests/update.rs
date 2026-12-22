@@ -61,6 +61,12 @@ fn run_on_ui_thread(f: impl FnOnce() + Send + 'static) {
     }))
     .expect("Slint test UI thread exited unexpectedly");
     if let Err(payload) = done_rx.recv().expect("Slint test UI thread panicked") {
+        if let Some(message) = payload.downcast_ref::<String>() {
+            panic!("UI thread: {message}")
+        }
+        if let Some(message) = payload.downcast_ref::<&str>() {
+            panic!("UI thread: {message}")
+        }
         resume_unwind(payload);
     }
 }
@@ -1631,7 +1637,10 @@ fn reopen_after_update() {
         let dir = unique_test_dir("restart");
         let mut cfg = test_config(&dir);
         let path = dir.join("ملف جديد.docx");
-        let session = EditSession::new_blank(false);
+        let mut session = EditSession::new_blank(false);
+        session
+            .insert_text(nosos_core::edit::DocPos::new(0, 0), "Example", None, false)
+            .unwrap();
         nosos_core::write::save_docx_atomic(session.document(), &path, None, false).unwrap();
         let backend = ScriptedBackend::new(
             |_, _, _| Ok(Some(sample_staged("0.2.0"))),
@@ -1653,18 +1662,21 @@ fn reopen_after_update() {
         )
         .unwrap()
         .attach_with_updater(&ui, cfg.clone(), false, backend);
+        ui.invoke_select_offsets(1, 5);
+        ui.set_dark(true);
+        ui.global::<nosos_slint::PageView>().set_choice(2);
         ui.invoke_command("zoom".into(), "10".into());
         assert_eq!(ui.get_state().zoom, 110);
+        let before = ui.invoke_restart_view();
+        assert!(before.contains(",0,1,0,5,"));
         ui.invoke_check_updates();
         wait_until(Duration::from_secs(5), || {
             ui.get_update_phase() == UpdatePhase::Available
         });
         ui.invoke_install_update();
         wait_until(Duration::from_secs(5), || {
-            cfg.staging_dir
-                .join("reopen")
-                .read_dir()
-                .is_ok_and(|mut d| d.next().is_some())
+            std::fs::read_to_string(cfg.log_file.as_ref().unwrap())
+                .is_ok_and(|log| log.contains("handoff_succeeded"))
         });
         cfg.current_version = "0.2.0".into();
         let (restored, view) = maktab_kit::update::reopen::startup(&cfg, false).unwrap();
@@ -1675,9 +1687,18 @@ fn reopen_after_update() {
             EditorController::for_file(EditSession::open(&bytes).unwrap(), path, &bytes, false)
                 .unwrap()
                 .attach(&next);
-        editor
-            .borrow_mut()
-            .resume_view(&next, view.splitn(3, ' ').nth(2).unwrap());
+        let Some(nosos_slint::update::RestartView::Editor {
+            dark, choice, data, ..
+        }) = nosos_slint::update::RestartView::decode(&view)
+        else {
+            panic!("expected an editor")
+        };
+        next.set_dark(dark);
+        next.global::<nosos_slint::PageView>().set_choice(choice);
+        editor.borrow_mut().resume_view(&next, &data);
+        assert_eq!(next.invoke_restart_view(), before);
+        assert!(next.get_dark());
+        assert_eq!(next.global::<nosos_slint::PageView>().get_choice(), 2);
         assert_eq!(next.get_state().zoom, 110);
         assert!(maktab_kit::update::reopen::startup(&cfg, false).is_none());
     });
