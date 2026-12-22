@@ -459,6 +459,9 @@ pub(crate) struct Trace {
     pub runs: Vec<Format>,
     /// Each piece of text and the element it was read from.
     pub leaves: Vec<TextLeaf>,
+    /// XML owners represented by graphics, including explicit placeholders.
+    /// Objects without a representation must always be copied verbatim.
+    pub graphics: std::collections::HashSet<usize>,
     /// Each body paragraph and table, with the blocks it became.
     pub units: Vec<TraceUnit>,
     /// The paragraph that ends each of the sections but the last.
@@ -689,6 +692,22 @@ impl<'a> Reader<'a> {
             }
         }
     }
+    fn graphic_source(&mut self, n: Node<'_>) -> usize {
+        if !self.main {
+            return 0;
+        }
+        // The selected branch and its fallback must move or disappear together.
+        let owner = n
+            .ancestors()
+            .take_while(|a| tag(*a) != "p")
+            .filter(|a| tag(*a) == "AlternateContent")
+            .last()
+            .unwrap_or(n);
+        let id = owner.range().start;
+        self.trace.graphics.insert(id);
+        id
+    }
+
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(8)?;
         let mut f = base.clone();
@@ -720,6 +739,10 @@ impl<'a> Reader<'a> {
             }
         } else {
             match tag(n) {
+                "object" | "oleObject" | "control" if self.word => {
+                    self.note_undrawn(UndrawnKind::EmbeddedObject);
+                    return Ok(());
+                }
                 "pPr" | "rPr" | "object" | "oleObject" | "control" | "script" | "scripts"
                 | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
                 "instrText" => {
@@ -978,12 +1001,20 @@ impl<'a> Reader<'a> {
                             res
                         });
                         self.shapetypes = types;
-                        if let Some((graphics, undrawn_count)) = parsed? {
+                        if let Some((mut graphics, undrawn_count)) = parsed? {
+                            // A pict and any alternate branches are indivisible on save.
+                            // A drawable fallback does not represent the other branch.
+                            let source_id = self.graphic_source(n);
+                            if undrawn_count > 0 || (source_id != 0 && source_id != n.range().start)
+                            {
+                                for graphic in &mut graphics {
+                                    graphic.preserve_on_text_edit = true;
+                                }
+                            }
                             for _ in 0..undrawn_count {
                                 self.note_undrawn(UndrawnKind::Shape);
                             }
                             let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
-                            let source_id = if self.main { n.range().start } else { 0 };
                             push_graphics(&mut p.format, graphics, text_offset, source_id);
                             return Ok(());
                         }
@@ -1012,7 +1043,7 @@ impl<'a> Reader<'a> {
                             self.note_undrawn(kind);
                             if let Some(ph) = undrawn_placeholder(n, kind) {
                                 let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
-                                let source_id = if self.main { n.range().start } else { 0 };
+                                let source_id = self.graphic_source(n);
                                 push_graphics(&mut p.format, vec![ph], text_offset, source_id);
                             }
                             return Ok(());
@@ -2267,6 +2298,7 @@ fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
         placement,
         paths: vec![],
         textboxes: vec![],
+        preserve_on_text_edit: true,
         placeholder: Some(kind),
         text_offset: 0,
         source_id: 0,

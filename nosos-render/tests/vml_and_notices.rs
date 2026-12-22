@@ -698,3 +698,79 @@ fn random_edits_keep_screen_and_saved_drawings_identical() {
         );
     }
 }
+
+#[test]
+fn undrawn_xml_survives_surrounding_edits_verbatim() {
+    use nosos_core::edit::DocRange;
+    for raw in [
+        r##"<w:pict><v:shape type="#missing"/></w:pict>"##,
+        r##"<w:pict><v:shape type="#unknown" style="width:20pt;height:20pt"/></w:pict>"##,
+        r#"<w:pict><v:rect style="width:20pt;height:20pt"/><v:curve/></w:pict>"#,
+        r#"<w:drawing><wp:extent cx="200000" cy="200000"/><c:chart/></w:drawing>"#,
+        r#"<w:drawing><a:relIds/></w:drawing>"#,
+        r#"<w:drawing><a:graphic/></w:drawing>"#,
+        r#"<w:object><o:OLEObject/></w:object>"#,
+        r#"<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="x"><w:drawing/></mc:Choice><mc:Fallback><w:pict><v:curve style="width:20pt;height:20pt"/></w:pict></mc:Fallback></mc:AlternateContent>"#,
+    ] {
+        let body = format!("<w:p><w:r><w:t>ABC</w:t>{raw}<w:t>DEF</w:t></w:r></w:p>");
+        let bytes = pack(&[("word/document.xml", &word(&body, SECT))]);
+        let mut session = EditSession::open(&bytes).unwrap();
+        assert!(session.document().undrawn, "{raw}");
+        session
+            .delete_range(DocRange::new(DocPos::new(0, 2), DocPos::new(0, 4)))
+            .unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        let xml = part_xml(&saved, "word/document.xml");
+        assert_eq!(xml.matches(raw).count(), 1, "{xml}");
+        assert!(parse(&saved).unwrap().undrawn);
+        session
+            .replace_selection(
+                DocRange::new(DocPos::new(0, 0), DocPos::new(0, 4)),
+                "x\ny",
+                None,
+            )
+            .unwrap();
+        let xml = part_xml(
+            &write_docx(session.document()).unwrap(),
+            "word/document.xml",
+        );
+        assert_eq!(xml.matches(raw).count(), 1, "{xml}");
+    }
+}
+
+#[test]
+fn removing_the_placeholder_itself_removes_only_its_source() {
+    let raw = r#"<w:drawing><wp:extent cx="200000" cy="200000"/><c:chart/></w:drawing>"#;
+    let hidden = r##"<w:pict><v:shape type="#missing"/></w:pict>"##;
+    let body = format!("<w:p><w:r><w:t>ABC</w:t>{raw}{hidden}<w:t>DEF</w:t></w:r></w:p>");
+    let bytes = pack(&[("word/document.xml", &word(&body, SECT))]);
+    let mut doc = parse(&bytes).unwrap();
+    let nosos_core::Block::Paragraph(p) = &mut doc.blocks[0] else {
+        panic!()
+    };
+    let graphics = p.format.graphics.take().unwrap();
+    assert_eq!(graphics.len(), 1);
+    assert_eq!(graphics[0].placeholder, Some(UndrawnKind::Chart));
+    let xml = part_xml(&write_docx(&doc).unwrap(), "word/document.xml");
+    assert!(!xml.contains(raw), "{xml}");
+    assert!(xml.contains(hidden), "{xml}");
+}
+
+#[test]
+fn drawn_fallback_does_not_authorize_removing_the_alternate_choice() {
+    let raw = r#"<mc:AlternateContent xmlns:mc="urn:mc"><mc:Choice Requires="wps"><w:drawing><a:graphic/></w:drawing></mc:Choice><mc:Fallback><w:pict><v:rect style="width:20pt;height:20pt"/></w:pict></mc:Fallback></mc:AlternateContent>"#;
+    let body = format!("<w:p><w:r><w:t>ABC</w:t>{raw}<w:t>DEF</w:t></w:r></w:p>");
+    let mut session =
+        EditSession::open(&pack(&[("word/document.xml", &word(&body, SECT))])).unwrap();
+    session
+        .delete_range(nosos_core::edit::DocRange::new(
+            DocPos::new(0, 2),
+            DocPos::new(0, 4),
+        ))
+        .unwrap();
+    let xml = part_xml(
+        &write_docx(session.document()).unwrap(),
+        "word/document.xml",
+    );
+    assert_eq!(xml.matches(raw).count(), 1, "{xml}");
+}

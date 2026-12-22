@@ -209,8 +209,8 @@ fn editor_opens_undrawn_charts_and_uses_exact_counts_and_arabic_plurals() {
         "{lp1_ar}"
     );
     assert!(
-        lp2_ar.contains("صورتان مرتبطتان غير معروضتين")
-            && lp2_ar.contains("رابطيهما")
+        lp2_ar.contains("صورتان مرتبطتان غير معروضتان")
+            && lp2_ar.contains("رابطاهما")
             && !has_latin_word(&lp2_ar),
         "{lp2_ar}"
     );
@@ -261,6 +261,31 @@ fn notices_all_truncation_kinds_and_counts() {
         for k in [UndrawnKind::Chart, UndrawnKind::LinkedPicture] {
             assert!(!undrawn_notice(&[(k, n)], true, true).is_empty());
             assert!(!undrawn_notice(&[(k, n)], false, false).is_empty());
+        }
+    }
+}
+
+#[test]
+fn mixed_notices_keep_only_the_picture_links() {
+    for editing in [true, false] {
+        for arabic in [true, false] {
+            for charts in [1, 2, 3, 11] {
+                for pictures in [1, 2, 3, 11] {
+                    let chart = (UndrawnKind::Chart, charts);
+                    let linked = (UndrawnKind::LinkedPicture, pictures);
+                    let msg = undrawn_notice(&[linked, chart], editing, arabic);
+                    let link = match (arabic, pictures) {
+                        (true, 1) => "رابطها",
+                        (true, 2) => "رابطاهما",
+                        (true, _) => "روابطها",
+                        (false, 1) => "Its link stays",
+                        (false, _) => "Their links stay",
+                    };
+                    assert!(msg.contains(link), "{msg}");
+                    assert!(msg.starts_with(&undrawn_notice(&[chart], editing, arabic)));
+                    assert!(!msg.contains(['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩']));
+                }
+            }
         }
     }
 }

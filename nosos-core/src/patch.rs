@@ -195,13 +195,8 @@ enum Mark {
     Stop(&'static str),
     /// Only a hint of the last program, such as a spelling mark.
     Hint,
-    /// A VML `<w:pict>` graphic identified by its source XML byte offset.
-    /// Unsupported/mixed graphics (`keep == true`) are never dropped on save;
-    /// fully drawn graphics (`keep == false`) are dropped when removed from `doc`.
-    Graphic {
-        id: usize,
-        keep: bool,
-    },
+    /// Source XML represented by one or more graphics in the parsed document.
+    Graphic(usize),
     Other,
 }
 
@@ -283,6 +278,7 @@ struct Saver<'a> {
     tree: &'a roxmltree::Document<'a>,
     namespace: &'a str,
     trace: &'a Trace,
+    live_graphics: HashSet<usize>,
     read: &'a Document,
     doc: &'a Document,
     parts: &'a Parts,
@@ -933,7 +929,7 @@ impl<'a> Saver<'a> {
                 None => return Err("this edit would delete an object the page does not show"),
             }
         }
-        // Keep every `<w:pict>` in the exact paragraph that owns it in `self.doc`,
+        // Keep each graphic in the exact paragraph that owns it in `self.doc`,
         // so screen layout and saved+reopened layout always agree on drawing position.
         let mut target_para: HashMap<usize, usize> = HashMap::new();
         let mut g_idx = 0usize;
@@ -957,7 +953,7 @@ impl<'a> Saver<'a> {
                     let dst = out
                         .item
                         .and_then(|idx| match items[idx].kind {
-                            Kind::Mark(Mark::Graphic { id, .. }) => target_para.get(&id).copied(),
+                            Kind::Mark(Mark::Graphic(id)) => target_para.get(&id).copied(),
                             _ => None,
                         })
                         .filter(|&t| {
@@ -1193,6 +1189,11 @@ impl<'a> Saver<'a> {
                 items.push(item);
                 continue;
             }
+            if from == to && self.trace.graphics.contains(&range.start) {
+                item.kind = Kind::Mark(Mark::Graphic(range.start));
+                items.push(item);
+                continue;
+            }
             if run.is_some() {
                 if from < to {
                     if to - from > 1 || leaves[from].at != range.start {
@@ -1218,10 +1219,6 @@ impl<'a> Saver<'a> {
                         "instrText" | "delInstrText" => Mark::Instruction,
                         "lastRenderedPageBreak" => Mark::Hint,
                         "t" | "delText" if n.text().unwrap_or_default().is_empty() => Mark::Hint,
-                        "pict" => Mark::Graphic {
-                            id: n.range().start,
-                            keep: !crate::vml::is_fully_drawn_pict(n),
-                        },
                         _ => Mark::Other,
                     })
                 }
@@ -1281,10 +1278,6 @@ impl<'a> Saver<'a> {
                 "permStart" => Mark::Start("perm"),
                 "permEnd" => Mark::Stop("perm"),
                 "proofErr" => Mark::Hint,
-                "pict" => Mark::Graphic {
-                    id: n.range().start,
-                    keep: !crate::vml::is_fully_drawn_pict(n),
-                },
                 _ => Mark::Other,
             });
             items.push(item)
@@ -1302,18 +1295,6 @@ impl<'a> Saver<'a> {
     /// result is gone, a bookmark around nothing, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
     fn dropped(&self, items: &[Item<'_>], old: &[Token], removed: &[bool]) -> Vec<bool> {
-        let live_graphics: HashSet<usize> = self
-            .doc
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Paragraph(p) => p.format.graphics.as_deref(),
-                _ => None,
-            })
-            .flatten()
-            .filter(|g| g.source_id != 0)
-            .map(|g| g.source_id)
-            .collect();
         let mut out = vec![false; items.len()];
         let all_gone =
             |from: usize, to: usize| from < to && removed[from..to].iter().all(|gone| *gone);
@@ -1364,8 +1345,8 @@ impl<'a> Saver<'a> {
                     out[i] = (item.at == 0 || removed[item.at - 1])
                         && removed.get(item.at).copied().unwrap_or(true)
                 }
-                Kind::Mark(Mark::Graphic { id, keep }) => {
-                    out[i] = !keep && !live_graphics.contains(&id);
+                Kind::Mark(Mark::Graphic(id)) => {
+                    out[i] = !self.live_graphics.contains(&id);
                 }
                 Kind::Holder => {
                     // It goes only with its paragraph.
@@ -2779,7 +2760,25 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
             elements.insert(n.range().start, n);
         }
     }
+    let mut live_graphics = HashSet::new();
+    let mut record = |p: &Paragraph| {
+        for g in p.format.graphics.as_deref().unwrap_or_default() {
+            live_graphics.insert(g.source_id);
+        }
+    };
+    for block in &doc.blocks {
+        match block {
+            Block::Paragraph(p) => record(p),
+            Block::Table(rows) => {
+                for cell in rows.iter().flatten() {
+                    cell.paragraphs.iter().for_each(&mut record);
+                }
+            }
+            Block::Break => {}
+        }
+    }
     let mut saver = Saver {
+        live_graphics,
         raw,
         tree: &tree,
         namespace,

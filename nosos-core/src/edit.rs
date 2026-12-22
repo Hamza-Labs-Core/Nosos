@@ -741,7 +741,7 @@ impl EditSession {
                     let kept: Vec<crate::Graphic> = existing
                         .iter()
                         .filter(|g| {
-                            g.placeholder.is_some()
+                            g.preserve_on_text_edit
                                 || !(g.text_offset > start.offset && g.text_offset < end.offset)
                         })
                         .cloned()
@@ -761,7 +761,7 @@ impl EditSession {
                     head_fmt.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
                 }
             } else {
-                let middle_placeholders: Vec<crate::Graphic> = staged.doc.blocks
+                let middle_graphics: Vec<crate::Graphic> = staged.doc.blocks
                     [start.block + 1..end.block]
                     .iter()
                     .filter_map(|b| match b {
@@ -769,7 +769,7 @@ impl EditSession {
                         _ => None,
                     })
                     .flatten()
-                    .filter(|g| g.placeholder.is_some())
+                    .filter(|g| g.preserve_on_text_edit)
                     .cloned()
                     .collect();
                 let mut merged_graphics: Vec<crate::Graphic> = head_fmt
@@ -777,7 +777,7 @@ impl EditSession {
                     .as_deref()
                     .unwrap_or(&[])
                     .iter()
-                    .filter(|g| g.placeholder.is_some() || g.text_offset <= start.offset)
+                    .filter(|g| g.preserve_on_text_edit || g.text_offset <= start.offset)
                     .cloned()
                     .map(|mut g| {
                         if g.text_offset > start.offset {
@@ -786,13 +786,13 @@ impl EditSession {
                         g
                     })
                     .collect();
-                for mut g in middle_placeholders {
+                for mut g in middle_graphics {
                     g.text_offset = start.offset + shift_after;
                     merged_graphics.push(g);
                 }
                 if let Some(extra) = tail_graphics.as_deref() {
                     for g in extra {
-                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                        if g.preserve_on_text_edit || g.text_offset >= end.offset {
                             let mut g = g.clone();
                             g.text_offset = start.offset
                                 + shift_after
@@ -880,7 +880,7 @@ impl EditSession {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
             }
-            let middle_placeholders: Vec<crate::Graphic> = if end.block > start.block + 1 {
+            let middle_graphics: Vec<crate::Graphic> = if end.block > start.block + 1 {
                 staged.doc.blocks[start.block + 1..end.block]
                     .iter()
                     .filter_map(|b| match b {
@@ -888,7 +888,7 @@ impl EditSession {
                         _ => None,
                     })
                     .flatten()
-                    .filter(|g| g.placeholder.is_some())
+                    .filter(|g| g.preserve_on_text_edit)
                     .cloned()
                     .collect()
             } else {
@@ -903,27 +903,27 @@ impl EditSession {
                     if stays_head {
                         head_graphics.push(g.clone());
                     } else if start.block == end.block {
-                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                        if g.preserve_on_text_edit || g.text_offset >= end.offset {
                             let mut moved = g.clone();
                             moved.text_offset =
                                 last.len() + moved.text_offset.saturating_sub(end.offset);
                             end_graphics.push(moved);
                         }
-                    } else if g.placeholder.is_some() {
+                    } else if g.preserve_on_text_edit {
                         let mut moved = g.clone();
                         moved.text_offset = last.len();
                         end_graphics.push(moved);
                     }
                 }
             }
-            for mut g in middle_placeholders {
+            for mut g in middle_graphics {
                 g.text_offset = last.len();
                 end_graphics.push(g);
             }
             if start.block != end.block {
                 if let Some(extra) = tail_graphics.as_deref() {
                     for g in extra {
-                        if g.placeholder.is_some() || g.text_offset >= end.offset {
+                        if g.preserve_on_text_edit || g.text_offset >= end.offset {
                             let mut moved = g.clone();
                             moved.text_offset =
                                 last.len() + moved.text_offset.saturating_sub(end.offset);
@@ -1105,7 +1105,7 @@ impl EditSession {
                 let kept: Vec<crate::Graphic> = existing
                     .iter()
                     .filter(|g| {
-                        g.placeholder.is_some()
+                        g.preserve_on_text_edit
                             || !(g.text_offset > start.offset && g.text_offset < end.offset)
                     })
                     .cloned()
@@ -1132,14 +1132,14 @@ impl EditSession {
             }
             _ => return Err("end position is not inside a paragraph"),
         };
-        let middle_placeholders: Vec<crate::Graphic> = self.doc.blocks[start.block + 1..end.block]
+        let middle_graphics: Vec<crate::Graphic> = self.doc.blocks[start.block + 1..end.block]
             .iter()
             .filter_map(|b| match b {
                 Block::Paragraph(p) => p.format.graphics.as_deref(),
                 _ => None,
             })
             .flatten()
-            .filter(|g| g.placeholder.is_some())
+            .filter(|g| g.preserve_on_text_edit)
             .cloned()
             .collect();
         {
@@ -1153,7 +1153,7 @@ impl EditSession {
                 .as_deref()
                 .unwrap_or(&[])
                 .iter()
-                .filter(|g| g.placeholder.is_some() || g.text_offset <= start.offset)
+                .filter(|g| g.preserve_on_text_edit || g.text_offset <= start.offset)
                 .cloned()
                 .map(|mut g| {
                     if g.text_offset > start.offset {
@@ -1162,13 +1162,13 @@ impl EditSession {
                     g
                 })
                 .collect();
-            for mut g in middle_placeholders {
+            for mut g in middle_graphics {
                 g.text_offset = start.offset + del_len;
                 merged_graphics.push(g);
             }
             if let Some(extra) = tail_graphics.as_deref() {
                 for g in extra {
-                    if g.placeholder.is_some() || g.text_offset >= end.offset {
+                    if g.preserve_on_text_edit || g.text_offset >= end.offset {
                         let mut g = g.clone();
                         g.text_offset =
                             start.offset + del_len + g.text_offset.saturating_sub(end.offset);

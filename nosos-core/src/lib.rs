@@ -208,7 +208,10 @@ pub struct Graphic {
     pub placeholder: Option<UndrawnKind>,
     /// Byte offset in the owning paragraph's text where this graphic appeared.
     pub text_offset: usize,
-    /// Byte offset of the source `<w:pict>` element in the main document XML (`0` if synthetic or non-main).
+    /// The source contains undrawn content, possibly in a sibling or an
+    /// alternate branch. Deleting surrounding text must retain this graphic.
+    pub preserve_on_text_edit: bool,
+    /// Byte offset of the source object in the main document XML (`0` if synthetic or non-main).
     pub source_id: usize,
 }
 #[derive(Clone, Debug, PartialEq)]

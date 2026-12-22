@@ -849,6 +849,22 @@ pub fn undrawn_notice(
             "Some objects aren't shown here. They remain in the file.".to_owned()
         };
     }
+    // Only the link is stored. Keep the promise about embedded objects
+    // separate from the sentence about linked pictures.
+    if entries.len() > 1 {
+        if let Some(index) = entries
+            .iter()
+            .position(|(kind, _)| *kind == nosos_core::UndrawnKind::LinkedPicture)
+        {
+            let mut objects = entries;
+            let linked = objects.remove(index);
+            return format!(
+                "{} {}",
+                undrawn_notice(&objects, editing, arabic),
+                undrawn_notice(&[linked], editing, arabic)
+            );
+        }
+    }
     let total: usize = entries.iter().map(|(_, n)| *n).sum();
     let names: Vec<String> = entries
         .iter()
@@ -875,9 +891,9 @@ pub fn undrawn_notice(
                 }
             } else if total == 2 {
                 if editing {
-                    format!("{list} غير معروضتين هنا، ويبقى رابطاهما في المستند عند الحفظ.")
+                    format!("{list} غير معروضتان هنا، ويبقى رابطاهما في المستند عند الحفظ.")
                 } else {
-                    format!("{list} غير معروضتين هنا، لكن رابطيهما يبقيان في المستند كما هما.")
+                    format!("{list} غير معروضتان هنا، ورابطاهما يبقيان في المستند كما هما.")
                 }
             } else if editing {
                 format!("{list} غير معروضة هنا، وتبقى روابطها في المستند عند الحفظ.")
