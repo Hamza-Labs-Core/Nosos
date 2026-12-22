@@ -528,16 +528,15 @@ fn a12_main_part_from_package_rels() {
     eprintln!("{r:?}");
     assert!(r.is_ok());
 }
-// A13: Session exposes no truncation flag to the host (Bareed) -- compile-level check is manual; here we
-// check the notice is only on the last page.
+// A13: Truncation is flagged on the page without injecting a banner into page text.
 #[test]
 fn a13_truncation_notice_on_first_page() {
     let zalgo = format!("e{}", "\u{301}".repeat(600));
     let mut body = "<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(3);
     body.push_str(&format!("<w:p><w:r><w:t>{zalgo}</w:t></w:r></w:p>"));
     let pages = layout(&nosos_core::parse(&doc(&body)).unwrap()).unwrap();
-    let first_has = pages[0].text.contains("Display limit reached");
-    assert!(first_has);
+    assert!(pages[0].truncated);
+    assert!(!pages[0].text.contains("Display limit reached"));
 }
 
 fn pages(data: &[u8]) -> Vec<Page> {
@@ -629,13 +628,11 @@ fn alternate_and_groups() {
 }
 #[test]
 fn missing_fallback() {
-    assert!(
-        parse(&doc(
-            "<mc:AlternateContent><mc:Choice/></mc:AlternateContent>"
-        ))
-        .unwrap()
-        .truncated
-    )
+    let d = parse(&doc(
+        "<mc:AlternateContent><mc:Choice/></mc:AlternateContent>",
+    ))
+    .unwrap();
+    assert!(d.undrawn && !d.truncated);
 }
 #[test]
 fn odf_inventory() {
@@ -804,8 +801,10 @@ fn localized_notice() {
         "<w:p><w:r><w:t>body</w:t></w:r></w:p><w:p><w:r><w:t>{}</w:t></w:r></w:p>",
         "x".repeat(135000)
     )));
+    assert!(pp[0].truncated);
     assert!(
-        pp[0].lines.iter().any(|l| l.bounds.y < 24.) && pp[0].text.contains("بلغ العرض حدّ الأمان")
+        !pp[0].text.contains("Display limit reached") && !pp[0].text.contains("بلغ العرض حدّ الأمان"),
+        "notice must live in the window info bar, never inside the page"
     );
 }
 
@@ -830,8 +829,11 @@ fn table_paragraph_character_toggles() {
 }
 #[test]
 fn discarded_drawing_is_visible() {
-    let pp = pages(&doc("<w:p><w:drawing><v:unsupported/></w:drawing></w:p>"));
-    assert!(pp[0].truncated);
+    let bytes = doc("<w:p><w:drawing><v:unsupported/></w:drawing></w:p>");
+    let d = parse(&bytes).unwrap();
+    assert!(d.undrawn && !d.truncated);
+    let pp = layout(&d).unwrap();
+    assert!(pp[0].undrawn && !pp[0].truncated);
 }
 #[test]
 fn empty_choice_payload() {

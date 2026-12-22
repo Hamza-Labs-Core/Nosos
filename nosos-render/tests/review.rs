@@ -869,7 +869,8 @@ fn overflow_notice() {
     let p = rendered(doc(
         &"<w:p><w:r><w:t>ok</w:t><w:br w:type='page'/></w:r></w:p>".repeat(514),
     ));
-    assert!(p.first().unwrap().text.contains("Display limit reached"))
+    assert!(p.first().unwrap().truncated);
+    assert!(!p.first().unwrap().text.contains("Display limit reached"));
 }
 #[test]
 fn style_cycle() {
@@ -945,7 +946,8 @@ fn huge_xml_keeps_prefix() {
     }
     let pages = rendered(doc(&xml));
     assert!(pages[0].text.contains("opening"));
-    assert!(pages
+    assert!(pages.first().unwrap().truncated);
+    assert!(!pages
         .first()
         .unwrap()
         .text
@@ -1045,7 +1047,8 @@ fn style_parts_are_bounded() {
         ("word/styles.xml", &styles),
     ]));
     assert!(pages[0].text.contains("body"));
-    assert!(pages[0].text.contains("Display limit reached"));
+    assert!(pages[0].truncated);
+    assert!(!pages[0].text.contains("Display limit reached"));
 }
 
 #[test]

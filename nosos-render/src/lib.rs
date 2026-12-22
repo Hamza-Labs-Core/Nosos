@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CPU rasterizer for Nosos display lists.
-use nosos_core::{Color, Item, Page, Rect, Result};
+use nosos_core::{Color, Item, Page, PathCommand, Rect, Result};
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
-    FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
+    FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
 struct Outline(PathBuilder);
 impl OutlineBuilder for Outline {
@@ -180,6 +180,17 @@ impl Canvas {
         let c = [140, 150, 160];
         self.line([r.x, r.y], [r.x + r.w, r.y + r.h], c, 1.);
         self.line([r.x + r.w, r.y], [r.x, r.y + r.h], c, 1.);
+    }
+    /// A quiet placeholder card for an object the engine cannot draw yet
+    /// (such as a chart or SmartArt), keeping its space on the page.
+    fn quiet_placeholder(&mut self, r: Rect, fill: Color, border: Color) {
+        self.fill(r, fill);
+        let x2 = r.x + r.w;
+        let y2 = r.y + r.h;
+        self.line([r.x, r.y], [x2, r.y], border, 0.75);
+        self.line([x2, r.y], [x2, y2], border, 0.75);
+        self.line([x2, y2], [r.x, y2], border, 0.75);
+        self.line([r.x, y2], [r.x, r.y], border, 0.75);
     }
 }
 /// A rendered page, and whether all of it could be drawn.
@@ -400,6 +411,134 @@ pub fn render_display(
                 )
             }
             Item::Image(r, None) => canvas.placeholder(*r),
+            Item::Placeholder(r) => {
+                let fill = shade([242, 244, 247], false);
+                let border = ink([196, 203, 212], false);
+                canvas.quiet_placeholder(*r, fill, border);
+            }
+            Item::Path {
+                commands,
+                fill,
+                stroke,
+            } => {
+                let mut pb = PathBuilder::new();
+                for cmd in commands {
+                    match *cmd {
+                        PathCommand::MoveTo([x, y]) => pb.move_to(x, y),
+                        PathCommand::LineTo([x, y]) => pb.line_to(x, y),
+                        PathCommand::CubicTo([x1, y1], [x2, y2], [x3, y3]) => {
+                            pb.cubic_to(x1, y1, x2, y2, x3, y3)
+                        }
+                        PathCommand::Close => pb.close(),
+                    }
+                }
+                let Some(path) = pb.finish() else {
+                    continue;
+                };
+                let b = path.bounds();
+                let rect = Rect {
+                    x: b.left(),
+                    y: b.top(),
+                    w: b.width().max(1.),
+                    h: b.height().max(1.),
+                };
+                let Some(visible) = clip(rect, page.width, page.height) else {
+                    continue;
+                };
+                let t = Transform::from_scale(scale, scale);
+                if let Some(c) = fill {
+                    let cost = visible.w * visible.h * scale * scale + 64.;
+                    if spend(&mut canvas.budget.shapes, cost) {
+                        let color = if paper_colour(*c) {
+                            paper
+                        } else {
+                            shade(*c, false)
+                        };
+                        canvas
+                            .map
+                            .fill_path(&path, &paint(color), FillRule::Winding, t, None);
+                    } else {
+                        canvas.partial = true;
+                    }
+                }
+                if let Some(s) = stroke {
+                    let cost =
+                        (visible.w + visible.h) * scale * 4. + commands.len() as f32 * 8. + 64.;
+                    if spend(&mut canvas.budget.shapes, cost) {
+                        let color = if paper_colour(s.color) {
+                            paper
+                        } else {
+                            ink(s.color, false)
+                        };
+                        let axis_line = match commands.as_slice() {
+                            [PathCommand::MoveTo(a), PathCommand::LineTo(b)]
+                                if (a[1] - b[1]).abs() < 0.05 || (a[0] - b[0]).abs() < 0.05 =>
+                            {
+                                Some((*a, *b))
+                            }
+                            _ => None,
+                        };
+                        if let (Some((a, b)), false) = (axis_line, s.dash.is_empty()) {
+                            // Snap axis-aligned dashed/dotted lines to device pixels so
+                            // thin patterns (such as 0.5pt `1 1`) stay visibly dotted in
+                            // their true colour at 1x, 2x, and any subpixel coordinate.
+                            let p = paint(color);
+                            let thick = (s.width * scale).round().max(1.0);
+                            let horizontal = (a[1] - b[1]).abs() < 0.05;
+                            let dashes: Vec<f32> = s
+                                .dash
+                                .iter()
+                                .map(|&d| (d * scale).round().max(1.0))
+                                .collect();
+                            let (mut cur, end, fixed) = if horizontal {
+                                let lo = (a[0].min(b[0]) * scale).round().max(0.0);
+                                let hi = (a[0].max(b[0]) * scale).round().min(w as f32);
+                                let y = (a[1] * scale - thick * 0.5).round();
+                                (lo, hi, y)
+                            } else {
+                                let lo = (a[1].min(b[1]) * scale).round().max(0.0);
+                                let hi = (a[1].max(b[1]) * scale).round().min(h as f32);
+                                let x = (a[0] * scale - thick * 0.5).round();
+                                (lo, hi, x)
+                            };
+                            let mut idx = 0usize;
+                            while cur < end {
+                                let step = dashes[idx % dashes.len()];
+                                let next = (cur + step).min(end);
+                                if idx.is_multiple_of(2) && next > cur {
+                                    let seg = if horizontal {
+                                        tiny_skia::Rect::from_xywh(cur, fixed, next - cur, thick)
+                                    } else {
+                                        tiny_skia::Rect::from_xywh(fixed, cur, thick, next - cur)
+                                    };
+                                    if let Some(seg) = seg {
+                                        canvas.map.fill_rect(seg, &p, Transform::identity(), None);
+                                    }
+                                }
+                                cur = next;
+                                idx += 1;
+                            }
+                        } else {
+                            let dash = if s.dash.is_empty() {
+                                None
+                            } else {
+                                let min_pt = (1.0 / scale).max(0.1);
+                                let scaled: Vec<f32> =
+                                    s.dash.iter().map(|&d| d.max(min_pt)).collect();
+                                StrokeDash::new(scaled, 0.)
+                            };
+                            let st = Stroke {
+                                width: s.width.max(0.1),
+                                dash,
+                                ..Default::default()
+                            };
+                            canvas.map.stroke_path(&path, &paint(color), &st, t, None);
+                        }
+                    } else {
+                        canvas.partial = true;
+                    }
+                }
+            }
             Item::Link(..) => (),
         }
     }

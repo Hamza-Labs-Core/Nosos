@@ -433,6 +433,20 @@ mod tests {
         edit
     }
 
+    /// The copies found once a window is closed. On macOS and Linux a process
+    /// that another test starts at the same moment shares this one's locks
+    /// until it runs its own program, so a copy may need a second look.
+    fn after_close(folder: &Path, expected: usize) -> Vec<Recovered> {
+        let start = std::time::Instant::now();
+        loop {
+            let found = recovered(folder);
+            if found.len() >= expected || start.elapsed() > Duration::from_secs(5) {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn work_is_found_only_when_its_window_is_gone() {
         let folder = folder("recovery");
@@ -447,7 +461,7 @@ mod tests {
         assert!(recovered(&folder).is_empty());
         // It ends without saving or discarding, as in a crash.
         drop(window);
-        let mut found = recovered(&folder);
+        let mut found = after_close(&folder, 1);
         assert_eq!(found.len(), 1);
         let found = found.remove(0);
         assert_eq!(found.path.as_deref(), Some(path));
@@ -496,14 +510,17 @@ mod tests {
             let (done, resume) = std::sync::mpsc::sync_channel(0);
             window.pause_after_idle = Some(done);
             window.copy(&typed(&long), None, None);
-            let busy = window.busy.clone();
+            let (busy, failed) = (window.busy.clone(), window.failed.clone());
             if discarded {
                 // Discarded or saved, and the window closes at once.
                 window.clear();
             }
             drop(window);
             assert!(!busy.load(Ordering::Acquire));
-            let found = recovered(&folder);
+            assert_eq!(*failed.lock().unwrap(), None);
+            // The worker is still held here, so a lock it kept would keep
+            // the copy hidden for good.
+            let found = after_close(&folder, usize::from(!discarded));
             resume.recv_timeout(Duration::from_secs(5)).unwrap();
             // Work that was neither saved nor discarded stays, whole.
             assert_eq!(found.len(), usize::from(!discarded), "{discarded}");

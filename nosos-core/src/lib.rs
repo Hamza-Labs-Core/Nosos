@@ -9,6 +9,7 @@ mod parse;
 mod patch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
@@ -83,6 +84,135 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
+    /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
+    pub field: Option<PageField>,
+    /// `true` on the second and later runs of a multi-run page field result so
+    /// dynamic evaluation replaces the whole field once without duplicating it.
+    pub field_continuation: bool,
+    /// Vector graphics (e.g. VML shapes, dividers, and text boxes) and quiet
+    /// placeholders attached to a paragraph.
+    pub graphics: Option<Arc<[Graphic]>>,
+}
+
+/// Kind of object in a document that the engine cannot draw yet.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UndrawnKind {
+    Chart,
+    SmartArt,
+    Shape,
+    Drawing,
+    EmbeddedObject,
+    LinkedPicture,
+}
+
+/// Why a document or page is incomplete.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TruncationKind {
+    #[default]
+    None,
+    /// A local piece (such as a tall header, footnote, picture, or oversized
+    /// paragraph) could not be laid out, while every page of the document is present.
+    LocalOmission,
+    /// Layout stopped early after hitting a page or work budget limit.
+    LayoutStopped,
+    /// The file itself was not read in full; editing and saving are disabled.
+    IncompleteRead,
+}
+
+/// Dynamic field evaluated per page during layout.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageField {
+    Page,
+    NumPages,
+}
+
+/// A single command in a vector path, in local graphic points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PathCommand {
+    MoveTo([f32; 2]),
+    LineTo([f32; 2]),
+    CubicTo([f32; 2], [f32; 2], [f32; 2]),
+    Close,
+}
+
+/// Stroke appearance for a vector path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeStyle {
+    pub color: Color,
+    pub width: f32,
+    /// Dash/gap lengths in points (empty means solid).
+    pub dash: Vec<f32>,
+}
+
+/// A filled and/or stroked vector path, relative to its graphic's origin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorPath {
+    pub commands: Vec<PathCommand>,
+    pub fill: Option<Color>,
+    pub stroke: Option<StrokeStyle>,
+}
+
+/// Reference coordinate origin for an anchored graphic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AnchorRef {
+    Page,
+    Margin,
+    #[default]
+    Paragraph,
+}
+
+/// Text wrapping mode for an anchored graphic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WrapMode {
+    #[default]
+    None,
+    TopAndBottom,
+}
+
+/// How a graphic is positioned relative to its paragraph or page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GraphicPlacement {
+    Inline,
+    Anchored {
+        x: f32,
+        y: f32,
+        ref_x: AnchorRef,
+        ref_y: AnchorRef,
+        wrap: WrapMode,
+        wrap_top: f32,
+        wrap_bottom: f32,
+        behind: bool,
+    },
+}
+
+/// Text box content inside a vector graphic (e.g. VML `v:textbox` / `w:txbxContent`).
+#[derive(Clone, Debug)]
+pub struct GraphicTextBox {
+    /// Local box `(x, y, w, h)` relative to the graphic origin, after applying `inset`.
+    pub rect: Rect,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+/// A vector graphic (such as VML) or a quiet placeholder for an undrawn object.
+#[derive(Clone, Debug)]
+pub struct Graphic {
+    pub width: f32,
+    pub height: f32,
+    pub placement: GraphicPlacement,
+    pub paths: Vec<VectorPath>,
+    pub textboxes: Vec<GraphicTextBox>,
+    /// When `Some`, this graphic is a quiet placeholder for an undrawn object.
+    pub placeholder: Option<UndrawnKind>,
+    /// Byte offset in the owning paragraph's text where this graphic appeared.
+    pub text_offset: usize,
+    /// The source contains undrawn content, possibly in a sibling or an
+    /// alternate branch. Deleting surrounding text must retain this graphic.
+    pub preserve_on_text_edit: bool,
+    /// Byte offset of the source object in the main document XML (`0` if synthetic or non-main).
+    pub source_id: usize,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -183,10 +313,14 @@ pub struct Document {
     pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
     /// DOCX picture bullets (`w:numPicBullet`), which list levels name by id.
     pub picture_bullets: Vec<PictureBullet>,
-    /// `truncated` is set only because objects the engine does not draw, such
-    /// as charts and shapes, were left out of the view. The text is whole and
-    /// [`origin`](Self::origin) keeps the objects, so it can be edited and saved.
+    /// One or more objects the engine does not draw, such as charts and shapes,
+    /// were left out of the view. The text is whole and [`origin`](Self::origin)
+    /// keeps the objects, so it can be edited and saved.
     pub undrawn: bool,
+    /// Kinds of undrawn objects present in the document, deduplicated in encounter order.
+    pub undrawn_kinds: Vec<UndrawnKind>,
+    /// Count of undrawn objects per kind, in encounter order.
+    pub undrawn_counts: Vec<(UndrawnKind, usize)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,
@@ -326,9 +460,10 @@ impl Document {
             .is_some_and(|origin| patch::editing_restricted(&origin.0))
     }
 
-    /// Part of the text is missing, so an edit or a save could lose it.
-    pub(crate) fn incomplete(&self) -> bool {
-        self.truncated && !(self.undrawn && self.origin.is_some())
+    /// Part of the text is missing because the file was not read in full,
+    /// so an edit or a save could lose it.
+    pub fn incomplete(&self) -> bool {
+        self.truncated
     }
 }
 
