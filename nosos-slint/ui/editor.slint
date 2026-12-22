@@ -169,6 +169,20 @@ export component DocumentEditor inherits Rectangle {
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
+    pure function status-bar-text(page: int, pages: int, words: int, ar: bool) -> string {
+        if ar {
+            return "الصفحة " + (page + 1) + " من " + pages + " · " + (
+                words == 0 ? "0 كلمات" :
+                words == 1 ? "كلمة واحدة" :
+                words == 2 ? "كلمتان" :
+                (Math.mod(words, 100) >= 3 && Math.mod(words, 100) <= 10) ? (words + " كلمات") :
+                (words + " كلمة")
+            );
+        }
+        return "Page " + (page + 1) + " of " + pages + " · " + (
+            words == 1 ? "1 word" : (words + " words")
+        );
+    }
     callback hit(float,float,bool);
     pure callback thumbnail(int,bool,int) -> image;
     background: Tokens.panel;
@@ -282,7 +296,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 43, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
         { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
         { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
-        { id: 46, ar: "اسم المؤلف في التغييرات المتعقبة…", en: "Author name for tracked changes…" },
+        { id: 46, ar: "اسم المؤلف في التغييرات المتعقّبة…", en: "Author name for tracked changes…" },
         { id: 47, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
     ];
     // What each row of `commands` dispatches, in the same order.
@@ -814,8 +828,7 @@ export component DocumentEditor inherits Rectangle {
             Rectangle { y: 0px; height: 1px; background: root.p.outer; }
             Text {
                 x: root.at(14px,self.width); width: 178px;
-                text: root.ar ? "صفحة " + (root.state.page+1) + " من " + root.state.pages + "    " + root.state.words + " كلمة" :
-                    "Page " + (root.state.page+1) + " of " + root.state.pages + "    " + root.state.words + " words";
+                text: root.status-bar-text(root.state.page, root.state.pages, root.state.words, root.ar);
                 color: root.p.muted; font-size: 11.5px;
                 horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
             }
@@ -890,8 +903,8 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: box.recover ? root.recovered :
                     root.dialog == "close" ? root.state.name :
-                    root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
-                    root.ar ? "اختر مسارًا جديدًا. لن يتم استبدال الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+                    root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
+                    root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
             }
             Rectangle {
                 visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;

@@ -9,7 +9,7 @@ import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slin
 export { Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, Highlight, SheetSize, EditorState, PaperMark, OutlineItem }
 
 export component ViewerWindow inherits Window {
-    title: (view.doc-title == "" ? "" : view.doc-title + " · ") + "نصوص  ·  Nosos";
+    title: (view.doc-title == "" ? "" : view.doc-title + " · ") + (view.rtl ? "نصوص" : "Nosos");
     default-font-family: Tokens.font;
     icon: @image-url("../../assets/logo.png");
     preferred-width: 990px;
@@ -131,7 +131,7 @@ export component ViewerWindow inherits Window {
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
-    title: (state.dirty ? "• " : "") + state.name + " · نصوص Nosos";
+    title: (state.dirty ? "• " : "") + state.name + (view.ui-rtl ? " · نصوص" : " · Nosos");
     preferred-width: 1360px; preferred-height: 840px;
     default-font-family: Tokens.font;
     min-width: 900px; min-height: 530px;

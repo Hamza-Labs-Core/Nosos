@@ -1061,7 +1061,7 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
             format: Format::default(),
             runs: vec![Run {
                 format: f,
-                text: "Document truncated · تم اقتطاع المستند".into(),
+                text: "Display limit reached · بلغ العرض حدّ الأمان".into(),
                 picture: None,
             }],
         };

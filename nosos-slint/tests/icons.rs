@@ -276,7 +276,7 @@ fn viewer_buttons_are_icons_with_tooltips() {
         (
             true,
             [
-                "عن نصوص",
+                "حول نصوص",
                 "نسخ (Ctrl+C)",
                 "تصغير العرض",
                 "ملاءمة العرض",

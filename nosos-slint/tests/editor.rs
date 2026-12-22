@@ -512,7 +512,7 @@ fn save_as_and_export_refused_inside_default_install_dir() {
     assert!(ui.get_state().dirty);
     assert!(!inside_txt.exists());
     assert!(
-        ui.get_notice().contains("مجلد تثبيت نصوص"),
+        ui.get_notice().contains("مجلد تثبيت «نصوص»"),
         "expected AR install-dir refusal notice, got: {}",
         ui.get_notice()
     );

@@ -312,7 +312,7 @@ fn blocked_install_dir_message(lang: Lang) -> &'static str {
             "This document is saved inside the Nosos installation folder and would be deleted by the update. Save a copy elsewhere before updating."
         }
         Lang::Ar => {
-            "هذا المستند محفوظ داخل مجلد تثبيت نصوص وسيُحذف عند التحديث. احفظ نسخة منه في مجلد آخر قبل التحديث."
+            "هذا المستند محفوظ داخل مجلد تثبيت «نصوص» وسيُحذف عند التحديث. احفظ نسخة منه في مجلد آخر قبل التحديث."
         }
     }
 }
@@ -323,7 +323,7 @@ fn blocked_install_dir_docs_message(lang: Lang) -> &'static str {
             "User documents were found inside the Nosos installation folder and would be deleted by the update. Move them to another folder before updating."
         }
         Lang::Ar => {
-            "تم العثور على مستندات مستخدم داخل مجلد تثبيت نصوص وستُحذف عند التحديث. انقلها إلى مجلد آخر قبل التحديث."
+            "عُثر على مستندات مستخدم داخل مجلد تثبيت «نصوص» وستُحذف عند التحديث. انقلها إلى مجلد آخر قبل التحديث."
         }
     }
 }
@@ -334,7 +334,7 @@ fn blocked_install_dir_scan_incomplete_message(lang: Lang) -> &'static str {
             "Could not verify that the Nosos installation folder is free of user documents. Check the folder and move any documents elsewhere before updating."
         }
         Lang::Ar => {
-            "تعذّر التحقق من خلو مجلد تثبيت نصوص من مستندات المستخدم. افحص المجلد وانقل أي مستندات إلى مجلد آخر قبل التحديث."
+            "تعذّر التحقق من خلو مجلد تثبيت «نصوص» من مستندات المستخدم. افحص المجلد وانقل أي مستندات إلى مجلد آخر قبل التحديث."
         }
     }
 }
@@ -342,7 +342,7 @@ fn blocked_install_dir_scan_incomplete_message(lang: Lang) -> &'static str {
 fn format_manual_reopen_after_update(lang: Lang) -> String {
     match lang {
         Lang::Ar => {
-            "تم تثبيت التحديث، لكن تعذّر إعادة فتح نصوص تلقائيًا. أغلق نصوص وأعد فتحه لاستخدام الإصدار الجديد."
+            "ثُبّت التحديث، لكن تعذّرت إعادة فتح التطبيق تلقائيًا. أغلقه وأعد فتحه لاستخدام الإصدار الجديد."
                 .to_owned()
         }
         Lang::En => {
@@ -2559,7 +2559,7 @@ mod tests {
         let ar = model.banner_view();
         assert_eq!(ar.phase, UpdatePhase::Blocked);
         assert!(
-            ar.message.contains("مجلد تثبيت نصوص") && ar.message.contains("مجلد آخر"),
+            ar.message.contains("مجلد تثبيت «نصوص»") && ar.message.contains("مجلد آخر"),
             "unexpected AR blocked message: {}",
             ar.message
         );
@@ -2575,7 +2575,7 @@ mod tests {
         model.handoff_aborted_install_dir();
         assert!(!model.is_installing());
         assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
-        assert!(model.banner_view().message.contains("مجلد تثبيت نصوص"));
+        assert!(model.banner_view().message.contains("مجلد تثبيت «نصوص»"));
     }
 
     #[test]
@@ -2898,7 +2898,7 @@ mod tests {
         assert!(model
             .banner_view()
             .message
-            .contains("تم العثور على مستندات مستخدم"));
+            .contains("عُثر على مستندات مستخدم"));
         model.set_lang(Lang::En);
         assert!(model
             .banner_view()
@@ -2954,7 +2954,7 @@ mod tests {
         assert!(model
             .banner_view()
             .message
-            .contains("تم العثور على مستندات مستخدم"));
+            .contains("عُثر على مستندات مستخدم"));
 
         // 2. ProductionUpdateBackend::handoff aborts at the pre-replacement boundary BEFORE
         // touching the staged installer (which doesn't even exist on disk here).
@@ -2980,7 +2980,7 @@ mod tests {
         assert!(model
             .banner_view()
             .message
-            .contains("تم العثور على مستندات مستخدم"));
+            .contains("عُثر على مستندات مستخدم"));
         model.set_lang(Lang::En);
         assert!(model
             .banner_view()
@@ -3235,7 +3235,7 @@ mod tests {
         let ar_view = unix_model.banner_view();
         assert_eq!(ar_view.phase, UpdatePhase::Latest);
         assert!(
-            ar_view.message.contains("أغلق نصوص وأعد فتحه"),
+            ar_view.message.contains("أغلقه وأعد فتحه"),
             "expected AR manual-reopen notice, got: {}",
             ar_view.message
         );
