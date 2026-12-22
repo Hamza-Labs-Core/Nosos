@@ -23,7 +23,7 @@ slint::include_modules!();
 pub use nosos_core;
 
 fn document_fonts() -> Result<()> {
-    nosos_text::register_alexandria(ALEXANDRIA).map_err(|_| "invalid Alexandria font")
+    nosos_text::register_alexandria(&ALEXANDRIA).map_err(|_| "invalid Alexandria font")
 }
 pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
@@ -1415,4 +1415,18 @@ fn white_table_rules_follow_dark_paper_even_over_a_coloured_cell() {
             assert_ne!(pixel(x, 16), paper);
         }
     }
+}
+
+#[test]
+fn alexandria_has_one_backing_array() {
+    document_fonts().unwrap();
+    let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    // Search for the complete face. Skip near-matches in unrelated resources.
+    let mut copies = 0;
+    for (i, &byte) in binary.iter().enumerate() {
+        if byte == ALEXANDRIA[0] && binary[i..].starts_with(&ALEXANDRIA) {
+            copies += 1;
+        }
+    }
+    assert_eq!(copies, 1);
 }
