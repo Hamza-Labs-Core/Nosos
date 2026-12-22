@@ -521,7 +521,8 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(tool,""); }
             }
             Action {
-                x: root.at(428px,self.width); y: 8px; width: 72px; disclosure: true; height: 30px; p: root.p;
+                x: root.at(424px,self.width); y: 8px; width: 68px; height: 30px;
+                disclosure: true; p: root.p;
                 label: root.ar ? "المزيد" : "More"; active: root.more-open;
                 clicked => { root.more-open = !root.more-open; }
             }
