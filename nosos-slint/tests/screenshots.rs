@@ -444,14 +444,32 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
             }
             let mode = if dark { 1 } else { -1 };
             view.set_choice(mode);
-            save(surface, &folder.join(format!("editor-{lang}-{theme}.png")));
+            let size = slint::LogicalSize::new(1280., 800.);
+            for (view_name, scale_factor) in [("editor", 1.), ("retina", 2.)] {
+                surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+                let physical = size.to_physical(scale_factor);
+                surface.set_size(physical);
+                surface.dispatch_event(WindowEvent::Resized { size });
+                ui.invoke_command("paper-preview".into(), "".into());
+                save(
+                    surface,
+                    &folder.join(format!("{view_name}-{lang}-{theme}.png")),
+                );
+                assert_eq!(surface.size(), physical);
+                // The renderer rounds the scale to the nearest 1/128.
+                let scale = (1.24 * scale_factor * 128.).round() / 128.;
+                assert_eq!(
+                    ui.get_paper().size().width,
+                    (pages[0].width * scale).ceil() as u32
+                );
+            }
             assert_eq!(view.get_active(), mode.max(0));
             let stop = std::sync::atomic::AtomicBool::new(false);
             let rendered = match maktab_kit::paper::theme(mode) {
-                None => nosos_render::render_checked(&pages[0], 2., &stop),
+                None => nosos_render::render_checked(&pages[0], 4., &stop),
                 Some(p) => nosos_render::render_display(
                     &pages[0],
-                    2.,
+                    4.,
                     &stop,
                     p.page,
                     |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
@@ -461,6 +479,7 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
             .unwrap();
             assert!(!rendered.partial);
             let page = rendered.pixmap;
+            assert_eq!((page.width(), page.height()), (2480, 2400));
             let file =
                 std::fs::File::create(folder.join(format!("report-{lang}-{theme}.png"))).unwrap();
             let mut encoder =
@@ -473,12 +492,16 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                 .write_image_data(page.data())
                 .unwrap();
             // Fit this report in the short window with the editor's zoom commands.
-            surface.set_size(PhysicalSize::new(1024, 700));
+            let compact = slint::LogicalSize::new(1024., 700.);
+            surface.set_size(compact.to_physical(2.));
+            surface.dispatch_event(WindowEvent::Resized { size: compact });
             for _ in 0..3 {
                 ui.invoke_dispatch("zoom".into(), "-10".into());
             }
             assert_eq!(ui.get_state().zoom, 70);
             save(surface, &folder.join(format!("compact-{lang}-{theme}.png")));
+            assert_eq!(surface.size(), PhysicalSize::new(2048, 1400));
+            surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
             for _ in 0..3 {
                 ui.invoke_dispatch("zoom".into(), "10".into());
             }
