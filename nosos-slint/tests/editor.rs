@@ -532,6 +532,7 @@ fn inspector_captions_show_only_the_active_language() {
         .unwrap()
         .attach(&ui);
     ui.show().unwrap();
+    ui.set_inspector_open(true);
     let ar = ["الخط", "الفقرة", "لون النص"];
     let en = ["Typography", "Paragraph", "Ink"];
 
