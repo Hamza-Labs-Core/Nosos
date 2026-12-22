@@ -247,12 +247,12 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             || m.starts_with("failed to create temporary")
             || m.starts_with("failed to allocate") =>
         (
-            "تعذر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
+            "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
         ),
         crate::settings::AUTHOR_NOT_KEPT => (
-            "تعذر حفظ اسم المؤلف. يبقى اسم التغييرات كما كان.",
-            "The author name could not be kept. Changes keep the name they had.",
+            "تعذّر حفظ اسم المؤلف. سيبقى الاسم السابق ظاهرًا مع التغييرات المتعقّبة.",
+            "Couldn't save the author name. Tracked changes will still show the previous name.",
         ),
         "some objects are not shown" => (
             "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
@@ -279,7 +279,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "The author turned on \"Restrict editing\" in Word, so this document opens read-only. You can save a copy of it.",
         ),
         "the recovered copy cannot be opened" => (
-            "تعذر فتح النسخة المستعادة. بقيت في مكانها.",
+            "تعذّر فتح النسخة المستعادة. بقيت في مكانها.",
             "The recovered copy could not be opened. It was left in place.",
         ),
         "save as .docm" => (
@@ -287,7 +287,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "The document has macros. Choose a name that ends with .docm",
         ),
         INSTALL_DIR_SAVE_ERROR => (
-            "لا يمكن حفظ المستندات داخل مجلد تثبيت نصوص لأن التحديثات تستبدل هذا المجلد. اختر مجلدًا آخر مثل المستندات.",
+            "لا يمكن حفظ المستندات داخل مجلد تثبيت «نصوص» لأن التحديثات تستبدل هذا المجلد. اختر مجلدًا آخر مثل «المستندات».",
             "Documents cannot be saved inside the Nosos installation folder because updates replace it. Choose another folder such as Documents.",
         ),
         m if m.contains("content control") => (
@@ -318,7 +318,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             || m.contains("cannot be edited safely")
             || m.contains("would not read back") =>
         (
-            "تعذر حفظ هذا التعديل دون الإضرار بالملف، فلم يُكتب شيء. تراجع عن آخر تعديل ثم احفظ.",
+            "تعذّر حفظ هذا التعديل دون الإضرار بالملف، فلم يُكتب شيء. تراجع عن آخر تعديل ثم احفظ.",
             "This change could not be saved without harm to the file, so nothing was written. Undo the last edit, then save.",
         ),
         _ => return None,
@@ -474,9 +474,9 @@ impl EditorController {
             .as_deref()
             .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         if arabic {
-            format!("توقف الحفظ في منتصفه، وتعذرت إعادة الملف السابق إلى مكانه. نسخته السابقة محفوظة باسم: {at} . تعديلاتك ما زالت هنا: احفظها باسم جديد.")
+            format!("توقّف الحفظ وتعذّرت استعادة الملف في مكانه. ستجد النسخة السابقة هنا: \u{2068}{at}\u{2069}. تعديلاتك ما زالت مفتوحة؛ احفظها باسم جديد.")
         } else {
-            format!("The save stopped halfway, and the previous file could not be put back. Your previous version is kept as: {at} . Your changes are still here: save them under a new name.")
+            format!("Saving stopped and the previous file couldn't be restored in place. Find it at {at}. Your changes are still open; save them under a new name.")
         }
     }
 
@@ -2804,7 +2804,16 @@ mod tests {
         let en = explained(INSTALL_DIR_SAVE_ERROR, false).expect("EN explanation");
         let ar = explained(INSTALL_DIR_SAVE_ERROR, true).expect("AR explanation");
         assert!(en.contains("installation folder"));
-        assert!(ar.contains("مجلد تثبيت نصوص"));
+        assert!(ar.contains("مجلد تثبيت «نصوص»"));
+
+        // Dynamic placeholders match between Arabic and English messages.
+        ctrl.stranded = Some(PathBuf::from("backup-prev.docx"));
+        assert!(ctrl.stranded_text(false).contains("backup-prev.docx"));
+        assert!(ctrl.stranded_text(true).contains("backup-prev.docx"));
+        ctrl.copy_folder = Some(PathBuf::from("recovery-dir"));
+        ctrl.copy_failure = Some(Failure::Folder);
+        assert!(ctrl.no_copy(false).contains("recovery-dir"));
+        assert!(ctrl.no_copy(true).contains("recovery-dir"));
 
         // Saving outside the managed install directory succeeds cleanly.
         let outside_docx = safe_dir.join("draft.docx");

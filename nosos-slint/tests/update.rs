@@ -953,7 +953,7 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
         assert!(ui.get_ui_rtl());
         assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
         assert!(
-            ui.get_update_message().contains("مجلد تثبيت نصوص"),
+            ui.get_update_message().contains("مجلد تثبيت «نصوص»"),
             "expected AR install-dir block notice, got: {}",
             ui.get_update_message()
         );
@@ -1295,9 +1295,7 @@ fn pre_existing_nested_install_dir_docs_block_handoff_even_for_outside_doc() {
 
         ui.invoke_dispatch("language".into(), "".into());
         assert!(ui.get_ui_rtl());
-        assert!(ui
-            .get_update_message()
-            .contains("تم العثور على مستندات مستخدم"));
+        assert!(ui.get_update_message().contains("عُثر على مستندات مستخدم"));
 
         // Moving the nested doc out of install_dir unblocks Retry cleanly.
         std::fs::remove_file(&nested_doc).unwrap();
@@ -1602,7 +1600,7 @@ fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks
         assert!(ui.get_ui_rtl());
         assert_eq!(ui.get_update_phase(), UpdatePhase::Latest);
         assert!(
-            ui.get_update_message().contains("أغلق نصوص وأعد فتحه"),
+            ui.get_update_message().contains("أغلقه وأعد فتحه"),
             "expected AR close-and-reopen notice after language toggle, got: {}",
             ui.get_update_message()
         );

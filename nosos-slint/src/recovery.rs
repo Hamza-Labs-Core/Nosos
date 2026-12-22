@@ -375,17 +375,33 @@ pub(crate) fn ago(when: SystemTime, arabic: bool) -> String {
         let many = if count == 1 { "" } else { "s" };
         return format!("{count} {unit}{many} ago");
     }
-    let [one, two, few, many] = [
-        ["دقيقة", "دقيقتين", "دقائق", "دقيقة"],
-        ["ساعة", "ساعتين", "ساعات", "ساعة"],
-        ["يوم", "يومين", "أيام", "يومًا"],
+    let forms = [
+        crate::plural::ArabicForms {
+            zero: "قبل لحظات",
+            one: "قبل دقيقة",
+            two: "قبل دقيقتين",
+            few: "قبل {n} دقائق",
+            many: "قبل {n} دقيقة",
+            other: "قبل {n} دقيقة",
+        },
+        crate::plural::ArabicForms {
+            zero: "قبل لحظات",
+            one: "قبل ساعة",
+            two: "قبل ساعتين",
+            few: "قبل {n} ساعات",
+            many: "قبل {n} ساعة",
+            other: "قبل {n} ساعة",
+        },
+        crate::plural::ArabicForms {
+            zero: "قبل لحظات",
+            one: "قبل يوم",
+            two: "قبل يومين",
+            few: "قبل {n} أيام",
+            many: "قبل {n} يومًا",
+            other: "قبل {n} يوم",
+        },
     ][unit];
-    match count {
-        1 => format!("قبل {one}"),
-        2 => format!("قبل {two}"),
-        3..=10 => format!("قبل {count} {few}"),
-        _ => format!("قبل {count} {many}"),
-    }
+    forms.format(count)
 }
 
 #[cfg(test)]
@@ -582,9 +598,26 @@ mod tests {
         assert_eq!(ago(at(0), false), "a moment ago");
         assert_eq!(ago(at(1), false), "1 minute ago");
         assert_eq!(ago(at(125), false), "2 hours ago");
+        assert_eq!(ago(at(0), true), "قبل لحظات");
+        assert_eq!(ago(at(1), true), "قبل دقيقة");
         assert_eq!(ago(at(2), true), "قبل دقيقتين");
+        assert_eq!(ago(at(3), true), "قبل 3 دقائق");
         assert_eq!(ago(at(7), true), "قبل 7 دقائق");
+        assert_eq!(ago(at(11), true), "قبل 11 دقيقة");
         assert_eq!(ago(at(25), true), "قبل 25 دقيقة");
+        assert_eq!(ago(at(1440), true), "قبل يوم");
+        assert_eq!(ago(at(2 * 1440), true), "قبل يومين");
         assert_eq!(ago(at(3 * 1440), true), "قبل 3 أيام");
+        assert_eq!(ago(at(11 * 1440), true), "قبل 11 يومًا");
+        assert_eq!(ago(at(100 * 1440), true), "قبل 100 يوم");
+        assert_eq!(ago(at(101 * 1440), true), "قبل 101 يوم");
+        assert_eq!(ago(at(105 * 1440), true), "قبل 105 أيام");
+        assert_eq!(ago(at(111 * 1440), true), "قبل 111 يومًا");
+        // Counts 3, 11, 100 keep matching numeric values in both languages.
+        for days in [3u64, 11, 100] {
+            let n = days.to_string();
+            assert!(ago(at(days * 1440), false).contains(&n));
+            assert!(ago(at(days * 1440), true).contains(&n));
+        }
     }
 }

@@ -163,7 +163,7 @@ export component DocumentViewer inherits Rectangle {
         { id: 5, ar: "تصغير العرض", en: "Zoom out" },
         { id: 6, ar: "ملاءمة العرض", en: "Fit width" },
         { id: 7, ar: root.dark ? "المظهر الفاتح" : "المظهر الداكن", en: root.dark ? "Light theme" : "Dark theme" },
-        { id: 8, ar: "عن نصوص", en: "About Nosos" },
+        { id: 8, ar: "حول نصوص", en: "About Nosos" },
         { id: 9, ar: "فتح مكتب", en: "Open Maktab" },
         { id: 10, ar: "فتح جداول", en: "Open Jadawel" },
         { id: 11, ar: "فتح شرائح", en: "Open Shara2e7" },
@@ -299,7 +299,7 @@ export component DocumentViewer inherits Rectangle {
                 padding-left: 10px;
                 padding-right: 10px;
                 alignment: stretch;
-                if root.rtl: IconButton { icon: AppIcons.info; text: "عن نصوص"; clicked => { root.about(); } }
+                if root.rtl: IconButton { icon: AppIcons.info; text: "حول نصوص"; clicked => { root.about(); } }
                 if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
                 if root.rtl: IconButton { icon: AppIcons.zoom-out; text: "تصغير العرض"; clicked => { root.zoom-out(); } }
                 if root.rtl: IconButton { icon: NososIcons.fit-width; text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
