@@ -271,6 +271,10 @@ pub fn render_display(
     // One outline for every repeat of a glyph, with its bounds in font units.
     let mut outlines = std::collections::HashMap::new();
     let mut drawn = 0usize;
+    // White rules often erase the seams between cells. Paint them in the
+    // page colour even over a tinted fill. Leave text and markers alone.
+    // The white output path must preserve exact RGB values, including ivory.
+    let paper_colour = |c: Color| paper != [255; 3] && c.iter().all(|&v| v >= 248);
     let mut marked = false;
     for item in &page.items {
         if stopped() {
@@ -320,14 +324,23 @@ pub fn render_display(
                         .fill_path(path, &p, FillRule::Winding, transform, None)
                 }
             }
-            Item::Line(a, b, c) => canvas.line(*a, *b, ink(*c, marked), 0.7),
+            Item::Line(a, b, c) => {
+                let rule = if paper_colour(*c) {
+                    paper
+                } else {
+                    ink(*c, marked)
+                };
+                canvas.line(*a, *b, rule, 0.7);
+            }
             Item::Highlight(r, c) => {
                 marked = true;
                 canvas.fill(*r, shade(*c, true));
             }
             Item::Rect(r, c) => canvas.fill(
                 *r,
-                if r.w.min(r.h) <= 1.5 {
+                if paper_colour(*c) {
+                    paper
+                } else if r.w.min(r.h) <= 1.5 {
                     ink(*c, false)
                 } else {
                     shade(*c, false)

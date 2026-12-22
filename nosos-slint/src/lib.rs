@@ -1358,3 +1358,56 @@ fn partial_notice_is_in_the_viewer() {
         assert!(ui.contains(notice), "{notice:?} is not in the viewer");
     }
 }
+
+#[test]
+fn white_table_rules_follow_dark_paper_even_over_a_coloured_cell() {
+    use nosos_core::Item;
+    let mut page = nosos_core::layout(&nosos_core::Document::default())
+        .unwrap()
+        .remove(0);
+    page.width = 64.;
+    page.height = 40.;
+    let white = [255; 3];
+    let ivory = [252, 250, 248];
+    let blue = [15, 80, 170];
+    let rect = |x, y, w, h, c| Item::Rect(Rect { x, y, w, h }, c);
+    let rule = |x, c| Item::Line([x, 4.], [x, 36.], c);
+    // A two-cell table with white rules and a smaller table in its blue cell.
+    page.items = vec![
+        rect(4., 4., 20., 32., white),
+        rect(24., 4., 36., 32., blue),
+        rule(4., white),
+        rule(24., white),
+        rule(60., white),
+        Item::Line([4., 4.], [60., 4.], white),
+        Item::Line([4., 36.], [60., 36.], white),
+        rect(28., 8., 28., 1., ivory),
+        rect(28., 26., 28., 6., ivory),
+        rule(36., white),
+        rule(44., ivory),
+        rule(12., [0; 3]),
+        rule(18., blue),
+    ];
+    let stop = AtomicBool::new(false);
+    for mode in 0..=3 {
+        let rendered = display(&page, 4., &stop, mode).unwrap();
+        let pixel = |x: u32, y: u32| {
+            let p = rendered.pixmap.pixel(x * 4u32, y * 4u32).unwrap();
+            [p.red(), p.green(), p.blue()]
+        };
+        let theme = maktab_kit::paper::theme(mode);
+        let paper = theme.map_or(white, |p| p.page);
+        for x in [4, 8, 24, 36, 60] {
+            assert_eq!(pixel(x, 16), paper);
+        }
+        let pale = if mode == 0 { ivory } else { paper };
+        assert_eq!(pixel(44, 16), pale);
+        assert_eq!(pixel(32, 8), pale);
+        assert_eq!(pixel(32, 28), pale);
+        assert_eq!(pixel(32, 16), theme.map_or(blue, |p| p.shading(blue)));
+        for (x, colour) in [(12, [0; 3]), (18, blue)] {
+            assert_eq!(pixel(x, 16), theme.map_or(colour, |p| p.ink(colour)));
+            assert_ne!(pixel(x, 16), paper);
+        }
+    }
+}
