@@ -330,9 +330,21 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(items)).into()
 }
 
-fn render(page: &Page, scale: f32, dark: i32) -> Result<(Image, bool)> {
-    let k = super::job(0, page, scale, false).scale;
-    let rendered = super::display(page, k, &AtomicBool::new(false), dark)?;
+fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
+    // job caps the raster at 15 million pixels and 8000 pixels per side.
+    // If the extra detail exhausts a drawing budget, retry at the original zoom.
+    let base = super::job(0, page, scale, false).scale;
+    let target = super::job(0, page, scale * dpr, false).scale.max(base);
+    let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
+    let rendered = if target > base {
+        draw(target).ok().filter(|frame| !frame.partial)
+    } else {
+        None
+    };
+    let rendered = match rendered {
+        Some(frame) => frame,
+        None => draw(base)?,
+    };
     let map = rendered.pixmap;
     let pixels = super::Pixels::clone_from_slice(map.data(), map.width(), map.height());
     Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
@@ -663,16 +675,17 @@ impl EditorController {
                         if key != old {
                             let cached = previous.take().filter(|(k, _)| *k == key);
                             let next = cached.map(|(_, image)| image).or_else(|| {
-                                render(
-                                    editor.pages.get(old.1)?,
-                                    old.2 as f32 * 0.0124 * key.4,
-                                    mode,
-                                )
-                                .ok()
-                                .map(|v| v.0)
+                                render(editor.pages.get(old.1)?, old.2 as f32 * 0.0124, key.4, mode)
+                                    .ok()
+                                    .map(|v| v.0)
                             });
                             if let Some(image) = next {
-                                previous.replace(Some((old, ui.get_paper())));
+                                // Only retain a second palette at the same DPI, up to 16 MiB.
+                                let paper = ui.get_paper();
+                                let size = paper.size();
+                                if old.4 == key.4 && size.width * size.height <= 4 * 1024 * 1024 {
+                                    previous.replace(Some((old, paper)));
+                                }
                                 ui.set_paper(image);
                                 editor.frame = Some(key);
                             }
@@ -756,7 +769,7 @@ impl EditorController {
                 .and_then(|e| {
                     let page = e.pages.get(i as usize)?;
                     let dpr = viewer.upgrade()?.window().scale_factor();
-                    let (image, partial) = render(page, 132. * dpr / page.width, mode).ok()?;
+                    let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
                 })
                 .unwrap_or_default()
@@ -2033,7 +2046,7 @@ impl EditorController {
             ui.window().scale_factor(),
         );
         if self.frame != Some(key) {
-            let (image, partial) = render(page, self.zoom as f32 * 0.0124 * key.4, key.3)?;
+            let (image, partial) = render(page, self.zoom as f32 * 0.0124, key.4, key.3)?;
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
@@ -2164,6 +2177,38 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn largest_page_stays_complete_at_maximum_zoom_on_a_triple_density_screen() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::default(), "Large page", None, false)
+            .unwrap();
+        let mut doc = edit.document().clone();
+        doc.section.width = 2400.;
+        doc.section.height = 2400.;
+        let editor = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        let page = &editor.pages[0];
+        assert_eq!((page.width, page.height), (2400., 2400.));
+        let zoom = 250. * 0.0124;
+        let (base, partial) = render(page, zoom, 1., 0).unwrap();
+        assert!(!partial);
+        let size = base.size();
+        drop(base);
+        let (dense, partial) = render(page, zoom, 3., 0).unwrap();
+        assert!(!partial);
+        assert_eq!(dense.size(), size);
+        drop(dense);
+        let thumb = |dpr| {
+            render(page, 132. / page.width, dpr, 0)
+                .unwrap()
+                .0
+                .size()
+                .width
+        };
+        let small = thumb(1.);
+        assert!(thumb(3.) > small);
+        assert_eq!(thumb(1.), small);
+    }
 
     #[test]
     fn only_mail_programs_and_archives_hand_out_passing_copies() {
