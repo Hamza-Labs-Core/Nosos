@@ -1232,6 +1232,8 @@ fn blank_session(pages: usize) -> Session {
     };
     Session {
         truncated: false,
+        undrawn: false,
+        undrawn_kinds: Vec::new(),
         pages: Arc::new((0..pages).map(|_| page()).collect()),
         cache: Default::default(),
         selection: Selection::default(),
@@ -1436,6 +1438,8 @@ fn partial_render_reaches_the_session() {
     assert!(raster_with(&page, 1., &stop).unwrap().1);
     let mut s = Session {
         truncated: false,
+        undrawn: false,
+        undrawn_kinds: Vec::new(),
         pages: Arc::new(vec![page]),
         cache: Default::default(),
         selection: Selection::default(),
