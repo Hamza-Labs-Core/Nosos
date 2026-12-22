@@ -310,6 +310,9 @@ fn lines(
             }
         }
         h = h.max(size * MIN_LEADING);
+        if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
+            h = h.max(line.metrics.ascent + line.metrics.descent);
+        }
         let ends = text[line.range.clone()].ends_with('\u{c}');
         if ends {
             line.range.end -= 1;
@@ -521,7 +524,13 @@ impl<'a> Pager<'a> {
             dx,
         } = row;
         let x = x + dx;
-        let baseline = y + h * 0.69;
+        let baseline = y + if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
+            (h * 0.69)
+                .min(h - line.metrics.descent)
+                .max(line.metrics.ascent)
+        } else {
+            h * 0.69
+        };
         self.budget += line.glyphs.len() + 10;
         if self.budget > BUDGET {
             return Err("layout limit");

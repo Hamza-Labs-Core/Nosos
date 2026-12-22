@@ -340,6 +340,7 @@ fn render(page: &Page, scale: f32, dark: i32) -> Result<(Image, bool)> {
 
 impl EditorController {
     pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
+        super::document_fonts()?;
         edit.ensure_editable()?;
         let (pages, lines) = layout_for_editing(edit.document())?;
         if pages.iter().any(|p| p.truncated) {

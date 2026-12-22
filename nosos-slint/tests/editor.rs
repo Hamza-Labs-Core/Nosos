@@ -561,3 +561,61 @@ fn inspector_captions_show_only_the_active_language() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn alexandria_mixed_script_round_trip() {
+    use nosos_text::{measure, ttf_parser::GlyphId, Font, Span, Style};
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(true), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    let text = "بيبي فَنٌّ يُحَيِّي Studio 123";
+    send("font", "Alexandria");
+    send("text", text);
+    let bytes = nosos_core::write::write_docx(editor.borrow().session().document()).unwrap();
+    let reopened = nosos_core::parse(&bytes).unwrap();
+    let Block::Paragraph(p) = &reopened.blocks[0] else {
+        panic!()
+    };
+    let format = &p.runs[0].format;
+    assert_eq!(&*format.font, "Alexandria");
+    assert_eq!(&*format.cs_font, "Alexandria");
+    let mut widths = vec![];
+    for bold in [false, true] {
+        let font = Font::resolve("Alexandria", bold, false);
+        assert!(font.is_alexandria());
+        let span = Span {
+            range: 0..text.len(),
+            style: Style {
+                font,
+                size: 24.,
+                ..Default::default()
+            },
+        };
+        let line = measure(text, &[span], Default::default()).unwrap();
+        widths.push(line.width);
+        let face = font.try_face().unwrap();
+        let isolated = face.glyph_index('ب').unwrap().0;
+        assert!(line.glyphs.iter().any(|g| g.byte == 0 && g.id != isolated));
+        assert!(line.glyphs.iter().any(|g| g.advance == 0. && g.y != 0.));
+        let latin: Vec<_> = line
+            .glyphs
+            .iter()
+            .filter(|g| g.byte >= text.find("Studio").unwrap())
+            .map(|g| g.byte)
+            .collect();
+        assert!(latin.len() >= 9 && latin.windows(2).all(|w| w[0] < w[1]));
+        for g in line.glyphs {
+            assert_eq!(g.font, font);
+            assert_ne!(g.id, 0);
+            if let Some(b) = face.glyph_bounding_box(GlyphId(g.id)) {
+                let scale = g.size / f32::from(face.units_per_em());
+                assert!(f32::from(b.y_max) * scale - g.y <= line.metrics.ascent + 0.01);
+                assert!(g.y - f32::from(b.y_min) * scale <= line.metrics.descent + 0.01);
+            }
+        }
+    }
+    assert_ne!(widths[0], widths[1]);
+}

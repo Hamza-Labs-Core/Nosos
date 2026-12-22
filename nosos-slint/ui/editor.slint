@@ -754,7 +754,7 @@ export component DocumentEditor inherits Rectangle {
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
-                            choices: ["Noto Naskh Arabic","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
+                            choices: ["Noto Naskh Arabic","Alexandria","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                             hint: root.ar ? "نوع الخط" : "Font family";
                             value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
                         }
