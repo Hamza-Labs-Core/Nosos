@@ -20,6 +20,10 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// The middle of the visible element with this accessible label, in window
 /// coordinates; popups (the switcher, the palette) included.
 fn find(window: &slint::Window, label: &str) -> Option<(f32, f32)> {
+    bounds(window, label).map(|(x, y, _)| (x, y))
+}
+
+fn bounds(window: &slint::Window, label: &str) -> Option<(f32, f32, f32)> {
     let inner = WindowInner::from_pub(window);
     let visit = |root: ItemRc| {
         root.visit_descendants(|item| {
@@ -29,7 +33,7 @@ fn find(window: &slint::Window, label: &str) -> Option<(f32, f32)> {
             if named && item.is_visible() {
                 let at = item.geometry().center();
                 let middle = item.map_to_native_window(at);
-                ControlFlow::Break((middle.x, middle.y))
+                ControlFlow::Break((middle.x, middle.y, item.geometry().width()))
             } else {
                 ControlFlow::Continue(())
             }
@@ -150,10 +154,10 @@ fn switcher(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
 
 /// Two quick clicks on empty bar space maximize, two more restore.
 fn empty_bar(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
-    let (x, _) = find(window, &t.get_command_field_label()).expect("the command field");
+    let (x, _, width) = bounds(window, &t.get_command_field_label()).expect("the command field");
     // Beside the command field, on the start side, where nothing else is.
-    let half = (WIDTH * 0.3).clamp(240., 380.) / 2.;
-    let at = (if rtl { x + half + 14. } else { x - half - 14. }, 20.);
+    let half = width / 2.;
+    let at = (if rtl { x + half + 6. } else { x - half - 6. }, 20.);
     tap(window, at);
     tap(window, at);
     assert_eq!(take(log), ["click", "click"], "rtl={rtl}");
