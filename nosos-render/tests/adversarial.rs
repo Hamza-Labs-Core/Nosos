@@ -536,7 +536,7 @@ fn a13_truncation_notice_on_first_page() {
     let mut body = "<w:p><w:r><w:t>x</w:t></w:r></w:p>".repeat(3);
     body.push_str(&format!("<w:p><w:r><w:t>{zalgo}</w:t></w:r></w:p>"));
     let pages = layout(&nosos_core::parse(&doc(&body)).unwrap()).unwrap();
-    let first_has = pages[0].text.contains("Document truncated");
+    let first_has = pages[0].text.contains("Display limit reached");
     assert!(first_has);
 }
 
@@ -804,7 +804,9 @@ fn localized_notice() {
         "<w:p><w:r><w:t>body</w:t></w:r></w:p><w:p><w:r><w:t>{}</w:t></w:r></w:p>",
         "x".repeat(135000)
     )));
-    assert!(pp[0].lines.iter().any(|l| l.bounds.y < 24.) && pp[0].text.contains("المستند"));
+    assert!(
+        pp[0].lines.iter().any(|l| l.bounds.y < 24.) && pp[0].text.contains("بلغ العرض حدّ الأمان")
+    );
 }
 
 #[test]
