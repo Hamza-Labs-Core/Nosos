@@ -3,6 +3,7 @@
 //! windows in ui/app.slint wrap it, and the editor, in the Maktab chrome.
 mod chrome;
 mod editor;
+pub mod plural;
 mod recovery;
 mod settings;
 pub mod update;
