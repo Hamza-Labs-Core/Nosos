@@ -20,8 +20,16 @@ use std::{ops::ControlFlow, path::Path, rc::Rc, time::Duration};
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 900;
 
+thread_local! {
+    static CLOCK: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 struct Headless(Rc<MinimalSoftwareWindow>);
 impl Platform for Headless {
+    fn duration_since_start(&self) -> Duration {
+        CLOCK.get()
+    }
+
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
     }
@@ -70,7 +78,7 @@ fn hover(window: &slint::Window, label: &str) {
         position: LogicalPosition::new(x, y),
     });
     slint::platform::update_timers_and_animations();
-    std::thread::sleep(Duration::from_millis(700));
+    CLOCK.set(CLOCK.get() + Duration::from_millis(700));
     slint::platform::update_timers_and_animations();
 }
 
@@ -92,20 +100,42 @@ fn screenshots() {
     surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
 
     let editor = EditorWindow::new().unwrap();
-    EditorController::new(EditSession::new_blank(true), None)
+    let controller = EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
         .attach(&editor);
     editor.show().unwrap();
     for text in [
-        "تقرير الربع الثالث",
-        "\n",
-        "Quarterly report: sales grew in every region.",
+        "مكتبة الواحة  |  تقرير الربع الأول",
+        "Oasis Library   •   First quarter review",
+        "شهدت فروع المكتبة زيادة في الإقبال بعد تمديد ساعات العمل مساءً.",
+        "Visits rose across the network after evening hours were extended.",
+        "القراءة في الحي  |  Community reading",
+        "استضافت الفروع ثماني ورش للقراءة شارك فيها ٢٤٠ طالبًا.",
+        "Eight workshops brought 240 students to their local branches.",
+        "الإعارة  |  Circulation",
+        "ارتفعت إعارة الكتب من ٣٢٠٠ كتاب في يناير إلى ٤١٠٠ في مارس.",
+        "Loans climbed from 3,200 books in January to 4,100 in March.",
+        "خطة الربع القادم  |  Next quarter",
+        "تبدأ خدمة المكتبة المتنقلة في أبريل بزيارة ثلاث مدارس كل أسبوع.",
+        "In April the mobile library will visit three schools each week.",
     ] {
-        editor.invoke_dispatch(
-            if text == "\n" { "enter" } else { "text" }.into(),
-            if text == "\n" { "" } else { text }.into(),
-        );
+        let rtl = !text.is_ascii() && !text.starts_with("Oasis");
+        editor.invoke_dispatch(if rtl { "rtl" } else { "ltr" }.into(), "".into());
+        let heading = if text.contains("  |  ") { "2" } else { "0" };
+        editor.invoke_dispatch("heading".into(), heading.into());
+        editor.invoke_dispatch("text".into(), text.into());
+        editor.invoke_dispatch("enter".into(), "".into());
     }
+    let outputs = || {
+        use nosos_core::write::{export_text, write_docx, ExportFormat};
+        let state = controller.borrow();
+        let doc = state.session().document();
+        (
+            write_docx(doc).unwrap(),
+            export_text(doc, ExportFormat::Html).unwrap(),
+        )
+    };
+    let original = outputs();
     for (name, rtl, dark) in [
         ("ar-dark", true, true),
         ("ar-light", true, false),
@@ -118,7 +148,19 @@ fn screenshots() {
         if editor.get_dark() != dark {
             editor.invoke_dispatch("theme".into(), "".into());
         }
-        save(&surface, &folder.join(format!("editor-{name}.png")));
+        slint::platform::update_timers_and_animations();
+        CLOCK.set(CLOCK.get() + Duration::from_millis(250));
+        let path = folder.join(format!("editor-{name}.png"));
+        save(&surface, &path);
+        assert!(original == outputs());
+        if !dark {
+            let tokens = editor.global::<nosos_slint::Tokens>();
+            let actual = std::fs::read(&path).unwrap();
+            tokens.set_document_chrome(false);
+            save(&surface, &path);
+            assert!(actual == std::fs::read(&path).unwrap());
+            tokens.set_document_chrome(true);
+        }
     }
     hover(editor.window(), "Bold");
     save(&surface, &folder.join("editor-en-light-tooltip.png"));

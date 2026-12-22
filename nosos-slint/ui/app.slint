@@ -18,7 +18,7 @@ export component ViewerWindow inherits Window {
     no-frame: true;
     background: Tokens.card;
     init => {
-        Tokens.accent = Accents.nosos;
+        Tokens.document-chrome = true; Tokens.accent = Accents.nosos;
         Tokens.dark = false;
     }
     in property <string> doc-title <=> view.doc-title;
@@ -93,6 +93,7 @@ export component ViewerWindow inherits Window {
     ChromeKeys {
         open-palette => { view.open-palette(); }
         view := DocumentViewer {
+                standalone: true;
             maximized: root.maximized;
             about => { about-popup.show(); }
         }
@@ -138,7 +139,7 @@ export component EditorWindow inherits Window {
     no-frame: true;
     background: Tokens.card;
     init => {
-        Tokens.accent = Accents.nosos;
+        Tokens.document-chrome = true; Tokens.accent = Accents.nosos;
         Tokens.dark = false;
     }
     // The title bar: window actions, the suite and the command field.

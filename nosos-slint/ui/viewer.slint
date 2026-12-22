@@ -112,6 +112,7 @@ export component DocumentViewer inherits Rectangle {
     changed view-height => { root.report(); }
     changed scale => { root.report(); }
     background: Tokens.canvas;
+    in property <bool> standalone;
     init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     function jump(page: int, y: float) {
@@ -339,9 +340,9 @@ export component DocumentViewer inherits Rectangle {
             // wraps when the window is narrow.
             Rectangle {
                 vertical-stretch: 0;
-                background: root.partial-notice ? #fff1c2 : transparent;
+                background: root.partial-notice ? (root.standalone && Tokens.dark ? #352e20 : #fff1c2) : transparent;
                 border-width: 1px;
-                border-color: root.partial-notice ? #b98900 : transparent;
+                border-color: root.partial-notice ? (root.standalone && Tokens.dark ? #d49c32 : #b98900) : transparent;
                 HorizontalLayout {
                     padding: 6px;
                     Text {
@@ -349,7 +350,7 @@ export component DocumentViewer inherits Rectangle {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         wrap: word-wrap;
-                        color: #4a3500;
+                        color: (root.standalone && Tokens.dark ? #ffda84 : #4a3500);
                         text: root.partial-text;
                         // Nothing to read aloud while there is no warning.
                         accessible-label: root.partial-notice ? root.partial-text : "";
@@ -366,6 +367,12 @@ export component DocumentViewer inherits Rectangle {
                     height: root.page-height(i) * root.scale * 1px + root.gap;
                     width: book.width;
                     clip: true;
+                    if root.standalone && Tokens.dark : Rectangle {
+                        x: sheet.x - 1px; y: sheet.y - 1px;
+                        width: sheet.width + 2px; height: sheet.height + 2px;
+                        background: Tokens.border-strong;
+                        drop-shadow-color: #00000055; drop-shadow-blur: 8px; drop-shadow-offset-y: 2px;
+                    }
                     sheet := Image {
                         x: max(0px, (parent.width - self.width) / 2) - pan.value * max(0px, self.width - parent.width);
                         width: root.page-width(i) * root.scale * 1px;
@@ -438,16 +445,16 @@ export component DocumentViewer inherits Rectangle {
                         width: 16px;
                         height: 16px;
                         border-radius: 8px;
-                        background: #fff1c2;
+                        background: (root.standalone && Tokens.dark ? #352e20 : #fff1c2);
                         border-width: 1px;
-                        border-color: #b98900;
+                        border-color: (root.standalone && Tokens.dark ? #d49c32 : #b98900);
                         accessible-role: text;
                         accessible-label: root.incomplete-text(i);
                         Icon {
                             width: parent.width;
                             height: parent.height;
                             icon: NososIcons.exclaim;
-                            color: #4a3500;
+                            color: (root.standalone && Tokens.dark ? #ffda84 : #4a3500);
                         }
                     }
                     // The same in words, while the pointer is on the small page.
