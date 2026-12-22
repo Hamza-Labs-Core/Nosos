@@ -169,7 +169,10 @@ export component EditorWindow inherits Window {
     out property <length> maximize-width: view.maximize-width;
     out property <length> maximize-height: view.maximize-height;
     public function open-palette() { view.open-palette(); }
+    public function restore-reading(x:float,y:float) {view.restore-reading(x,y);}
     callback restart-view() -> string;
+    in-out property <length> reading-x <=> view.reading-x;
+    in-out property <length> reading-y <=> view.reading-y;
     in property <EditorState> state <=> view.state;
     in property <image> paper <=> view.paper;
     in property <[PaperMark]> marks <=> view.marks;

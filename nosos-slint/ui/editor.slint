@@ -127,6 +127,8 @@ component Caption inherits Text {
 }
 
 export component DocumentEditor inherits Rectangle {
+    in-out property <length> reading-x <=> scroll.content-x;
+    in-out property <length> reading-y <=> scroll.content-y;
     in property <EditorState> state;
     in property <image> paper;
     in property <[PaperMark]> marks;
@@ -939,8 +941,20 @@ export component DocumentEditor inherits Rectangle {
     if !root.maximized: Rectangle { border-width: 1px; border-color: Tokens.border-stage; border-radius: 10px; }
     // Avoid scrolling the page during the pre-show layout pass. Reveal the
     // caret only once the stage has a usable viewport.
-    changed height => { scroll.content-y = 0px; }
+    private property <bool> restoring-reading;
+    public function restore-reading(x:float,y:float) {
+        root.restoring-reading = true;
+        scroll.content-x = clamp(x * 1px, scroll.width - scroll.content-width, 0px);
+        scroll.content-y = clamp(y * 1px, scroll.height - scroll.content-height, 0px);
+    }
+    Timer {
+        running: root.restoring-reading && scroll.height >= 96px;
+        interval: 1ms;
+        triggered => { root.restoring-reading = false; }
+    }
+    changed height => { if !root.restoring-reading { scroll.content-y = 0px; } }
     changed state => {
+        if root.restoring-reading { return; }
         if scroll.width < 64px || scroll.height < 96px { return; }
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;

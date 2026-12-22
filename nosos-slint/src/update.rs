@@ -1100,8 +1100,7 @@ impl RestartView {
         };
         match mode.as_str() {
             "editor" => {
-                let values: serde_json::Value = serde_json::from_str(&payload).ok()?;
-                let copy = values.get(0)?.as_bool()?;
+                let (copy, ..) = serde_json::from_str::<crate::editor::Snapshot>(&payload).ok()?;
                 Some(Self::Editor {
                     dark,
                     choice,
@@ -2003,7 +2002,25 @@ fn attach_host_with_backend<W: UpdateHost>(
     }
 
     let c = shared.clone();
-    ui.on_check_updates_action(move || c.trigger_manual_check());
+
+    let weak = Rc::downgrade(&shared);
+    let watcher = shared.state.lock().ok().and_then(|state| {
+        maktab_kit::update::reopen::watch(state.model.config(), move || {
+            let rt = weak.upgrade()?;
+            let ui = rt.window.upgrade()?;
+            let state = rt.state.lock().ok()?;
+            if state.model.is_installing() {
+                return None;
+            }
+            let path = state.open_document_path.lock().ok()?.clone()?;
+            drop(state);
+            Some((path, ui.restart_view()))
+        })
+    });
+    ui.on_check_updates_action(move || {
+        let _keep_alive = &watcher;
+        c.trigger_manual_check()
+    });
     let c = shared.clone();
     ui.on_retry_update_action(move || c.trigger_retry());
     let c = shared.clone();

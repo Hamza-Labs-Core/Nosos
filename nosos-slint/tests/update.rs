@@ -1646,8 +1646,14 @@ fn reopen_after_update() {
             |_, _, _| Ok(Some(sample_staged("0.2.0"))),
             |cfg, _, _| {
                 assert_eq!(
-                    cfg.staging_dir.join("reopen").read_dir().unwrap().count(),
-                    1
+                    cfg.staging_dir
+                        .join("reopen")
+                        .read_dir()
+                        .unwrap()
+                        .flatten()
+                        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+                        .count(),
+                    2
                 );
                 Ok(())
             },
@@ -1661,25 +1667,53 @@ fn reopen_after_update() {
             false,
         )
         .unwrap()
-        .attach_with_updater(&ui, cfg.clone(), false, backend);
+        .attach_with_updater(&ui, cfg.clone(), false, backend.clone());
+        let second = EditorWindow::new().unwrap();
+        let second_editor = EditorController::for_file(
+            EditSession::open(&bytes).unwrap(),
+            path.clone(),
+            &bytes,
+            false,
+        )
+        .unwrap()
+        .attach_with_updater(&second, cfg.clone(), false, backend);
+        second.invoke_select_offsets(2, 4);
         ui.invoke_select_offsets(1, 5);
         ui.set_dark(true);
         ui.global::<nosos_slint::PageView>().set_choice(2);
         ui.invoke_command("zoom".into(), "10".into());
         assert_eq!(ui.get_state().zoom, 110);
-        let before = ui.invoke_restart_view();
-        assert!(before.contains(",0,1,0,5,"));
+        ui.window().set_size(LogicalSize::new(800., 400.));
         ui.invoke_check_updates();
         wait_until(Duration::from_secs(5), || {
             ui.get_update_phase() == UpdatePhase::Available
         });
+        ui.invoke_restore_reading(0., -110.);
+        let before = ui.invoke_restart_view();
+        assert!(before.contains(",0,1,0,5,"));
+        assert_eq!(ui.get_reading_y(), -110.);
         ui.invoke_install_update();
         wait_until(Duration::from_secs(5), || {
             std::fs::read_to_string(cfg.log_file.as_ref().unwrap())
                 .is_ok_and(|log| log.contains("handoff_succeeded"))
         });
         cfg.current_version = "0.2.0".into();
-        let (restored, view) = maktab_kit::update::reopen::startup(&cfg, false).unwrap();
+        drop(second_editor);
+        drop(second);
+        let records = maktab_kit::update::reopen::take(
+            &cfg.staging_dir.join("reopen"),
+            &cfg.app_name,
+            &cfg.current_version,
+            false,
+        );
+        assert_eq!(records.len(), 2);
+        assert!(records
+            .iter()
+            .any(|(p, v)| p == &path && v.contains(",0,2,0,4,")));
+        let (restored, view) = records
+            .into_iter()
+            .find(|(_, v)| v.contains(",0,1,0,5,"))
+            .unwrap();
         assert_eq!(restored, path);
         let bytes = std::fs::read(restored).unwrap();
         let next = EditorWindow::new().unwrap();
@@ -1695,7 +1729,10 @@ fn reopen_after_update() {
         };
         next.set_dark(dark);
         next.global::<nosos_slint::PageView>().set_choice(choice);
+        next.window().set_size(LogicalSize::new(800., 400.));
         editor.borrow_mut().resume_view(&next, &data);
+        pump();
+        assert_eq!(next.get_reading_y(), -110.);
         assert_eq!(next.invoke_restart_view(), before);
         assert!(next.get_dark());
         assert_eq!(next.global::<nosos_slint::PageView>().get_choice(), 2);
@@ -1706,6 +1743,7 @@ fn reopen_after_update() {
 
 #[test]
 fn bounded_restart_view() {
+    assert!(nosos_slint::update::RestartView::decode(r#"["editor",true,1,"[false]"]"#).is_none());
     use nosos_slint::update::RestartView;
     for (input, expected) in [(-2, -2), (0, -1), (4, -1), (i32::MIN, -1), (3, 3)] {
         let encoded = serde_json::to_string(&("viewer", true, input, "[1e40,-1e40]")).unwrap();

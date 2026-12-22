@@ -1,5 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The editor owns the journal. Slint receives only a view of the current revision.
+pub(crate) type Snapshot = (
+    bool,
+    i32,
+    usize,
+    usize,
+    usize,
+    usize,
+    Option<(usize, usize, usize)>,
+    f32,
+    f32,
+);
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     layout_for_editing,
@@ -620,7 +631,11 @@ impl EditorController {
         let open_document_path = self.open_document_path.clone();
         let shared = Rc::new(RefCell::new(self));
         let weak = Rc::downgrade(&shared);
+        let window = ui.as_weak();
         ui.on_restart_view(move || {
+            let Some(ui) = window.upgrade() else {
+                return Default::default();
+            };
             let Some(editor) = weak.upgrade() else {
                 return Default::default();
             };
@@ -635,6 +650,8 @@ impl EditorController {
                 range.focus.block,
                 range.focus.offset,
                 cell,
+                ui.get_reading_x(),
+                ui.get_reading_y(),
             ))
             .unwrap_or_default()
             .into()
@@ -1930,16 +1947,7 @@ impl EditorController {
 
     /// Validate both ends against the reopened text before moving the caret.
     pub fn resume_view(&mut self, ui: &EditorWindow, data: &str) {
-        type Snapshot = (
-            bool,
-            i32,
-            usize,
-            usize,
-            usize,
-            usize,
-            Option<(usize, usize, usize)>,
-        );
-        let Ok((_, zoom, a, b, c, d, cell)) = serde_json::from_str::<Snapshot>(data) else {
+        let Ok((_, zoom, a, b, c, d, cell, x, y)) = serde_json::from_str::<Snapshot>(data) else {
             return;
         };
         let old = self.cursor;
@@ -1964,6 +1972,23 @@ impl EditorController {
         self.cursor.range = range;
         self.zoom = zoom.clamp(30, 250);
         self.sync(ui, None);
+        let offset = |v: f32| {
+            if v.is_finite() {
+                v.clamp(-100_000_000., 0.)
+            } else {
+                0.
+            }
+        };
+        ui.set_reading_x(offset(x));
+        ui.set_reading_y(offset(y));
+        // Layout reveals the caret on the first frame. Restore the independent
+        // reading position again once the viewport has its actual dimensions.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_restore_reading(offset(x), offset(y));
+            }
+        });
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {

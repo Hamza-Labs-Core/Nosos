@@ -414,7 +414,7 @@ fn edit(
 }
 
 fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    let request =
+    let (request, failed) =
         maktab_kit::update::reopen::plain_start(&args, nosos_slint::update::default_update_config);
     let (start, language) = start(args)?;
     let rtl = interface_is_arabic(language.as_deref());
@@ -427,6 +427,7 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         "Could not reopen the document after the update."
     };
     use nosos_slint::update::RestartView;
+    let expected = failed || request.is_some();
     let win = if let Some((path, view)) =
         request.and_then(|(p, v)| Some((p, RestartView::decode(&v)?)))
     {
@@ -476,6 +477,10 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+    } else if expected {
+        let w = welcome()?;
+        w.set_error_text(notice.into());
+        w
     } else {
         match start {
             Start::Edit(path) => return edit(path, false, rtl, recovery.as_deref(), None),
