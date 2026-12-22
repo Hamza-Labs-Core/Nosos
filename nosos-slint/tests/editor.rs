@@ -77,7 +77,7 @@ fn keyboard_and_shell() {
     for name in ["nav", "inspector", "theme", "language"] {
         action(name);
     }
-    assert!(!ui.get_nav_open() && !ui.get_inspector_open());
+    assert!(!ui.get_nav_open() && ui.get_inspector_open());
     assert!(ui.get_dark());
     assert_ne!(ui.get_ui_rtl(), rtl);
     ui.hide().unwrap();
@@ -336,6 +336,7 @@ fn native_composition_commits_once_and_flushes_before_commands() {
         ui.window().dispatch_event(WindowEvent::internal(event));
     };
     let text = || editor.borrow().session().full_text();
+    ui.set_more_open(true);
     input("first", "");
     for label in ["حفظ (Ctrl+S)", "تراجع (Ctrl+Z)"] {
         let button = accessible(&ui, label, AccessibleRole::Button);
@@ -409,6 +410,8 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     shortcut(&ui, "z");
     key(&ui, "Y");
     assert_eq!(value(), "aYc");
+    ui.set_more_open(true);
+    ui.set_inspector_open(true);
     for label in [
         "غامق (Ctrl+B)",
         "مائل (Ctrl+I)",

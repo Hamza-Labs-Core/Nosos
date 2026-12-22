@@ -62,6 +62,7 @@ jobs:
           path: |
             ${{ runner.temp }}/website/editor-??-dark.png
             ${{ runner.temp }}/website/editor-??-light.png
+            ${{ runner.temp }}/website/compact-*.png
             ${{ runner.temp }}/website/paper-*.png
             ${{ runner.temp }}/website/report-*.png
           if-no-files-found: error

@@ -153,6 +153,7 @@ const EDITOR_AR: &[&str] = &[
 #[test]
 fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
     let ui = editor();
+    ui.set_more_open(true);
     for (rtl, labels) in [(true, EDITOR_AR), (false, EDITOR_EN)] {
         ui.set_ui_rtl(rtl);
         for label in labels {
@@ -175,6 +176,7 @@ fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
 #[test]
 fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
     let ui = editor();
+    ui.set_more_open(true);
     ui.set_ui_rtl(false);
     let delay = ui.global::<TooltipState>().get_delay() as u64;
 
@@ -217,8 +219,9 @@ fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
 #[test]
 fn a_click_on_an_icon_button_runs_its_command() {
     let ui = editor();
+    ui.set_more_open(true);
     ui.set_ui_rtl(false);
-    assert!(ui.get_inspector_open());
+    assert!(!ui.get_inspector_open());
     let at = center(&button(ui.window(), "Inspector"));
     for event in [
         WindowEvent::PointerMoved { position: at },
@@ -233,13 +236,14 @@ fn a_click_on_an_icon_button_runs_its_command() {
     ] {
         ui.window().dispatch_event(event);
     }
-    assert!(!ui.get_inspector_open(), "the format panel closed");
+    assert!(ui.get_inspector_open(), "the format panel opened");
     ui.hide().unwrap();
 }
 
 #[test]
 fn directional_icons_mirror_in_arabic_only() {
     let ui = editor();
+    ui.set_more_open(true);
     ui.set_ui_rtl(false);
     let undo = drawn(ui.window(), "Undo (Ctrl+Z)");
     let list = drawn(ui.window(), "Bulleted list");
@@ -337,4 +341,79 @@ fn the_viewer_error_is_a_state_icon_named_by_the_error() {
     });
     assert!(found.is_some(), "an error icon named by the error");
     ui.hide().unwrap();
+}
+
+// Original command IDs and labels, before the ribbon was split into two rows.
+// Both states must expose the same ordered actions to Ctrl+K.
+#[test]
+fn ribbon_preserves_quick_commands() {
+    use slint::Model;
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    ui.set_dark(false);
+    let before = [
+        (0, "Save"),
+        (1, "Export…"),
+        (2, "Undo"),
+        (3, "Redo"),
+        (4, "Cut"),
+        (5, "Copy"),
+        (6, "Paste"),
+        (7, "Select all"),
+        (8, "Bold"),
+        (9, "Italic"),
+        (10, "Underline"),
+        (11, "Strikethrough"),
+        (12, "Paragraph style: Body text"),
+        (13, "Paragraph style: Heading 1"),
+        (14, "Paragraph style: Heading 2"),
+        (15, "Paragraph style: Heading 3"),
+        (16, "Paragraph style: Heading 4"),
+        (17, "Paragraph style: Heading 5"),
+        (18, "Paragraph style: Heading 6"),
+        (19, "Align start"),
+        (20, "Center"),
+        (21, "Align end"),
+        (22, "Justify"),
+        (23, "Paragraph direction: right to left"),
+        (24, "Paragraph direction: left to right"),
+        (25, "Bulleted list"),
+        (26, "Numbered list"),
+        (27, "Insert table"),
+        (28, "Page break"),
+        (29, "Show or hide the outline"),
+        (30, "Page thumbnails"),
+        (31, "Show or hide the format panel"),
+        (32, "Zoom in"),
+        (33, "Zoom out"),
+        (34, "Dark theme"),
+        (35, "العربية · Switch to Arabic"),
+        (36, "Open Maktab"),
+        (37, "Open Jadawel"),
+        (38, "Open Shara2e7"),
+        (39, "Open Wathaeq"),
+        (40, "Open Rosoom"),
+        (41, "Open Bareed"),
+        (42, "Minimize window"),
+        (43, "Maximize window"),
+        (44, "Close"),
+        (45, "Save as…"),
+        (46, "Author name for tracked changes…"),
+    ];
+    for expanded in [false, true] {
+        ui.set_more_open(expanded);
+        let model = ui.get_commands();
+        let after: Vec<_> = model
+            .iter()
+            .map(|item| (item.id, item.en.to_string()))
+            .collect();
+        for (id, label) in before {
+            assert!(
+                after.iter().any(|(key, text)| *key == id && text == label),
+                "{label}"
+            );
+        }
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after.last().unwrap().1, "Check for updates");
+    }
 }
