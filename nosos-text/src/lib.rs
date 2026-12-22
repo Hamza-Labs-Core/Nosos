@@ -206,6 +206,8 @@ pub struct Style {
     /// A run split into several spans, for instance by script, gives them
     /// one non-zero id. Directional marks typed into a run end with it.
     pub run: u32,
+    /// Additional inter-character spacing for this span, in points.
+    pub letter_spacing: f32,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -216,6 +218,7 @@ impl Default for Style {
             object_width: 0.,
             language: None,
             run: 0,
+            letter_spacing: 0.,
         }
     }
 }
@@ -366,6 +369,7 @@ struct Unit {
 struct Paragraph<'a> {
     text: &'a str,
     options: Options,
+    tab_stops: &'a [f32],
     units: Vec<Unit>,
     rtl: bool,
     /// Shaping plans by font, direction, script and language. Words and the
@@ -517,14 +521,19 @@ impl Paragraph<'_> {
                 let advance = if byte >= visible_end {
                     0.
                 } else if self.text[byte..].starts_with('\t') {
-                    let tab = self.options.tab_width;
-                    tab - line.width.rem_euclid(tab)
+                    if let Some(&stop) = self.tab_stops.iter().find(|&&pos| pos > line.width + 0.01)
+                    {
+                        stop - line.width
+                    } else {
+                        let tab = self.options.tab_width;
+                        tab - line.width.rem_euclid(tab)
+                    }
                 } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
                     (pos.x_advance as f32 * scale
                         + if pos.x_advance != 0 {
-                            self.options.letter_spacing
+                            self.options.letter_spacing + part[i].style.letter_spacing
                         } else {
                             0.
                         })
@@ -817,6 +826,16 @@ static ENGLISH: LazyLock<Option<Standard>> =
     LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
 /// Lay out one paragraph. Spans are sorted, non-overlapping and use source byte offsets.
 pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>, Error> {
+    layout_with_tabs(text, spans, options, &[])
+}
+
+/// Lay out one paragraph using custom tab stop positions (in points from line start).
+pub fn layout_with_tabs(
+    text: &str,
+    spans: &[Span],
+    options: Options,
+    tab_stops: &[f32],
+) -> Result<Vec<Line>, Error> {
     if text.len() > options.limits.bytes.min(262144)
         || spans.len() > options.limits.spans.min(32768)
         || options.max_lines == 0
@@ -984,6 +1003,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let p = Paragraph {
         text,
         options,
+        tab_stops,
         units,
         rtl,
         plans: Default::default(),
@@ -1023,7 +1043,7 @@ pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>,
     let mut start = 0;
     while start < units.len() {
         let available = if start == 0 {
-            (options.width - options.first_line_indent.max(0.)).max(1.)
+            (options.width - options.first_line_indent).max(1.)
         } else {
             options.width
         };

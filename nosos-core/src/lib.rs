@@ -92,6 +92,24 @@ pub struct Format {
     /// Vector graphics (e.g. VML shapes, dividers, and text boxes) and quiet
     /// placeholders attached to a paragraph.
     pub graphics: Option<Arc<[Graphic]>>,
+    /// Run-level character spacing (`w:rPr/w:spacing/@w:val`), in points.
+    pub letter_spacing: f32,
+    /// Whether positive `spacing[2]` uses `atLeast` rather than `exact`.
+    pub line_rule_at_least: bool,
+    /// Paragraph widow/orphan control (`w:widowControl`). `None` defaults to enabled.
+    pub widow_control: Option<bool>,
+    /// Suppress spacing between adjacent paragraphs sharing the same style (`w:contextualSpacing`).
+    pub contextual_spacing: bool,
+    /// Paragraph style identifier for contextual spacing comparisons.
+    pub style_id: Arc<str>,
+    /// Custom tab stop positions in points from the paragraph margin (`w:pPr/w:tabs`).
+    pub tab_stops: Option<Arc<[f32]>>,
+    /// Paragraph-mark font size (`w:pPr/w:rPr/w:sz`) for empty paragraph height, in points.
+    pub para_mark_size: Option<f32>,
+    /// Paragraph-mark font name (`w:pPr/w:rPr/w:rFonts`) for empty paragraph height.
+    pub para_mark_font: Arc<str>,
+    /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
+    pub indent_set: [bool; 3],
 }
 
 /// Kind of object in a document that the engine cannot draw yet.
@@ -256,6 +274,14 @@ pub struct Cell {
     pub fill: Option<Color>,
     pub border: Option<Color>,
     pub continuation: bool,
+    /// Explicit row height `(points, is_exact)` from `w:trPr/w:trHeight`.
+    pub row_height: Option<(f32, bool)>,
+    /// Table left indent from `w:tblPr/w:tblInd`, in points.
+    pub table_indent: f32,
+    /// Cell inner margins `[top, right, bottom, left]` in points (`w:tblCellMar`).
+    pub cell_margins: Option<[f32; 4]>,
+    /// Table width is `auto` (`w:tblW w:type="auto"`), using natural column widths without stretching.
+    pub auto_width: bool,
 }
 #[derive(Clone, Debug)]
 pub enum Block {
@@ -273,6 +299,12 @@ pub struct Section {
     pub height: f32,
     pub margins: [f32; 4],
     pub rtl: Option<bool>,
+    /// Continuous section break (`w:sectPr/w:type w:val="continuous"`): does not start a new page.
+    pub continuous: bool,
+    /// Header distance from top edge (`pgMar/@header`), in points.
+    pub header_distance: f32,
+    /// Footer distance from bottom edge (`pgMar/@footer`), in points.
+    pub footer_distance: f32,
 }
 impl Default for Section {
     fn default() -> Self {
@@ -285,6 +317,9 @@ impl Default for Section {
             height: 792.,
             margins: [54.; 4],
             rtl: None,
+            continuous: false,
+            header_distance: 36.,
+            footer_distance: 36.,
         }
     }
 }
@@ -319,6 +354,8 @@ pub struct Document {
     pub undrawn: bool,
     /// Kinds of undrawn objects present in the document, deduplicated in encounter order.
     pub undrawn_kinds: Vec<UndrawnKind>,
+    /// Default tab stop interval (`w:settings/w:defaultTabStop`), in points.
+    pub default_tab_stop: Option<f32>,
     /// Count of undrawn objects per kind, in encounter order.
     pub undrawn_counts: Vec<(UndrawnKind, usize)>,
     /// The DOCX package this was read from. A save changes the edited
@@ -387,6 +424,14 @@ pub struct ListLevel {
     /// label font). Only known level properties are saved, in schema order.
     pub before_text: Arc<str>,
     pub after_text: Arc<str>,
+    /// Level paragraph indents `[left, right, first/hanging]` in points (`lvl/pPr/ind`).
+    pub indent: [Option<f32>; 3],
+    /// Level marker color (`lvl/rPr/color`).
+    pub color: Option<Color>,
+    /// Level marker font size (`lvl/rPr/sz`), in points.
+    pub size: Option<f32>,
+    /// Level marker bold (`lvl/rPr/b`).
+    pub bold: Option<bool>,
 }
 
 /// The nine levels of a list, and the count it shares with other lists:

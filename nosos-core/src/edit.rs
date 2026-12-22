@@ -279,10 +279,14 @@ pub struct EditSession {
     last_typing_explicit_fmt: Option<Format>,
 }
 
+/// Eight points after each paragraph and 1.15 times the natural line height.
+pub(crate) const NEW_DOCUMENT_SPACING: [Option<f32>; 3] = [None, Some(8.), Some(-1.15)];
+
 impl EditSession {
     /// Create a fresh blank document (A4 default) with one empty paragraph.
     pub fn new_blank(rtl: bool) -> Self {
         let p_fmt = Format {
+            spacing: NEW_DOCUMENT_SPACING,
             bidi: Some(rtl),
             rtl,
             ..Format::default()
@@ -2153,6 +2157,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.control == b.control
         && a.generated_marker == b.generated_marker
         && a.field == b.field
+        && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
 }
 
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

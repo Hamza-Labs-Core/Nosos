@@ -293,7 +293,20 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
-            "rPr" if tag(n) == "pPr" => (),
+            "rPr" if tag(n) == "pPr" => {
+                if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
+                    f.para_mark_size = Some((sz / 2.).clamp(0.5, 144.));
+                }
+                if let Some(rf) = child(prop, "rFonts") {
+                    for key in ["ascii", "hAnsi", "cs"] {
+                        let name = attr(rf, key);
+                        if !name.is_empty() {
+                            f.para_mark_font = name.into();
+                            break;
+                        }
+                    }
+                }
+            }
             "rPr" | "pPr" => apply(prop, f, toggle),
             "b" => {
                 f.bold_set = true;
@@ -341,21 +354,51 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                     ("hanging", 2, -1.),
                 ] {
                     if let Some(x) = num(attr(prop, k)) {
-                        f.indent[i] = sign * (x / 20.).clamp(-2000., 2000.)
+                        f.indent[i] = sign * (x / 20.).clamp(-2000., 2000.);
+                        f.indent_set[i] = true;
                     }
+                }
+            }
+            "spacing" if tag(n) == "rPr" => {
+                if let Some(x) = num(v) {
+                    f.letter_spacing = (x / 20.).clamp(-100., 100.);
                 }
             }
             "spacing" => {
                 for (i, key) in ["before", "after", "line"].iter().enumerate() {
                     if let Some(x) = num(attr(prop, key)) {
-                        f.spacing[i] =
-                            Some(if i == 2 && matches!(attr(prop, "lineRule"), "" | "auto") {
-                                -(x / 240.).clamp(0.1, 10.)
-                            } else {
-                                (x / 20.).clamp(0., 1000.)
-                            })
+                        let rule = attr(prop, "lineRule");
+                        f.spacing[i] = Some(if i == 2 && matches!(rule, "" | "auto") {
+                            -(x / 240.).clamp(0.1, 10.)
+                        } else {
+                            (x / 20.).clamp(0., 1000.)
+                        });
+                        if i == 2 {
+                            f.line_rule_at_least = rule == "atLeast";
+                        }
                     }
                 }
+            }
+            "widowControl" => f.widow_control = Some(on(v)),
+            "contextualSpacing" => f.contextual_spacing = on(v),
+            "tabs" => {
+                let mut stops: Vec<f32> = f
+                    .tab_stops
+                    .as_deref()
+                    .map_or_else(Vec::new, <[f32]>::to_vec);
+                for tab in prop.children().filter(|c| tag(*c) == "tab") {
+                    let Some(pos) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
+                    else {
+                        continue;
+                    };
+                    if attr(tab, "val") == "clear" {
+                        stops.retain(|s| (*s - pos).abs() > 0.1);
+                    } else if !stops.iter().any(|s| (*s - pos).abs() <= 0.1) {
+                        stops.push(pos);
+                    }
+                }
+                stops.sort_by(f32::total_cmp);
+                f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
             }
             "color" => f.color = color(v),
             "highlight" => f.highlight = color(v),
@@ -557,6 +600,9 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
+            "defaultTabStop" => {
+                self.doc.default_tab_stop = num(attr(n, "val")).map(|x| (x / 20.).clamp(1., 1000.))
+            }
             "ins"
             | "del"
             | "delText"
@@ -1257,6 +1303,39 @@ impl<'a> Reader<'a> {
                 .find(|f| !f.is_empty())
             };
             let font = font_of(custom).or_else(|| font_of(def)).unwrap_or("");
+            let mut lvl_indent = [None; 3];
+            for src in [def, custom].into_iter().flatten() {
+                if let Some(ind) = child(src, "pPr").and_then(|p| child(p, "ind")) {
+                    for (k, i, sign) in [
+                        ("left", 0, 1.),
+                        ("start", 0, 1.),
+                        ("right", 1, 1.),
+                        ("end", 1, 1.),
+                        ("firstLine", 2, 1.),
+                        ("hanging", 2, -1.),
+                    ] {
+                        if let Some(x) = self::num(attr(ind, k)) {
+                            lvl_indent[i] = Some(sign * (x / 20.).clamp(-2000., 2000.));
+                        }
+                    }
+                }
+            }
+            let mut lvl_color = None;
+            let mut lvl_size = None;
+            let mut lvl_bold = None;
+            for src in [def, custom].into_iter().flatten() {
+                if let Some(rpr) = child(src, "rPr") {
+                    if let Some(c) = child(rpr, "color").and_then(|c| color(attr(c, "val"))) {
+                        lvl_color = Some(c);
+                    }
+                    if let Some(sz) = child(rpr, "sz").and_then(|s| self::num(attr(s, "val"))) {
+                        lvl_size = Some((sz / 2.).clamp(4., 144.));
+                    }
+                    if let Some(b) = child(rpr, "b") {
+                        lvl_bold = Some(on(attr(b, "val")));
+                    }
+                }
+            }
             let levels: Vec<_> = [custom, def].into_iter().flatten().collect();
             let (before_text, after_text) = crate::numbering::level_xml(&levels);
             *slot = ListLevel {
@@ -1268,6 +1347,10 @@ impl<'a> Reader<'a> {
                 font: font.into(),
                 before_text: before_text.into(),
                 after_text: after_text.into(),
+                indent: lvl_indent,
+                color: lvl_color,
+                size: lvl_size,
+                bold: lvl_bold,
             };
         }
         Ok(style)
@@ -1286,6 +1369,7 @@ impl<'a> Reader<'a> {
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
+        section.continuous = child(n, "type").is_some_and(|v| attr(v, "val") == "continuous");
         for c in n
             .children()
             .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
@@ -1337,6 +1421,12 @@ impl<'a> Reader<'a> {
                         s.margins[i] = x.abs() / 20.
                     }
                 }
+                if let Some(x) = num(attr(c, "header")) {
+                    s.header_distance = x.abs() / 20.;
+                }
+                if let Some(x) = num(attr(c, "footer")) {
+                    s.footer_distance = x.abs() / 20.;
+                }
             }
         }
     }
@@ -1353,15 +1443,13 @@ impl<'a> Reader<'a> {
         }
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
-        self.style(
-            if id.is_empty() {
-                self.default_style
-            } else {
-                id
-            },
-            &mut f,
-            !table.is_empty(),
-        )?;
+        let effective_id = if id.is_empty() {
+            self.default_style
+        } else {
+            id
+        };
+        f.style_id = effective_id.into();
+        self.style(effective_id, &mut f, !table.is_empty())?;
         if let Some(a) = n
             .ancestors()
             .find(|a| matches!(tag(*a), "del" | "ins" | "moveTo" | "moveFrom"))
@@ -1376,6 +1464,7 @@ impl<'a> Reader<'a> {
                 f.color = Some([0, 115, 78])
             }
         }
+        f.indent_set = [false; 3];
         if let Some(pr) = prop {
             properties(pr, &mut f)
         }
@@ -1384,17 +1473,41 @@ impl<'a> Reader<'a> {
                 id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8
             })
         }
+        let style_defined = !id.is_empty() && self.styles.contains_key(id);
         if f.heading > 0 && f.heading <= 9 {
             f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);
-            if !f.bold_set {
-                f.bold = true;
+            if !style_defined {
+                if !f.bold_set {
+                    f.bold = true;
+                }
+                f.keep = true;
             }
-            f.keep = true
         }
         if let Some(list) = n.ancestors().find(|x| tag(*x) == "list") {
             f.list = attr(list, "style-name").into();
             if f.list.is_empty() {
                 f.list = "bullet".into()
+            }
+        }
+        let mut marker_text = None;
+        let mut marker_level: Option<ListLevel> = None;
+        if !f.list.is_empty() && &*f.list != "0" {
+            marker_text = Some(self.marker(&f, n)?);
+            if self.word {
+                if let Some(lvl) = self
+                    .doc
+                    .lists
+                    .get(&*f.list)
+                    .map(|s| s.levels[f.level.min(8)].clone())
+                {
+                    for ((dst, &set), src) in f.indent.iter_mut().zip(&f.indent_set).zip(lvl.indent)
+                    {
+                        if let (false, Some(val)) = (set, src) {
+                            *dst = val;
+                        }
+                    }
+                    marker_level = Some(lvl);
+                }
             }
         }
         if self.main {
@@ -1405,10 +1518,25 @@ impl<'a> Reader<'a> {
             format: f.clone(),
             runs: vec![],
         };
-        if !f.list.is_empty() && &*f.list != "0" {
-            let text = self.marker(&f, n)?;
+        if let Some(text) = marker_text {
             let mut marker_fmt = f.clone();
             marker_fmt.generated_marker = true;
+            if let Some(lvl) = marker_level {
+                if !lvl.font.is_empty() {
+                    marker_fmt.font = lvl.font.clone();
+                    marker_fmt.western_font = lvl.font.clone();
+                }
+                if let Some(c) = lvl.color {
+                    marker_fmt.color = Some(c);
+                }
+                if let Some(sz) = lvl.size {
+                    marker_fmt.size = Some(sz);
+                }
+                if let Some(b) = lvl.bold {
+                    marker_fmt.bold = b;
+                    marker_fmt.bold_set = true;
+                }
+            }
             p.runs.push(Run {
                 text,
                 format: marker_fmt,
@@ -1431,9 +1559,43 @@ impl<'a> Reader<'a> {
         let (table_width, table_fraction) = props
             .and_then(|v| child(v, "tblW"))
             .map_or((None, None), dimension);
+        let auto_width = props
+            .and_then(|v| child(v, "tblW"))
+            .is_some_and(|w| attr(w, "type") == "auto");
         let style = props
             .and_then(|v| self.styles.get(value(v, "tblStyle")))
             .and_then(|style| child(*style, "tblPr"));
+        let default_tbl_style = self
+            .styles
+            .values()
+            .find(|s| attr(**s, "type") == "table" && attr(**s, "default") == "1")
+            .and_then(|s| child(*s, "tblPr"));
+        let table_indent = [props, style, default_tbl_style]
+            .into_iter()
+            .flatten()
+            .find_map(|pr| child(pr, "tblInd"))
+            .and_then(|ind| num(attr(ind, "w")))
+            .map_or(0., |x| (x / 20.).clamp(-2000., 2000.));
+        let mut cell_margins = [None; 4];
+        for pr in [default_tbl_style, style, props].into_iter().flatten() {
+            if let Some(mar) = child(pr, "tblCellMar") {
+                for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                    if let Some(w) = edge(mar, side).and_then(|e| num(attr(e, "w"))) {
+                        cell_margins[i] = Some((w / 20.).clamp(0., 200.));
+                    }
+                }
+            }
+        }
+        let cell_margins = if cell_margins.iter().any(Option::is_some) {
+            Some([
+                cell_margins[0].unwrap_or(0.),
+                cell_margins[1].unwrap_or(5.4),
+                cell_margins[2].unwrap_or(0.),
+                cell_margins[3].unwrap_or(5.4),
+            ])
+        } else {
+            None
+        };
         let borders = [props, style].map(|pr| pr.and_then(|x| child(x, "tblBorders")));
         let word_grid: Vec<_> = child(n, "tblGrid")
             .into_iter()
@@ -1470,6 +1632,12 @@ impl<'a> Reader<'a> {
                     == Some(n)
         }) {
             self.charge(128)?;
+            let row_height = child(tr, "trPr")
+                .and_then(|pr| child(pr, "trHeight"))
+                .and_then(|h| {
+                    let val = num(attr(h, "val")).filter(|v| *v > 0.)? / 20.;
+                    Some((val.clamp(1., 2000.), attr(h, "hRule") == "exact"))
+                });
             let mut row = vec![];
             let mut col: usize = 0;
             let mut covered = 0;
@@ -1519,6 +1687,10 @@ impl<'a> Reader<'a> {
                     width: grid.get(col).copied().flatten(),
                     fill: color(attr(pr, "background-color")),
                     border: None,
+                    row_height,
+                    table_indent,
+                    cell_margins,
+                    auto_width,
                     ..Default::default()
                 };
                 let grid_width = word_grid
@@ -1938,6 +2110,9 @@ pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
     };
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
+    if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
+        reader.default.spacing = crate::edit::NEW_DOCUMENT_SPACING;
+    }
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
