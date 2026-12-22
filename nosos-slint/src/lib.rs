@@ -21,6 +21,10 @@ use unicode_casefold::UnicodeCaseFold;
 // The windows, compiled by the build script with the Maktab kit.
 slint::include_modules!();
 pub use nosos_core;
+
+fn document_fonts() -> Result<()> {
+    nosos_text::register_alexandria(ALEXANDRIA).map_err(|_| "invalid Alexandria font")
+}
 pub use nosos_render::PARTIAL_NOTICE;
 type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -301,6 +305,7 @@ impl Session {
     }
     /// Paginate an already-parsed or freshly edited [`nosos_core::Document`].
     pub fn from_document(doc: &nosos_core::Document) -> Result<Self> {
+        document_fonts()?;
         let pages = Arc::new(nosos_core::layout(doc)?);
         Ok(Self {
             truncated: doc.truncated || pages.iter().any(|p| p.truncated),

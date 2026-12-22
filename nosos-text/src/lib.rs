@@ -82,7 +82,7 @@ macro_rules! family {
         ]
     };
 }
-fn naskh_weight(mut face: Face<'_>, weight: f32) -> Face<'_> {
+fn variable_weight(mut face: Face<'_>, weight: f32) -> Face<'_> {
     face.set_variations(&[rustybuzz::Variation {
         tag: ttf_parser::Tag::from_bytes(b"wght"),
         value: weight,
@@ -103,7 +103,7 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     .collect();
     for weight in [400., 700.] {
         let face = Face::from_slice(include_bytes!("../fonts/NotoNaskhArabic.ttf"), 0).unwrap();
-        faces.push(naskh_weight(face, weight));
+        faces.push(variable_weight(face, weight));
     }
     for data in family!("LiberationMono") {
         faces.push(Face::from_slice(data, 0).unwrap());
@@ -112,7 +112,37 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     faces.push(Face::from_slice(include_bytes!("../fonts/NotoEmoji.ttf"), 0).unwrap());
     faces
 });
+// IDs 0..24 are the standard pack and 24..56 are host registry entries.
+// Keep both variable instances stable for the lifetime of cached display lists.
+const ALEXANDRIA_BASE: u8 = 56;
+static ALEXANDRIA: std::sync::OnceLock<[Face<'static>; 2]> = std::sync::OnceLock::new();
+
+/// Share a trusted, already embedded Alexandria variable font with documents.
+/// Call before opening files. Hosts without the UI font keep normal substitution.
+pub fn register_alexandria(bytes: &'static [u8]) -> Result<(), Error> {
+    if ALEXANDRIA.get().is_none() {
+        let face = Face::from_slice(bytes, 0).ok_or(Error::Font)?;
+        if !face.variation_axes().into_iter().any(|a| {
+            a.tag == ttf_parser::Tag::from_bytes(b"wght")
+                && a.min_value <= 400.
+                && a.max_value >= 700.
+        }) {
+            return Err(Error::Font);
+        }
+        ALEXANDRIA.get_or_init(|| {
+            [
+                variable_weight(face.clone(), 400.),
+                variable_weight(face, 700.),
+            ]
+        });
+    }
+    Ok(())
+}
 impl Font {
+    /// Whether this face uses the shared Alexandria document metrics.
+    pub fn is_alexandria(self) -> bool {
+        self.0 >= ALEXANDRIA_BASE && self.0 <= ALEXANDRIA_BASE + 1
+    }
     fn family(name: &str) -> Option<u8> {
         Some(match name.to_ascii_lowercase().as_str() {
             "calibri" | "carlito" => 0,
@@ -135,6 +165,9 @@ impl Font {
         Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
     }
     pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
+        if name.eq_ignore_ascii_case("Alexandria") && ALEXANDRIA.get().is_some() {
+            return Self(ALEXANDRIA_BASE + u8::from(bold));
+        }
         Self::variant(Self::family(name).unwrap_or(0), bold, italic).with_requested_bold(bold)
     }
     #[cfg(feature = "bundled-fonts")]
@@ -497,6 +530,19 @@ impl Paragraph<'_> {
                         })
                     .max(0.)
                 };
+                // Stacked Arabic marks can extend beyond the nominal ascender
+                // even in the kit's expanded version of Alexandria.
+                if u.font.is_alexandria() && (pos.y_offset != 0 || pos.x_advance == 0) {
+                    if let Some(b) =
+                        face.glyph_bounding_box(ttf_parser::GlyphId(info.glyph_id as u16))
+                    {
+                        let top = (f32::from(b.y_max) + pos.y_offset as f32) * scale;
+                        let bottom = -(f32::from(b.y_min) + pos.y_offset as f32) * scale;
+                        line.metrics.ascent = line.metrics.ascent.max(top);
+                        line.metrics.baseline = line.metrics.ascent;
+                        line.metrics.descent = line.metrics.descent.max(bottom);
+                    }
+                }
                 advances[i] += advance;
                 clusters[i] = true;
                 line.glyphs.push(Glyph {

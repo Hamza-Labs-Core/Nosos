@@ -2961,6 +2961,7 @@ dependencies = [
  "maktab-kit",
  "nosos-core",
  "nosos-render",
+ "nosos-text",
  "png",
  "slint",
  "slint-build",

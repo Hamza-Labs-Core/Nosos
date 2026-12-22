@@ -8,4 +8,18 @@ fn main() {
         std::collections::HashMap::from([("maktab-kit".to_string(), kit.into())]),
     );
     slint_build::compile_with_config("ui/app.slint", config).expect("compile the UI");
+    // Share the exact Slint resource with the document shaper. Two independent
+    // include_bytes! calls can emit separate copies across codegen units.
+    // Check the pinned Slint generator's output instead of assuming a resource ID.
+    let file = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("app.rs");
+    let source = std::fs::read_to_string(&file).unwrap();
+    let resource = source
+        .lines()
+        .find(|line| line.contains("include_bytes") && line.contains("Alexandria-UI.ttf"))
+        .expect("Slint must embed the kit's Alexandria font");
+    let (declaration, bytes) = resource.split_once('=').expect("Slint font static");
+    assert!(declaration.contains("static SLINT_EMBEDDED_RESOURCE_"));
+    let mut source = source.replacen(resource, &format!("{declaration}= crate::ALEXANDRIA;"), 1);
+    source.push_str(&format!("\nstatic ALEXANDRIA: &[u8] = {bytes}\n"));
+    std::fs::write(file, source).unwrap();
 }

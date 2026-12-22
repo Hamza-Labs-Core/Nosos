@@ -87,7 +87,7 @@ impl FontRegistry {
         let face = Face::from_slice(data, index).ok_or(Error::Font)?;
         #[cfg(not(feature = "bundled-fonts"))]
         let face = if name.eq_ignore_ascii_case("Noto Naskh Arabic") {
-            super::naskh_weight(face, weight.into())
+            super::variable_weight(face, weight.into())
         } else {
             face
         };
@@ -223,7 +223,7 @@ impl Font {
             return self.0 & WEIGHT_BOLD != 0;
         }
         let id = self.base_id();
-        if id < 22 {
+        if !(22..ALEXANDRIA_BASE).contains(&id) {
             return id % 2 == 1;
         }
         if id < FIRST_EXTRA {
@@ -236,6 +236,9 @@ impl Font {
             .unwrap_or(false)
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
+        if let Some(index) = self.base_id().checked_sub(ALEXANDRIA_BASE) {
+            return ALEXANDRIA.get()?.get(usize::from(index));
+        }
         #[cfg(feature = "bundled-fonts")]
         {
             let id = self.base_id();
