@@ -95,12 +95,10 @@ component Pick inherits Rectangle {
     }
 }
 
-component Caption inherits Rectangle {
-    in property <string> en;
-    in property <string> ar;
-    in property <Palette> p;
-    Text { color: root.p.caption; width: parent.width; text: root.en; font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: left; }
-    Text { color: root.p.caption; width: parent.width; text: root.ar; font-size: 11px; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+component Caption inherits Text {
+    color: Tokens.ink-muted; font-size: 11px; font-weight: 600;
+    vertical-alignment: center;
+    horizontal-alignment: Tokens.rtl ? right : left;
 }
 
 export component DocumentEditor inherits Rectangle {
@@ -752,7 +750,7 @@ export component DocumentEditor inherits Rectangle {
                     Rectangle {
                         x: root.ar ? 0px : 1px; y: 0px;
                         width: 243px; height: max(workspace.height, 326px); background: root.p.page;
-                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 13px; en: "Typography"; ar: "الخط"; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 13px; text: root.ar ? "الخط" : "Typography"; }
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
@@ -775,7 +773,7 @@ export component DocumentEditor inherits Rectangle {
                             value: root.state.spacing + ""; picked(i,v) => { root.dispatch("spacing",v); }
                         }
                         for pos in [123,246,322]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
-                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 137px; en: "Paragraph"; ar: "الفقرة"; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 137px; text: root.ar ? "الفقرة" : "Paragraph"; }
                         Rectangle {
                             x: 14px; y: 164px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
@@ -805,7 +803,7 @@ export component DocumentEditor inherits Rectangle {
                                 clicked => { root.dispatch(align.id,""); }
                             }
                         }
-                        Caption { p: root.p; x: 14px; width: 215px; height: 17px; y: 260px; en: "Ink"; ar: "لون النص"; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 260px; text: root.ar ? "لون النص" : "Ink"; }
                         for swatch[i] in [
                             {hex:"080808",ink:#080808},{hex:"555555",ink:#555555},{hex:"2686eb",ink:#2686eb},
                             {hex:"7058e8",ink:#7058e8},{hex:"3f8f52",ink:#3f8f52}

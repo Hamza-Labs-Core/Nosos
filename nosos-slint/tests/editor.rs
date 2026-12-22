@@ -284,7 +284,7 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
 
 // The high-level element query API needs SLINT_EMIT_DEBUG_INFO. Walk the
 // actual accessibility properties instead, including in release builds.
-fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> ItemRc {
+fn try_accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> Option<ItemRc> {
     use std::ops::ControlFlow;
     let window = WindowInner::from_pub(ui.window());
     let find = |root: ItemRc| {
@@ -300,14 +300,16 @@ fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> ItemRc {
             }
         })
     };
-    find(ItemRc::new_root(window.component()))
-        .or_else(|| {
-            window
-                .active_popups()
-                .iter()
-                .find_map(|popup| find(ItemRc::new_root(popup.component.clone())))
-        })
-        .unwrap_or_else(|| panic!("missing {label}"))
+    find(ItemRc::new_root(window.component())).or_else(|| {
+        window
+            .active_popups()
+            .iter()
+            .find_map(|popup| find(ItemRc::new_root(popup.component.clone())))
+    })
+}
+
+fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> ItemRc {
+    try_accessible(ui, label, role).unwrap_or_else(|| panic!("missing {label}"))
 }
 
 #[test]
@@ -516,5 +518,46 @@ fn save_as_and_export_refused_inside_default_install_dir() {
         "expected AR install-dir refusal notice, got: {}",
         ui.get_notice()
     );
+    ui.hide().unwrap();
+}
+
+#[test]
+fn inspector_captions_show_only_the_active_language() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let _editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    let ar = ["الخط", "الفقرة", "لون النص"];
+    let en = ["Typography", "Paragraph", "Ink"];
+
+    ui.set_ui_rtl(true);
+    for label in ar {
+        assert!(
+            try_accessible(&ui, label, AccessibleRole::Text).is_some(),
+            "expected Arabic caption {label:?}"
+        );
+    }
+    for label in en {
+        assert!(
+            try_accessible(&ui, label, AccessibleRole::Text).is_none(),
+            "unexpected English caption {label:?} in Arabic UI"
+        );
+    }
+
+    ui.set_ui_rtl(false);
+    for label in en {
+        assert!(
+            try_accessible(&ui, label, AccessibleRole::Text).is_some(),
+            "expected English caption {label:?}"
+        );
+    }
+    for label in ar {
+        assert!(
+            try_accessible(&ui, label, AccessibleRole::Text).is_none(),
+            "unexpected Arabic caption {label:?} in English UI"
+        );
+    }
     ui.hide().unwrap();
 }
