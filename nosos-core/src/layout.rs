@@ -22,6 +22,8 @@ pub enum Item {
         color: Color,
     },
     Rect(Rect, Color),
+    /// A run background, followed by any link and rules and then its glyphs.
+    Highlight(Rect, Color),
     Line([f32; 2], [f32; 2], Color),
     Image(Rect, Option<Arc<[u8]>>),
     Link(Rect, Arc<str>),
@@ -567,7 +569,7 @@ impl<'a> Pager<'a> {
                 continue;
             }
             if let Some(bg) = f.highlight {
-                page.items.push(Item::Rect(rect, bg))
+                page.items.push(Item::Highlight(rect, bg))
             }
             if let Some(url) = &f.link {
                 page.items.push(Item::Link(rect, url.clone()))
@@ -1079,7 +1081,9 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
                     a[1] += 24.;
                     b[1] += 24.
                 }
-                Item::Rect(r, _) | Item::Image(r, _) | Item::Link(r, _) => r.y += 24.,
+                Item::Rect(r, _) | Item::Highlight(r, _) | Item::Image(r, _) | Item::Link(r, _) => {
+                    r.y += 24.
+                }
             }
         }
         for l in &mut page.lines {

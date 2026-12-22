@@ -136,6 +136,7 @@ fn screenshots() {
         (
             write_docx(doc).unwrap(),
             export_text(doc, ExportFormat::Html).unwrap(),
+            state.session().full_text(),
         )
     };
     let original = outputs();
@@ -347,6 +348,20 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
             .to_vec()
     };
     let baseline = original();
+    let source = || {
+        let c = ctrl.borrow();
+        let doc = c.session().document();
+        let Block::Paragraph(p) = &doc.blocks[3] else {
+            unreachable!()
+        };
+        let photo = p.runs[0].picture.as_ref().unwrap();
+        assert_eq!(
+            photo.data.as_deref().unwrap(),
+            include_bytes!("library.jpg").as_slice()
+        );
+        c.session().full_text()
+    };
+    let copied = source();
     for (lang, rtl) in [("en", false), ("ar", true)] {
         if ui.get_ui_rtl() != rtl {
             ui.invoke_dispatch("language".into(), "".into());
@@ -361,6 +376,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
             view.set_choice(id);
             save(surface, &folder.join(format!("paper-{lang}-{name}.png")));
             assert!(original() == baseline);
+            assert_eq!(source(), copied);
         }
         let (x, y) = find(
             ui.window(),

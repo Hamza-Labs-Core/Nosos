@@ -194,9 +194,14 @@ fn display(
 ) -> Result<nosos_render::Rendered> {
     match maktab_kit::paper::theme(mode) {
         None => nosos_render::render_checked(page, scale, stop),
-        Some(p) => {
-            nosos_render::render_display(page, scale, stop, p.page, |c| p.ink(c), |c| p.shading(c))
-        }
+        Some(p) => nosos_render::render_display(
+            page,
+            scale,
+            stop,
+            p.page,
+            |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
+            |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+        ),
     }
 }
 

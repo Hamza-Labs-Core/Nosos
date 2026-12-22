@@ -227,7 +227,7 @@ pub fn render_checked(page: &Page, scale: f32, cancel: &AtomicBool) -> Result<Re
 
 /// Theme changes apply to the workspace. Keep paper, fills, ink and decorations faithful.
 pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, _dark: bool) -> Result<Rendered> {
-    render_display(page, scale, cancel, [255; 3], |c| c, |c| c)
+    render_display(page, scale, cancel, [255; 3], |c, _| c, |c, _| c)
 }
 
 /// Apply a display palette before rasterising glyphs and fills. Pictures,
@@ -237,8 +237,8 @@ pub fn render_display(
     scale: f32,
     cancel: &AtomicBool,
     paper: Color,
-    ink: impl Fn(Color) -> Color,
-    shade: impl Fn(Color) -> Color,
+    ink: impl Fn(Color, bool) -> Color,
+    shade: impl Fn(Color, bool) -> Color,
 ) -> Result<Rendered> {
     let w = (page.width * scale).ceil() as u32;
     let h = (page.height * scale).ceil() as u32;
@@ -271,6 +271,7 @@ pub fn render_display(
     // One outline for every repeat of a glyph, with its bounds in font units.
     let mut outlines = std::collections::HashMap::new();
     let mut drawn = 0usize;
+    let mut marked = false;
     for item in &page.items {
         if stopped() {
             return Err("cancelled");
@@ -281,7 +282,8 @@ pub fn render_display(
                 glyphs,
                 color,
             } => {
-                let p = paint(ink(*color));
+                let p = paint(ink(*color, marked));
+                marked = false;
                 for g in glyphs {
                     drawn += 1;
                     if drawn.is_multiple_of(512) && stopped() {
@@ -318,13 +320,17 @@ pub fn render_display(
                         .fill_path(path, &p, FillRule::Winding, transform, None)
                 }
             }
-            Item::Line(a, b, c) => canvas.line(*a, *b, ink(*c), 0.7),
+            Item::Line(a, b, c) => canvas.line(*a, *b, ink(*c, marked), 0.7),
+            Item::Highlight(r, c) => {
+                marked = true;
+                canvas.fill(*r, shade(*c, true));
+            }
             Item::Rect(r, c) => canvas.fill(
                 *r,
                 if r.w.min(r.h) <= 1.5 {
-                    ink(*c)
+                    ink(*c, false)
                 } else {
-                    shade(*c)
+                    shade(*c, false)
                 },
             ),
             Item::Image(r, Some(data)) => {
