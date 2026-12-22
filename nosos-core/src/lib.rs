@@ -103,7 +103,7 @@ pub struct Format {
     /// Paragraph style identifier for contextual spacing comparisons.
     pub style_id: Arc<str>,
     /// Custom tab stop positions in points from the paragraph margin (`w:pPr/w:tabs`).
-    pub tab_stops: Option<Arc<[f32]>>,
+    pub tab_stops: Option<Arc<[nosos_text::TabStop]>>,
     /// Paragraph-mark font size (`w:pPr/w:rPr/w:sz`) for empty paragraph height, in points.
     pub para_mark_size: Option<f32>,
     /// Paragraph-mark font name (`w:pPr/w:rPr/w:rFonts`) for empty paragraph height.

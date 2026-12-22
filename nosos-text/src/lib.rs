@@ -298,6 +298,8 @@ pub struct Line {
     pub carets: Vec<Caret>,
     pub rtl: bool,
     pub kashidas: usize,
+    /// Visual intervals occupied by tab leaders, independent of source text.
+    pub leaders: Vec<(Range<f32>, TabLeader)>,
 }
 impl Line {
     pub fn hit(&self, x: f32) -> Caret {
@@ -356,8 +358,31 @@ impl Line {
             })
     }
 }
+/// Tab positions are measured from the paragraph's leading edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabStop {
+    pub position: f32,
+    pub alignment: TabAlignment,
+    pub leader: Option<TabLeader>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAlignment {
+    Left,
+    Right,
+    Center,
+    Decimal,
+    Bar,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabLeader {
+    Dot,
+    Hyphen,
+}
+
 #[derive(Clone, Copy)]
 struct Unit {
+    tab_advance: f32,
+    leader: Option<TabLeader>,
     digit_base: u32,
     start: usize,
     end: usize,
@@ -369,7 +394,6 @@ struct Unit {
 struct Paragraph<'a> {
     text: &'a str,
     options: Options,
-    tab_stops: &'a [f32],
     units: Vec<Unit>,
     rtl: bool,
     /// Shaping plans by font, direction, script and language. Words and the
@@ -521,13 +545,7 @@ impl Paragraph<'_> {
                 let advance = if byte >= visible_end {
                     0.
                 } else if self.text[byte..].starts_with('\t') {
-                    if let Some(&stop) = self.tab_stops.iter().find(|&&pos| pos > line.width + 0.01)
-                    {
-                        stop - line.width
-                    } else {
-                        let tab = self.options.tab_width;
-                        tab - line.width.rem_euclid(tab)
-                    }
+                    part[i].tab_advance
                 } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
@@ -551,6 +569,10 @@ impl Paragraph<'_> {
                         line.metrics.baseline = line.metrics.ascent;
                         line.metrics.descent = line.metrics.descent.max(bottom);
                     }
+                }
+                if let Some(leader) = part[i].leader {
+                    line.leaders
+                        .push((line.width..line.width + advance, leader));
                 }
                 advances[i] += advance;
                 clusters[i] = true;
@@ -836,6 +858,24 @@ pub fn layout_with_tabs(
     options: Options,
     tab_stops: &[f32],
 ) -> Result<Vec<Line>, Error> {
+    let stops: Vec<_> = tab_stops
+        .iter()
+        .map(|&position| TabStop {
+            position,
+            alignment: TabAlignment::Left,
+            leader: None,
+        })
+        .collect();
+    layout_with_stops(text, spans, options, &stops)
+}
+
+/// Lay out with sorted directional stops, measured from the unindented line.
+pub fn layout_with_stops(
+    text: &str,
+    spans: &[Span],
+    options: Options,
+    tab_stops: &[TabStop],
+) -> Result<Vec<Line>, Error> {
     if text.len() > options.limits.bytes.min(262144)
         || spans.len() > options.limits.spans.min(32768)
         || options.max_lines == 0
@@ -979,6 +1019,8 @@ pub fn layout_with_tabs(
             literal.clear()
         }
         units.push(Unit {
+            tab_advance: 0.,
+            leader: None,
             start,
             end: start + g.len(),
             digit_base,
@@ -1000,10 +1042,9 @@ pub fn layout_with_tabs(
         u.level = bidi.levels[i]
     }
     let rtl = base;
-    let p = Paragraph {
+    let mut p = Paragraph {
         text,
         options,
-        tab_stops,
         units,
         rtl,
         plans: Default::default(),
@@ -1041,7 +1082,8 @@ pub fn layout_with_tabs(
     }
     let mut lines = vec![];
     let mut start = 0;
-    while start < units.len() {
+    while start < p.units.len() {
+        let units = &mut p.units;
         let available = if start == 0 {
             (options.width - options.first_line_indent).max(1.)
         } else {
@@ -1052,6 +1094,55 @@ pub fn layout_with_tabs(
         let mut width = 0.;
         while end < units.len() {
             let u = units[end];
+            if text[u.start..u.end].starts_with('\t') {
+                // Measure the following field before deciding whether it fits.
+                // Its visual edge is mirrored for RTL, but numbers still run LTR.
+                let indent = if start == 0 {
+                    options.first_line_indent
+                } else {
+                    0.
+                };
+                let cursor = width + indent;
+                let next = tab_stops.partition_point(|s| s.position <= cursor + 0.01);
+                let stop = tab_stops[next..]
+                    .iter()
+                    .find(|s| s.alignment != TabAlignment::Bar);
+                let gap = if let Some(stop) = stop {
+                    let mut field = 0.;
+                    let mut decimal = None;
+                    for v in &units[end + 1..] {
+                        let ch = &text[v.start..v.end];
+                        if ch.starts_with(['\t', '\n', '\r', '\u{c}']) {
+                            break;
+                        }
+                        // The final separator in a grouped amount marks the fraction.
+                        if ch.starts_with(['.', ',', '٫']) {
+                            decimal = Some(field);
+                        }
+                        field += widths[v.start];
+                    }
+                    let offset = match stop.alignment {
+                        TabAlignment::Right => field,
+                        TabAlignment::Center => field * 0.5,
+                        TabAlignment::Decimal => {
+                            decimal.map_or(if rtl { 0. } else { field }, |before| {
+                                if rtl {
+                                    field - before
+                                } else {
+                                    before
+                                }
+                            })
+                        }
+                        _ => 0.,
+                    };
+                    (stop.position - cursor - offset).max(0.)
+                } else {
+                    options.tab_width - cursor.rem_euclid(options.tab_width)
+                };
+                units[end].tab_advance = gap;
+                units[end].leader = stop.and_then(|s| s.leader);
+                widths[u.start] = gap;
+            }
             if end > start
                 && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
                 && width + widths[u.start] > available + 0.001
@@ -1076,6 +1167,7 @@ pub fn layout_with_tabs(
         let hyphen =
             end < units.len() && (b == 3 || text[last.start..last.end].ends_with('\u{ad}'));
         let mut line = p.shape(start..end, &empty, hyphen);
+        let units = &p.units;
         if end < units.len() && lines.len() + 1 == options.max_lines {
             line.truncated = true;
             if options.ellipsis {
@@ -1130,7 +1222,7 @@ pub fn layout_with_tabs(
             lines.push(line);
             break;
         }
-        if options.justify && b != 2 {
+        if options.justify && b != 2 && !text[line.range.clone()].contains('\t') {
             p.justify(start..end, &mut line, hyphen, available)
         }
         lines.push(line);

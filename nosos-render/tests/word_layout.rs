@@ -352,3 +352,147 @@ fn omitted_spacing_matches_explicit_zero_after() {
     };
     assert_eq!(step(""), step(r#"<w:pPr><w:spacing w:after="0"/></w:pPr>"#));
 }
+
+fn invoice() -> Vec<u8> {
+    docx_parts(&[("word/document.xml", include_str!("tabs/document.xml"))])
+}
+
+#[test]
+fn aligned_tabs_keep_amounts_on_one_line_in_both_directions() {
+    let pages = layout(&parse(&invoice()).unwrap()).unwrap();
+    let page = &pages[0];
+    for (index, stop) in [
+        (0, 296.),
+        (1, 196.),
+        (2, 216.),
+        (4, 64.),
+        (5, 164.),
+        (6, 144.),
+    ] {
+        let row = &page.lines[index];
+        let glyphs = &row.line.glyphs;
+        let digits: Vec<_> = glyphs
+            .iter()
+            .filter(|g| {
+                page.text[row.start + g.byte - row.line.range.start..]
+                    .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            })
+            .collect();
+        assert_eq!(digits.len(), 7, "row {index}");
+        let left = digits[0].x;
+        let right = digits[6].x + digits[6].advance;
+        let anchor = row.bounds.x
+            + match index {
+                0 => right,
+                4 => left,
+                1 | 5 => (left + right) * 0.5,
+                _ => digits[4].x,
+            };
+        assert!((anchor - stop).abs() < 0.5, "row {index} at {anchor}");
+    }
+    for x in [236., 124.] {
+        assert!(page.items.iter().any(
+            |item| matches!(item,nosos_core::Item::Line(a,b,_) if (a[0]-x).abs()<0.1 && a[0]==b[0])
+        ));
+    }
+    assert!(
+        page.items
+            .iter()
+            .filter(|i| matches!(i,nosos_core::Item::Line(a,b,_) if a[1]==b[1]))
+            .count()
+            > 20
+    );
+}
+
+#[test]
+fn exact_and_minimum_line_heights_are_distinct() {
+    for (rule, exact) in [("exact", true), ("atLeast", false)] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="200" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>A</w:t><w:br/><w:t>B</w:t></w:r></w:p>"#
+        );
+        let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let lines = &pages[0].lines;
+        let step = lines[1].bounds.y - lines[0].bounds.y;
+        if exact {
+            assert_eq!(step, 10.)
+        } else {
+            assert!(step >= 20.)
+        }
+    }
+}
+
+#[test]
+fn keep_source_tab_and_spacing_xml() {
+    use nosos_core::{
+        edit::{DocPos, EditSession},
+        write::write_docx,
+    };
+    let bytes = invoice();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    assert_eq!(bytes, write_docx(edit.document()).unwrap());
+    edit.insert_text(DocPos::new(0, 0), "X", None, false)
+        .unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let xml = std::io::read_to_string(archive.by_name("word/document.xml").unwrap()).unwrap();
+    for props in include_str!("tabs/document.xml").split("<w:pPr>").skip(1) {
+        assert!(xml.contains(props.split("</w:pPr>").next().unwrap()));
+    }
+}
+
+#[test]
+fn render_invoice_at_double_scale() {
+    let Some(path) = std::env::var_os("NOSOS_TAB_IMAGE") else {
+        return;
+    };
+    let pages = layout(&parse(&invoice()).unwrap()).unwrap();
+    let after =
+        nosos_render::render_checked(&pages[0], 2., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap;
+    after.save_png(&path).unwrap();
+    let before = tiny_skia::Pixmap::load_png("tests/tabs/before.png").unwrap();
+    let word = tiny_skia::Pixmap::load_png("tests/tabs/word.png").unwrap();
+    let mut strip = tiny_skia::Pixmap::new(after.width() * 3, after.height()).unwrap();
+    for (i, image) in [&before, &after, &word].into_iter().enumerate() {
+        assert_eq!(
+            (image.width(), image.height()),
+            (after.width(), after.height())
+        );
+        strip.draw_pixmap(
+            i as i32 * after.width() as i32,
+            0,
+            image.as_ref(),
+            &Default::default(),
+            Default::default(),
+            None,
+        );
+    }
+    strip
+        .save_png(std::path::Path::new(&path).with_file_name("before-after-word-2x.png"))
+        .unwrap();
+}
+
+#[test]
+fn a_bar_does_not_advance_the_text_or_consume_a_tab() {
+    let body = r#"<w:p><w:pPr><w:tabs><w:tab w:val="bar" w:pos="800"/><w:tab w:val="right" w:pos="2000"/><w:tab w:val="center" w:pos="4000"/></w:tabs></w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t><w:tab/><w:t>C</w:t></w:r></w:p>"#;
+    let pages = layout(&parse(&docx(body)).unwrap()).unwrap();
+    let line = &pages[0].lines[0].line;
+    let b = &line.glyphs[2];
+    let c = &line.glyphs[4];
+    assert!((b.x + b.advance - 100.).abs() < 0.1);
+    assert!((c.x + c.advance / 2. - 200.).abs() < 0.1);
+    assert!(line.carets.windows(2).all(|w| w[0].x <= w[1].x));
+}
+
+#[test]
+fn decimal_tabs_skip_grouping_separators() {
+    for amount in ["1,234.56", "1.234,56", "1234٫56"] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="decimal" w:pos="3600"/></w:tabs></w:pPr><w:r><w:t>Total</w:t><w:tab/><w:t>{amount}</w:t></w:r></w:p>"#
+        );
+        let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let glyphs = &pages[0].lines[0].line.glyphs;
+        assert!((glyphs[glyphs.len() - 3].x - 180.).abs() < 0.1, "{amount}");
+    }
+}

@@ -116,6 +116,7 @@ struct Row<'a> {
     text: String,
     h: f32,
     dx: f32,
+    column_width: f32,
 }
 /// Glyphs and rows placed on pages, for the whole document.
 const BUDGET: usize = 350_000;
@@ -131,7 +132,7 @@ const PAGE_PICTURES: usize = 1024;
 const PAGE_PICTURE_AREA: f32 = 4.;
 /// Indents leave at least this much of the column.
 const MIN_WIDTH: f32 = 36.;
-/// A line is never tighter than this share of its largest font size.
+/// Minimum leading for lines without an explicit exact height.
 const MIN_LEADING: f32 = 0.8;
 
 /// Shortest row a paragraph can produce, to bound the rows that fit a height.
@@ -183,6 +184,7 @@ fn lines(
         start -= cut;
         end -= (over - cut).min(end.max(0.));
     }
+    let column_width = width;
     let width = (width - start - end).max(min);
     let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
     // The source number of the last run, and the run number given to its spans.
@@ -373,28 +375,26 @@ fn lines(
         },
         ..Default::default()
     };
-    let line_origin = start + first;
-    let rel_tabs: Vec<f32> = f
+    let rel_tabs: Vec<_> = f
         .tab_stops
         .as_deref()
-        .map(|stops| {
-            stops
-                .iter()
-                .filter_map(|&pos| {
-                    let rel = pos - line_origin;
-                    (rel > 0.5).then_some(rel)
-                })
-                .collect()
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| s.alignment != nosos_text::TabAlignment::Bar)
+        .map(|s| nosos_text::TabStop {
+            position: s.position - start,
+            ..*s
         })
-        .unwrap_or_default();
+        .collect();
     let mut out = vec![];
     let mut page_break = false;
-    let lines = nosos_text::layout_with_tabs(&text, &spans, options, &rel_tabs).map_err(
-        |error| match error {
-            nosos_text::Error::Font => "no fonts registered",
-            _ => "paragraph limit",
-        },
-    )?;
+    let lines =
+        nosos_text::layout_with_stops(&text, &spans, options, &rel_tabs).map_err(|error| {
+            match error {
+                nosos_text::Error::Font => "no fonts registered",
+                _ => "paragraph limit",
+            }
+        })?;
     for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
@@ -453,7 +453,8 @@ fn lines(
                 spacing.max(1.)
             }
         }
-        if !line.glyphs.is_empty() {
+        let exact = f.spacing[2].is_some_and(|s| s > 0.) && !f.line_rule_at_least;
+        if !exact && !line.glyphs.is_empty() {
             h = h.max(size * MIN_LEADING);
             if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
                 h = h.max(line.metrics.ascent + line.metrics.descent);
@@ -493,6 +494,7 @@ fn lines(
             line,
             h,
             dx,
+            column_width,
             para: p,
         });
         page_break = ends;
@@ -702,7 +704,9 @@ impl<'a> Pager<'a> {
             text,
             h,
             dx,
+            column_width,
         } = row;
+        let column_left = x;
         let x = x + dx;
         let baseline = y + if line.metrics.ascent > 0. {
             let natural = line.metrics.ascent + line.metrics.descent;
@@ -721,6 +725,41 @@ impl<'a> Pager<'a> {
             return Err("layout limit");
         }
         self.page_glyphs += line.glyphs.len();
+        let ink = para.format.color.unwrap_or([30, 38, 48]);
+        for stop in para.format.tab_stops.as_deref().unwrap_or_default() {
+            if stop.alignment == nosos_text::TabAlignment::Bar && stop.position <= column_width {
+                let bar = column_left
+                    + if line.rtl {
+                        column_width - stop.position
+                    } else {
+                        stop.position
+                    };
+                self.budget += 1;
+                if self.budget > BUDGET {
+                    return Err("layout limit");
+                }
+                self.page()
+                    .items
+                    .push(Item::Line([bar, y], [bar, y + h], ink));
+            }
+        }
+        for (gap, leader) in &line.leaders {
+            let (length, step, at) = match leader {
+                nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
+                nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
+            };
+            let mut pos = gap.start + 1.;
+            while pos + length < gap.end {
+                self.budget += 1;
+                if self.budget > BUDGET {
+                    return Err("layout limit");
+                }
+                self.page()
+                    .items
+                    .push(Item::Line([x + pos, at], [x + pos + length, at], ink));
+                pos += step;
+            }
+        }
         let mut drawable = vec![];
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {
             let img = para.runs[group[0].span.ok_or("missing span")?]

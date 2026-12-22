@@ -382,22 +382,35 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
             "widowControl" => f.widow_control = Some(on(v)),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
-                let mut stops: Vec<f32> = f
-                    .tab_stops
-                    .as_deref()
-                    .map_or_else(Vec::new, <[f32]>::to_vec);
+                use nosos_text::{TabAlignment, TabLeader, TabStop};
+                let mut stops = f.tab_stops.as_deref().unwrap_or_default().to_vec();
                 for tab in prop.children().filter(|c| tag(*c) == "tab") {
-                    let Some(pos) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
+                    let Some(position) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
                     else {
                         continue;
                     };
-                    if attr(tab, "val") == "clear" {
-                        stops.retain(|s| (*s - pos).abs() > 0.1);
-                    } else if !stops.iter().any(|s| (*s - pos).abs() <= 0.1) {
-                        stops.push(pos);
-                    }
+                    let kind = attr(tab, "val");
+                    stops.retain(|s| (s.position - position).abs() > 0.01);
+                    let alignment = match kind {
+                        "clear" => continue,
+                        "right" | "end" => TabAlignment::Right,
+                        "center" => TabAlignment::Center,
+                        "decimal" => TabAlignment::Decimal,
+                        "bar" => TabAlignment::Bar,
+                        _ => TabAlignment::Left,
+                    };
+                    let leader = match attr(tab, "leader") {
+                        "dot" => Some(TabLeader::Dot),
+                        "hyphen" => Some(TabLeader::Hyphen),
+                        _ => None,
+                    };
+                    stops.push(TabStop {
+                        position,
+                        alignment,
+                        leader,
+                    });
                 }
-                stops.sort_by(f32::total_cmp);
+                stops.sort_by(|a, b| a.position.total_cmp(&b.position));
                 f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
             }
             "color" => f.color = color(v),
