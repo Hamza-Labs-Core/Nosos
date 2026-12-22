@@ -44,11 +44,18 @@ fn mirrored_maktab_shell_and_live_paper() {
         let [_, r, g, b] = rgb.to_be_bytes();
         assert_eq!([pixel.r, pixel.g, pixel.b], [r, g, b], "at ({x}, {y})");
     };
+    assert!(!ui.get_inspector_open());
+    let compact = draw();
+    // With the inspector closed the paper is centred in the wider workspace.
+    check(&compact, 50, 500, 0xedf0f5);
+    check(&compact, 250, 500, 0xffffff);
+    ui.invoke_dispatch("inspector".into(), "".into());
+    assert!(ui.get_inspector_open());
     let blank = draw();
     // The Maktab title bar and the ribbon under it.
     check(&blank, 700, 2, 0xffffff);
     check(&blank, 700, 39, 0xdce2ea);
-    check(&blank, 1000, 60, 0xe8ecf2);
+    check(&blank, 700, 60, 0xe8ecf2);
     // The outline pane on the right, the stage and the sheet.
     check(&blank, 1340, 500, 0xffffff);
     check(&blank, 250, 500, 0xedf0f5);
@@ -79,9 +86,9 @@ fn mirrored_maktab_shell_and_live_paper() {
     let dark = draw();
     // The whole chrome changes theme, title bar included.
     check(&dark, 700, 2, 0x1b1e24);
-    check(&dark, 1000, 60, 0x21252d);
+    check(&dark, 700, 60, 0x21252d);
     check(&dark, 20, 500, 0x1b1e24);
-    check(&dark, 280, 500, 0x191c22);
+    check(&dark, 234, 500, 0x191c22);
     // The sheet stays white, like the viewer.
     check(&dark, 650, 500, 0xffffff);
     check(&dark, 1300, 500, 0x1c1f26);

@@ -37,13 +37,15 @@ impl Platform for Headless {
 
 fn save(window: &MinimalSoftwareWindow, path: &Path) {
     slint::platform::update_timers_and_animations();
-    let mut pixels = vec![Rgb8Pixel::default(); (WIDTH * HEIGHT) as usize];
+    let size = window.size();
+    let (width, height) = (size.width, size.height);
+    let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
     window.request_redraw();
     window.draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, WIDTH as usize);
+        renderer.render(&mut pixels, width as usize);
     });
     let file = std::fs::File::create(path).expect("create screenshot");
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), WIDTH, HEIGHT);
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
@@ -187,6 +189,7 @@ fn screenshots() {
     save(&surface, &folder.join("editor-en-light-tooltip.png"));
     away(editor.window());
     editor.invoke_dispatch("language".into(), "".into());
+    editor.set_more_open(true);
     hover(editor.window(), "تراجع");
     save(&surface, &folder.join("editor-ar-light-tooltip.png"));
     away(editor.window());
@@ -469,6 +472,18 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                 .unwrap()
                 .write_image_data(page.data())
                 .unwrap();
+            // Fit this report in the short window with the editor's zoom commands.
+            surface.set_size(PhysicalSize::new(1024, 700));
+            for _ in 0..3 {
+                ui.invoke_dispatch("zoom".into(), "-10".into());
+            }
+            assert_eq!(ui.get_state().zoom, 70);
+            save(surface, &folder.join(format!("compact-{lang}-{theme}.png")));
+            for _ in 0..3 {
+                ui.invoke_dispatch("zoom".into(), "10".into());
+            }
+            assert_eq!(ui.get_state().zoom, 100);
+            surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         }
         ui.hide().unwrap();
     }

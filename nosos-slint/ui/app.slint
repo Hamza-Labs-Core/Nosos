@@ -177,6 +177,8 @@ export component EditorWindow inherits Window {
     in-out property <bool> dark <=> view.dark;
     in-out property <bool> nav-open <=> view.nav-open;
     in-out property <bool> inspector-open <=> view.inspector-open;
+    in-out property <bool> more-open <=> view.more-open;
+    out property <[PaletteItem]> commands: view.commands;
     in-out property <string> dialog <=> view.dialog;
     in-out property <string> destination <=> view.destination;
     in property <string> recovered <=> view.recovered;
