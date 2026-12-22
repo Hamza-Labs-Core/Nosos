@@ -601,7 +601,7 @@ export component DocumentEditor inherits Rectangle {
                 if !root.thumbs: ListView {
                     y: 61px; x: 10px; width: 204px; height: parent.height - 71px;
                     for entry[i] in root.outline: Rectangle {
-                        height: 48px; width: 204px; border-radius: 6px;
+                        height: 54px; width: 204px; border-radius: 6px;
                         private property <bool> current: entry.block <= root.state.block && (i+1 >= root.outline.length || root.outline[i+1].block > root.state.block);
                         background: current || tap.has-hover ? Tokens.surface : transparent;
                         Rectangle {
@@ -612,7 +612,8 @@ export component DocumentEditor inherits Rectangle {
                         Text {
                             x: 9px; width: parent.width - 18px; text: (i + 1) + ". " + (entry.title == "" ? (root.ar ? "بداية المستند" : "Document start") : entry.title);
                             font-size: 14px; font-weight: parent.current ? 600 : 500;
-                            color: parent.current ? root.p.primary : root.p.muted; overflow: elide;
+                            color: parent.current ? root.p.primary : root.p.muted; wrap: word-wrap; overflow: elide;
+                            height: parent.height - 4px;
                             horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
                         }
                         tap := TouchArea { clicked => { root.dispatch("block",entry.block + ""); } }
@@ -639,10 +640,11 @@ export component DocumentEditor inherits Rectangle {
                 scroll := Flickable {
                     x: 0px; y: 0px; width: stage.width; height: stage.height;
                     interactive: false;
-                    content-width: max(self.width, sheet.width + 72px);
-                    content-height: max(self.height, sheet.height + 72px);
+                    content-width: max(self.width, sheet.width + (self.width < 850px ? 24px : 72px));
+                    content-height: max(self.height, sheet.height + 2 * sheet.y);
                     sheet := Rectangle {
-                        x: (scroll.content-width - self.width) / 2; y: 36px;
+                        x: (scroll.content-width - self.width) / 2;
+                        y: self.height + 24px <= scroll.height ? min(36px, (scroll.height - self.height) / 2) : 36px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
                         drop-shadow-color: Tokens.dark ? #00000055 : #15254028;

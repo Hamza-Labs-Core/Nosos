@@ -472,8 +472,17 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                 .unwrap()
                 .write_image_data(page.data())
                 .unwrap();
+            // Fit this report in the short window with the editor's zoom commands.
             surface.set_size(PhysicalSize::new(1024, 700));
+            for _ in 0..3 {
+                ui.invoke_dispatch("zoom".into(), "-10".into());
+            }
+            assert_eq!(ui.get_state().zoom, 70);
             save(surface, &folder.join(format!("compact-{lang}-{theme}.png")));
+            for _ in 0..3 {
+                ui.invoke_dispatch("zoom".into(), "10".into());
+            }
+            assert_eq!(ui.get_state().zoom, 100);
             surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         }
         ui.hide().unwrap();
