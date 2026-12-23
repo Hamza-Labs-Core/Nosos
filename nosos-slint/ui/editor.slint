@@ -17,6 +17,8 @@ export struct EditorState {
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
+    // The document is shown and not edited. The notice says why.
+    read-only: bool,
 }
 export struct PaperMark { x: float, y: float, w: float, h: float, label: string }
 export struct OutlineItem { title: string, block: int, level: int }
@@ -28,12 +30,12 @@ struct Palette {
 }
 
 // A labelled choice: a row of a drop-down menu, or a file type in the
-// export dialog. Commands of the ribbon, panes and status bar are icons.
+// export dialog. Commands of the title bar, ribbon, panes and status bar are
+// icons, and the tooltip of each is its name alone.
 component Action inherits Rectangle {
     in property <Palette> p;
     in property <string> label;
     in property <string> kind;
-    in property <bool> disclosure;
     in property <bool> active;
     callback clicked();
     accessible-role: button;
@@ -45,18 +47,10 @@ component Action inherits Rectangle {
     border-width: kind == "ghost" ? 1px : 0px;
     border-radius: Tokens.radius;
     Text {
-        x: root.disclosure && Tokens.rtl ? 16px : 0px;
-        width: parent.width - (root.disclosure ? 16px : 0px);
         text: root.label; color: root.ink;
         font-size: 12.5px;
         font-weight: root.active ? 600 : 500;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-    }
-    if root.disclosure: Glyph {
-        width: 12px; height: 12px;
-        x: Tokens.rtl ? 6px : parent.width - 18px;
-        y: (parent.height - self.height) / 2;
-        commands: IconPaths.chevron-down; stroke: root.ink; stroke-width: 2px;
     }
     FocusScope {
         focus-on-click: false;
@@ -96,16 +90,17 @@ component Pick inherits Rectangle {
         x: root.rtl ? 6px : parent.width - 15px; y: 12px; width: 9px; height: 6px;
         commands: "M1 1 L4.5 4.5 L8 1"; stroke: root.p.icon; stroke-width: 1.4px;
     }
-    FocusScope {
+    scope := FocusScope {
         focus-on-click: false;
         key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { root.open-menu(); return accept; }
+            if e.text == Key.Return || e.text == " " { tip.hide(); root.open-menu(); return accept; }
+            if e.text == Key.Escape && tip.dismiss() { return accept; }
             return reject;
         }
         Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: Tokens.radius; }
     }
     tap := TouchArea { mouse-cursor: pointer; clicked => { root.open-menu(); } }
-    Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; }
+    tip := Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; focused: scope.has-focus; }
     popup := PopupWindow {
         x: 0px; y: root.height + 2px;
         width: root.width; height: 6px + root.choices.length * 30px;
@@ -127,8 +122,6 @@ component Caption inherits Text {
 }
 
 export component DocumentEditor inherits Rectangle {
-    in-out property <length> reading-x <=> scroll.content-x;
-    in-out property <length> reading-y <=> scroll.content-y;
     in property <EditorState> state;
     in property <image> paper;
     in property <[PaperMark]> marks;
@@ -146,6 +139,11 @@ export component DocumentEditor inherits Rectangle {
     in property <string> recovered;
     // The window is maximized. The host keeps this up to date.
     in property <bool> maximized;
+    // The search of the document is open, the words in it, and which match
+    // is selected out of how many.
+    in-out property <bool> finding;
+    in-out property <string> find-text;
+    in-out property <string> find-status;
     private property <bool> thumbs;
     private property <bool> blink: true;
     private property <bool> composing: keys.preedit-text != "";
@@ -153,6 +151,13 @@ export component DocumentEditor inherits Rectangle {
     private property <length> nav-width: nav-open ? 224px : 0px;
     private property <length> panel-width: inspector-open ? 244px : 0px;
     private property <float> scale: state.zoom * 0.0124;
+    // A raster is stretched in steps of 1/256 of its pixels, rounded down. At
+    // any other size the page would drift away from the marks on it, more and
+    // more towards its right and lower edges.
+    pure function shown(pixels: int, room: length) -> length {
+        if pixels <= 0 { return room; }
+        return floor(pixels * 256 / max(1, floor(pixels * 256phx / room + 0.01))) * 1phx;
+    }
     private property <Palette> p: {
         page: Tokens.panel, subtle: Tokens.surface,
         stage: Tokens.canvas, hover: Tokens.control,
@@ -165,6 +170,9 @@ export component DocumentEditor inherits Rectangle {
         blue-bg: Tokens.accent-soft, blue: Tokens.accent-ink,
     };
     callback command(string,string);
+    // The point of the page a link was asked for at, in points.
+    callback link-at(float,float);
+    callback about();
     callback input-edited(string,int);
     callback select-offsets(int,int);
     // The title bar of the kit: a window action for `maktab_kit::window`,
@@ -268,9 +276,21 @@ export component DocumentEditor inherits Rectangle {
         else if name == "window-close" { root.chrome("close"); }
         else if name == "suite" { root.launch(value.to-float()); }
         else if name == "check-updates" { root.check-updates(); }
+        else if name == "about" { root.about(); }
+        else if name == "find" || ((name == "find-next" || name == "find-previous") && root.find-text == "") {
+            root.finding = true;
+            find-field.focus();
+            find-field.select-all();
+            return;
+        }
+        else if name == "find-next" || name == "find-previous" { root.command(name, root.find-text); }
+        else if name == "find-close" { root.finding = false; }
+        else if name == "fit" {
+            root.command("zoom-to", floor((stage.width - (stage.width < 850px ? 26px : 74px)) / 1px / max(1, root.state.w) / 0.0124) + "");
+        }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" { filename.focus(); }
     }
     // Opens the command palette (Ctrl+K).
     public function open-palette() {
@@ -331,6 +351,13 @@ export component DocumentEditor inherits Rectangle {
         { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
         { id: 46, ar: "اسم المؤلف في التغييرات المتعقّبة…", en: "Author name for tracked changes…" },
         { id: 47, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
+        { id: 48, ar: "فتح مستند…", en: "Open a document…", keys: "Ctrl+O" },
+        { id: 49, ar: "بحث في المستند…", en: "Find in document…", keys: "Ctrl+F" },
+        { id: 50, ar: "النتيجة التالية", en: "Next match", keys: "F3" },
+        { id: 51, ar: "النتيجة السابقة", en: "Previous match", keys: "Shift+F3" },
+        { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
+        { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
+        { id: 54, ar: "حول نصوص", en: "About Nosos" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -382,6 +409,13 @@ export component DocumentEditor inherits Rectangle {
         { id: "save-as", value: "" },
         { id: "author", value: "" },
         { id: "check-updates", value: "" },
+        { id: "open", value: "" },
+        { id: "find", value: "" },
+        { id: "find-next", value: "" },
+        { id: "find-previous", value: "" },
+        { id: "fit", value: "" },
+        { id: "link", value: "" },
+        { id: "about", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -494,13 +528,13 @@ export component DocumentEditor inherits Rectangle {
                 value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
             }
             for tool[i] in [
-                {id:"bold",on:root.state.bold,icon:FormatIcons.bold,keys:"Ctrl+B"},
-                {id:"italic",on:root.state.italic,icon:FormatIcons.italic,keys:"Ctrl+I"},
-                {id:"underline",on:root.state.underline,icon:FormatIcons.underline,keys:"Ctrl+U"}
+                {id:"bold",on:root.state.bold,icon:FormatIcons.bold},
+                {id:"italic",on:root.state.italic,icon:FormatIcons.italic},
+                {id:"underline",on:root.state.underline,icon:FormatIcons.underline}
             ]: IconButton {
                 x: root.at(320px + i * 36px,self.width); y: 8px;
                 enabled: !root.update-installing;
-                icon: tool.icon; checked: tool.on; shortcut: tool.keys;
+                icon: tool.icon; checked: tool.on;
                 text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
@@ -524,15 +558,14 @@ export component DocumentEditor inherits Rectangle {
                 text: root.direction-label(i); checked: root.state.rtl == (i == 0);
                 clicked => { root.dispatch(tool,""); }
             }
-            Action {
-                x: root.at(424px,self.width); y: 8px; width: 68px; height: 30px;
-                disclosure: true; p: root.p;
-                label: root.ar ? "المزيد" : "More"; active: root.more-open;
+            IconButton {
+                x: root.at(428px,self.width); y: 8px;
+                icon: NososIcons.more; text: root.ar ? "المزيد" : "More"; checked: root.more-open;
                 clicked => { root.more-open = !root.more-open; }
             }
-            IconLabelButton {
-                x: root.at(root.width - self.width - 14px,self.width); y: 8px; size: 30px;
-                icon: AppIcons.export; label: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
+            IconButton {
+                x: root.at(root.width - self.width - 14px,self.width); y: 8px;
+                icon: AppIcons.export; text: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
                 clicked => { root.dispatch("export",""); }
             }
             Rectangle {
@@ -542,7 +575,6 @@ export component DocumentEditor inherits Rectangle {
                     icon: i == 0 ? EditIcons.undo : EditIcons.redo; directional: true;
                     enabled: !root.update-installing && (i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing);
                     text: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
-                    shortcut: i == 0 ? "Ctrl+Z" : "Ctrl+Y";
                     clicked => { root.dispatch(tool,""); }
                 }
                 Pick {
@@ -576,15 +608,27 @@ export component DocumentEditor inherits Rectangle {
                 IconButton {
                     x: root.at(382px,self.width); y: 8px;
                     enabled: !root.update-installing;
-                    icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break"; shortcut: "Ctrl+Enter";
+                    icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
                     x: root.at(426px,self.width); y: 8px;
                     enabled: !root.update-installing;
-                    icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as"; shortcut: "Ctrl+Shift+S";
+                    icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
+                }
+                for tool[i] in [
+                    {id:"open",icon:NososIcons.open},
+                    {id:"find",icon:NososIcons.find},
+                    {id:"fit",icon:NososIcons.fit-width},
+                    {id:"about",icon:AppIcons.info}
+                ]: IconButton {
+                    x: root.at(470px + i * 34px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: tool.icon;
+                    text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
+                    clicked => { root.dispatch(tool.id,""); }
                 }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
@@ -728,6 +772,7 @@ export component DocumentEditor inherits Rectangle {
                                 else if e.text == Key.Backspace { root.dispatch("backspace",""); }
                                 else if e.text == Key.Delete { root.dispatch("delete",""); }
                                 else if e.text == Key.F12 { root.dispatch("save-as",""); }
+                                else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
                                 else if ctrl {
                                     if e.text == "z" || e.text == "Z" { root.dispatch(shift ? "redo" : "undo",""); }
                                     else if e.text == "y" || e.text == "Y" { root.dispatch("redo",""); }
@@ -739,6 +784,8 @@ export component DocumentEditor inherits Rectangle {
                                     else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
                                     else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
                                     else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
+                                    else if e.text == "o" || e.text == "O" { root.dispatch("open",""); }
+                                    else if e.text == "f" || e.text == "F" { root.dispatch("find",""); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -748,12 +795,19 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                         Image {
-                            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                            x: 1px; y: 1px;
+                            width: root.shown(root.paper.width, parent.width - 2px);
+                            height: root.shown(root.paper.height, parent.height - 2px);
                             image-fit: fill; source: root.paper;
                             for mark in root.marks: Rectangle {
-                                x: mark.x * root.scale * 1px; y: mark.y * root.scale * 1px;
-                                width: mark.w * root.scale * 1px; height: mark.h * root.scale * 1px;
+                                // A match has an outline, to stand out on highlighted text
+                                // too. It goes around the letters, not over them.
+                                private property <length> line: root.finding && mark.label == "" ? 1px : 0px;
+                                x: mark.x * root.scale * 1px - self.line; y: mark.y * root.scale * 1px - self.line;
+                                width: mark.w * root.scale * 1px + 2 * self.line; height: mark.h * root.scale * 1px + 2 * self.line;
                                 background: mark.label == "" ? root.page-selection : transparent;
+                                border-width: self.line;
+                                border-color: Tokens.accent;
                                 if mark.label != "": Text {
                                     text: mark.label; color: root.page-ink; font-size: 12px * root.scale;
                                     horizontal-alignment: center; vertical-alignment: center;
@@ -783,6 +837,7 @@ export component DocumentEditor inherits Rectangle {
                                     if !root.update-installing && e.button == PointerEventButton.left && e.kind == PointerEventKind.down && root.flush-composition() {
                                         root.focus-editor();
                                         root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,false);
+                                        if e.modifiers.control { root.link-at(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale); }
                                     }
                                 }
                                 moved => {
@@ -800,6 +855,60 @@ export component DocumentEditor inherits Rectangle {
                 if root.notice != "" && root.dialog == "": Rectangle {
                     height: 34px; y: 0px; background: root.p.blue-bg;
                     Text { text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                // The search of the document, over the top of the page.
+                find-bar := Rectangle {
+                    visible: root.finding;
+                    width: 370px; height: 42px;
+                    x: root.ar ? 12px : parent.width - self.width - 12px;
+                    y: root.notice != "" && root.dialog == "" ? 42px : 8px;
+                    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
+                    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+                    pure function place(offset: length, span: length) -> length {
+                        return root.ar ? self.width - offset - span : offset;
+                    }
+                    TouchArea {}
+                    Rectangle {
+                        x: find-bar.place(6px,self.width); y: 6px; width: 192px; height: 30px;
+                        background: root.p.subtle; border-radius: 6px; border-width: 1px;
+                        border-color: find-field.has-focus ? Tokens.accent : root.p.inner;
+                        if root.find-text == "": Text {
+                            x: 8px; width: parent.width - 16px; text: root.ar ? "بحث في المستند" : "Find in document";
+                            color: root.p.muted; font-size: 12.5px; vertical-alignment: center;
+                            horizontal-alignment: root.ar ? right : left; accessible-role: none;
+                        }
+                        find-field := TextInput {
+                            x: 8px; width: parent.width - 16px; text <=> root.find-text;
+                            enabled: root.finding && !root.update-installing;
+                            color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
+                            horizontal-alignment: root.ar ? right : left;
+                            accessible-role: text-input;
+                            accessible-label: root.ar ? "بحث في المستند" : "Find in document";
+                            edited => { root.find-status = ""; }
+                            accepted => { root.command("find-next",self.text); }
+                            key-pressed(e) => {
+                                if e.text == Key.Escape { root.dispatch("find-close",""); return accept; }
+                                if (e.text == Key.Return || e.text == Key.F3) && e.modifiers.shift { root.command("find-previous",self.text); return accept; }
+                                if e.text == Key.F3 { root.command("find-next",self.text); return accept; }
+                                return reject;
+                            }
+                        }
+                    }
+                    Text {
+                        x: find-bar.place(202px,self.width); width: 60px; text: root.find-status;
+                        color: root.p.muted; font-size: 11.5px; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    for tool[i] in [
+                        {id:"find-previous",icon:EditIcons.move-up},
+                        {id:"find-next",icon:EditIcons.move-down},
+                        {id:"find-close",icon:AppIcons.close}
+                    ]: IconButton {
+                        x: find-bar.place(264px + i * 33px,self.width); y: 6px;
+                        enabled: !root.update-installing;
+                        icon: tool.icon;
+                        text: root.ar ? ["النتيجة السابقة","النتيجة التالية","إغلاق البحث"][i] : ["Previous match","Next match","Close the search"][i];
+                        clicked => { root.dispatch(tool.id,""); }
+                    }
                 }
             }
             if root.inspector-open: Rectangle {
@@ -943,20 +1052,8 @@ export component DocumentEditor inherits Rectangle {
     if !root.maximized: Rectangle { border-width: 1px; border-color: Tokens.border-stage; border-radius: 10px; }
     // Avoid scrolling the page during the pre-show layout pass. Reveal the
     // caret only once the stage has a usable viewport.
-    private property <bool> restoring-reading;
-    public function restore-reading(x:float,y:float) {
-        root.restoring-reading = true;
-        scroll.content-x = clamp(x * 1px, scroll.width - scroll.content-width, 0px);
-        scroll.content-y = clamp(y * 1px, scroll.height - scroll.content-height, 0px);
-    }
-    Timer {
-        running: root.restoring-reading && scroll.height >= 96px;
-        interval: 1ms;
-        triggered => { root.restoring-reading = false; }
-    }
-    changed height => { if !root.restoring-reading { scroll.content-y = 0px; } }
+    changed height => { scroll.content-y = 0px; }
     changed state => {
-        if root.restoring-reading { return; }
         if scroll.width < 64px || scroll.height < 96px { return; }
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;
@@ -969,11 +1066,11 @@ export component DocumentEditor inherits Rectangle {
         y: 40px; height: root.height - 40px;
         visible: root.dialog != ""; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
-        private property <bool> asks: root.dialog == "close" || root.dialog == "recover";
+        private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: parent.asks ? 168px : 252px;
+            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
@@ -985,6 +1082,8 @@ export component DocumentEditor inherits Rectangle {
                 text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
                     root.dialog == "close" ? (root.ar ? "هل تريد حفظ التغييرات؟" : "Save your changes?") :
                     root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
+                    root.dialog == "link" ? (root.ar ? "هل تريد فتح هذا الرابط؟" : "Open this link?") :
+                    root.dialog == "open" ? (root.ar ? "فتح مستند" : "Open a document") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
@@ -992,8 +1091,24 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: box.recover ? root.recovered :
                     root.dialog == "close" ? root.state.name :
+                    root.dialog == "link" ? "" :
+                    root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
                     root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
                     root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+            }
+            // All of the address, from its start: the site is what matters most.
+            if root.dialog == "link": Rectangle {
+                x: 18px; y: 46px; width: parent.width - 36px; height: 92px; clip: true;
+                background: root.p.subtle; border-color: root.p.inner; border-width: 1px; border-radius: 6px;
+                address := ScrollView {
+                    x: 8px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                    content-width: self.visible-width; content-height: max(self.visible-height, full.preferred-height);
+                    full := Text {
+                        x: 0px; y: 0px; width: address.visible-width - 8px; height: self.preferred-height;
+                        text: root.destination; color: root.p.primary; font-size: 12.5px;
+                        wrap: char-wrap; horizontal-alignment: left; vertical-alignment: top;
+                    }
+                }
             }
             Rectangle {
                 visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
@@ -1013,32 +1128,30 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
+                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
-            // The main action keeps its label; the others are icons.
+            // The buttons of a dialog keep their words.
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-                icon: box.recover ? EditIcons.undo : root.dialog == "export" ? AppIcons.export : AppIcons.save;
-                label: box.recover ? (root.ar ? "استعادة" : "Restore") :
+                private property <bool> opens: root.dialog == "link" || root.dialog == "open";
+                icon: box.recover ? EditIcons.undo : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
+                label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
                     root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
-                shortcut: box.asks ? "" : "Enter";
                 clicked => {
-                    root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : "write",root.destination);
+                    root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }
             }
-            cancel := IconButton {
+            cancel := IconLabelButton {
                 size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-                icon: AppIcons.close; text: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
-                // Esc reaches the dialog while the document has the focus.
-                shortcut: box.asks ? "Esc" : "";
+                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
                 clicked => { root.dispatch("cancel",""); }
             }
-            if box.asks: IconButton {
+            if box.asks && root.dialog != "link": IconLabelButton {
                 size: 32px; x: cancel.x - 8px - self.width; y: parent.height - 49px;
                 icon: EditIcons.delete;
-                text: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
+                label: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
                 clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
             }
         }

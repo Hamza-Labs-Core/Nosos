@@ -2726,8 +2726,8 @@ dependencies = [
 
 [[package]]
 name = "maktab-kit"
-version = "0.9.6"
-source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=9277f95fce9c4241a6c23233da8c7f7684edbb5a#9277f95fce9c4241a6c23233da8c7f7684edbb5a"
+version = "0.9.14"
+source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?tag=v0.9.14#4ef6db4cdaedc6d3d66452ba025640dc095f69b3"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "nosos"
-version = "0.1.13"
+version = "0.1.21"
 dependencies = [
  "i-slint-backend-testing",
  "maktab-kit",
@@ -2932,7 +2932,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-core"
-version = "0.1.13"
+version = "0.1.21"
 dependencies = [
  "nosos-text",
  "quick-xml",
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-render"
-version = "0.1.13"
+version = "0.1.21"
 dependencies = [
  "image",
  "nosos-core",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-slint"
-version = "0.1.13"
+version = "0.1.21"
 dependencies = [
  "arboard",
  "i-slint-backend-testing",
@@ -2963,18 +2963,18 @@ dependencies = [
  "nosos-render",
  "nosos-text",
  "png",
- "serde_json",
  "slint",
  "slint-build",
  "tracing",
  "unicode-casefold",
  "unicode-segmentation",
+ "url",
  "zip",
 ]
 
 [[package]]
 name = "nosos-text"
-version = "0.1.13"
+version = "0.1.21"
 dependencies = [
  "fontdb",
  "hyphenation",

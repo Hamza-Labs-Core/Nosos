@@ -848,26 +848,26 @@ fn f3_render_bounds_repeated_blits() {
         h: page.height,
     };
     let blob: std::sync::Arc<[u8]> = png(3000, 3000).into();
-    // Four page areas of pictures are allowed, and all four are drawn.
-    for _ in 0..4 {
+    // Eight page areas of pictures are allowed, and all eight are drawn.
+    for _ in 0..8 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let r = whole(&page, 2.);
-    assert!(!r.partial, "four full-page blits were cut");
+    assert!(!r.partial, "eight full-page blits were cut");
     let px = r.pixmap.pixel(600, 200).unwrap();
     assert!(
         px.red() > 150 && px.green() < 80,
         "the drawn copies are not visible: {px:?}"
     );
-    for _ in 4..128 {
+    for _ in 8..128 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let t = Instant::now();
     let r = whole(&page, 2.);
     let took = t.elapsed();
-    assert!(r.partial, "124 dropped blits were not reported");
+    assert!(r.partial, "120 dropped blits were not reported");
     assert!(took < LIMIT, "128 full-page blits took {took:?}");
-    // The copies left out lie over the four that were drawn, and each is
+    // The copies left out lie over the eight that were drawn, and each is
     // marked where it would be. The reader sees the mark, away from its
     // diagonals, and not the picture under it.
     let px = r.pixmap.pixel(600, 200).unwrap();
@@ -935,17 +935,19 @@ fn r1_omitted_content_is_reported_at_every_scale() {
             .map(|_| Glyph {
                 font,
                 size: 144.,
+                fit: 1.,
                 id,
                 byte: 0,
                 x: 0.,
                 y: 0.,
                 advance: 0.,
                 span: None,
+                slant: false,
             })
             .collect(),
         color: [0, 0, 0],
     });
-    // Pictures: six page areas where four are allowed, and exactly four.
+    // Pictures: ten page areas where eight are allowed, and exactly eight.
     let blob: std::sync::Arc<[u8]> = png(64, 64).into();
     let sheet = |copies: usize| {
         let mut page = layout(&Document::default()).unwrap().remove(0);
@@ -977,8 +979,8 @@ fn r1_omitted_content_is_reported_at_every_scale() {
     for scale in scales {
         for (name, page, partial) in [
             ("glyphs", &dense, true),
-            ("six pictures", &sheet(6), true),
-            ("four pictures", &sheet(4), false),
+            ("ten pictures", &sheet(10), true),
+            ("eight pictures", &sheet(8), false),
             ("fills", &ruled, true),
         ] {
             let t = Instant::now();
@@ -1010,7 +1012,7 @@ fn r1_one_oversized_picture_does_not_blank_the_rest() {
         h: page.height,
     };
     let blob: std::sync::Arc<[u8]> = png(64, 64).into();
-    for _ in 0..5 {
+    for _ in 0..9 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let small = Rect {
@@ -1021,8 +1023,8 @@ fn r1_one_oversized_picture_does_not_blank_the_rest() {
     };
     page.items.push(Item::Image(small, Some(blob)));
     let r = whole(&page, 1.);
-    assert!(r.partial, "the fifth page-sized picture was not reported");
-    // The fifth copy is a placeholder over the four drawn before it.
+    assert!(r.partial, "the ninth page-sized picture was not reported");
+    // The ninth copy is a placeholder over the eight drawn before it.
     let px = r.pixmap.pixel(300, 100).unwrap();
     assert!(
         px.red() > 200 && px.green() > 200 && px.blue() > 200 && px.red() < 250,
@@ -1163,18 +1165,31 @@ fn r6_picture_over_the_decoder_limit_is_refunded() {
 // ---------- 4. Glyph-dense pages ----------
 
 #[test]
-fn d4_exact_line_height_has_a_floor() {
-    let text = "\u{2588}".repeat(400);
+fn d4_exact_spacing_limits_extreme_overlap() {
+    // A 1 pt pitch for 144 pt blocks can stack hundreds of large outlines
+    // on a page, exhausting the raster allowance before all text is drawn.
+    // Bound the actual work per page, without relying on runner speed.
+    let text = "\u{2588}".repeat(1800);
     let body = format!(
         r#"<w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="288"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
     );
     let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
-    let h = pages[0].lines[0].bounds.h;
-    assert!(h >= 144. * 0.8 - 0.01, "144 pt text on a {h} pt line");
-    // An ordinary exact pitch is honoured.
-    let body = r#"<w:p><w:pPr><w:spacing w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#;
-    let pages = layout(&parse(&doc(body)).unwrap()).unwrap();
-    assert_eq!(pages[0].lines[0].bounds.h, 14.);
+    assert!(pages.len() > 1 && !pages.last().unwrap().truncated);
+    assert_eq!(all_text(&pages).trim(), text);
+    // Letter with 72 pt margins has 648 pt of body height.
+    assert!(pages.iter().all(|p| p.lines.len() <= 18));
+    let full = pages.iter().max_by_key(|p| glyphs(p)).unwrap();
+    for scale in [1., 2.] {
+        assert!(!whole(full, scale).partial);
+    }
+    for pitch in [14, 10, 6] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="{}" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>text</w:t></w:r></w:p>"#,
+            pitch * 20
+        );
+        let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+        assert_eq!(pages[0].lines[0].bounds.h, pitch as f32);
+    }
 }
 
 #[test]
@@ -1261,12 +1276,14 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
     let glyph = |x: f32, size: f32| Glyph {
         font,
         size,
+        fit: 1.,
         id,
         byte: 0,
         x,
         y: 0.,
         advance: 0.,
         span: None,
+        slant: false,
     };
     let mut page = layout(&Document::default()).unwrap().remove(0);
     page.items.push(Item::Glyphs {
@@ -1812,7 +1829,7 @@ fn l_start_and_end_table_borders_are_drawn() {
         let Block::Table(rows) = &d.blocks[0] else {
             panic!()
         };
-        rows[0][0].sides
+        rows[0][0].sides.map(|side| side.map(|b| b.color))
     };
     let (red, blue) = (Some([255, 0, 0]), Some([0, 0, 255]));
     let borders =

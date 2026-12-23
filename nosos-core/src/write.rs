@@ -10,10 +10,10 @@ use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-/// Maximum single XML part size (matches `package.rs` 8 MiB cap).
-pub(crate) const MAX_XML_ENTRY_BYTES: usize = 8 * 1024 * 1024;
-/// Maximum XML nodes per part (safely under `package.rs:202`'s 291,808-node cap).
-pub(crate) const MAX_XML_NODES: u32 = 290_000;
+/// Maximum single XML part size (matches `package.rs` 24 MiB cap).
+pub(crate) const MAX_XML_ENTRY_BYTES: usize = 24 * 1024 * 1024;
+/// Maximum XML nodes per part (safely under `package.rs`'s 891,808-node cap).
+pub(crate) const MAX_XML_NODES: u32 = 880_000;
 /// Safe expansion-ratio ceiling below `package.rs`'s 200× bomb cap.
 pub(crate) const MAX_SAFE_RATIO: u64 = 150;
 
@@ -106,6 +106,53 @@ pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn shading_xml(c: Color) -> String {
+    format!(
+        "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
+        hex_color(c)
+    )
+}
+
+fn border_kind(b: &crate::Border) -> &'static str {
+    match b.style {
+        crate::BorderStyle::Single => "single",
+        crate::BorderStyle::Double => "double",
+        crate::BorderStyle::Dotted => "dotted",
+        crate::BorderStyle::Dashed => "dashed",
+    }
+}
+/// In eighths of a point.
+fn border_size(b: &crate::Border) -> u32 {
+    (b.width.clamp(0.25, 12.) * 8.).round() as u32
+}
+/// The borders and shading of a paragraph, in schema order.
+fn write_frame(frame: &crate::Frame, out: &mut String) {
+    if frame.borders.iter().any(Option::is_some) {
+        out.push_str("<w:pBdr>");
+        for (tag, i) in [
+            ("top", 0),
+            ("left", 3),
+            ("bottom", 2),
+            ("right", 1),
+            ("between", 4),
+        ] {
+            if let Some(b) = frame.borders[i] {
+                out.push_str(&format!(
+                    "<w:{tag} w:val=\"{}\" w:sz=\"{}\" w:space=\"{}\" w:color=\"{}\"/>",
+                    border_kind(&b),
+                    border_size(&b),
+                    b.space.clamp(0., 31.).round() as u32,
+                    hex_color(b.color)
+                ))
+            }
+        }
+        out.push_str("</w:pBdr>")
+    }
+    if let Some(fill) = frame.fill {
+        out.push_str(&shading_xml(fill))
+    }
+}
+
 fn write_run_props(f: &Format, out: &mut String) {
     let mut inner = String::new();
     let has_fonts = !f.font.is_empty() || !f.western_font.is_empty() || !f.cs_font.is_empty();
@@ -174,6 +221,9 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
     if f.underline {
         inner.push_str("<w:u w:val=\"single\"/>");
+    }
+    if let Some(shade) = f.shade {
+        inner.push_str(&shading_xml(shade));
     }
     if f.rtl {
         inner.push_str("<w:rtl/>");
@@ -552,6 +602,9 @@ fn write_para_xml(
             f.level.min(8)
         ));
     }
+    if let Some(frame) = &f.frame {
+        write_frame(frame, &mut ppr);
+    }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
             "<w:bidi/>"
@@ -559,9 +612,14 @@ fn write_para_xml(
             "<w:bidi w:val=\"0\"/>"
         });
     }
-    let has_spacing = f.spacing.iter().any(|v| v.is_some());
+    let has_spacing = f.spacing.iter().any(|v| v.is_some()) || f.auto_spacing.contains(&true);
     if has_spacing {
         ppr.push_str("<w:spacing");
+        for (on, name) in f.auto_spacing.iter().zip(["before", "after"]) {
+            if *on {
+                ppr.push_str(&format!(" w:{name}Autospacing=\"1\""))
+            }
+        }
         if let Some(b) = f.spacing[0].filter(|v| v.is_finite()) {
             ppr.push_str(&format!(
                 " w:before=\"{}\"",
@@ -755,7 +813,14 @@ pub(crate) fn table_xml<'p>(
             if has_any_border {
                 out.push_str("<w:tcBorders>");
                 for (tag, idx) in sides {
-                    if let Some(col) = cell.sides[idx].or(cell.border) {
+                    if let Some(b) = &cell.sides[idx] {
+                        out.push_str(&format!(
+                            "<w:{tag} w:val=\"{}\" w:sz=\"{}\" w:color=\"{}\"/>",
+                            border_kind(b),
+                            border_size(b),
+                            hex_color(b.color)
+                        ));
+                    } else if let Some(col) = cell.border {
                         out.push_str(&format!(
                             "<w:{tag} w:val=\"single\" w:sz=\"4\" w:color=\"{}\"/>",
                             hex_color(col)
@@ -892,7 +957,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
 
     for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
-            return Err("serialized document.xml exceeds reader 8 MiB part limit");
+            return Err("serialized document.xml exceeds reader 24 MiB part limit");
         }
         let sec_at_end: Vec<&crate::Section> = doc
             .sections
@@ -1125,7 +1190,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     for &(_, bytes) in &entries {
         if bytes.len() > MAX_XML_ENTRY_BYTES {
-            return Err("serialized XML part exceeds reader 8 MiB limit");
+            return Err("serialized XML part exceeds reader 24 MiB limit");
         }
     }
     // Enforce `package.rs`'s XML node-count cutoff so written documents never reopen truncated.
@@ -1178,7 +1243,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     } else {
         candidate
     };
-    // Validate full reader compatibility (including package.rs bounded_xml 48 MiB budget) before returning.
+    // Validate full reader compatibility (including package.rs bounded_xml 56 MiB budget) before returning.
     let reopened = crate::parse(&final_bytes)?;
     if reopened.truncated {
         return Err("serialized docx exceeds reader budgets");
@@ -2333,9 +2398,9 @@ mod tests {
                     cell.mirrored = true;
                 }
             }
-            rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
-            rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
-                                                     // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
+            rows[0][0].sides[1].as_mut().unwrap().color = [255, 0, 0]; // right = red
+            rows[0][0].sides[3].as_mut().unwrap().color = [0, 0, 255]; // left = blue
+                                                                       // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
             rows[0].pop();
             rows[0][0].span = 2;
             rows[0][0].width = Some(200.0);
@@ -2358,12 +2423,12 @@ mod tests {
         let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
         if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
             assert_eq!(
-                rows[0][0].sides[1],
+                rows[0][0].sides[1].map(|b| b.color),
                 Some([255, 0, 0]),
                 "right border must round-trip"
             );
             assert_eq!(
-                rows[0][0].sides[3],
+                rows[0][0].sides[3].map(|b| b.color),
                 Some([0, 0, 255]),
                 "left border must round-trip"
             );
@@ -2414,19 +2479,19 @@ mod tests {
         assert!(html.contains("<p dir=\"rtl\">"), "got: {html:?}");
         assert!(html.contains("قسم عربي"), "got: {html:?}");
 
-        // 5. XML node budget (>290_000 nodes) fails closed before emitting unreadable DOCX.
+        // 5. XML node budget (>880_000 nodes) fails closed before emitting unreadable DOCX.
         let mut big = EditSession::new_blank(false);
         let chunk = "\t".repeat(100_000);
         let mut pos = DocPos::new(0, 0);
-        for i in 0..3 {
+        for i in 0..9 {
             pos = big.insert_text(pos, &chunk, None, false).unwrap();
-            if i < 2 {
+            if i < 8 {
                 pos = big.split_paragraph(pos).unwrap();
             }
         }
         assert!(
             write_docx(big.document()).is_err(),
-            "document exceeding reader 300k XML node cap must fail closed"
+            "document exceeding reader 900k XML node cap must fail closed"
         );
 
         // 6. No-op formatting patch must not dirty a clean session.
@@ -2640,19 +2705,23 @@ mod tests {
         hdoc.blocks.push(Block::Paragraph(Box::default()));
         hdoc.section.headers[0] = Some("H".repeat(9 * 1024 * 1024));
         let mut sec2 = crate::Section::default();
-        sec2.footers[0] = Some("F".repeat(9 * 1024 * 1024));
+        sec2.footers[0] = Some("F".repeat(17 * 1024 * 1024));
         hdoc.sections.push((1, sec2));
         assert!(
             crate::edit::approx_document_bytes(&hdoc) >= 18 * 1024 * 1024,
             "approx_document_bytes must account for section header/footer strings"
         );
         let mut h_sess = EditSession::from_document(hdoc);
+        // Delta undo for a single paragraph edit stays tiny and succeeds without copying sections.
         h_sess
             .insert_text(DocPos::new(0, 0), "x", None, false)
             .unwrap();
+        assert!(h_sess.can_undo());
+        // A structural split that has to snapshot >16 MiB of sections must not exceed history budget.
+        h_sess.split_paragraph(DocPos::new(0, 1)).unwrap();
         assert!(
             !h_sess.can_undo(),
-            "document >16 MiB due to section headers/footers must not exceed history budget"
+            "undo delta >16 MiB due to section headers/footers must not exceed history budget"
         );
 
         // 10. Multi-section direction during insert_table and insert_page_break uses the target section.
@@ -2735,15 +2804,15 @@ mod tests {
         let mut eq_s = EditSession::new_blank(false);
         let eq_chunk = "=".repeat(120_000);
         let mut eq_pos = DocPos::new(0, 0);
-        for i in 0..6 {
+        for i in 0..9 {
             eq_pos = eq_s.insert_text(eq_pos, &eq_chunk, None, false).unwrap();
-            if i < 5 {
+            if i < 8 {
                 eq_pos = eq_s.split_paragraph(eq_pos).unwrap();
             }
         }
         assert!(
             write_docx(eq_s.document()).is_err(),
-            "6x120k '=' exceeding 48 MiB reader attribute budget must fail closed"
+            "9x120k '=' exceeding 56 MiB reader attribute budget must fail closed"
         );
     }
 

@@ -208,6 +208,14 @@ pub struct Style {
     pub run: u32,
     /// Additional inter-character spacing for this span, in points.
     pub letter_spacing: f32,
+    /// The text is italic. A glyph from a face without an italic, as the
+    /// Arabic ones are, is then leaned over when it is drawn.
+    pub italic: bool,
+    /// Ascent, descent and line gap of the font the text asks for, in ems,
+    /// from [`Font::asked_line`]. When another font
+    /// is drawn in its place, for text or for Arabic letters, the line keeps
+    /// the height of the one asked for. `None` takes the font that is drawn.
+    pub asked: Option<[f32; 3]>,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -219,6 +227,8 @@ impl Default for Style {
             language: None,
             run: 0,
             letter_spacing: 0.,
+            italic: false,
+            asked: None,
         }
     }
 }
@@ -271,24 +281,32 @@ impl Default for Options {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub font: Font,
+    /// The size of the text, as the file has it.
     pub size: f32,
+    /// How much of that size the letter is drawn at. Below 1 only for a
+    /// replacement font whose letters are too high for the line.
+    pub fit: f32,
     pub id: u16,
     pub byte: usize,
     pub x: f32,
     pub y: f32,
     pub advance: f32,
     pub span: Option<usize>,
+    /// Draw this glyph leaned over by [`SLANT`] about the baseline.
+    pub slant: bool,
 }
-#[derive(Clone, Copy, Debug)]
+/// How far a leaned glyph moves to the right for its height, as in Word.
+pub const SLANT: f32 = 1. / 3.;
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
     pub affinity: Affinity,
     pub x: f32,
     pub byte: usize,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
     pub metrics: Metrics,
     pub truncated: bool,
@@ -298,6 +316,8 @@ pub struct Line {
     pub carets: Vec<Caret>,
     pub rtl: bool,
     pub kashidas: usize,
+    /// Visual intervals occupied by tab leaders, independent of source text.
+    pub leaders: Vec<(Range<f32>, TabLeader)>,
 }
 impl Line {
     pub fn hit(&self, x: f32) -> Caret {
@@ -356,8 +376,31 @@ impl Line {
             })
     }
 }
+/// Tab positions are measured from the paragraph's leading edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabStop {
+    pub position: f32,
+    pub alignment: TabAlignment,
+    pub leader: Option<TabLeader>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAlignment {
+    Left,
+    Right,
+    Center,
+    Decimal,
+    Bar,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabLeader {
+    Dot,
+    Hyphen,
+}
+
 #[derive(Clone, Copy)]
 struct Unit {
+    tab_advance: Option<f32>,
+    leader: Option<TabLeader>,
     digit_base: u32,
     start: usize,
     end: usize,
@@ -369,15 +412,58 @@ struct Unit {
 struct Paragraph<'a> {
     text: &'a str,
     options: Options,
-    tab_stops: &'a [f32],
     units: Vec<Unit>,
     rtl: bool,
-    /// Shaping plans by font, direction, script and language. Words and the
-    /// spaces between them are separate runs when their fonts differ, so a
-    /// long paragraph has tens of thousands of runs and a handful of plans.
-    plans: std::cell::RefCell<std::collections::HashMap<PlanKey, ShapePlan>>,
 }
-type PlanKey = (u8, bool, rustybuzz::Script, Option<&'static str>);
+type PlanKey = (
+    usize,
+    bool,
+    rustybuzz::Script,
+    Option<&'static str>,
+    usize,
+    usize,
+);
+thread_local! {
+    /// Process-stable shaping plans reused across paragraphs on the current thread.
+    static SHAPE_PLANS: std::cell::RefCell<std::collections::HashMap<PlanKey, ShapePlan>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+fn shape_with_cached_plan(
+    rtl: bool,
+    language: Option<&'static str>,
+    features: &'static [Feature],
+    face: &'static Face<'static>,
+    buf: UnicodeBuffer,
+) -> rustybuzz::GlyphBuffer {
+    let key: PlanKey = (
+        std::ptr::from_ref(face) as usize,
+        rtl,
+        buf.script(),
+        language,
+        if features.is_empty() {
+            0
+        } else {
+            features.as_ptr() as usize
+        },
+        features.len(),
+    );
+    SHAPE_PLANS.with(|cell| {
+        let mut plans = cell.borrow_mut();
+        if plans.len() >= 256 && !plans.contains_key(&key) {
+            plans.clear();
+        }
+        let plan = plans.entry(key).or_insert_with(|| {
+            ShapePlan::new(
+                face,
+                buf.direction(),
+                Some(buf.script()),
+                buf.language().as_ref(),
+                features,
+            )
+        });
+        rustybuzz::shape_with_plan(face, plan, buf)
+    })
+}
 /// Urdu is set in Nastaliq, which is never stretched with a kashida.
 fn urdu(language: Option<&str>) -> bool {
     language.is_some_and(|lang| {
@@ -498,21 +584,10 @@ impl Paragraph<'_> {
             let Some(face) = u.font.try_buzz() else {
                 continue;
             };
-            grow(&mut line.metrics, u.font.metrics(u.style.size));
-            let scale = u.style.size / face.units_per_em() as f32;
-            let mut plans = self.plans.borrow_mut();
-            let plan = plans
-                .entry((u.font.0, rtl, buf.script(), language))
-                .or_insert_with(|| {
-                    ShapePlan::new(
-                        face,
-                        buf.direction(),
-                        Some(buf.script()),
-                        buf.language().as_ref(),
-                        self.options.features,
-                    )
-                });
-            let shaped = rustybuzz::shape_with_plan(face, plan, buf);
+            grow(&mut line.metrics, line_metrics(&u.style, u.font));
+            let (fit, rise) = fitted(&u.style, u.font);
+            let scale = u.style.size * fit / face.units_per_em() as f32;
+            let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
@@ -520,14 +595,8 @@ impl Paragraph<'_> {
                 let i = part.partition_point(|v| v.start <= byte).saturating_sub(1);
                 let advance = if byte >= visible_end {
                     0.
-                } else if self.text[byte..].starts_with('\t') {
-                    if let Some(&stop) = self.tab_stops.iter().find(|&&pos| pos > line.width + 0.01)
-                    {
-                        stop - line.width
-                    } else {
-                        let tab = self.options.tab_width;
-                        tab - line.width.rem_euclid(tab)
-                    }
+                } else if let Some(gap) = part[i].tab_advance {
+                    gap
                 } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
@@ -552,17 +621,23 @@ impl Paragraph<'_> {
                         line.metrics.descent = line.metrics.descent.max(bottom);
                     }
                 }
+                if let Some(leader) = part[i].leader {
+                    line.leaders
+                        .push((line.width..line.width + advance, leader));
+                }
                 advances[i] += advance;
                 clusters[i] = true;
                 line.glyphs.push(Glyph {
                     font: u.font,
                     size: u.style.size,
+                    fit,
                     id: info.glyph_id as u16,
                     byte,
                     x: line.width + pos.x_offset as f32 * scale,
-                    y: -(pos.y_offset as f32) * scale,
+                    y: -(pos.y_offset as f32) * scale - rise * u.style.size,
                     advance,
                     span: part[i].span,
+                    slant: u.style.italic && !u.font.italic(),
                 });
                 line.width += advance;
             }
@@ -678,7 +753,8 @@ impl Paragraph<'_> {
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
-            let width = w as f32 * a.style.size / f.units_per_em() as f32;
+            let size = a.style.size * fitted(&a.style, a.font).0;
+            let width = w as f32 * size / f.units_per_em() as f32;
             if width <= remaining {
                 stretch.insert(a.start);
                 remaining -= width
@@ -717,6 +793,42 @@ impl Paragraph<'_> {
             line.width = available;
         }
     }
+}
+/// What the line is as high as for this text. Signs and emoji from a font of
+/// their own keep the height of that one.
+fn line_metrics(style: &Style, font: Font) -> Metrics {
+    let own = font.metrics(style.size);
+    match style.asked {
+        Some([ascent, descent, gap]) if font.is_arabic() || Some(font) == style.font.primary() => {
+            Metrics {
+                ascent: ascent * style.size,
+                descent: descent * style.size,
+                line_gap: gap * style.size,
+                baseline: ascent * style.size,
+                ..own
+            }
+        }
+        _ => own,
+    }
+}
+/// How Arabic letters drawn in place of another font fit its line: their size
+/// and how far they stand above the baseline, in ems.
+///
+/// The Arabic letters of Arial, Times New Roman and Calibri are smaller than
+/// the bundled ones and stand a little higher, and so stay inside a lower
+/// line. As they are, the dots of a final yeh would hang out of a shaded cell.
+fn fitted(style: &Style, font: Font) -> (f32, f32) {
+    /// From the baseline up to the hamza on an alef, and down to those dots.
+    const LETTERS: [f32; 2] = [0.9, 0.434];
+    let Some([ascent, descent, gap]) = style.asked else {
+        return (1., 0.);
+    };
+    if !font.is_arabic() || Some(font) == style.font.primary() {
+        return (1., 0.);
+    }
+    let below = descent + gap / 2.;
+    let fit = ((ascent + gap + descent) / (LETTERS[0] + LETTERS[1])).clamp(0.7, 1.);
+    (fit, (LETTERS[1] * fit - below).clamp(0., 0.15))
 }
 fn grow(line: &mut Metrics, font: Metrics) {
     line.ascent = line.ascent.max(font.ascent);
@@ -835,6 +947,24 @@ pub fn layout_with_tabs(
     spans: &[Span],
     options: Options,
     tab_stops: &[f32],
+) -> Result<Vec<Line>, Error> {
+    let stops: Vec<_> = tab_stops
+        .iter()
+        .map(|&position| TabStop {
+            position,
+            alignment: TabAlignment::Left,
+            leader: None,
+        })
+        .collect();
+    layout_with_stops(text, spans, options, &stops)
+}
+
+/// Lay out with sorted directional stops, measured from the unindented line.
+pub fn layout_with_stops(
+    text: &str,
+    spans: &[Span],
+    options: Options,
+    tab_stops: &[TabStop],
 ) -> Result<Vec<Line>, Error> {
     if text.len() > options.limits.bytes.min(262144)
         || spans.len() > options.limits.spans.min(32768)
@@ -979,6 +1109,8 @@ pub fn layout_with_tabs(
             literal.clear()
         }
         units.push(Unit {
+            tab_advance: None,
+            leader: None,
             start,
             end: start + g.len(),
             digit_base,
@@ -1000,13 +1132,11 @@ pub fn layout_with_tabs(
         u.level = bidi.levels[i]
     }
     let rtl = base;
-    let p = Paragraph {
+    let mut p = Paragraph {
         text,
         options,
-        tab_stops,
         units,
         rtl,
-        plans: Default::default(),
     };
     let units = &p.units;
     let empty = HashSet::new();
@@ -1041,7 +1171,8 @@ pub fn layout_with_tabs(
     }
     let mut lines = vec![];
     let mut start = 0;
-    while start < units.len() {
+    while start < p.units.len() {
+        let units = &mut p.units;
         let available = if start == 0 {
             (options.width - options.first_line_indent).max(1.)
         } else {
@@ -1052,16 +1183,78 @@ pub fn layout_with_tabs(
         let mut width = 0.;
         while end < units.len() {
             let u = units[end];
+            if text[u.start..u.end].starts_with('\t') {
+                // Measure the following field before deciding whether it fits.
+                // Its visual edge is mirrored for RTL, but numbers still run LTR.
+                let indent = if start == 0 {
+                    options.first_line_indent
+                } else {
+                    0.
+                };
+                let cursor = width + indent;
+                let next = tab_stops.partition_point(|s| s.position <= cursor + 0.01);
+                let stop = tab_stops[next..]
+                    .iter()
+                    .find(|s| s.alignment != TabAlignment::Bar);
+                let gap = if let Some(stop) = stop {
+                    let mut field = 0.;
+                    let mut decimal = None;
+                    for v in &units[end + 1..] {
+                        let ch = &text[v.start..v.end];
+                        if ch.starts_with(['\t', '\n', '\r', '\u{c}']) {
+                            break;
+                        }
+                        // A comma before a group of three digits belongs to
+                        // the integer (1,234). Keep decimal commas in 123,45.
+                        let grouping = ch.starts_with(',')
+                            && text[v.end..]
+                                .chars()
+                                .take(4)
+                                .take_while(char::is_ascii_digit)
+                                .count()
+                                == 3;
+                        if !grouping && ch.starts_with(['.', ',', '٫']) {
+                            decimal = Some(field);
+                        }
+                        field += widths[v.start];
+                    }
+                    let offset = match stop.alignment {
+                        TabAlignment::Right => field,
+                        TabAlignment::Center => field * 0.5,
+                        TabAlignment::Decimal => {
+                            decimal.map_or(if rtl { 0. } else { field }, |before| {
+                                if rtl {
+                                    field - before
+                                } else {
+                                    before
+                                }
+                            })
+                        }
+                        _ => 0.,
+                    };
+                    (stop.position - cursor - offset).max(0.)
+                } else {
+                    options.tab_width - cursor.rem_euclid(options.tab_width)
+                };
+                // A stop behind the cursor was skipped above. If the stop
+                // is ahead but its aligned field overlaps the preceding text,
+                // keep a visible separator instead of joining two numbers.
+                // The first shaping pass measures the tab as a normal space
+                // in its run. Keep that width intact if wrapping retries it.
+                units[end].tab_advance = Some(gap.max(widths[u.start]).max(2.));
+                units[end].leader = stop.and_then(|s| s.leader);
+            }
+            let advance = units[end].tab_advance.unwrap_or(widths[u.start]);
             if end > start
                 && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
-                && width + widths[u.start] > available + 0.001
+                && width + advance > available + 0.001
             {
                 if best > start {
                     end = best
                 }
                 break;
             }
-            width += widths[u.start];
+            width += advance;
             end += 1;
             let b = breaks[u.end];
             if b == 2 {
@@ -1076,6 +1269,7 @@ pub fn layout_with_tabs(
         let hyphen =
             end < units.len() && (b == 3 || text[last.start..last.end].ends_with('\u{ad}'));
         let mut line = p.shape(start..end, &empty, hyphen);
+        let units = &p.units;
         if end < units.len() && lines.len() + 1 == options.max_lines {
             line.truncated = true;
             if options.ellipsis {
@@ -1104,12 +1298,14 @@ pub fn layout_with_tabs(
                     let glyph = Glyph {
                         font,
                         size,
+                        fit: 1.,
                         id: id.0,
                         byte: line.range.end,
                         x: if rtl { 0. } else { line.width },
                         y: 0.,
                         advance,
                         span: units[start].span,
+                        slant: units[start].style.italic && !font.italic(),
                     };
                     if rtl {
                         for g in &mut line.glyphs {
@@ -1130,7 +1326,7 @@ pub fn layout_with_tabs(
             lines.push(line);
             break;
         }
-        if options.justify && b != 2 {
+        if options.justify && b != 2 && !text[line.range.clone()].contains('\t') {
             p.justify(start..end, &mut line, hyphen, available)
         }
         lines.push(line);

@@ -101,6 +101,13 @@ export component DocumentViewer inherits Rectangle {
     pure function page-width(i: int) -> float { return max(1, i < sizes.length ? sizes[i].w : paper-width); }
     pure function page-height(i: int) -> float { return max(1, i < sizes.length ? sizes[i].h : paper-height); }
     private property <float> dpr: 1px / 1phx;
+    // A raster is stretched in steps of 1/256 of its pixels, rounded down. At
+    // any other size the page would drift away from the marks on it, more and
+    // more towards its right and lower edges.
+    pure function shown(pixels: int, room: length) -> length {
+        if pixels <= 0 { return room; }
+        return floor(pixels * 256 / max(1, floor(pixels * 256phx / room + 0.01))) * 1phx;
+    }
     forward-focus: keys;
     pure callback highlights(int, int) -> [Highlight];
     callback select(int, float, float, bool);
@@ -109,7 +116,6 @@ export component DocumentViewer inherits Rectangle {
     callback activate(int, float, float);
     private property <float> scale: zoom > 0 ? zoom : max(0.1, floor((book.width / 1px - 36) * 64 / max(1, paper-width)) / 64);
     private property <length> stride: paper-height * scale * 1px + root.gap;
-    in-out property <length> restart-y <=> book.content-y;
     private property <float> view-top: -book.content-y / 1px;
     // The part of the page list on screen. The warning has a place of its
     // own above the list, so it does not change this when it comes and goes.
@@ -309,7 +315,7 @@ export component DocumentViewer inherits Rectangle {
                 padding-right: 10px;
                 alignment: stretch;
                 if root.rtl: IconButton { icon: AppIcons.info; text: "حول نصوص"; clicked => { root.about(); } }
-                if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; clicked => { root.copy(); } }
                 if root.rtl: IconButton { icon: AppIcons.zoom-out; text: "تصغير العرض"; clicked => { root.zoom-out(); } }
                 if root.rtl: IconButton { icon: NososIcons.fit-width; text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
                 if root.rtl: IconButton { icon: AppIcons.zoom-in; text: "تكبير العرض"; clicked => { root.zoom-in(); } }
@@ -326,7 +332,7 @@ export component DocumentViewer inherits Rectangle {
                 if !root.rtl: IconButton { icon: AppIcons.zoom-in; text: "Zoom in"; clicked => { root.zoom-in(); } }
                 if !root.rtl: IconButton { icon: NososIcons.fit-width; text: "Fit width"; clicked => { root.zoom = 0; } }
                 if !root.rtl: IconButton { icon: AppIcons.zoom-out; text: "Zoom out"; clicked => { root.zoom-out(); } }
-                if !root.rtl: IconButton { icon: EditIcons.copy; text: "Copy"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if !root.rtl: IconButton { icon: EditIcons.copy; text: "Copy"; clicked => { root.copy(); } }
                 if !root.rtl: IconButton { icon: AppIcons.info; text: "About Nosos"; clicked => { root.about(); } }
             }
         }
@@ -406,8 +412,8 @@ export component DocumentViewer inherits Rectangle {
                     }
                     sheet := Image {
                         x: max(0px, (parent.width - self.width) / 2) - pan.value * max(0px, self.width - parent.width);
-                        width: root.page-width(i) * root.scale * 1px;
-                        height: root.page-height(i) * root.scale * 1px;
+                        width: root.shown(self.source.width, root.page-width(i) * root.scale * 1px);
+                        height: root.shown(self.source.height, root.page-height(i) * root.scale * 1px);
                         source: root.raster(i, root.scale * root.dpr, false, root.paper-mode + (2*i < root.versions.length ? root.versions[2*i] : 0));
                         image-fit: fill;
                         for mark in root.highlights(i, i < root.marks.length ? root.marks[i] : 0): Rectangle {
@@ -536,7 +542,6 @@ export component DocumentViewer inherits Rectangle {
                         IconLabelButton {
                             icon: NososIcons.open;
                             label: root.rtl ? "فتح مستند…" : "Open a document…";
-                            shortcut: "Ctrl+O";
                             primary: true;
                             size: 32px;
                             enabled: !root.opening;

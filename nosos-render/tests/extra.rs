@@ -183,8 +183,9 @@ fn reasons() {
         "<w:p><w:r><w:t>kept</w:t></w:r></w:p><w:tbl><w:tr>{}</w:tr></w:tbl>",
         "<w:tc><w:p><w:r><w:t>c</w:t></w:r></w:p></w:tc>".repeat(66)
     );
-    let stopped =
-        "<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Page</w:t></w:r></w:p>".repeat(514);
+    let stopped: String = (0..nosos_core::MAX_PAGES + 2)
+        .map(|i| format!("<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>{i}</w:t></w:r></w:p>"))
+        .collect();
     for (body, kind) in [
         (clipped, LocalOmission),
         (incomplete, IncompleteRead),

@@ -2,29 +2,18 @@
 // Editor caption adapted from Maktab-Kit 65342b5. Keep the shared command,
 // accessibility, suite and native window protocols while the kit is frozen.
 import { Tokens, KitText, Suite, SuiteApp, PaletteItem, IconPaths, Glyph, Tooltip,
-    TooltipState, IconButton, AppIcons, NavIcons, IconLabelButton, PageView, PageSample, } from "@maktab-kit/kit.slint";
+    TooltipState, IconButton, AppIcons, NavIcons, Icon, PageView, PageSample, } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
 
 component PaperMenu inherits Rectangle {
-    in property <bool> compact;
-    width: compact ? 60px : toggle.width + 32px;
+    width: 60px;
     border-radius: Tokens.radius;
     background: PageView.active > 0 ? Tokens.accent-soft : transparent;
     height: 28px;
-    toggle := IconLabelButton {
-        x: Tokens.rtl ? 32px : 0px;
-        visible: !root.compact;
-        border-color: PageView.active > 0 ? Tokens.focus : Tokens.border-control;
-        label: PageView.action;
-        shortcut: PageView.shortcut;
-        icon: PageView.active > 0 ? AppIcons.sun : AppIcons.moon;
-        accessible-checkable: true;
-        accessible-checked: PageView.active > 0;
-        clicked => { PageView.choose(0); }
-    }
-    if root.compact: IconButton {
+    IconButton {
         x: Tokens.rtl ? 32px : 0px;
         icon: PageView.active > 0 ? AppIcons.sun : AppIcons.moon;
-        text: PageView.action; shortcut: PageView.shortcut;
+        text: PageView.action;
         accessible-checkable: true;
         accessible-checked: PageView.active > 0;
         clicked => { PageView.choose(0); }
@@ -288,7 +277,7 @@ export component TitleBar inherits Rectangle {
         height: parent.height;
         gap: 8px;
         switcher := Button {
-            label: (Tokens.rtl ? root.me.ar : root.me.en) + " · " + KitText.switch-apps;
+            label: KitText.switch-apps;
             width: name.preferred-width + 55px;
             trigger => { root.open-switcher(); }
             Row {
@@ -308,16 +297,16 @@ export component TitleBar inherits Rectangle {
         }
         Rectangle { width: 1px; height: 16px; background: Tokens.border-card; }
         if root.show-save: Button {
-            enabled: root.commands.length > 1;
-            width: 42px; label: Tokens.rtl ? "ملف" : "File";
+            enabled: root.commands.length > 48;
+            width: 28px; label: Tokens.rtl ? "ملف" : "File";
             trigger => { file-menu.show(); }
-            Text { text: parent.label; color: Tokens.ink; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
+            Icon { icon: NososIcons.menu; width: 16px; height: 16px; color: Tokens.ink-body; }
             file-menu := PopupWindow {
-                y: 30px; width: 198px; height: 116px;
+                x: Tokens.rtl ? 28px - self.width : 0px; y: 30px; width: 198px; height: 152px;
                 Rectangle { background: Tokens.panel; border-color: Tokens.border-card; border-width: 1px; }
                 VerticalLayout {
                     padding: 4px;
-                    for id in [0,45,1]: Button {
+                    for id in [48,0,45,1]: Button {
                         height: 36px; width: 190px;
                         label: Tokens.rtl ? root.commands[id].ar : root.commands[id].en;
                         trigger => { file-menu.close(); root.command(id); }
@@ -329,13 +318,12 @@ export component TitleBar inherits Rectangle {
         if root.show-save: IconButton {
             icon: AppIcons.save;
             text: KitText.save;
-            shortcut: "Ctrl+S";
             clicked => { root.save(); }
         }
         title := Rectangle {
             visible: root.document != "" || root.editing;
             width: self.visible ? min(title-text.preferred-width + 12px,
-                max(40px, start.width - switcher.width - (root.show-save ? 118px : 30px) - badge.width)) : 0px;
+                max(40px, start.width - switcher.width - (root.show-save ? 104px : 30px) - badge.width)) : 0px;
             height: 24px;
             border-radius: 4px;
             border-width: 1px;
@@ -455,7 +443,7 @@ export component TitleBar inherits Rectangle {
         height: parent.height;
         gap: 4px;
         pack: end;
-        if PageView.available: PaperMenu { compact: root.width < 1360px; }
+        if PageView.available: PaperMenu { }
         Button {
             label: KitText.theme-hint; pill: true;
             width: root.width < 1200px ? 78px : 120px; height: 28px;

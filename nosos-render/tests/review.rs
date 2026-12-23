@@ -359,7 +359,7 @@ fn table_without_borders_has_no_lines() {
     let n = p[0]
         .items
         .iter()
-        .filter(|i| matches!(i, Item::Line(..)))
+        .filter(|i| matches!(i, Item::Line(..) | Item::Path { .. }))
         .count();
     assert_eq!(n, 0, "{n} border lines drawn for a borderless table");
 }
@@ -866,9 +866,10 @@ fn no_orphan_headers() {
 }
 #[test]
 fn overflow_notice() {
-    let p = rendered(doc(
-        &"<w:p><w:r><w:t>ok</w:t><w:br w:type='page'/></w:r></w:p>".repeat(514),
-    ));
+    let body: String = (0..nosos_core::MAX_PAGES + 2)
+        .map(|i| format!("<w:p><w:r><w:t>{i}</w:t><w:br w:type='page'/></w:r></w:p>"))
+        .collect();
+    let p = rendered(doc(&body));
     assert!(p.first().unwrap().truncated);
     assert!(!p.first().unwrap().text.contains("Display limit reached"));
 }
@@ -941,7 +942,7 @@ fn more_than_one_hundred_images() {
 #[test]
 fn huge_xml_keeps_prefix() {
     let mut xml = String::from("<w:p><w:r><w:t>opening</w:t></w:r></w:p>");
-    for i in 0..34_000 {
+    for i in 0..180_000 {
         xml.push_str(&format!("<w:p><w:r><w:t>{i}</w:t></w:r></w:p>"))
     }
     let pages = rendered(doc(&xml));
@@ -1024,10 +1025,20 @@ fn table_notes_on_reference_page() {
 fn merged_bottom_border() {
     let pages=rendered(doc("<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/><w:tcBorders><w:bottom w:val='single' w:color='FF0000'/></w:tcBorders></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"));
     assert!(
-        pages[0]
-            .items
-            .iter()
-            .any(|i| matches!(i,Item::Line(a,b,[255,0,0]) if a[1]==b[1]&&a[1]>110.)),
+        pages[0].items.iter().any(|i| {
+            let Item::Path {
+                commands,
+                stroke: Some(line),
+                ..
+            } = i
+            else {
+                return false;
+            };
+            let [PathCommand::MoveTo(a), PathCommand::LineTo(b)] = commands[..] else {
+                return false;
+            };
+            line.color == [255, 0, 0] && a[1] == b[1] && a[1] > 110.
+        }),
         "merged bottom border lost"
     );
 }
@@ -1035,7 +1046,7 @@ fn merged_bottom_border() {
 fn style_parts_are_bounded() {
     let styles = format!(
         "<styles>{}</styles>",
-        (0..320000)
+        (0..520_000)
             .map(|i| format!("<x id='{i}'/>"))
             .collect::<String>()
     );

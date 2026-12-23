@@ -23,13 +23,13 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Open a file to edit it | `nosos edit file.docx` from a terminal | The viewer has no Edit button, so a file opened by double click can only be read | High | S | R |
-| Open another file, or a new one, from the editor | Nothing | Open and New, with Ctrl+O and Ctrl+N | High | M | R |
-| Pick a file in the system's window | The welcome state has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | T `the_open_action_does_not_wait_for_the_document` |
-| Recent files | Nothing | A list on the welcome state, with pinning | Medium | S | R |
+| Open a file to edit it | Every way of opening a file shows it in the editor | Nothing | High | S | T `every_start_opens_the_editor` |
+| Open another file, or a new one, from the editor | Open, with Ctrl+O | New, with Ctrl+N | High | M | R |
+| Pick a file in the system's window | Open has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | R |
+| Recent files | Nothing | A list beside Open, with pinning | Medium | S | R |
 | Open DOCX and ODT | Both, with limits on size that stop a hostile file | `.doc` and `.rtf` | Low | L | T `english`, `arabic`, `odf_list_table_image`, `zip_limits` |
-| Open a file that holds charts or shapes | The viewer shows the rest and says so | The editor refuses the file | High | M | R |
-| Open a file with a floating picture | The viewer draws it | The editor refuses the file | High | M | T `floating_picture_between_runs_is_view_only` |
+| Open a file that holds charts or shapes | The editor shows the rest and says so | Drawing them | High | M | R |
+| Open a file with a floating picture | Opened and drawn | Moving it and wrapping text around it | High | M | R |
 
 ## Saving
 
@@ -37,7 +37,7 @@ or more.
 |---|---|---|---|---|---|
 | Ctrl+S | Opens Save As every time | Saving over the open file | High | M | T `safe_save_and_export` |
 | Save a file that has pictures, headers, footers, notes, comments or tracked changes | Refused, so that nothing is lost | Saving it with those parts kept | High | L | T `tracked_changes_even_without_text_cannot_be_flattened_on_save`; the other parts R |
-| Keep the file's styles, theme, fonts and settings | Not kept. Text is written with its look spelled out, and only the main text, a short style list and the lists are written | Keeping every part that was not edited | High | L | R |
+| Keep the file's styles, theme, fonts and settings | Kept. Only the paragraphs that were edited are written, and theme fonts and colours stay named by the theme unless they were changed | Nothing | High | L | T `a_save_keeps_theme_names_unless_the_property_was_changed`, `text_joined_to_another_paragraph_keeps_its_theme_names` |
 | Save As | A typed path. An existing file is never replaced | The system's own window | High | M | T `safe_save_and_export` |
 | Get work back after a crash | Nothing | Recovery copies | High | M | R |
 | Save when closing | The question offers Discard and Cancel only | Save as the first answer | High | S | R |
@@ -51,7 +51,7 @@ or more.
 | Bold, italic, underline, strikethrough | Buttons, with Ctrl+B, I and U | Other kinds of underline | Low | S | T `keyboard_and_shell` |
 | Font | Six fonts that come with the app | The fonts of the system, and typing a name | High | M | R |
 | Size | Fifteen sizes | Typing a size, larger and smaller with the keyboard | Medium | S | R |
-| Text colour | Five inks | More colours and the theme's own | Medium | S | R |
+| Text colour | Five inks. The file's own colours are drawn, with those of its theme | More colours to pick from, and the theme's own | Medium | S | T `text_takes_the_fonts_and_colours_of_the_theme` (drawing); the rest R |
 | Highlight | Drawn, and kept by the engine | A button | Medium | S | R |
 | Superscript and subscript | Nothing | Both, with their shortcuts | Medium | M | R |
 | Clear formatting, copy formatting | Nothing | Both | Medium | S | R |
@@ -64,10 +64,13 @@ or more.
 |---|---|---|---|---|---|
 | Align, justify | All four, following the direction of the paragraph. Arabic is justified by kashida | Shortcuts (Ctrl+L, E, R, J) | Medium | S | T `hit_test_format_and_navigate_across_pages_and_table_cells`, `justified_line_is_flush`, `kashida_report_golden_paragraph` |
 | Line spacing | Six steps | Exact values, space before and after | Medium | S | R |
+| Space between paragraphs | Drawn as in Word: the larger of the space after one and before the next, or both where the file asks for that, and none between paragraphs of one style that say so. In cells, headers and notes too | Changing it | Medium | S | T `paragraphs_stand_where_word_puts_them` (drawing); the rest R |
+| Height of Arabic lines | As with the font the file names, also when its letters are drawn in the bundled one | The letters of that font | Medium | M | T `arabic_lines_are_as_high_as_in_word` |
 | Indents | Drawn as the file has them | Any way to change them | High | S | T `indentation_applied` (drawing); the rest R |
 | Headings | Levels 1 to 6. Enter after a heading starts body text | The text does not take the look of a heading until the file is opened again | High | M | T `heading_enter_resets_heading_and_table_and_page_break_work`; the look R |
 | The file's own styles | Drawn | A list to pick from, changing a style, making one from the selection | High | L | T `inheritance_review_and_links` (drawing); the rest R |
-| Borders and shading of a paragraph, tab stops | Nothing | Drawing them, then changing them | Medium | M | R |
+| Shading of words | Drawn. A pattern is drawn as one even colour | Changing it | Medium | S | T `run_shading_is_drawn_under_the_text_and_highlight_goes_before_it` (drawing); the rest R |
+| Borders and shading of a paragraph, tab stops | Drawn. Waves and art borders are drawn as plain lines | Changing them | Medium | M | T `paragraphs_with_the_same_borders_share_one_box`, `a_box_stays_open_where_the_page_ends` (drawing); the rest R |
 
 ## Lists
 
@@ -85,7 +88,7 @@ or more.
 | Type in cells | One plain line in each; Tab goes to the next, in reading order also in Arabic | Paragraphs, lists and pictures in a cell; Tab at the end adding a row | High | L | T `tab_visits_wrapped_cells_in_logical_order_in_both_directions` |
 | Add, delete and move rows and columns | Nothing | All of it | High | M | R |
 | Merge and split cells | Drawn | Doing it | Medium | M | T `merged_paginated_table` (drawing); the rest R |
-| Column widths, borders, shading | Drawn | Changing them, with the mouse too | High | M | T `table_without_borders_has_no_lines` (drawing); the rest R |
+| Column widths, borders, shading | Drawn, with the header row and bands of the table's style, and lines of the file's width, double ones too | Changing them, with the mouse too | High | M | T `table_without_borders_has_no_lines`, `table_lines_have_the_width_and_kind_of_the_file`, `a_table_style_shades_its_header_and_bands` (drawing); the rest R |
 | Right-to-left tables | Drawn mirrored | A button for the direction of the table | Medium | S | T `bidi_visual_table_is_mirrored` |
 
 ## Pictures and objects
@@ -129,7 +132,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Find | In the viewer, with Ctrl+F. It ignores Arabic vowel marks and the forms of alef | The same in the editor | High | S | T `normalized_search` |
+| Find | Ctrl+F, in the body, tables, headers, footers, footnotes, endnotes and comments. It ignores Arabic vowel marks and the forms of alef | Selecting a match in a header, footer, note or comment: it is only highlighted | Low | M | T `normalized_search`, `search_marks_headers_footers_notes_and_comments` |
 | Replace | Nothing | Replace and replace all, as one step to undo | High | M | R |
 | Go to a page or a heading | The outline and the page thumbnails | A page number to type | Low | S | R |
 
@@ -137,7 +140,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Links | Drawn, kept, and shown before they are followed in the viewer. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
+| Links | Drawn, kept, and shown before they are followed. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
 | Table of contents | Shown as text. The outline pane goes to any heading | Inserting and updating one | High | M | R |
 | Bookmarks, cross-references, captions | Their text is shown | Adding and updating them | Low | L | R |
 
@@ -188,10 +191,10 @@ everyday editing, then what people expect of a word processor.
    of unsaved work for after a crash. *Better than Word:* Word writes the whole
    file again at each save, changing parts nobody touched, and keeps a recovery
    copy every ten minutes. Here one is kept seconds after a change.
-2. **Starting and files.** An Edit button in the viewer, New and Open in the
-   editor, the system's Open and Save windows on the three systems, recent
-   files. *Choice:* one window that turns from reading to editing in place, at
-   the same page, where Word has a separate reading view and a yellow bar.
+2. **Starting and files.** New in the editor, the system's Open and Save windows
+   on the three systems, recent files. *Choice:* one window for every document,
+   ready to edit as soon as it opens, where Word has a separate reading view and
+   a yellow bar.
 3. **Moving, selecting and finding.** Home and End on the line, word and
    paragraph selection with the mouse, a menu on right click, find and replace
    in the editor. *Choice:* search ignores vowel marks and the forms of alef by

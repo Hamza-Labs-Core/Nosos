@@ -14,8 +14,8 @@ use crate::{
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
         escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind,
-        is_safe_external_link, is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
-        MAX_XML_NODES,
+        is_safe_external_link, is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO,
+        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Result, Section,
 };
@@ -707,19 +707,29 @@ impl<'a> Saver<'a> {
         }
         // If any paragraph holds a graphic whose source `<w:pict>` lives in
         // another unit, merge the spanning paragraph buckets so `place` sees both.
-        let mut merge = true;
+        let has_source_graphics = new.iter().any(|piece| {
+            matches!(
+                piece,
+                Piece::Paragraph(p)
+                    if p.format
+                        .graphics
+                        .as_deref()
+                        .is_some_and(|gs| gs.iter().any(|g| g.source_id != 0))
+            )
+        });
+        let mut merge = has_source_graphics;
         while merge {
             merge = false;
+            let mut slot_pos = 0usize;
             for idx in 0..used.len() {
                 let base = used[idx];
                 let from = if idx == 0 { 0 } else { base };
                 let to = used.get(idx + 1).copied().unwrap_or(units.len());
-                let b_start = slots
-                    .iter()
-                    .position(|s| s.unwrap_or(first) == base)
-                    .unwrap_or(0);
-                let b_count = slots.iter().filter(|s| s.unwrap_or(first) == base).count();
-                for piece in &new[b_start..b_start + b_count] {
+                let b_start = slot_pos;
+                while slot_pos < slots.len() && slots[slot_pos].unwrap_or(first) == base {
+                    slot_pos += 1;
+                }
+                for piece in &new[b_start..slot_pos] {
                     let Piece::Paragraph(p) = piece else {
                         continue;
                     };
@@ -727,9 +737,19 @@ impl<'a> Saver<'a> {
                         if gr.source_id == 0 {
                             continue;
                         }
-                        let Some(owner_unit) =
+                        let cand = units
+                            .partition_point(|u| u.range.start <= gr.source_id)
+                            .saturating_sub(1);
+                        let owner_unit = if units
+                            .get(cand)
+                            .is_some_and(|u| u.range.contains(&gr.source_id))
+                        {
+                            cand
+                        } else if let Some(found) =
                             units.iter().position(|u| u.range.contains(&gr.source_id))
-                        else {
+                        {
+                            found
+                        } else {
                             continue;
                         };
                         if owner_unit < from || owner_unit >= to {
@@ -762,15 +782,15 @@ impl<'a> Saver<'a> {
                 }
             }
         }
+        let mut slot_pos = 0usize;
         for (i, &base) in used.iter().enumerate() {
             let from = if i == 0 { 0 } else { base };
             let to = used.get(i + 1).copied().unwrap_or(units.len());
-            let blocks = slots
-                .iter()
-                .position(|s| s.unwrap_or(first) == base)
-                .unwrap_or(0);
-            let count = slots.iter().filter(|s| s.unwrap_or(first) == base).count();
-            let blocks = blocks..blocks + count;
+            let b_start = slot_pos;
+            while slot_pos < slots.len() && slots[slot_pos].unwrap_or(first) == base {
+                slot_pos += 1;
+            }
+            let blocks = b_start..slot_pos;
             let unit = &units[base];
             let sections = |b: usize| ends.get(b).map_or(&[][..], |v| v);
             let ended: Vec<usize> = (0..self.trace.sections.len())
@@ -1524,7 +1544,7 @@ impl<'a> Saver<'a> {
         }
         let mut fonts = vec![];
         let mut gone = vec![];
-        for (changed, font, key, theme) in [
+        for (script, (changed, font, key, theme)) in [
             (set!(font), &want.font, "ascii", "asciiTheme"),
             (
                 set!(western_font),
@@ -1533,10 +1553,23 @@ impl<'a> Saver<'a> {
                 "hAnsiTheme",
             ),
             (set!(cs_font), &want.cs_font, "cs", "cstheme"),
-        ] {
-            if changed && !font.is_empty() {
-                fonts.push((key, font.to_string()));
-                gone.push(theme)
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !changed || font.is_empty() {
+                continue;
+            }
+            // A font the text still has from the theme keeps its name there.
+            match want.theme.as_ref().and_then(|t| t.font(script, font)) {
+                Some(name) => {
+                    fonts.push((theme, name.to_owned()));
+                    gone.push(key)
+                }
+                None => {
+                    fonts.push((key, font.to_string()));
+                    gone.push(theme)
+                }
             }
         }
         if !fonts.is_empty() {
@@ -1565,7 +1598,15 @@ impl<'a> Saver<'a> {
             ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
         }
         if set!(color) {
+            let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
             ops.push(match want.color {
+                Some(c) if crate::theme::written(named, c).is_some() => Op::Put(
+                    "color",
+                    format!(
+                        "<w:color{}/>",
+                        crate::theme::written(named, c).unwrap_or_default()
+                    ),
+                ),
                 Some([r, g, b]) => Op::val("color", &format!("{r:02X}{g:02X}{b:02X}")),
                 None => Op::val("color", "auto"),
             })
@@ -1579,6 +1620,19 @@ impl<'a> Saver<'a> {
                     }
                 }
             }
+        }
+        if set!(shade) {
+            let named = want.theme.as_ref().and_then(|t| t.shade.as_ref());
+            ops.push(Op::Put(
+                "shd",
+                match want.shade {
+                    Some(c) => match crate::theme::written(named, c) {
+                        Some(attributes) => format!("<w:shd{attributes}/>"),
+                        None => shading_xml(c),
+                    },
+                    None => "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".into(),
+                },
+            ))
         }
         for (changed, size, tag) in [
             (set!(size), want.size, "sz"),
@@ -2893,7 +2947,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     let mut changed: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let main = splice(raw, outermost(edits));
     if main.len() > MAX_XML_ENTRY_BYTES {
-        return Err("serialized document.xml exceeds reader 8 MiB part limit");
+        return Err("serialized document.xml exceeds reader 24 MiB part limit");
     }
     let limited = roxmltree::ParsingOptions {
         allow_dtd: false,

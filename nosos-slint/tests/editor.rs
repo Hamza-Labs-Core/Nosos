@@ -155,7 +155,9 @@ fn rejected_replacement_keeps_document_and_selection() {
         truncated: true,
         ..Default::default()
     };
-    assert!(EditorController::new(EditSession::from_document(doc), None).is_err());
+    // A document that was not read in full is shown, and never edited.
+    let cut = EditorController::new(EditSession::from_document(doc), None).unwrap();
+    assert!(cut.read_only_reason(false).is_some());
 }
 
 #[test]
@@ -245,10 +247,11 @@ fn tracked_cell_save_is_rejected_in_both_languages() {
 }
 
 #[test]
-fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
+fn layout_failure_preserves_selection_undo_and_saving() {
     i_slint_backend_testing::init_no_event_loop();
     let mut doc = EditSession::new_blank(false).document().clone();
-    // External references count toward the journal budget but don't affect pagination.
+    // Undo keeps only the blocks an edit changed: the size of the rest of the
+    // document does not take it away.
     doc.external
         .push("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into());
     let ui = EditorWindow::new().unwrap();
@@ -257,15 +260,19 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
         .attach(&ui);
     let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
     send("text", "keep");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(editor.borrow().session().full_text(), "");
+    send("redo", "");
+    assert_eq!(editor.borrow().session().full_text(), "keep");
     send("all", "");
-    assert!(!ui.get_state().undo);
     let rev = editor.borrow().session().revision();
     // One grapheme exceeding the shaper's limit passes the aggregate edit limits.
     send("text", &format!("x{}", "\u{301}".repeat(1024)));
     assert!(!ui.get_notice().is_empty());
     assert_eq!(editor.borrow().session().revision(), rev);
     assert_eq!(editor.borrow().session().full_text(), "keep");
-    assert!(ui.get_state().dirty && !ui.get_state().undo);
+    assert!(ui.get_state().dirty && ui.get_state().undo);
     for ext in ["txt", "docx"] {
         let path =
             std::env::temp_dir().join(format!("nosos-rollback-{}.{ext}", std::process::id()));
@@ -280,6 +287,77 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
     }
     send("text", "replacement");
     assert_eq!(editor.borrow().session().full_text(), "replacement");
+    // Undo takes back each edit in turn, and nothing of the refused one.
+    for text in ["keep", ""] {
+        assert!(ui.get_state().undo);
+        send("undo", "");
+        assert_eq!(editor.borrow().session().full_text(), text);
+    }
+    assert!(!ui.get_state().undo);
+}
+
+#[test]
+fn an_edit_larger_than_the_undo_budget_is_kept_without_undo() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    let mut large = doc.blocks[0].clone();
+    let Block::Paragraph(p) = &mut large else {
+        panic!()
+    };
+    // One paragraph alone is more than undo may keep.
+    p.runs = vec![nosos_core::Run {
+        text: "large".into(),
+        format: nosos_core::Format {
+            link: Some("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into()),
+            ..Default::default()
+        },
+        picture: None,
+    }];
+    doc.blocks.push(large);
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    let text = || editor.borrow().session().full_text();
+    // An edit beside it can be undone.
+    send("text", "keep");
+    assert!(ui.get_state().undo);
+
+    // An edit of it that cannot be laid out is refused. The undo step from
+    // before is still there, and works.
+    send("all", "");
+    send("text", &format!("x{}", "\u{301}".repeat(1024)));
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(text(), "keep\nlarge");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(text(), "\nlarge");
+    send("redo", "");
+    assert_eq!(text(), "keep\nlarge");
+
+    // One that can be laid out stays. Its old text is too large to keep, so
+    // no undo is offered, and asking for it changes nothing.
+    send("all", "");
+    send("text", "replacement");
+    assert_eq!(text(), "replacement");
+    assert!(ui.get_state().dirty && !ui.get_state().undo && !ui.get_state().redo);
+    send("undo", "");
+    assert_eq!(text(), "replacement");
+    let path = std::env::temp_dir().join(format!("nosos-budget-{}.docx", std::process::id()));
+    send("write", path.to_str().unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        EditSession::open(&bytes).unwrap().full_text(),
+        "replacement"
+    );
+
+    // The next edit can be undone again.
+    send("text", " more");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(text(), "replacement");
 }
 
 // The high-level element query API needs SLINT_EMIT_DEBUG_INFO. Walk the
@@ -338,7 +416,7 @@ fn native_composition_commits_once_and_flushes_before_commands() {
     let text = || editor.borrow().session().full_text();
     ui.set_more_open(true);
     input("first", "");
-    for label in ["حفظ (Ctrl+S)", "تراجع (Ctrl+Z)"] {
+    for label in ["حفظ", "تراجع"] {
         let button = accessible(&ui, label, AccessibleRole::Button);
         assert_eq!(
             button
@@ -413,9 +491,9 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     ui.set_more_open(true);
     ui.set_inspector_open(true);
     for label in [
-        "غامق (Ctrl+B)",
-        "مائل (Ctrl+I)",
-        "تسطير (Ctrl+U)",
+        "غامق",
+        "مائل",
+        "تسطير",
         "يتوسطه خط",
         "محاذاة إلى البداية",
         "توسيط",
@@ -433,7 +511,7 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
     }
     ui.invoke_dispatch("language".into(), "".into());
     find("Document text", AccessibleRole::TextInput);
-    find("Bold (Ctrl+B)", AccessibleRole::Button);
+    find("Bold", AccessibleRole::Button);
     let style = find("Paragraph style", AccessibleRole::Button);
     assert_eq!(
         style
@@ -451,7 +529,8 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
 fn exceeding_page_limit_preserves_undo_and_redo_branches() {
     i_slint_backend_testing::init_no_event_loop();
     let mut doc = EditSession::new_blank(false).document().clone();
-    doc.blocks.extend(std::iter::repeat_n(Block::Break, 511));
+    doc.blocks
+        .extend(std::iter::repeat_n(Block::Break, nosos_core::MAX_PAGES - 1));
     let ui = EditorWindow::new().unwrap();
     let editor = EditorController::new(EditSession::from_document(doc), None)
         .unwrap()
@@ -460,10 +539,10 @@ fn exceeding_page_limit_preserves_undo_and_redo_branches() {
     send("text", "first");
     send("text", "second");
     send("undo", "");
-    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().pages, nosos_core::MAX_PAGES as i32);
     send("break", "");
     assert!(!ui.get_notice().is_empty());
-    assert_eq!(ui.get_state().pages, 512);
+    assert_eq!(ui.get_state().pages, nosos_core::MAX_PAGES as i32);
     assert_eq!(ui.get_state().page, 0);
     assert!(ui.get_state().undo && ui.get_state().redo);
     send("redo", "");
@@ -615,11 +694,98 @@ fn alexandria_mixed_script_round_trip() {
             assert_eq!(g.font, font);
             assert_ne!(g.id, 0);
             if let Some(b) = face.glyph_bounding_box(GlyphId(g.id)) {
-                let scale = g.size / f32::from(face.units_per_em());
+                let scale = g.size * g.fit / f32::from(face.units_per_em());
                 assert!(f32::from(b.y_max) * scale - g.y <= line.metrics.ascent + 0.01);
                 assert!(g.y - f32::from(b.y_min) * scale <= line.metrics.descent + 0.01);
             }
         }
     }
     assert_ne!(widths[0], widths[1]);
+}
+
+#[test]
+fn thousand_page_document_edits_first_and_last_page_smoothly() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(true).document().clone();
+    doc.blocks.clear();
+    for i in 0..1_000usize {
+        if i > 0 {
+            doc.blocks.push(Block::Break);
+        }
+        doc.blocks
+            .push(Block::Paragraph(Box::new(nosos_core::Paragraph {
+                format: nosos_core::Format {
+                    bidi: Some(true),
+                    rtl: true,
+                    ..Default::default()
+                },
+                runs: vec![nosos_core::Run {
+                    text: format!("الصفحة {i} من المستند الطويل"),
+                    format: nosos_core::Format {
+                        rtl: true,
+                        ..Default::default()
+                    },
+                    picture: None,
+                }],
+            })));
+    }
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    assert!(ui.get_notice().is_empty());
+    assert_eq!(ui.get_state().pages, 1_000);
+    assert_eq!(ui.get_state().page, 0);
+
+    // Type on page 0 without laying out all 1,000 pages.
+    send("text", "بداية ");
+    assert!(ui.get_notice().is_empty());
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(0)
+        .unwrap()
+        .starts_with("بداية "));
+
+    // Jump to the final page (page 999) and edit it too.
+    send("page", "999");
+    assert_eq!(ui.get_state().page, 999);
+    send("text", "ختام ");
+    assert!(ui.get_notice().is_empty());
+    let last_block = editor.borrow().session().block_count() - 1;
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+
+    // Undo and redo both work cleanly on the 1,000-page document.
+    send("undo", "");
+    assert!(!editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+    send("redo", "");
+    assert!(editor
+        .borrow()
+        .session()
+        .paragraph_text(last_block)
+        .unwrap()
+        .starts_with("ختام "));
+
+    // Save to DOCX and verify nothing was lost.
+    let saved = nosos_core::write::write_docx(editor.borrow().session().document()).unwrap();
+    let reopened = nosos_core::parse(&saved).unwrap();
+    assert!(!reopened.truncated);
+    let rs = EditSession::from_document(reopened);
+    assert!(rs.paragraph_text(0).unwrap().starts_with("بداية "));
+    assert!(rs
+        .paragraph_text(rs.block_count() - 1)
+        .unwrap()
+        .starts_with("ختام "));
+    ui.hide().unwrap();
 }
