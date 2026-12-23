@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "nosos"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "i-slint-backend-testing",
  "maktab-kit",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-core"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "nosos-text",
  "quick-xml",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-render"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "image",
  "nosos-core",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-slint"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "arboard",
  "i-slint-backend-testing",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-text"
-version = "0.1.22"
+version = "0.1.23"
 dependencies = [
  "fontdb",
  "hyphenation",

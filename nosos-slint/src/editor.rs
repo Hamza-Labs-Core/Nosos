@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The editor owns the journal. Slint receives only a view of the current revision.
 use maktab_kit::print::session::{Outcome, Printers};
+use maktab_kit::store::Refused;
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
-    store::{self, replace_file, FileStamp},
+    store::{self, FileStamp},
     write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
     MAX_PAGES,
@@ -26,6 +27,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{
     recovery::{ago, recovered, Failure, Recovered, Recovery},
     reopen::View,
+    saving::{self, INTERRUPTED, TOLD},
     update::{HostGuards, UpdateHandle},
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
@@ -190,8 +192,10 @@ pub struct EditorController {
     settings: Option<PathBuf>,
     /// The folder recovery copies are kept in.
     copy_folder: Option<PathBuf>,
-    /// The old file a save left under another name.
-    stranded: Option<PathBuf>,
+    /// Why the last save was refused, or what it left beside the file.
+    save_refused: Option<Refused>,
+    /// The version an interrupted save left beside the file.
+    interrupted: Option<maktab_kit::store::Recovered>,
     /// The document is signed, and the user was told what an edit does.
     signature_told: bool,
     /// The user was told that a save took the signature away.
@@ -544,7 +548,8 @@ impl EditorController {
             warned: false,
             copy_failure: None,
             copy_folder: None,
-            stranded: None,
+            save_refused: None,
+            interrupted: None,
             signature_told: false,
             signature_removed: false,
             restricted: false,
@@ -807,20 +812,6 @@ impl EditorController {
         }
     }
 
-    /// What to tell when a save stopped halfway and the old file could not
-    /// be put back.
-    fn stranded_text(&self, arabic: bool) -> String {
-        let at = self
-            .stranded
-            .as_deref()
-            .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-        if arabic {
-            format!("توقّف الحفظ وتعذّرت استعادة الملف في مكانه. ستجد النسخة السابقة هنا: \u{2068}{at}\u{2069}. تعديلاتك ما زالت مفتوحة؛ احفظها باسم جديد.")
-        } else {
-            format!("Saving stopped and the previous file couldn't be restored in place. Find it at {at}. Your changes are still open; save them under a new name.")
-        }
-    }
-
     /// The file the document was saved to last, or opened from.
     fn place(&self) -> Option<&Path> {
         self.saved.as_deref().or(self.source.as_deref())
@@ -956,6 +947,7 @@ impl EditorController {
             ui.set_dark(view.dark);
             ui.invoke_restore_reading(view.scroll.0, view.scroll.1);
         }
+        self.tell_interrupted(ui.get_ui_rtl());
         self.sync(ui, None);
         self.offer(ui);
         let installing_flag = self.update_installing.clone();
@@ -1410,6 +1402,7 @@ impl EditorController {
         self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
         self.only_own_offers();
         self.opened(&path);
+        self.tell_interrupted(ui.get_ui_rtl());
         self.offer(ui);
         Ok(())
     }
@@ -2534,23 +2527,47 @@ impl EditorController {
             return Ok(());
         }
         let bytes = write_docx(self.edit.document())?;
-        match replace_file(path, &bytes, &stamp) {
-            Ok(stamp) => {
-                self.stamp = Some(stamp);
-                self.unsigned(&bytes);
-                self.settled();
-                Ok(())
-            }
-            Err(error) => {
-                if error == store::STRANDED_ERROR {
-                    // The file is not at its name now: the next save is
-                    // under a new one.
-                    self.stranded = store::stranded(path);
+        let Err(refused) = saving::save(path, &bytes, stamp, ui.get_ui_rtl()) else {
+            self.in_place(&bytes);
+            return Ok(());
+        };
+        let reason = saving::reason(&refused);
+        match &refused {
+            // The document is in its file. What another program wrote at the
+            // last moment is beside it, and the notice says where.
+            Refused::Kept(_) => self.in_place(&bytes),
+            // Another window is at it: the same command works in a moment.
+            Refused::Busy => {}
+            refused => {
+                if matches!(refused, Refused::Deleted(_)) {
+                    // There is no file to save over any more.
                     self.stamp = None;
                 }
-                self.ask_for_name(ui, "save")?;
-                Err(error)
+                self.ask_for_name(ui, "save")?
             }
+        }
+        self.save_refused = Some(refused);
+        Err(reason)
+    }
+
+    /// `bytes` took the place of the file.
+    fn in_place(&mut self, bytes: &[u8]) {
+        self.stamp = Some(FileStamp::of(bytes));
+        self.unsigned(bytes);
+        self.settled();
+    }
+
+    /// Tell of the version an interrupted save left beside the file.
+    fn tell_interrupted(&mut self, arabic: bool) {
+        // The notice has room for one thing, and an update tells what it could
+        // not open only now. This one can wait until the file is opened again.
+        if self.stamp.is_none() || self.hint == Some(SOME_NOT_REOPENED) {
+            return;
+        }
+        let path = self.source.as_deref();
+        self.interrupted = path.and_then(|path| saving::interrupted(path, arabic));
+        if self.interrupted.is_some() {
+            self.hint = Some(INTERRUPTED);
         }
     }
 
@@ -2902,8 +2919,14 @@ impl EditorController {
                 told = super::truncation_notice(kind, self.layout.pages().len(), ar);
                 told.as_str()
             }
-            store::STRANDED_ERROR => {
-                told = self.stranded_text(ar);
+            TOLD => {
+                let refused = self.save_refused.as_ref();
+                told = refused.map_or_else(String::new, |refused| refused.message(ar));
+                told.as_str()
+            }
+            INTERRUPTED => {
+                let found = self.interrupted.as_ref();
+                told = found.map_or_else(String::new, |found| found.message(ar));
                 told.as_str()
             }
             REFUSED => {
@@ -4011,9 +4034,6 @@ mod tests {
         assert!(ar.contains("مجلد تثبيت «نصوص»"));
 
         // Dynamic placeholders match between Arabic and English messages.
-        ctrl.stranded = Some(PathBuf::from("backup-prev.docx"));
-        assert!(ctrl.stranded_text(false).contains("backup-prev.docx"));
-        assert!(ctrl.stranded_text(true).contains("backup-prev.docx"));
         ctrl.copy_folder = Some(PathBuf::from("recovery-dir"));
         ctrl.copy_failure = Some(Failure::Folder);
         assert!(ctrl.no_copy(false).contains("recovery-dir"));
