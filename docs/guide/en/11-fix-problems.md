@@ -18,6 +18,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 ## Remove Nosos
 
 - On Windows, open **Settings**, then **Apps**, then **Installed apps**. Choose Nosos and uninstall it. Your documents are not touched.
+- To remove what Nosos keeps for itself too, turn on **Delete my data** when you uninstall it. It is off unless you turn it on. It deletes the recovery copies of unsaved work, the list of recent files and your choices, such as your name and the page shade.
 - Personal files that you keep inside the program folder are kept when you update or remove Nosos. The setup shows you where to find them.
 
 ## A file does not open

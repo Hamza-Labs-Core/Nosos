@@ -410,7 +410,8 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // with is never written into their files without being asked.
     let data = nosos_slint::settings_folder();
     if let Some(folder) = &data {
-        nosos_core::edit::set_author(&nosos_slint::author(folder))
+        nosos_core::edit::set_author(&nosos_slint::author(folder));
+        nosos_slint::move_page_view(folder);
     }
     let recovery = nosos_slint::recovery_folder();
     let rtl = interface_is_arabic(language.as_deref());
@@ -587,7 +588,7 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
         files::{stand_in, Answer},
         recent::Store,
     };
-    use nosos_slint::RecentFiles;
+    use nosos_slint::{PageView, RecentFiles};
     use slint::Model;
     use std::time::Duration;
     i_slint_backend_testing::init_no_event_loop();
@@ -683,6 +684,18 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     recent.invoke_clear();
     assert!(names(&first).is_empty());
     assert!(Store::at(&data).read().files.is_empty());
+
+    // So is the choice of the page, for the next window.
+    third.window.set_dark(true);
+    let view = third.window.global::<PageView>();
+    assert!(view.get_active() > 0);
+    view.invoke_choose(0);
+    assert_eq!(view.get_active(), 0);
+    assert!(data.join("page-view").is_file());
+    let next = show(Start::Edit(None));
+    next.window.set_dark(true);
+    assert_eq!(next.window.global::<PageView>().get_active(), 0);
+    drop(next);
     drop((first, second, third));
     std::fs::remove_dir_all(&dir).unwrap();
 }
