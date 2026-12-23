@@ -4,7 +4,8 @@
 // documents are drawn by the app.
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles } from "@maktab-kit/kit.slint";
-import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
+import { DocumentEditor, EditorState, OutlineItem } from "editor.slint";
+import { FlowCanvas, PageTile, PageSpot, PaperMark } from "flow.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
@@ -13,7 +14,7 @@ import { NososIcons } from "icons.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
-export { SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+export { SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -61,6 +62,16 @@ export component EditorWindow inherits Window {
     in property <EditorState> state <=> view.state;
     in property <image> paper <=> view.paper;
     in property <[PaperMark]> marks <=> view.marks;
+    in property <FlowCanvas> canvas <=> view.canvas;
+    in property <[PageTile]> tiles <=> view.tiles;
+    in property <[PaperMark]> tile-marks <=> view.tile-marks;
+    in property <[SpellMark]> tile-spelling <=> view.tile-spelling;
+    in property <int> view-page <=> view.view-page;
+    in property <bool> drawing <=> view.drawing;
+    callback draw-next <=> view.draw-next;
+    callback scrolled <=> view.scrolled;
+    pure callback page-at <=> view.page-at;
+    public function scroll-canvas(y: float) { view.scroll-canvas(y); }
     in property <[OutlineItem]> outline <=> view.outline;
     in property <string> notice <=> view.notice;
     in-out property <bool> ui-rtl <=> view.ui-rtl;

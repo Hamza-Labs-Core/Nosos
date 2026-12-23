@@ -210,6 +210,7 @@ fn screenshots() {
     matches(&surface, folder);
     updates(&surface, folder);
     copies(&surface, folder);
+    together(&surface, folder);
 }
 
 /// The window as the app starts it, on a new document, with every row and pane
@@ -808,6 +809,113 @@ fn copies(surface: &MinimalSoftwareWindow, folder: &Path) {
             );
             ui.hide().unwrap();
         }
+    }
+    surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+    surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+}
+
+/// A document of several pages, scrolled with the bar and side by side.
+fn together(surface: &MinimalSoftwareWindow, folder: &Path) {
+    use slint::platform::PointerEventButton;
+    for (lang, name, bytes) in [
+        (
+            "ar",
+            "دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+        ),
+        (
+            "en",
+            "Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+        ),
+    ] {
+        let mut doc = EditSession::open(bytes).unwrap().document().clone();
+        let one = doc.blocks.clone();
+        for _ in 1..4 {
+            doc.blocks.push(nosos_core::Block::Break);
+            doc.blocks.extend(one.iter().cloned());
+        }
+        let ui = EditorWindow::new().unwrap();
+        let _controller = EditorController::new(EditSession::from_document(doc), Some(name.into()))
+            .unwrap()
+            .with_spelling(false)
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        ui.show().unwrap();
+        if ui.get_ui_rtl() != (lang == "ar") {
+            ui.invoke_dispatch("language".into(), "".into());
+        }
+        let size = slint::LogicalSize::new(1280., 800.);
+        surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+        surface.set_size(size.to_physical(2.));
+        surface.dispatch_event(WindowEvent::Resized { size });
+        let drawn = || {
+            for _ in 0..400 {
+                CLOCK.set(CLOCK.get() + Duration::from_millis(20));
+                slint::platform::update_timers_and_animations();
+                if !ui.get_drawing() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the pages are never all drawn");
+        };
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("document-start".into(), "".into());
+            drawn();
+            // Between two pages, with the scroll bar held.
+            let bar = if lang == "ar" {
+                "التمرير بين الصفحات"
+            } else {
+                "Scroll through the pages"
+            };
+            let (x, y) = find(ui.window(), bar).unwrap();
+            let button = PointerEventButton::Left;
+            let mut held = slint::LogicalPosition::new(x, y);
+            // Each click goes a window further, until the pointer is on it.
+            for _ in 0..8 {
+                ui.window().dispatch_event(WindowEvent::PointerPressed {
+                    position: held,
+                    button,
+                });
+                ui.window().dispatch_event(WindowEvent::PointerReleased {
+                    position: held,
+                    button,
+                });
+                drawn();
+            }
+            ui.window().dispatch_event(WindowEvent::PointerPressed {
+                position: held,
+                button,
+            });
+            held.y += 12.;
+            ui.window()
+                .dispatch_event(WindowEvent::PointerMoved { position: held });
+            drawn();
+            save(
+                surface,
+                &folder.join(format!("feature-flow-{lang}-{theme}.png")),
+            );
+            ui.window().dispatch_event(WindowEvent::PointerReleased {
+                position: held,
+                button,
+            });
+            away(ui.window());
+            ui.invoke_dispatch("document-start".into(), "".into());
+            ui.invoke_dispatch("side-by-side".into(), "".into());
+            drawn();
+            save(
+                surface,
+                &folder.join(format!("feature-side-by-side-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("side-by-side".into(), "".into());
+        }
+        ui.hide().unwrap();
     }
     surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
     surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));

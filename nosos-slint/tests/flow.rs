@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Reading a document by scrolling: its pages one after the other or side by
+//! side, the page the status bar names, and a selection over two pages.
+use i_slint_backend_testing::ElementHandle;
+use nosos_slint::{
+    nosos_core::{edit::EditSession, write::write_docx, Block, Document, Paragraph, Run},
+    EditorController, EditorWindow,
+};
+use slint::{
+    platform::{Key, PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
+};
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+/// The middle of the pages in the window of these tests.
+const PAGES: (f32, f32) = (760., 450.);
+
+fn page(words: &str, rtl: bool) -> Block {
+    let mut paragraph = Paragraph {
+        runs: vec![Run {
+            text: words.into(),
+            format: Default::default(),
+            picture: None,
+        }],
+        ..Default::default()
+    };
+    paragraph.format.bidi = Some(rtl);
+    Block::Paragraph(Box::new(paragraph))
+}
+/// A document with one line of text on every page.
+fn document(pages: usize, rtl: bool) -> Document {
+    let mut doc = EditSession::new_blank(rtl).document().clone();
+    doc.blocks = (0..pages)
+        .flat_map(|i| {
+            let words = if rtl { "صفحة" } else { "page" };
+            let text = page(&format!("{words} {}", i + 1), rtl);
+            [Some(text), (i + 1 < pages).then_some(Block::Break)]
+        })
+        .flatten()
+        .collect();
+    doc
+}
+fn show(doc: Document) -> (EditorWindow, Rc<RefCell<EditorController>>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .with_spelling(false)
+        .attach(&ui);
+    ui.show().unwrap();
+    resize(&ui, 1_360., 840.);
+    ui.invoke_focus_editor();
+    settle(&ui);
+    (ui, editor)
+}
+fn resize(ui: &EditorWindow, width: f32, height: f32) {
+    let size = LogicalSize::new(width, height);
+    ui.window().set_size(size);
+    ui.window().dispatch_event(WindowEvent::Resized { size });
+    settle(ui);
+}
+/// Let the window follow, and draw what is in view.
+fn settle(ui: &EditorWindow) {
+    for _ in 0..400 {
+        slint::platform::update_timers_and_animations();
+        if !ui.get_drawing() {
+            return;
+        }
+        ui.invoke_draw_next();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the pages are never all drawn");
+}
+fn send(ui: &EditorWindow, command: &str, value: &str) {
+    ui.invoke_dispatch(command.into(), value.into());
+    settle(ui);
+}
+fn key(ui: &EditorWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    settle(ui);
+}
+fn wheel(ui: &EditorWindow, by: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(PAGES.0, PAGES.1),
+        delta_x: 0.,
+        delta_y: by,
+    });
+    settle(ui);
+}
+fn tiles(ui: &EditorWindow) -> Vec<nosos_slint::PageTile> {
+    ui.get_tiles().iter().collect()
+}
+
+#[test]
+fn pages_follow_each_other_while_scrolling() {
+    let (ui, editor) = show(document(40, false));
+    let before = write_docx(editor.borrow().session().document()).unwrap();
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (0, 0));
+    let height = ui.get_state().h * 1.24 + 2. + 20.;
+    // The next page is in view before the first one is gone, and drawn.
+    wheel(&ui, -height / 2.);
+    let next = tiles(&ui).into_iter().find(|t| t.page == 1).unwrap();
+    assert!(next.image.size().width > 0);
+    assert_eq!(next.y, height.ceil());
+    // Far down the status bar names the page there. The caret stays.
+    wheel(&ui, -height * 9.5);
+    assert_eq!(ui.get_view_page(), 10);
+    assert_eq!(ui.get_state().page, 0);
+    let there = tiles(&ui);
+    assert!(there.iter().any(|t| t.page == 10) && there.iter().all(|t| t.page > 5));
+    assert!(there.iter().all(|t| t.image.size().width > 0));
+    // Page Down goes on from what is in view.
+    key(&ui, Key::PageDown);
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (11, 11));
+    assert_eq!(ui.get_reading_y(), 0.);
+    // Typing goes to the caret, and comes back to it.
+    wheel(&ui, 1e6);
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (11, 0));
+    key(&ui, "x");
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (11, 11));
+    send(&ui, "undo", "");
+    // The ends of the document.
+    send(&ui, "document-end", "");
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (39, 39));
+    send(&ui, "document-start", "");
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (0, 0));
+    assert_eq!(ui.get_reading_y(), 0.);
+    // Looking at a document does not change it.
+    let after = write_docx(editor.borrow().session().document()).unwrap();
+    assert!(before == after);
+}
+
+#[test]
+fn pages_side_by_side_start_at_the_side_of_the_text() {
+    for rtl in [false, true] {
+        let (ui, editor) = show(document(9, rtl));
+        let before = write_docx(editor.borrow().session().document()).unwrap();
+        send(&ui, "side-by-side", "");
+        // Two fit always: the pages get smaller for it.
+        let canvas = ui.get_canvas();
+        assert!(canvas.side && canvas.columns == 2, "{canvas:?}");
+        assert!(ui.get_state().zoom < 100);
+        let second = tiles(&ui).into_iter().find(|t| t.page == 1).unwrap();
+        assert_eq!(second.y, canvas.y);
+        assert_eq!(second.x < canvas.x, rtl);
+        // Page Down goes to the next row.
+        key(&ui, Key::PageDown);
+        assert_eq!(ui.get_state().page, 2);
+        // More fit when the pages are smaller, and what is in view stays there.
+        send(&ui, "page", "6");
+        send(&ui, "zoom-to", "30");
+        assert!(ui.get_canvas().columns > 2);
+        assert_eq!(ui.get_view_page(), 6);
+        // A narrow window has one under the other.
+        send(&ui, "zoom-to", "100");
+        resize(&ui, 900., 700.);
+        assert_eq!((ui.get_canvas().columns, ui.get_view_page()), (1, 6));
+        // Off again.
+        send(&ui, "side-by-side", "");
+        assert!(!ui.get_canvas().side);
+        let after = write_docx(editor.borrow().session().document()).unwrap();
+        assert!(before == after);
+    }
+    // The zoom comes back with the pages one under the other.
+    let (ui, _editor) = show(document(3, false));
+    send(&ui, "side-by-side", "");
+    send(&ui, "side-by-side", "");
+    assert_eq!((ui.get_state().zoom, ui.get_canvas().columns), (100, 1));
+}
+
+#[test]
+fn text_is_selected_over_two_pages() {
+    let (ui, editor) = show(document(4, false));
+    send(&ui, "side-by-side", "");
+    let state = ui.get_state();
+    let scale = state.zoom as f32 * 0.0124;
+    let next = tiles(&ui).into_iter().find(|t| t.page == 1).unwrap();
+    // Where the two pages are in the window.
+    let beside = ElementHandle::find_by_accessible_label(&ui, "Page 2").next();
+    let beside = beside.unwrap().absolute_position();
+    let (window, button) = (ui.window(), PointerEventButton::Left);
+    let line = |page: f32| {
+        let left = beside.x + page - next.x + 1. + (state.x + 2.) * scale;
+        let top = beside.y + 1. + (state.y + state.caret_height / 2.) * scale;
+        LogicalPosition::new(left, top)
+    };
+    let position = line(ui.get_canvas().x);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    assert_eq!(ui.get_state().page, 0);
+    let mut position = line(next.x);
+    position.x += 200. * scale;
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle(&ui);
+    // The caret is on the second page, and both have a part of the selection.
+    assert_eq!(ui.get_state().page, 1);
+    assert_eq!(ui.get_marks().iter().filter(|m| m.label == "").count(), 1);
+    assert_eq!(
+        ui.get_tile_marks().iter().filter(|m| m.label == "").count(),
+        1
+    );
+    send(&ui, "delete", "");
+    assert_eq!(ui.get_state().pages, 3);
+    let text = editor.borrow().session().full_text();
+    assert!(
+        !text.contains("page 2") && text.contains("page 3"),
+        "{text}"
+    );
+    send(&ui, "undo", "");
+    assert_eq!(ui.get_state().pages, 4);
+}
+
+#[test]
+fn a_click_on_another_page_goes_there() {
+    let (ui, _editor) = show(document(6, false));
+    let state = ui.get_state();
+    ui.invoke_hit(2, state.x + 400., state.y + 5., false);
+    assert_eq!(ui.get_state().page, 2);
+    // Its picture was on the canvas, and the first page takes its place there.
+    settle(&ui);
+    assert!(tiles(&ui).iter().all(|t| t.page != 2));
+    ui.invoke_hit(0, state.x, state.y + 5., true);
+    assert_eq!(ui.get_state().page, 0);
+    assert!(!tiles(&ui).is_empty() && !ui.get_marks().iter().any(|m| m.w < 0.));
+    // With a header open, the text of the other pages waits.
+    send(&ui, "margin-at", "300 30 1");
+    assert!(ui.get_margin().shown);
+    assert_eq!(ui.get_state().page, 1);
+    ui.invoke_hit(3, state.x, state.y, false);
+    assert_eq!(ui.get_state().page, 1);
+    key(&ui, "T");
+    // A double click in the text of another page goes back to it.
+    send(&ui, "margin-at", "300 400 3");
+    assert!(!ui.get_margin().shown);
+    assert_eq!(ui.get_state().page, 3);
+    settle(&ui);
+}
+
+#[test]
+fn every_page_on_the_canvas_has_its_place() {
+    let (ui, _editor) = show(document(5, false));
+    let state = ui.get_state();
+    let height = state.h * 1.24 + 2.;
+    let spot = ui.invoke_page_at(0., height / 2.);
+    assert!(spot.inside && spot.page == 0);
+    assert!((spot.x - state.w / 2.).abs() < 0.5 && (spot.y - state.h / 2.).abs() < 0.5);
+    let spot = ui.invoke_page_at(0., height + 1.);
+    assert!(!spot.inside && spot.page == 0);
+    let spot = ui.invoke_page_at(-5_000., height + 60.);
+    assert!(!spot.inside && spot.page == 1);
+    let spot = ui.invoke_page_at(0., 1e9);
+    assert!(!spot.inside && spot.page == 4);
+}
