@@ -8,6 +8,7 @@ import {
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -952,7 +953,7 @@ export component DocumentEditor inherits Rectangle {
                             color: root.p.muted; font-size: 12.5px; vertical-alignment: center;
                             horizontal-alignment: root.ar ? right : left; accessible-role: none;
                         }
-                        find-field := TextInput {
+                        find-field := Field {
                             x: 8px; width: parent.width - 16px; text <=> root.find-text;
                             enabled: root.finding && !root.update-installing;
                             color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
@@ -996,7 +997,7 @@ export component DocumentEditor inherits Rectangle {
                         color: root.p.muted; font-size: 12.5px; vertical-alignment: center;
                         horizontal-alignment: root.ar ? right : left; accessible-role: none;
                     }
-                    replace-field := TextInput {
+                    replace-field := Field {
                         visible: root.replacing;
                         x: find-bar.place(46px,self.width); y: 42px; width: find-bar.field - 16px; height: 30px;
                         text <=> root.replace-text;
@@ -1237,7 +1238,7 @@ export component DocumentEditor inherits Rectangle {
                 visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
                 background: root.p.subtle; border-color: filename.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
-                filename := TextInput {
+                filename := Field {
                     x: 8px; width: parent.width - 16px; text <=> root.destination;
                     color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
                     accepted => { root.dispatch("write",self.text); }
