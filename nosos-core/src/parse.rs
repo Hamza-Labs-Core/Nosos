@@ -3,6 +3,7 @@ use super::*;
 use package::{unpack, xml, Parts};
 use std::collections::HashMap;
 use std::ops::Range;
+use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
 fn tag(n: Node<'_>) -> &str {
     n.tag_name().name()
@@ -66,7 +67,7 @@ fn length(s: &str) -> Option<f32> {
     }
     None
 }
-fn color(s: &str) -> Option<Color> {
+pub(crate) fn color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     let v = match s {
         "yellow" => 0xffff00,
@@ -286,10 +287,17 @@ fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
         _ => (num(s).filter(|v| *v > 0.).map(|x| x / 20.), None),
     }
 }
-fn properties(n: Node<'_>, f: &mut Format) {
-    apply(n, f, None)
+fn properties(n: Node<'_>, f: &mut Format, theme: &Theme) {
+    apply(n, f, None, theme)
 }
-fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
+/// The names of the theme in `f`, to change.
+fn names(f: &mut Format) -> &mut ThemeNames {
+    Arc::make_mut(f.theme.get_or_insert_default())
+}
+fn frame(f: &mut Format) -> &mut Frame {
+    Arc::make_mut(f.frame.get_or_insert_default())
+}
+fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
@@ -298,16 +306,15 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                     f.para_mark_size = Some((sz / 2.).clamp(0.5, 144.));
                 }
                 if let Some(rf) = child(prop, "rFonts") {
-                    for key in ["ascii", "hAnsi", "cs"] {
-                        let name = attr(rf, key);
-                        if !name.is_empty() {
-                            f.para_mark_font = name.into();
+                    for (key, theme_key) in SCRIPTS {
+                        if let Some((name, _)) = theme.font_of(rf, key, theme_key) {
+                            f.para_mark_font = name;
                             break;
                         }
                     }
                 }
             }
-            "rPr" | "pPr" => apply(prop, f, toggle),
+            "rPr" | "pPr" => apply(prop, f, toggle, theme),
             "b" => {
                 f.bold_set = true;
                 f.bold = on(v) && !toggle.is_some_and(|base| base.bold)
@@ -334,14 +341,14 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                 f.language = language(lang)
             }
             "rFonts" => {
-                for (key, slot) in [
-                    ("ascii", &mut f.font),
-                    ("hAnsi", &mut f.western_font),
-                    ("cs", &mut f.cs_font),
-                ] {
-                    if !attr(prop, key).is_empty() {
-                        *slot = attr(prop, key).into()
+                for (i, (key, theme_key)) in SCRIPTS.into_iter().enumerate() {
+                    let Some((font, name)) = theme.font_of(prop, key, theme_key) else {
+                        continue;
+                    };
+                    if name.is_some() || f.theme.is_some() {
+                        names(f).fonts[i] = name.map(|name| (font.clone(), name.into()))
                     }
+                    *[&mut f.font, &mut f.western_font, &mut f.cs_font][i] = font
                 }
             }
             "ind" => {
@@ -413,7 +420,41 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                 stops.sort_by(|a, b| a.position.total_cmp(&b.position));
                 f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
             }
-            "color" => f.color = color(v),
+            "color" => {
+                f.color = theme.ink(prop);
+                let named = f.color.filter(|_| !attr(prop, "themeColor").is_empty());
+                if named.is_some() || f.theme.is_some() {
+                    names(f).color = named.map(|c| (c, theme::attributes(prop)))
+                }
+            }
+            "shd" if tag(n) == "rPr" => {
+                f.shade = theme.shading(prop);
+                if f.shade.is_some() || f.theme.is_some() {
+                    names(f).shade = f.shade.map(|c| (c, theme::attributes(prop)))
+                }
+            }
+            "shd" if tag(n) == "pPr" => {
+                let fill = theme.shading(prop);
+                if fill.is_some() || f.frame.is_some() {
+                    frame(f).fill = fill
+                }
+            }
+            "pBdr" => {
+                for side in prop.children().filter(|c| c.is_element()) {
+                    let i = match tag(side) {
+                        "top" => 0,
+                        "right" | "end" => 1,
+                        "bottom" => 2,
+                        "left" | "start" => 3,
+                        "between" => 4,
+                        _ => continue,
+                    };
+                    let line = theme.border(side);
+                    if line.is_some() || f.frame.is_some() {
+                        frame(f).borders[i] = line
+                    }
+                }
+            }
             "highlight" => f.highlight = color(v),
             "bidi" => f.bidi = Some(on(v)),
             "rtl" => f.rtl = on(v),
@@ -470,9 +511,24 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
         }
     }
 }
+/// The attributes of `w:rFonts` for each script, plain and from the theme.
+const SCRIPTS: [(&str, &str); 3] = [
+    ("ascii", "asciiTheme"),
+    ("hAnsi", "hAnsiTheme"),
+    ("cs", "cstheme"),
+];
+/// What a table style says of the cell being read: the table, by where it
+/// starts, and the parts of the style that apply, the strongest last.
+#[derive(Default)]
+struct CellStyle<'a> {
+    table: usize,
+    parts: Vec<Node<'a>>,
+}
 #[derive(Default)]
 struct Reader<'a> {
     doc: Document,
+    theme: Arc<Theme>,
+    cell: Option<CellStyle<'a>>,
     styles: HashMap<&'a str, Node<'a>>,
     rels: HashMap<String, (Arc<str>, bool)>,
     bullets: HashMap<&'a str, bool>,
@@ -547,7 +603,18 @@ impl<'a> Reader<'a> {
             Ok(())
         }
     }
+    /// Whether `id` names a style of another kind. Word ignores such a name:
+    /// text that names a paragraph style does not take its look, not even
+    /// from the character style linked to it.
+    fn misnamed(&self, id: &str, kind: &str) -> bool {
+        self.word
+            && self.styles.get(id).is_some_and(|s| {
+                let own = attr(*s, "type");
+                own != kind && !(own.is_empty() && kind == "paragraph")
+            })
+    }
     fn style(&mut self, id: &str, f: &mut Format, toggle_layer: bool) -> Result<()> {
+        let theme = self.theme.clone();
         let mut id = id;
         let mut stack = vec![];
         // A toggle switched on by the document defaults is not a style layer
@@ -584,7 +651,7 @@ impl<'a> Reader<'a> {
             for d in n.descendants() {
                 self.charge(1 + d.attributes().len())?
             }
-            apply(n, f, inherited.as_ref())
+            apply(n, f, inherited.as_ref(), &theme)
         }
         Ok(())
     }
@@ -613,9 +680,9 @@ impl<'a> Reader<'a> {
                 }
             }
             "default-style" if matches!(attr(n, "family"), "paragraph" | "text") => {
-                properties(n, &mut self.default)
+                properties(n, &mut self.default, &self.theme)
             }
-            "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
+            "rPrDefault" | "pPrDefault" => properties(n, &mut self.default, &self.theme),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
             "defaultTabStop" => {
                 self.doc.default_tab_stop = num(attr(n, "val")).map(|x| (x / 20.).clamp(1., 1000.))
@@ -850,8 +917,11 @@ impl<'a> Reader<'a> {
                     self.run += 1;
                     f.run = self.run;
                     if let Some(r) = child(n, "rPr") {
-                        self.style(value(r, "rStyle"), &mut f, true)?;
-                        properties(r, &mut f)
+                        let style = value(r, "rStyle");
+                        if !self.misnamed(style, "character") {
+                            self.style(style, &mut f, true)?;
+                        }
+                        properties(r, &mut f, &self.theme)
                     }
                     if self.main && self.record_trace {
                         self.trace.runs.push(f.clone())
@@ -1311,15 +1381,12 @@ impl<'a> Reader<'a> {
             // own, the label font inside the run properties too.
             let font_of = |lvl: Option<Node<'a>>| {
                 let fonts = child(child(lvl?, "rPr")?, "rFonts")?;
-                [
-                    attr(fonts, "ascii"),
-                    attr(fonts, "hAnsi"),
-                    attr(fonts, "cs"),
-                ]
-                .into_iter()
-                .find(|f| !f.is_empty())
+                SCRIPTS
+                    .into_iter()
+                    .find_map(|(key, theme_key)| self.theme.font_of(fonts, key, theme_key))
+                    .map(|(font, _)| font)
             };
-            let font = font_of(custom).or_else(|| font_of(def)).unwrap_or("");
+            let font = font_of(custom).or_else(|| font_of(def)).unwrap_or_default();
             let mut lvl_indent = [None; 3];
             for src in [def, custom].into_iter().flatten() {
                 if let Some(ind) = child(src, "pPr").and_then(|p| child(p, "ind")) {
@@ -1342,7 +1409,7 @@ impl<'a> Reader<'a> {
             let mut lvl_bold = None;
             for src in [def, custom].into_iter().flatten() {
                 if let Some(rpr) = child(src, "rPr") {
-                    if let Some(c) = child(rpr, "color").and_then(|c| color(attr(c, "val"))) {
+                    if let Some(c) = child(rpr, "color").and_then(|c| self.theme.ink(c)) {
                         lvl_color = Some(c);
                     }
                     if let Some(sz) = child(rpr, "sz").and_then(|s| self::num(attr(s, "val"))) {
@@ -1361,7 +1428,7 @@ impl<'a> Reader<'a> {
                 text: val("lvlText").into(),
                 restart: field("lvlRestart").and_then(|r| attr(r, "val").parse().ok()),
                 legal: field("isLgl").is_some_and(|v| on(attr(v, "val"))),
-                font: font.into(),
+                font,
                 before_text: before_text.into(),
                 after_text: after_text.into(),
                 indent: lvl_indent,
@@ -1456,10 +1523,26 @@ impl<'a> Reader<'a> {
             .and_then(|v| child(v, "tblPr"))
             .map_or("", |v| value(v, "tblStyle"));
         if !table.is_empty() {
-            self.style(table, &mut f, false)?
+            self.style(table, &mut f, false)?;
+            // What the style says of this cell. Its work is charged already,
+            // with the whole style above.
+            let start = n
+                .ancestors()
+                .find(|v| tag(*v) == "tbl")
+                .map(|v| v.range().start);
+            if let Some(cell) = self.cell.as_ref().filter(|c| Some(c.table) == start) {
+                for part in &cell.parts {
+                    properties(*part, &mut f, &self.theme)
+                }
+            }
         }
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
+        let id = if self.misnamed(id, "paragraph") {
+            ""
+        } else {
+            id
+        };
         let effective_id = if id.is_empty() {
             self.default_style
         } else {
@@ -1483,7 +1566,7 @@ impl<'a> Reader<'a> {
         }
         f.indent_set = [false; 3];
         if let Some(pr) = prop {
-            properties(pr, &mut f)
+            properties(pr, &mut f, &self.theme)
         }
         if tag(n) == "h" || id.to_lowercase().starts_with("heading") {
             f.heading = attr(n, "outline-level").parse().unwrap_or_else(|_| {
@@ -1582,9 +1665,44 @@ impl<'a> Reader<'a> {
         let auto_width = props
             .and_then(|v| child(v, "tblW"))
             .is_some_and(|w| attr(w, "type") == "auto");
-        let style = props
-            .and_then(|v| self.styles.get(value(v, "tblStyle")))
-            .and_then(|style| child(*style, "tblPr"));
+        // The style of the table and the ones it is based on, nearest first.
+        let mut chain: Vec<Node<'a>> = vec![];
+        let mut id = props.map_or("", |v| value(v, "tblStyle"));
+        while let Some(&style) = self.styles.get(id) {
+            if chain.len() == 24 || chain.contains(&style) {
+                break;
+            }
+            chain.push(style);
+            id = value(style, "basedOn");
+        }
+        let theme = self.theme.clone();
+        let look = Look::read(props, &chain);
+        // The parts of the table those styles treat specially, base first.
+        let special: Vec<(&str, Node<'a>)> = chain
+            .iter()
+            .rev()
+            .flat_map(|s| s.children())
+            .filter(|c| tag(*c) == "tblStylePr")
+            .map(|c| (attr(c, "type"), c))
+            .take(512)
+            .collect();
+        let row_count = n
+            .descendants()
+            .filter(|x| {
+                tag(*x) == "tr" && x.ancestors().skip(1).find(|a| tag(*a) == "tbl") == Some(n)
+            })
+            .count();
+        let ground = props
+            .and_then(|p| child(p, "shd"))
+            .or_else(|| {
+                chain.iter().find_map(|s| {
+                    child(*s, "tcPr")
+                        .and_then(|p| child(p, "shd"))
+                        .or_else(|| child(child(*s, "tblPr")?, "shd"))
+                })
+            })
+            .and_then(|s| theme.shading(s));
+        let style = chain.first().and_then(|style| child(*style, "tblPr"));
         let default_tbl_style = self
             .styles
             .values()
@@ -1616,7 +1734,11 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let borders = [props, style].map(|pr| pr.and_then(|x| child(x, "tblBorders")));
+        let borders: Vec<_> = props
+            .into_iter()
+            .chain(chain.iter().filter_map(|s| child(*s, "tblPr")))
+            .filter_map(|x| child(x, "tblBorders"))
+            .collect();
         let word_grid: Vec<_> = child(n, "tblGrid")
             .into_iter()
             .flat_map(|g| g.children())
@@ -1624,6 +1746,10 @@ impl<'a> Reader<'a> {
             .map(|g| num(attr(g, "w")).unwrap_or(0.) / 20.)
             .collect();
         let mut inside: Vec<Vec<[Option<Color>; 2]>> = vec![];
+        // Whether each side comes from the cell itself, or from its part of
+        // the table: such a border goes before one of the whole table.
+        let mut own: Vec<Vec<[bool; 4]>> = vec![];
+        let outer = self.cell.take();
         let grid: Vec<_> = n
             .children()
             .filter(|x| tag(*x) == "table-column")
@@ -1662,6 +1788,8 @@ impl<'a> Reader<'a> {
             let mut col: usize = 0;
             let mut covered = 0;
             let mut inner = vec![];
+            let mut owned = vec![];
+            let cell_count = tr.children().filter(|x| tag(*x) == "tc").count();
             for c in tr
                 .children()
                 .filter(|x| matches!(tag(*x), "tc" | "table-cell" | "covered-table-cell"))
@@ -1724,34 +1852,73 @@ impl<'a> Reader<'a> {
                 } else if self.word {
                     cell.width = grid_width
                 }
-                if let Some(sh) = child(pr, "shd") {
-                    cell.fill = color(attr(sh, "fill"))
-                }
-                let border = |side: &str| -> Option<Option<Color>> {
-                    let drawn = |node: Node<'_>| {
-                        if matches!(attr(node, "val"), "nil" | "none") {
-                            None
+                // The borders and shading of the parts of the table this cell
+                // is in, from the weakest to the strongest.
+                let mut parts: Vec<(Node<'a>, [bool; 4])> = vec![];
+                if !chain.is_empty() {
+                    let at = [rows.len(), row.len()];
+                    for (name, sides) in look.parts(at, [row_count, cell_count]) {
+                        if name.is_empty() {
+                            parts.extend(chain.iter().rev().map(|s| (*s, sides)))
                         } else {
-                            Some(color(attr(node, "color")).unwrap_or([0, 0, 0]))
+                            let found = special.iter().filter(|(kind, _)| *kind == name);
+                            parts.extend(found.map(|(_, part)| (*part, sides)))
                         }
-                    };
+                    }
+                }
+                let styled: Vec<_> = parts
+                    .iter()
+                    .filter_map(|(part, sides)| Some((child(*part, "tcPr")?, *sides)))
+                    .collect();
+                if self.word {
+                    cell.fill = child(pr, "shd")
+                        .map(|sh| theme.shading(sh))
+                        .or_else(|| {
+                            styled.iter().rev().find_map(|(p, _)| {
+                                let part = p.parent().filter(|p| tag(*p) == "tblStylePr");
+                                part.and_then(|_| child(*p, "shd"))
+                                    .map(|s| theme.shading(s))
+                            })
+                        })
+                        .unwrap_or(ground);
+                }
+                self.cell = (!parts.is_empty()).then(|| CellStyle {
+                    table: n.range().start,
+                    parts: parts
+                        .iter()
+                        .map(|(part, _)| *part)
+                        .filter(|p| tag(*p) == "tblStylePr")
+                        .collect(),
+                });
+                let border = |side: &str| -> Option<Option<Color>> {
                     borders
                         .iter()
-                        .flatten()
-                        .find_map(|b| edge(*b, side).map(drawn))
+                        .find_map(|b| edge(*b, side).map(|node| theme.rule(node)))
                 };
                 let odf = attr(pr, "border").split_whitespace().find_map(color);
                 cell.border = odf;
                 let local = child(pr, "tcBorders");
                 let local_color = |key: &str| {
-                    local.and_then(|v| edge(v, key)).map(|v| {
-                        if matches!(attr(v, "val"), "nil" | "none") {
-                            None
-                        } else {
-                            Some(color(attr(v, "color")).unwrap_or([0, 0, 0]))
-                        }
-                    })
+                    local
+                        .and_then(|v| edge(v, key))
+                        .map(|v| theme.rule(v))
+                        .or_else(|| {
+                            let i = ["top", "right", "bottom", "left"]
+                                .iter()
+                                .position(|k| *k == key)?;
+                            styled.iter().rev().find_map(|(part, sides)| {
+                                let side = match (sides[i], i) {
+                                    (true, _) => key,
+                                    (false, 0 | 2) => "insideH",
+                                    (false, _) => "insideV",
+                                };
+                                edge(child(*part, "tcBorders")?, side).map(|v| theme.rule(v))
+                            })
+                        })
                 };
+                owned.push(
+                    ["top", "right", "bottom", "left"].map(|k| local_color(k).flatten().is_some()),
+                );
                 for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
                     let side = match i {
                         0 if !rows.is_empty() => "insideH",
@@ -1802,7 +1969,34 @@ impl<'a> Reader<'a> {
             }
             if !row.is_empty() {
                 inside.push(inner);
+                own.push(owned);
                 rows.push(row)
+            }
+        }
+        self.cell = outer;
+        // Two cells share the line between them. One that says how it looks
+        // goes before one that only has the look of the whole table.
+        for i in 0..rows.len() {
+            for j in 0..rows[i].len() {
+                if j + 1 < rows[i].len() {
+                    match (own[i][j][1], own[i][j + 1][3]) {
+                        (true, false) => rows[i][j + 1].sides[3] = inside[i][j][0],
+                        (false, true) => inside[i][j][0] = rows[i][j + 1].sides[3],
+                        _ => (),
+                    }
+                }
+                let (column, span) = (rows[i][j].column, rows[i][j].span);
+                let Some(below) = rows.get(i + 1).and_then(|next| {
+                    let k = next.binary_search_by_key(&column, |c| c.column).ok()?;
+                    (next[k].span == span && !next[k].continuation).then_some(k)
+                }) else {
+                    continue;
+                };
+                match (own[i][j][2], own[i + 1][below][0]) {
+                    (true, false) => rows[i + 1][below].sides[0] = inside[i][j][1],
+                    (false, true) => inside[i][j][1] = rows[i + 1][below].sides[0],
+                    _ => (),
+                }
             }
         }
         let len = rows.len();
@@ -2184,6 +2378,22 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if word {
+        let settings = extras
+            .iter()
+            .map(|tree| tree.root_element())
+            .find(|root| tag(*root) == "settings");
+        let part = primary
+            .iter()
+            .flat_map(|rels| rels.descendants())
+            .find(|n| tag(*n) == "Relationship" && attr(*n, "Type").ends_with("/theme"))
+            .map(|n| match attr(n, "Target") {
+                target if target.starts_with('/') => target[1..].to_owned(),
+                target => format!("{}{target}", reader.directory),
+            })
+            .and_then(|name| parts.get(&name));
+        reader.theme = Arc::new(read_theme(part.map(|p| &**p), settings, spare));
+    }
     for tree in extras.iter().chain(std::iter::once(&main)) {
         for n in tree.descendants().filter(|n| n.is_element()) {
             if tag(n) != "Relationship" {
@@ -2374,6 +2584,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     reader.doc.external.retain(|url| seen.insert(url.clone()));
     reader.doc.undrawn = reader.undrawn;
     Ok((reader.doc, reader.trace))
+}
+
+/// The theme of a document. One that is missing, damaged or too large is left
+/// out, and the plain fonts and colours beside its names are used.
+fn read_theme(part: Option<&[u8]>, settings: Option<Node<'_>>, spare: usize) -> Theme {
+    let mut allowance = spare;
+    part.and_then(|data| package::bounded_xml(data, &mut allowance).ok())
+        .filter(|(_, cut)| !cut)
+        .and_then(|(bytes, _)| {
+            let tree = xml(&bytes).ok()?;
+            Some(Theme::read(tree.root_element(), settings))
+        })
+        .unwrap_or_default()
 }
 
 fn page_field_kind(instr: &str) -> Option<PageField> {

@@ -14,8 +14,8 @@ use crate::{
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
         escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind,
-        is_safe_external_link, is_zero_list_id, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
-        MAX_XML_NODES,
+        is_safe_external_link, is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO,
+        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Result, Section,
 };
@@ -1544,7 +1544,7 @@ impl<'a> Saver<'a> {
         }
         let mut fonts = vec![];
         let mut gone = vec![];
-        for (changed, font, key, theme) in [
+        for (script, (changed, font, key, theme)) in [
             (set!(font), &want.font, "ascii", "asciiTheme"),
             (
                 set!(western_font),
@@ -1553,10 +1553,23 @@ impl<'a> Saver<'a> {
                 "hAnsiTheme",
             ),
             (set!(cs_font), &want.cs_font, "cs", "cstheme"),
-        ] {
-            if changed && !font.is_empty() {
-                fonts.push((key, font.to_string()));
-                gone.push(theme)
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if !changed || font.is_empty() {
+                continue;
+            }
+            // A font the text still has from the theme keeps its name there.
+            match want.theme.as_ref().and_then(|t| t.font(script, font)) {
+                Some(name) => {
+                    fonts.push((theme, name.to_owned()));
+                    gone.push(key)
+                }
+                None => {
+                    fonts.push((key, font.to_string()));
+                    gone.push(theme)
+                }
             }
         }
         if !fonts.is_empty() {
@@ -1585,7 +1598,15 @@ impl<'a> Saver<'a> {
             ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
         }
         if set!(color) {
+            let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
             ops.push(match want.color {
+                Some(c) if crate::theme::written(named, c).is_some() => Op::Put(
+                    "color",
+                    format!(
+                        "<w:color{}/>",
+                        crate::theme::written(named, c).unwrap_or_default()
+                    ),
+                ),
                 Some([r, g, b]) => Op::val("color", &format!("{r:02X}{g:02X}{b:02X}")),
                 None => Op::val("color", "auto"),
             })
@@ -1599,6 +1620,19 @@ impl<'a> Saver<'a> {
                     }
                 }
             }
+        }
+        if set!(shade) {
+            let named = want.theme.as_ref().and_then(|t| t.shade.as_ref());
+            ops.push(Op::Put(
+                "shd",
+                match want.shade {
+                    Some(c) => match crate::theme::written(named, c) {
+                        Some(attributes) => format!("<w:shd{attributes}/>"),
+                        None => shading_xml(c),
+                    },
+                    None => "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".into(),
+                },
+            ))
         }
         for (changed, size, tag) in [
             (set!(size), want.size, "sz"),

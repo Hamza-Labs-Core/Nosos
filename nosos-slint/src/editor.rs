@@ -1801,6 +1801,7 @@ impl EditorController {
                         || prev.strike != run.format.strike
                         || prev.color != run.format.color
                         || prev.highlight != run.format.highlight
+                        || prev.shade != run.format.shade
                         || prev.size != run.format.size
                         || prev.font != run.format.font
                         || prev.cs_font != run.format.cs_font

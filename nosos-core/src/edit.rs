@@ -2850,6 +2850,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.cs_size == b.cs_size
         && a.color == b.color
         && a.highlight == b.highlight
+        && a.shade == b.shade
         && a.link == b.link
         && a.change == b.change
         && a.change_author == b.change_author
