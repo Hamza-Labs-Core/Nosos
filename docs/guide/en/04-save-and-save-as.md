@@ -54,6 +54,15 @@ Saving or discarding removes the copy.
 
 If the computer stops in the middle of a save, the file on the disk stays whole. If another version was left beside it, a notice gives its name the next time you open the document. Nosos tells you once and does not delete that version.
 
+## If the file can't take your changes
+
+A change can be refused when you save, because the file has no safe way to hold it. Nothing is written then, and the file stays as it was. The box **Save a copy of your work?** says why and offers a new file.
+
+1. Change the path if you want, then click **Save a copy**. The new file has all of your text. The box names what it lacks, such as the styles of the file or its macros.
+2. Your changes are still in the window. Undo the change that was refused to save into the file itself.
+
+The copy that Nosos keeps for a crash is made in the same way. If you restore one like that, a notice names what it lacks, and saving asks for a new name.
+
 ## What you cannot do
 
 - You cannot save inside the Nosos program folder. Updates replace that folder. Choose your Documents folder or another one.

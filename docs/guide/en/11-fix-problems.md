@@ -36,7 +36,7 @@ Nosos looks for a new version by itself. You can also check at any time.
 - **Could not save here.** The disk or the folder refused. The file is as it was. Choose another place.
 - **The document has macros.** Choose a name that ends in `.docm`.
 - **You chose the Nosos program folder.** Choose your Documents folder or another one.
-- **An edit would harm the file.** Nothing was written. Undo the last edit, then save.
+- **An edit would harm the file.** Nothing was written. Undo the last edit, then save. Or click **Save a copy** to keep all of your text in a new file.
 
 See [Save and Save As](04-save-and-save-as.md#save-and-save-as).
 

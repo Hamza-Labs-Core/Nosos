@@ -99,7 +99,7 @@ A line under the ribbon tells you when an edit is not made:
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
 - A cell that holds a picture, a note or a comment cannot have its text changed here.
-- Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save.
+- Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
 See [What is not supported yet](10-not-supported-yet.md#what-is-not-supported-yet).

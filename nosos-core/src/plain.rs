@@ -136,7 +136,10 @@ fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     format.stands_in = false
 }
 fn clean(p: &mut Paragraph, names: &mut HashMap<u32, Vec<Arc<str>>>, lost: &mut Vec<Lost>) {
-    if let Some(own) = names.remove(&p.format.source).filter(|_| p.format.source > 0) {
+    if let Some(own) = names
+        .remove(&p.format.source)
+        .filter(|_| p.format.source > 0)
+    {
         let old = p.format.bookmarks.iter().flat_map(|b| b.iter().cloned());
         p.format.bookmarks = Some(old.chain(own).collect())
     }
@@ -245,8 +248,17 @@ fn with_headers(doc: &Document) -> (Document, Vec<Lost>) {
         }
         let name = ["the header", "the footer"][i];
         running.insert(name.into(), own);
-        for s in out.sections.iter_mut().map(|(_, s)| s).chain([&mut out.section]) {
-            let places = if i == 0 { &mut s.headers } else { &mut s.footers };
+        for s in out
+            .sections
+            .iter_mut()
+            .map(|(_, s)| s)
+            .chain([&mut out.section])
+        {
+            let places = if i == 0 {
+                &mut s.headers
+            } else {
+                &mut s.footers
+            };
             places[0].get_or_insert_with(|| name.into());
         }
     }

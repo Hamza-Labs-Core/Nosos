@@ -342,7 +342,10 @@ fn lost_name(lost: Lost, arabic: bool) -> Option<&'static str> {
             "some drawings and pictures, or their places",
         ),
         Lost::Macros => ("وحدات الماكرو", "macros"),
-        Lost::Styles => ("أنماط الملف وحقول النماذج", "the file's styles and form fields"),
+        Lost::Styles => (
+            "أنماط الملف وحقول النماذج",
+            "the file's styles and form fields",
+        ),
         Lost::Formatting => ("التنسيق والجداول", "formatting and tables"),
         _ => return None,
     };
