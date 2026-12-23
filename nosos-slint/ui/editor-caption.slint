@@ -4,6 +4,7 @@
 import { Tokens, KitText, Suite, SuiteApp, PaletteItem, IconPaths, Glyph, Tooltip,
     TooltipState, IconButton, AppIcons, NavIcons, Icon, PageView, PageSample, } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
 
 component PaperMenu inherits Rectangle {
     width: 60px;
@@ -346,7 +347,7 @@ export component TitleBar inherits Rectangle {
                 mouse-cursor: root.can-rename ? text : default;
                 clicked => { root.start-rename(); }
             }
-            if root.editing: title-input := TextInput {
+            if root.editing: title-input := Field {
                 x: 6px;
                 width: parent.width - 12px;
                 init => { self.text = root.document; self.select-all(); self.focus(); }
@@ -632,7 +633,7 @@ export component TitleBar inherits Rectangle {
                             Rectangle {
                                 width: parent.width - 23px;
                                 height: 30px;
-                                input := TextInput {
+                                input := Field {
                                     init => { self.focus(); }
                                     text <=> root.query;
                                     edited => {

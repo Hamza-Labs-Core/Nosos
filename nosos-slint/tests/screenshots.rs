@@ -533,9 +533,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             ui.invoke_dispatch("page-number".into(), "".into());
             let margin = ui.get_margin();
             assert!(margin.shown && !margin.header, "{}", ui.get_notice());
-            if margin.arabic != (lang == "ar") {
-                ui.invoke_dispatch("page-digits".into(), "".into());
-            }
+            assert!(!margin.arabic, "the digits are 123 until others are chosen");
             for place in ["footer", "header"] {
                 if place == "header" {
                     ui.invoke_dispatch("margin-other".into(), "".into());
