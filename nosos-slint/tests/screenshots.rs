@@ -179,11 +179,19 @@ fn screenshots() {
         }
         if !dark {
             let tokens = editor.global::<nosos_slint::Tokens>();
+            let shipped = std::fs::read(&path).unwrap();
+            // Document windows have readable colours of their own for the app's
+            // accent. With the Kit's accent, nothing at all may differ.
+            let accent = tokens.get_accent();
+            tokens.set_accent(slint::Color::from_rgb_u8(0x6d, 0x8e, 0xf0));
+            save(&surface, &path);
             let actual = std::fs::read(&path).unwrap();
             tokens.set_document_chrome(false);
             save(&surface, &path);
             assert!(actual == std::fs::read(&path).unwrap());
             tokens.set_document_chrome(true);
+            tokens.set_accent(accent);
+            std::fs::write(&path, shipped).unwrap();
         }
     }
     hover(editor.window(), "Bold");
