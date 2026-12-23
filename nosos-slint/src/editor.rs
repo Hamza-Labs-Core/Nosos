@@ -2583,7 +2583,8 @@ impl EditorController {
             );
             return Err(INSTALL_DIR_SAVE_ERROR);
         }
-        let source = self.source.as_deref();
+        let source = self.source.clone();
+        let source = source.as_deref();
         let kind = match path
             .extension()
             .and_then(|e| e.to_str())
