@@ -136,6 +136,22 @@ fn twenty_thousand_paragraph_docx_opens_edits_and_saves_losslessly() {
     assert_eq!(session.word_count(), words_before + 2);
     assert!(session.can_undo());
 
+    engine
+        .apply_edit(
+            session.document(),
+            session.last_change(),
+            engine.pages().len() - 1,
+        )
+        .unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    assert!(engine
+        .pages()
+        .last()
+        .unwrap()
+        .text
+        .contains("END Paragraph 19999"));
+    let (page, line) = engine.find_line_for_cursor(19_999, None, 4).unwrap();
+    assert_eq!(engine.page_lines(page)[line].block, 19_999);
     // Save and reopen: nothing missing.
     let saved = write_docx(session.document()).unwrap();
     let reopened = parse(&saved).unwrap();
@@ -413,34 +429,34 @@ fn numbered_list_split_merge_undo_redo_keeps_markers_in_sync() {
 
     let split_pos = s.paragraph_text(0).unwrap().len();
     s.split_paragraph(DocPos::new(0, split_pos)).unwrap();
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(
         markers(&s),
         vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
     );
 
     assert!(s.undo());
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
 
     assert!(s.redo());
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(
         markers(&s),
         vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
     );
 
     s.merge_with_previous(2).unwrap();
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
     assert!(s.undo());
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(
         markers(&s),
         vec!["1.  First", "2.  ", "3.  Second", "4.  Third"]
     );
     assert!(s.redo());
-    engine.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    check_reflow(&s, &mut engine, "list");
     assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
 }
 
@@ -652,6 +668,9 @@ fn page_fields_and_notes_follow_repagination() {
         .apply_edit(session.document(), session.last_change(), 0)
         .unwrap();
     engine.ensure_all(session.document()).unwrap();
+    let (fresh, lines) = layout_for_editing(session.document()).unwrap();
+    assert_eq!(engine.pages(), fresh);
+    assert_eq!(engine.all_lines(), lines);
     let pages = engine.pages();
     assert!(pages.len() > original);
     for (i, page) in pages.iter().enumerate() {
@@ -756,16 +775,245 @@ fn a_single_paragraph_or_table_row_can_span_many_pages() {
     }
     let text = (0..9_000).map(|i| format!("w{i:05} ")).collect::<String>();
     let cell = format!("<w:tc><w:p><w:r><w:t>{text}END</w:t></w:r></w:p></w:tc>");
-    for body in [
-        format!("<w:p><w:r>{lines}<w:t>TAIL</w:t></w:r></w:p>"),
-        format!("<w:tbl><w:tr>{cell}{cell}</w:tr></w:tbl><w:p><w:r><w:t>TAIL</w:t></w:r></w:p>"),
+    for (body, expected_lines) in [
+        (
+            format!("<w:p><w:r>{lines}<w:t>TAIL</w:t></w:r></w:p>"),
+            12_101,
+        ),
+        (
+            format!(
+                "<w:tbl><w:tr>{cell}{cell}</w:tr></w:tbl><w:p><w:r><w:t>TAIL</w:t></w:r></w:p>"
+            ),
+            3_601,
+        ),
     ] {
         let xml = format!(
             r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
         );
         let doc = parse(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
-        let (pages, _) = layout_for_editing(&doc).unwrap();
+        assert!(!doc.truncated);
+        let (pages, editable) = layout_for_editing(&doc).unwrap();
+        assert_eq!(editable.len(), expected_lines);
         assert_eq!(pages[0].truncation, TruncationKind::None);
         assert!(pages.last().unwrap().text.contains("TAIL"));
+    }
+}
+
+fn check_reflow(s: &EditSession, e: &mut DocumentLayout, label: &str) {
+    let d = s.document();
+    e.apply_edit(d, s.last_change(), 0).unwrap();
+    e.ensure_all(d).unwrap();
+    let (fresh, lines) = layout_for_editing(d).unwrap();
+    assert_eq!(e.pages().len(), fresh.len(), "{label}");
+    for (i, (p, q)) in e.pages().iter().zip(&fresh).enumerate() {
+        assert!(
+            p == q,
+            "{label} page {i} {:?} vs {:?}",
+            p.text.lines().next(),
+            q.text.lines().next()
+        );
+        if let Some(line) = p.lines.last() {
+            let b = line.bounds;
+            assert_eq!(
+                p.hit(b.x + 3., b.y + b.h / 2.),
+                q.hit(b.x + 3., b.y + b.h / 2.)
+            );
+            assert_eq!(
+                p.selection(line.start..p.text.len()),
+                q.selection(line.start..q.text.len())
+            );
+        }
+    }
+    assert_eq!(e.all_lines(), lines, "{label} caret maps");
+    for i in [0, 1, s.block_count() / 2, s.block_count() - 1] {
+        if let Some(t) = s.paragraph_text(i) {
+            let (p, k) = e.find_line_for_cursor(i, None, t.len()).expect("cursor");
+            assert_eq!(e.page_lines(p)[k].block, i);
+        }
+    }
+}
+#[test]
+fn edits_across_section_sizes_match_fresh_layout() {
+    use nosos_core::edit::ParaFormatPatch;
+    let mut d = parse(&paragraph_docx(420)).unwrap();
+    let mut a = d.section.clone();
+    a.height = 350.;
+    a.width = 340.;
+    let mut b = a.clone();
+    b.width = 500.;
+    b.height = 475.;
+    d.sections = vec![(123, a), (254, b)];
+    for (i, x) in d.blocks.iter_mut().enumerate() {
+        if let Block::Paragraph(p) = x {
+            p.format.keep = i.is_multiple_of(5);
+            p.format.spacing = [Some((i % 19) as f32), Some(4.), None];
+            p.format.page_break = i % 79 == 1;
+            if i % 10 == 1 {
+                p.runs[0].text.push_str(" مرحبا 123 test ");
+            }
+        }
+    }
+    if let Block::Paragraph(p) = &d.blocks[0] {
+        d.header.push((**p).clone());
+        d.footer.push((**p).clone());
+    }
+    let mut s = EditSession::from_document(d);
+    let mut e = DocumentLayout::new(s.document(), true).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    s.apply_paragraph_format(
+        3,
+        320,
+        &ParaFormatPatch {
+            heading: Some(2),
+            keep: Some(true),
+            spacing: Some([Some(13.), Some(4.), Some(22.)]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    check_reflow(&s, &mut e, "style");
+    for i in [419, 253, 122, 100, 20, 0] {
+        s.insert_page_break(i).unwrap();
+        check_reflow(&s, &mut e, &format!("break {i}"));
+    }
+    while s.undo() {
+        check_reflow(&s, &mut e, "undo");
+    }
+    while s.redo() {
+        check_reflow(&s, &mut e, "redo");
+    }
+}
+
+#[test]
+fn editing_near_an_embedded_object_preserves_its_bytes() {
+    use std::io::Read;
+    let obj = r#"<w:p><w:r><w:object><o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" r:id="rId5"/></w:object></w:r></w:p>"#;
+    let xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:o="urn:schemas-microsoft-com:office:office"><w:body><w:p><w:r><w:t>start</w:t></w:r></w:p>{obj}<w:p><w:r><w:t>end</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let data = pack_docx(&[
+        ("word/document.xml", xml.as_bytes()),
+        ("word/embeddings/test.bin", b"test object"),
+    ]);
+    let mut s = EditSession::open(&data).unwrap();
+    s.insert_text(DocPos::new(0, 0), "extra ", None, false)
+        .unwrap();
+    let saved = write_docx(s.document()).unwrap();
+    let mut z = zip::ZipArchive::new(Cursor::new(&saved)).unwrap();
+    let mut out = String::new();
+    z.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(out.contains(obj));
+    out.clear();
+    z.by_name("word/embeddings/test.bin")
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, "test object");
+    assert_eq!(
+        EditSession::open(&saved).unwrap().full_text(),
+        s.full_text()
+    );
+}
+
+#[test]
+fn a_continuous_section_keeps_the_previous_page_width() {
+    let mut d = parse(&paragraph_docx(60)).unwrap();
+    d.blocks.insert(1, Block::Break);
+    let mut a = d.section.clone();
+    a.width = 340.;
+    a.height = 520.;
+    d.sections = vec![(2, a)];
+    d.section.continuous = true;
+    let mut s = EditSession::from_document(d);
+    let mut e = DocumentLayout::new(s.document(), true).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    s.insert_text(DocPos::new(4, 0), "typed", None, false)
+        .unwrap();
+    e.apply_edit(s.document(), s.last_change(), 1).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    let (f, _) = layout_for_editing(s.document()).unwrap();
+    assert_eq!(e.pages()[1].width, 340.);
+    assert_eq!(e.pages(), f);
+}
+#[test]
+fn edits_around_floating_pictures_across_section_widths() {
+    let mut d = parse(&paragraph_docx(600)).unwrap();
+    for i in 1..80 {
+        let mut sec = d.section.clone();
+        sec.width = 320. + (i as f32) * 2.;
+        sec.height = 400. + ((i % 6) as f32) * 20.;
+        d.sections.push((i * 7, sec));
+    }
+    for i in (0..600).step_by(7) {
+        let Block::Paragraph(p) = &mut d.blocks[i] else {
+            unreachable!()
+        };
+        let mut pic = p.runs[0].clone();
+        pic.text = "\u{fffc}".into();
+        pic.picture = Some(nosos_core::Picture {
+            anchor: Some([94., 140.]),
+            data: Some(minimal_png().into()),
+            source: "picture".into(),
+            width: 24.,
+            height: 24.,
+        });
+        p.runs.push(pic);
+        let mut next = p.runs[0].clone();
+        next.text = "بعد الصورة 123".into();
+        p.runs.push(next);
+    }
+    let mut s = EditSession::from_document(d);
+    let mut e = DocumentLayout::new(s.document(), true).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    for i in [595, 350, 0] {
+        let end = s.paragraph_text(i).unwrap().len();
+        s.insert_text(DocPos::new(i, end), " edit", None, false)
+            .unwrap();
+        check_reflow(&s, &mut e, "after picture");
+        s.insert_text(DocPos::new(i, 0), "قبل ", None, false)
+            .unwrap();
+        check_reflow(&s, &mut e, "before picture");
+        s.split_paragraph(DocPos::new(i, 9)).unwrap();
+        check_reflow(&s, &mut e, "split before picture");
+    }
+    while s.undo() {
+        check_reflow(&s, &mut e, "undo anchors");
+    }
+}
+
+#[test]
+fn invoice_and_dense_rtl_tabs_match_fresh_layout() {
+    let invoice = pack_docx(&[("word/document.xml", include_bytes!("tabs/document.xml"))]);
+    let mut body = String::new();
+    for i in 0..160 {
+        let kind = ["right", "center", "decimal"][i % 3];
+        let leader = ["dot", "hyphen"][i % 2];
+        body.push_str(&format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="{kind}" w:pos="1600" w:leader="{leader}"/></w:tabs><w:bidi/><w:spacing w:line="200" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>556600 {i}</w:t><w:tab/><w:t>9876543210.1234567890</w:t></w:r></w:p>"#
+        ));
+    }
+    let xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+    );
+    let dense = pack_docx(&[("word/document.xml", xml.as_bytes())]);
+    for bytes in [invoice, dense] {
+        let mut session = EditSession::open(&bytes).unwrap();
+        let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+        engine.ensure_all(session.document()).unwrap();
+        for block in [0, 4, session.block_count() - 1] {
+            session
+                .insert_text(DocPos::new(block, 0), "نص ", None, false)
+                .unwrap();
+            check_reflow(&session, &mut engine, "insert before tabs");
+        }
+        while session.undo() {
+            check_reflow(&session, &mut engine, "undo tab edit");
+        }
+        while session.redo() {
+            check_reflow(&session, &mut engine, "redo tab edit");
+        }
     }
 }
