@@ -63,8 +63,8 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 ## Headers, footers and page numbers
 
-- Double-click the top of a page to write its header, or the bottom to write its footer. You can also click **Header** in the **More** row. The text of the page turns pale and a bar opens over the page.
-- Click **Page number** in the **More** row to number the pages in the middle of the footer. In the bar, **Page number** and **Number of pages** go in at the caret.
+- Double-click the top of a page to write its header, or the bottom to write its footer. You can also click **Header and footer** in the **More** row. The text of the page turns pale and a bar opens over the page.
+- Click **Insert page number** in the **More** row to number the pages in the middle of the footer. In the bar, **Page number** and **Number of pages** go in at the caret.
 - **Arabic digits** changes the page numbers from 123 to ١٢٣ and back.
 - **Different first page** and **Different even pages** give those pages their own header and footer.
 - **Same as previous section** is on when a section shows the header of the section before it. Turn it off to write another one.
