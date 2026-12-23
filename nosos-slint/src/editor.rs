@@ -3,8 +3,8 @@
 use maktab_kit::store::Refused;
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
-    store::{self, FileStamp},
     plain::{plain_copy, Lost, PlainCopy},
+    store::{self, FileStamp},
     write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
     MAX_PAGES,

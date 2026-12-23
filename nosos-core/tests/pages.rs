@@ -504,7 +504,7 @@ fn with_parts(parts: &[(&str, String)]) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
     for i in 0..archive.len() {
         let mut file = archive.by_index(i).unwrap();
-        let name = file.name().to_owned();
+        let name = file.name().unwrap().into_owned();
         let mut data = String::new();
         file.read_to_string(&mut data).unwrap();
         if let Some((_, new)) = parts.iter().find(|(part, _)| *part == name) {
