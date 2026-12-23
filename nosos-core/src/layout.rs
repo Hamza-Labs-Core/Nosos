@@ -843,10 +843,6 @@ impl<'a> Pager<'a> {
     fn floats(&mut self, p: &Paragraph) -> Result<()> {
         for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
             if let Some([x, y]) = i.anchor {
-                self.budget += 10;
-                if self.budget > PAGE_BUDGET {
-                    return Err("layout limit");
-                }
                 let (w, h) = (self.section.width, self.section.height);
                 let visible = Rect {
                     x: x.max(0.),
@@ -860,10 +856,15 @@ impl<'a> Pager<'a> {
                 }
                 if self.behind.len() >= PAGE_FLOATS {
                     self.clipped = true;
-                    continue;
+                    break;
                 }
                 if !self.picture(visible.w * visible.h, i.data.is_some()) {
                     continue;
+                }
+                // Only retained drawings take space in the display list.
+                self.budget += 10;
+                if self.budget > PAGE_BUDGET {
+                    return Err("layout limit");
                 }
                 // A bitmap keeps its frame so that it is not rescaled. A
                 // placeholder is only as large as its visible part.
@@ -1007,6 +1008,24 @@ impl<'a> Pager<'a> {
         });
         Ok(())
     }
+    // Charge all work before the caller can stop at the first clipped row.
+    // A different section width may require shaping the entire header again.
+    fn flow_running(
+        &mut self,
+        p: &Paragraph,
+        bleed: [f32; 2],
+        fit: usize,
+        page: usize,
+    ) -> Result<Vec<OwnedRow>> {
+        let before = self.shaped;
+        let rows = self.flow_with(p, self.width, bleed, fit, false, Some(page))?;
+        self.running_shaped += self.shaped.saturating_sub(before);
+        if self.running_shaped > RUNNING_SHAPED {
+            return Err("layout limit");
+        }
+        Ok(rows)
+    }
+
     fn new_page(&mut self) -> Result<()> {
         if !self.pages.is_empty() {
             self.finish()?;
@@ -1111,8 +1130,7 @@ impl<'a> Pager<'a> {
                         continue;
                     }
                     let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                    let shaped_before = self.shaped;
-                    for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
+                    for row in self.flow_running(p, bleed, fit, page)? {
                         height += row.h;
                         glyphs += row.line.glyphs.len();
                         if height > limit || glyphs > PAGE_GLYPHS / 4 {
@@ -1120,10 +1138,6 @@ impl<'a> Pager<'a> {
                             break 'running_dyn;
                         }
                         rows.push((row, p));
-                    }
-                    self.running_shaped += self.shaped.saturating_sub(shaped_before);
-                    if self.running_shaped > RUNNING_SHAPED {
-                        return Err("layout limit");
                     }
                 }
                 rows
@@ -1146,8 +1160,7 @@ impl<'a> Pager<'a> {
                         }
                         // Shape no more rows than the remaining height can show.
                         let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                        let shaped_before = self.shaped;
-                        for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
+                        for row in self.flow_running(p, bleed, fit, page)? {
                             height += row.h;
                             glyphs += row.line.glyphs.len();
                             if height > limit || glyphs > PAGE_GLYPHS / 4 {
@@ -1155,10 +1168,6 @@ impl<'a> Pager<'a> {
                                 break 'running;
                             }
                             rows.push((row, p));
-                        }
-                        self.running_shaped += self.shaped.saturating_sub(shaped_before);
-                        if self.running_shaped > RUNNING_SHAPED {
-                            return Err("layout limit");
                         }
                     }
                     self.running.insert(key, rows);
