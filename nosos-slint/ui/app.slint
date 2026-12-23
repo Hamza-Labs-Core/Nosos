@@ -85,6 +85,7 @@ export component EditorWindow inherits Window {
     public function dispatch(name: string, value: string) { view.dispatch(name, value); }
     public function open-about() { about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
+    public function focus-dialog() { view.focus-dialog(); }
     forward-focus: view;
     ChromeKeys {
         open-palette => { view.open-palette(); }

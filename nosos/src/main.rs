@@ -609,9 +609,13 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     // It is all in the app's own folder, which "Delete my data" removes.
     let list = Store::at(&data).read();
     assert!(list.files[0].pinned && list.files[0].path == report);
+    // Clearing keeps what is pinned.
+    recent.invoke_clear();
+    assert_eq!(names(&first), ["report.docx"]);
+    recent.invoke_pin(0);
     recent.invoke_clear();
     assert!(names(&first).is_empty());
-    assert_eq!(Store::at(&data).read(), Default::default());
+    assert!(Store::at(&data).read().files.is_empty());
     drop((first, second, third));
     std::fs::remove_dir_all(&dir).unwrap();
 }

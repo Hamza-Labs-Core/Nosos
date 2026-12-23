@@ -1356,9 +1356,13 @@ impl EditorController {
         })
     }
 
-    /// Nothing was opened, typed or saved in this window yet.
+    /// Nothing was opened, typed or saved in this window yet. What was typed
+    /// and undone counts: it can still be brought back.
     fn untouched(&self) -> bool {
-        self.place().is_none() && self.edit.revision() == 0 && !self.edit.is_dirty()
+        self.place().is_none()
+            && self.edit.revision() == 0
+            && !self.edit.is_dirty()
+            && !self.edit.can_redo()
     }
 
     /// Open another document: here when nothing was done in this window yet,
@@ -1423,7 +1427,13 @@ impl EditorController {
     /// A new document that is still blank follows the language of the
     /// interface, as it does at the start.
     fn follow_language(&mut self, rtl: bool) -> Result<()> {
-        if !self.untouched() || self.typing.is_some() || !self.edit.full_text().trim().is_empty() {
+        if !self.untouched()
+            || self.typing.is_some()
+            // It looks empty because it could not be read: the window goes on
+            // saying so.
+            || self.view_only.is_some()
+            || !self.edit.full_text().trim().is_empty()
+        {
             return Ok(());
         }
         let next = Self::new(EditSession::new_blank(rtl), None)?;
@@ -1460,8 +1470,13 @@ impl EditorController {
             match answer {
                 Answer::Files(paths) => Self::open_files(&shared, &ui, paths),
                 Answer::Cancelled => ui.invoke_focus_editor(),
-                // The user types the path instead.
-                Answer::Unavailable => ui.invoke_dispatch("open-path".into(), "".into()),
+                // The user types the path instead. Not by a command: this may
+                // be the answer to one, and Slint drops a call within a call.
+                Answer::Unavailable => {
+                    ui.set_destination("".into());
+                    ui.set_dialog("open".into());
+                    ui.invoke_focus_dialog();
+                }
             }
         });
     }
@@ -2587,7 +2602,7 @@ impl EditorController {
                 Answer::Unavailable => ui.set_dialog(dialog),
             }
             drop(editor);
-            ui.invoke_focus_editor();
+            ui.invoke_focus_dialog();
         });
     }
 
@@ -2905,7 +2920,7 @@ impl EditorController {
                     self.replace(range, &text)?;
                 }
             }
-            "open" | "open-path" => {
+            "open" => {
                 ui.set_destination("".into());
                 ui.set_dialog("open".into());
             }

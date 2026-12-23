@@ -324,6 +324,10 @@ export component DocumentEditor inherits Rectangle {
             root.command("zoom-to", floor((stage.width - (stage.width < 850px ? 26px : 74px)) / 1px / max(1, root.state.w) / 0.0124) + "");
         }
         else { root.command(name,value); }
+        root.focus-dialog();
+    }
+    // The keyboard goes to the field of the dialog that is open, or to the page.
+    public function focus-dialog() {
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" { filename.focus(); }
     }

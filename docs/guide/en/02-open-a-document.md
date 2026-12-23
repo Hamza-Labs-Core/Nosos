@@ -20,7 +20,7 @@ Press <kbd>Ctrl+N</kbd>, or click **File** and then **New document**. The blank 
 - Click a file to open it. You can also type part of its name in the command field.
 - Click the pin beside a file to keep it at the top of the list. Click it again to let it go.
 - If a file is no longer there, Nosos says so and asks whether to take it off the list.
-- **Clear list** forgets every file, the pinned ones too. The files themselves are not touched.
+- **Clear list** forgets every file except the pinned ones. The files themselves are not touched.
 
 With the keyboard, choose a file with <kbd>↑</kbd> and <kbd>↓</kbd> and press <kbd>Enter</kbd>. The arrow towards the pin and then <kbd>Enter</kbd> pins the file. <kbd>Delete</kbd> takes it off the list.
 
