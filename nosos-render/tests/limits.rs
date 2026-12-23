@@ -345,6 +345,7 @@ fn floating_pictures_that_move_to_the_next_page_are_all_shown() {
                 source: "word/media/a.png".into(),
                 width: size[0],
                 height: size[1],
+                ..Default::default()
             });
             run
         }));

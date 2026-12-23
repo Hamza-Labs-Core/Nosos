@@ -5,8 +5,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod links;
+mod pictures;
 mod replace;
 pub use links::{LinkPlace, NOT_LINKABLE};
+pub use pictures::{
+    MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
+};
 pub use replace::{ParagraphAt, TextMatch};
 
 /// Floating pictures used to keep a document out of the editor. They no longer
@@ -2637,7 +2641,8 @@ fn approx_para_bytes(p: &Paragraph) -> usize {
         if let Some(ref pic) = r.picture {
             bytes = bytes
                 .saturating_add(pic.source.len())
-                .saturating_add(pic.data.as_ref().map_or(0, |d| d.len()));
+                // The steps that keep a picture share its data.
+                .saturating_add(pic.data.as_ref().map_or(0, |d| d.len().min(256 * 1024)));
         }
     }
     bytes
@@ -2751,23 +2756,26 @@ fn insert_into_paragraph(
     left.extend(right);
     para.runs = coalesce_runs(left);
     if !text.is_empty() {
-        if let Some(existing) = para.format.graphics.as_deref() {
-            let shift = text.len();
-            let updated: Vec<crate::Graphic> = existing
-                .iter()
-                .cloned()
-                .map(|mut g| {
-                    if (offset == 0 && g.text_offset > 0) || (offset > 0 && g.text_offset >= offset)
-                    {
-                        g.text_offset = g.text_offset.saturating_add(shift);
-                    }
-                    g
-                })
-                .collect();
-            para.format.graphics = Some(Arc::from(updated));
-        }
+        shift_graphics(para, offset, text.len());
     }
     offset + text.len()
+}
+
+/// Move the drawings after a place where text was put in.
+fn shift_graphics(para: &mut Paragraph, offset: usize, shift: usize) {
+    if let Some(existing) = para.format.graphics.as_deref() {
+        let updated: Vec<crate::Graphic> = existing
+            .iter()
+            .cloned()
+            .map(|mut g| {
+                if (offset == 0 && g.text_offset > 0) || (offset > 0 && g.text_offset >= offset) {
+                    g.text_offset = g.text_offset.saturating_add(shift);
+                }
+                g
+            })
+            .collect();
+        para.format.graphics = Some(Arc::from(updated));
+    }
 }
 
 /// Whether text typed beside this run may take its format: not from an object,

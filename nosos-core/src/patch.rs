@@ -17,7 +17,7 @@ use crate::{
         is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
         MAX_XML_NODES,
     },
-    Block, Cell, Change, Document, Format, Origin, Paragraph, Result, Section,
+    Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section,
 };
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -256,6 +256,7 @@ struct Out {
 struct NewToken<'b> {
     token: Token,
     format: &'b Format,
+    picture: Option<&'b Picture>,
 }
 /// Blocks written as one paragraph.
 struct Group<'b> {
@@ -291,6 +292,13 @@ struct Saver<'a> {
     reopened: HashSet<usize>,
     edits: Vec<(Range<usize>, String)>,
     links: Vec<(String, String)>,
+    /// The pictures as they were read, by the number of their object.
+    pictures: HashMap<u32, &'a Picture>,
+    /// New images: the relationship, the part and what is in it.
+    media: Vec<(String, String, Arc<[u8]>)>,
+    /// The last number given to a drawing; zero until one is needed.
+    drawing: u32,
+    strict: bool,
     lists: Vec<(String, String)>,
     abstracts: String,
     numbers: String,
@@ -388,9 +396,11 @@ fn same_paragraph(a: &Paragraph, b: &Paragraph) -> bool {
         && {
             let (a, b) = (written(a), written(b));
             a.len() == b.len()
-                && a.iter()
-                    .zip(&b)
-                    .all(|(a, b)| a.text == b.text && formats_match(&a.format, &b.format))
+                && a.iter().zip(&b).all(|(a, b)| {
+                    a.text == b.text
+                        && a.picture == b.picture
+                        && formats_match(&a.format, &b.format)
+                })
         }
 }
 fn same_piece(a: &Piece<'_>, b: &Piece<'_>) -> bool {
@@ -584,6 +594,7 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
             out.push(NewToken {
                 token: Token::Object(first.format.object),
                 format: &first.format,
+                picture: group.iter().find_map(|r| r.picture.as_ref()),
             });
             continue;
         }
@@ -595,6 +606,7 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
                     Token::Char(c, first.format.run)
                 },
                 format: &first.format,
+                picture: None,
             })
         }
     }
@@ -2211,16 +2223,79 @@ impl<'a> Saver<'a> {
         if let Some((id, _)) = self.links.iter().find(|(_, u)| u == url) {
             return id.clone();
         }
-        let mut n = self.rels.len() + self.links.len() + 1;
-        let id = loop {
-            let id = format!("rId{n}");
-            if !self.rels.contains_key(&id) && !self.links.iter().any(|(l, _)| *l == id) {
-                break id;
-            }
-            n += 1
-        };
+        let id = self.relationship();
         self.links.push((id.clone(), url.to_owned()));
         id
+    }
+
+    /// An id no relationship of the part has yet.
+    fn relationship(&self) -> String {
+        let mut n = self.rels.len() + self.links.len() + self.media.len() + 1;
+        loop {
+            let id = format!("rId{n}");
+            if !self.rels.contains_key(&id)
+                && !self.links.iter().any(|(l, _)| *l == id)
+                && !self.media.iter().any(|(m, ..)| *m == id)
+            {
+                return id;
+            }
+            n += 1
+        }
+    }
+
+    /// The relationship to an image that is new to the file.
+    fn image(&mut self, picture: &Picture) -> Result<String> {
+        const BAD: &str = "this edit would damage an object in the text";
+        let data = picture.data.as_ref().ok_or(BAD)?;
+        if let Some((id, ..)) = self.media.iter().find(|(.., d)| d == data) {
+            return Ok(id.clone());
+        }
+        let (extension, _) = crate::drawing::kind(data).ok_or(BAD)?;
+        let part = (1..)
+            .map(|n| format!("word/media/picture{n}.{extension}"))
+            .find(|part| {
+                !self.parts.keys().any(|p| p.eq_ignore_ascii_case(part))
+                    && !self.media.iter().any(|(_, p, _)| p == part)
+            })
+            .ok_or(BAD)?;
+        let id = self.relationship();
+        self.media.push((id.clone(), part, data.clone()));
+        Ok(id)
+    }
+
+    fn new_drawing(&mut self, picture: &Picture) -> Result<String> {
+        if picture.locked {
+            return Err("this edit would damage an object in the text");
+        }
+        let id = self.image(picture)?;
+        if self.drawing == 0 {
+            self.drawing = self
+                .tree
+                .descendants()
+                .filter(|n| name(*n) == "docPr")
+                .filter_map(|n| attribute(n, "id").parse::<u32>().ok())
+                .filter(|id| *id < 1 << 30)
+                .max()
+                .unwrap_or(0)
+        }
+        self.drawing += 1;
+        Ok(crate::drawing::new(picture, &id, self.drawing, self.strict))
+    }
+
+    /// The drawing of the source, changed to this picture.
+    fn changed_drawing(&mut self, n: Node<'a>, was: &Picture, now: &Picture) -> Result<String> {
+        let id = match was.data == now.data {
+            true => None,
+            false => Some(self.image(now)?),
+        };
+        let range = n.range();
+        let edits = crate::drawing::changed(self.raw, n, was, now, id.as_deref(), self.strict)
+            .filter(|_| !was.locked)
+            .ok_or("this edit would damage an object in the text")?
+            .into_iter()
+            .map(|(r, text)| (r.start - range.start..r.end - range.start, text))
+            .collect();
+        Ok(splice(self.slice(n), edits))
     }
 }
 
@@ -2346,13 +2421,21 @@ impl<'a> Placing<'_, 'a> {
         };
         let run = item.run.map(|r| (Some(r.range().start), properties));
         if object || item.len == 1 {
+            let changed = match (new.token, new.picture) {
+                (Token::Object(id), Some(now)) => {
+                    let was = saver.pictures.get(&id).copied().filter(|was| *was != now);
+                    was.map(|was| saver.changed_drawing(item.node, was, now))
+                        .transpose()?
+                }
+                _ => None,
+            };
             self.line.push(Out {
                 around,
                 run,
-                item: Some(i),
+                item: changed.is_none().then_some(i),
                 count: 1,
                 text: false,
-                xml: saver.slice(item.node).to_owned(),
+                xml: changed.unwrap_or_else(|| saver.slice(item.node).to_owned()),
             });
             return Ok(());
         }
@@ -2397,6 +2480,7 @@ impl<'a> Placing<'_, 'a> {
                 self.end();
                 return Ok(());
             }
+            Token::Object(_) if new.picture.is_some() => '\u{fffc}',
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
@@ -2493,6 +2577,10 @@ impl<'a> Placing<'_, 'a> {
             '\t' => (false, "<w:tab/>".to_owned()),
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
+            _ if matches!(new.token, Token::Object(_)) => {
+                let picture = new.picture.ok_or("invalid selection")?;
+                (false, saver.new_drawing(picture)?)
+            }
             c => {
                 let mut xml = String::new();
                 escape_xml_text(c.encode_utf8(&mut [0; 4]), &mut xml);
@@ -2584,7 +2672,7 @@ fn insert_numbering(data: &[u8], abstracts: &str, numbers: &str) -> Result<Strin
     edits.push((last.range().end..last.range().end, numbers.to_owned()));
     Ok(splice(raw, edits))
 }
-fn splice(raw: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+pub(crate) fn splice(raw: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.sort_by_key(|(range, _)| range.start);
     let mut out = String::with_capacity(raw.len() + 1024);
     let mut at = 0;
@@ -2930,6 +3018,24 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         reopened: HashSet::new(),
         edits: vec![],
         links: vec![],
+        pictures: read
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                let (one, rows) = match block {
+                    Block::Paragraph(p) => (Some(p.as_ref()), None),
+                    Block::Table(rows) => (None, Some(rows)),
+                    Block::Break => (None, None),
+                };
+                let cells = rows.into_iter().flatten().flatten();
+                one.into_iter().chain(cells.flat_map(|c| &c.paragraphs))
+            })
+            .flat_map(|p| &p.runs)
+            .filter_map(|r| Some((r.format.object, r.picture.as_ref()?)))
+            .collect(),
+        media: vec![],
+        drawing: 0,
+        strict,
         lists: vec![],
         abstracts: String::new(),
         numbers: String::new(),
@@ -3025,6 +3131,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     let Saver {
         edits,
         links,
+        media,
         abstracts,
         numbers,
         styles,
@@ -3063,6 +3170,36 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         escape_xml_attr(url, &mut target);
         new_rels.push_str(&target.replace("{}", "%7B%7D"));
         new_rels.push_str("\" TargetMode=\"External\"/>")
+    }
+    for (id, part, data) in media {
+        let target = match directory.as_str() {
+            "word/" => part["word/".len()..].to_owned(),
+            _ => format!("/{part}"),
+        };
+        let _ = write!(
+            new_rels,
+            "<{{}}Relationship Id=\"{id}\" Type=\"{relationships}/image\" Target=\"{target}\"/>"
+        );
+        let (extension, kind) = crate::drawing::kind(&data).ok_or("invalid selection")?;
+        let known = parts.get(TYPES).map(|d| xml(d)).transpose()?;
+        let default = known.as_ref().and_then(|t| {
+            t.descendants()
+                .find(|n| {
+                    name(*n) == "Default"
+                        && attribute(*n, "Extension").eq_ignore_ascii_case(extension)
+                })
+                .map(|n| attribute(n, "ContentType") == kind)
+        });
+        let own = format!("Extension=\"{extension}\" ContentType=\"{kind}\"");
+        if default == Some(false) {
+            let _ = write!(
+                new_types,
+                "<{{}}Override PartName=\"/{part}\" ContentType=\"{kind}\"/>"
+            );
+        } else if default.is_none() && !new_types.contains(&own) {
+            let _ = write!(new_types, "<{{}}Default {own}/>");
+        }
+        changed.insert(part, data.to_vec());
     }
     for (wanted, named, file, content) in [
         (!numbers.is_empty(), numbered, "numbering.xml", "numbering"),

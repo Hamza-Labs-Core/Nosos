@@ -3254,6 +3254,7 @@ mod tests {
             source: "word/media/image1.png".into(),
             width: 10.0,
             height: 10.0,
+            ..Default::default()
         };
         doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
             format: Format::default(),

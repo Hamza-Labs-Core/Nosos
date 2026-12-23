@@ -489,6 +489,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
         height: 124.,
         anchor: None,
         source: "library.jpg".into(),
+        ..Default::default()
     });
     doc.blocks = vec![
         heading("مكتبة الواحة  |  Oasis Library", 22., [21, 58, 104]),

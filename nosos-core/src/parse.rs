@@ -1332,6 +1332,19 @@ impl<'a> Reader<'a> {
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
                     let factor = (1024. / w.max(h)).min(1.);
+                    let locked = !(self.word
+                        && self.main
+                        && factor == 1.
+                        && data.is_some()
+                        && crate::drawing::plain(n));
+                    // Text wraps beside a picture in the body, not in a cell.
+                    let side = Some(n)
+                        .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
+                        .and_then(crate::drawing::side);
+                    let alt = n
+                        .descendants()
+                        .find(|x| tag(*x) == "docPr")
+                        .map_or("", |x| attr(x, "descr"));
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
                             child(a, dir)
@@ -1343,7 +1356,10 @@ impl<'a> Reader<'a> {
                         })
                     });
                     picture = Some(Picture {
-                        anchor,
+                        anchor: side.map_or(anchor, |(_, down)| Some([0., down])),
+                        side: side.map(|(side, _)| side),
+                        alt: alt.into(),
+                        locked,
                         source: target,
                         data,
                         width: w * factor,
