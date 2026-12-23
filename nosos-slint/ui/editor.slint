@@ -8,6 +8,7 @@ import {
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { Field } from "field.slint";
 
 export struct EditorState {
@@ -176,6 +177,13 @@ export component DocumentEditor inherits Rectangle {
         blue-bg: Tokens.accent-soft, blue: Tokens.accent-ink,
     };
     callback command(string,string);
+    // The dialog that adds a link or changes one.
+    in-out property <string> link-text <=> link-dialog.words;
+    in property <bool> link-text-fixed <=> link-dialog.words-fixed;
+    in-out property <string> link-address <=> link-dialog.address;
+    in property <[LinkRow]> link-places <=> link-dialog.places;
+    in-out property <int> link-place <=> link-dialog.place;
+    in property <bool> link-exists <=> link-dialog.exists;
     // The point of the page a link was asked for at, in points.
     callback link-at(float,float);
     callback about();
@@ -337,8 +345,9 @@ export component DocumentEditor inherits Rectangle {
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" { filename.focus(); }
+        else if root.dialog == "link-edit" { link-dialog.start(); }
     }
-    // Opens the command palette (Ctrl+K).
+    // Opens the command palette (Alt+Q).
     public function open-palette() {
         if root.dialog != "" || !root.flush-composition() { return; }
         titlebar.open-palette();
@@ -405,6 +414,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
         { id: 54, ar: "حول نصوص", en: "About Nosos" },
         { id: 55, ar: "استبدال…", en: "Replace…", keys: "Ctrl+H" },
+        { id: 56, ar: "إضافة رابط أو تعديله…", en: "Add or edit a link…", keys: "Ctrl+K" },
+        { id: 57, ar: "إزالة الرابط", en: "Remove link" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -464,6 +475,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "link", value: "" },
         { id: "about", value: "" },
         { id: "replace-open", value: "" },
+        { id: "link-edit", value: "" },
+        { id: "link-remove", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -668,9 +681,15 @@ export component DocumentEditor inherits Rectangle {
                     icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
+                IconButton {
+                    x: root.at(416px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: NososIcons.link; text: root.ar ? "رابط" : "Link";
+                    clicked => { root.dispatch("link-edit",""); }
+                }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
-                    x: root.at(426px,self.width); y: 8px;
+                    x: root.at(460px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
@@ -681,7 +700,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
                 ]: IconButton {
-                    x: root.at(470px + i * 34px,self.width); y: 8px;
+                    x: root.at(504px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
@@ -1187,7 +1206,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != ""; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1279,6 +1298,19 @@ export component DocumentEditor inherits Rectangle {
                 label: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
                 clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
             }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "link-edit"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        link-dialog := LinkDialog {
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            open: root.dialog == "link-edit" && !root.update-installing;
+            notice: root.notice;
+            save => { root.dispatch("link-save",""); }
+            remove => { root.dispatch("link-remove",""); }
+            cancel => { root.dispatch("cancel",""); }
         }
     }
 }

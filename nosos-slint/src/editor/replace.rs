@@ -141,7 +141,7 @@ impl EditorController {
         Ok(())
     }
 
-    fn caret_at(&mut self, pos: DocPos) {
+    pub(super) fn caret_at(&mut self, pos: DocPos) {
         self.cursor.range = DocRange::collapsed(pos);
         self.cursor.visual = None;
         self.typing = None;

@@ -439,6 +439,29 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             }
             ui.invoke_dispatch("undo".into(), "".into());
         }
+        // The dialog of a link, for the match that is selected.
+        ui.invoke_dispatch("find-close".into(), "".into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("link-edit".into(), "".into());
+            assert_eq!(ui.get_dialog(), "link-edit", "{}", ui.get_notice());
+            ui.set_link_place(1);
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("link-save".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-done-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();

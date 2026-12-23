@@ -373,7 +373,7 @@ fn editor_palette_and_update_banner_wire_check_install_retry_and_dismiss() {
             ui.set_ui_rtl(rtl);
             let t = ui.global::<KitText>();
             let before = checks.get();
-            click(ui.window(), &t.get_command_field_label());
+            click(ui.window(), &t.get_command_field());
             type_text(ui.window(), &t.get_check_for_updates());
             key(ui.window(), Key::Return);
             assert_eq!(
@@ -439,7 +439,7 @@ fn delayed_handoff_freezes_typing_ime_and_rejects_palette_check() {
 
         // 1. Trigger manual check from the palette and wait for Available.
         let t = ui.global::<KitText>();
-        click(ui.window(), &t.get_command_field_label());
+        click(ui.window(), &t.get_command_field());
         type_text(ui.window(), &t.get_check_for_updates());
         key(ui.window(), Key::Return);
         wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
@@ -625,7 +625,7 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         assert_eq!(ui.get_dialog(), "");
 
         // 4. Select "Check for updates" from the command palette: MUST NOT auto-install/exit!
-        click(ui.window(), &t.get_command_field_label());
+        click(ui.window(), &t.get_command_field());
         type_text(ui.window(), &t.get_check_for_updates());
         key(ui.window(), Key::Return);
         pump();

@@ -6,7 +6,9 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod links;
 mod replace;
+pub use links::{LinkPlace, NOT_LINKABLE};
 pub use replace::{ParagraphAt, TextMatch};
 
 /// Floating pictures used to keep a document out of the editor. They no longer
@@ -2244,7 +2246,7 @@ impl EditSession {
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
                 if !inserted.is_empty() {
-                    let run_fmt = inherited(
+                    let mut run_fmt = inherited(
                         [
                             (prefix != end).then(|| mid_right.first()).flatten(),
                             left.last(),
@@ -2254,6 +2256,9 @@ impl EditSession {
                         (&left, &right),
                         &fmt,
                     );
+                    if prefix == end {
+                        run_fmt = outside_link(run_fmt, &left, &right, &fmt)
+                    }
                     left.push(Run {
                         text: inserted.to_string(),
                         format: run_fmt,
@@ -2299,7 +2304,8 @@ impl EditSession {
     }
 
     /// A link around a form field is written around all of the field, so a
-    /// link change is refused where it covers part of one.
+    /// link change is refused where it covers part of one. So is a tracked
+    /// change around a field, and the link goes around that.
     fn check_linked_fields(&self, start: DocPos, end: DocPos) -> Result<()> {
         for block in start.block..=end.block {
             let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
@@ -2320,7 +2326,7 @@ impl EditSession {
             for run in &para.runs {
                 let next = at + run.text.len();
                 let f = &run.format;
-                if f.control != 0 && f.control_in_link {
+                if f.control != 0 && (f.control_in_link || f.change.is_some()) {
                     if next > from && at < to {
                         covered.push(f.control)
                     }
@@ -2744,7 +2750,10 @@ fn insert_into_paragraph(
     let (mut left, right) = split_runs_at(para, offset);
     let fmt = match explicit_fmt {
         Some(f) => authored(f.clone(), &para.format),
-        None => inherited([left.last(), right.first()], (&left, &right), &para.format),
+        None => {
+            let f = inherited([left.last(), right.first()], (&left, &right), &para.format);
+            outside_link(f, &left, &right, &para.format)
+        }
     };
     left.push(Run {
         text: text.to_string(),
@@ -2771,6 +2780,17 @@ fn insert_into_paragraph(
         }
     }
     offset + text.len()
+}
+
+/// Text typed beside a link is not in it: only text between two parts of one
+/// is.
+fn outside_link(f: Format, left: &[Run], right: &[Run], paragraph: &Format) -> Format {
+    let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
+    if f.link.is_some() && link(left.last()) != link(right.first()) {
+        links::unlinked(f, paragraph)
+    } else {
+        f
+    }
 }
 
 /// Whether text typed beside this run may take its format: not from an object,

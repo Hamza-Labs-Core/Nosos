@@ -40,6 +40,17 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
+## Add a link
+
+1. Select the text that becomes the link. With nothing selected, you type the text in the next step.
+2. Press <kbd>Ctrl+K</kbd>, or click **Link** in the **More** row.
+3. Type a web or mail address, or choose a heading or a bookmark of the document from the list.
+4. Click **Add**.
+
+To change a link, click in it and press <kbd>Ctrl+K</kbd> again. **Remove link** in the same box takes the link off and keeps the text.
+
+To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document goes to its place at once. For an address, Nosos shows all of it first and opens it when you agree.
+
 ## What Nosos refuses to change
 
 A line under the ribbon tells you when an edit is not made:

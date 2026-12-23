@@ -40,4 +40,4 @@ Press <kbd>Ctrl+C</kbd> to copy the selected or marked match to the clipboard.
 
 ## Find a command instead
 
-The command field looks for commands, not text. Press <kbd>Ctrl+K</kbd> to use it. See [Start here](01-start-here.md#run-any-command-by-name).
+The command field looks for commands, not text. Press <kbd>Alt+Q</kbd> to use it. See [Start here](01-start-here.md#run-any-command-by-name).

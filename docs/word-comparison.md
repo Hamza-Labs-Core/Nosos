@@ -140,7 +140,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Links | Drawn, kept, and shown before they are followed. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
+| Links | Added, changed and removed (Ctrl+K), to a web or mail address or to a heading or bookmark, and shown before they are followed | Screen tips, and links on pictures | Low | S | R |
 | Table of contents | Shown as text. The outline pane goes to any heading | Inserting and updating one | High | M | R |
 | Bookmarks, cross-references, captions | Their text is shown | Adding and updating them | Low | L | R |
 
@@ -165,7 +165,7 @@ or more.
 | Move and select with the keyboard | Arrows, Ctrl+arrows, Home, End, Page Up and Page Down, with Shift for some | Home and End go to the ends of the paragraph, not of the line. Ctrl+Home, Ctrl+End, Ctrl+Backspace | High | S | T `ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right` (arrows); the rest R |
 | Select with the mouse | Drag | Double click for a word, three for a paragraph, Shift+click, scrolling while dragging | High | S | R |
 | Menu on right click | Nothing | Cut, copy, paste, links, spelling, rows and columns, by what is under the pointer | High | M | R |
-| Find any command by name | Ctrl+K, in both languages | None | Low | S | T titlebar tests |
+| Find any command by name | Alt+Q, in both languages | None | Low | S | T titlebar tests |
 | Undo and redo | Both, with the selection restored | None | Low | S | T `coalesced_typing_preserves_checkpoint_selection_and_redo_caret` |
 | Screen readers | The current paragraph can be read, selected and edited | The whole document | Medium | L | T `accessible_actions_edit_the_active_paragraph_and_follow_ui_language` |
 

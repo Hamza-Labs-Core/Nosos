@@ -31,6 +31,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+K</kbd> | Add or change a link |
 
 ## Files
 
@@ -57,7 +58,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd> + click | Open a link |
-| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Alt+Q</kbd> | Open the command field |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |

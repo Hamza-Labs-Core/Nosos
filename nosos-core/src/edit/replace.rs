@@ -72,6 +72,14 @@ fn difference(start: usize, old: &str, new: &str) -> Option<Piece> {
     })
 }
 
+/// The paragraph with other text in this range, where it can be written over.
+pub(super) fn with_text(para: &Paragraph, range: Range<usize>, old: &str, new: &str) -> Paragraph {
+    match difference(range.start, old, new) {
+        Some(piece) => rewritten(para, &[piece]),
+        None => para.clone(),
+    }
+}
+
 fn rewritten(para: &Paragraph, pieces: &[Piece]) -> Paragraph {
     let mut runs: Vec<Run> = Vec::with_capacity(para.runs.len() + pieces.len());
     let typed = |text: &str, like: &Format| {
@@ -222,19 +230,7 @@ impl EditSession {
             fresh.push((at, next));
         }
         if !fresh.is_empty() {
-            self.break_typing_coalesce();
-            let undo = UndoPayload::Paragraphs {
-                old: fresh,
-                old_text_bytes: text_bytes,
-                old_word_count: word_count,
-            };
-            let (undo, _) = apply_undo_payload(
-                &mut self.doc,
-                &mut self.text_bytes,
-                &mut self.word_count,
-                undo,
-            );
-            self.record_change(undo, true);
+            self.put_paragraphs(fresh, text_bytes, word_count);
         }
         Ok(done)
     }
