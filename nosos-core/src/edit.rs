@@ -2246,7 +2246,7 @@ impl EditSession {
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
                 if !inserted.is_empty() {
-                    let run_fmt = inherited(
+                    let mut run_fmt = inherited(
                         [
                             (prefix != end).then(|| mid_right.first()).flatten(),
                             left.last(),
@@ -2256,6 +2256,9 @@ impl EditSession {
                         (&left, &right),
                         &fmt,
                     );
+                    if prefix == end {
+                        run_fmt = outside_link(run_fmt, &left, &right, &fmt)
+                    }
                     left.push(Run {
                         text: inserted.to_string(),
                         format: run_fmt,
@@ -2749,14 +2752,7 @@ fn insert_into_paragraph(
         Some(f) => authored(f.clone(), &para.format),
         None => {
             let f = inherited([left.last(), right.first()], (&left, &right), &para.format);
-            // Text typed beside a link is not in it: only text between two
-            // parts of one is.
-            let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
-            if f.link.is_some() && link(left.last()) != link(right.first()) {
-                links::unlinked(f, &para.format)
-            } else {
-                f
-            }
+            outside_link(f, &left, &right, &para.format)
         }
     };
     left.push(Run {
@@ -2784,6 +2780,17 @@ fn insert_into_paragraph(
         }
     }
     offset + text.len()
+}
+
+/// Text typed beside a link is not in it: only text between two parts of one
+/// is.
+fn outside_link(f: Format, left: &[Run], right: &[Run], paragraph: &Format) -> Format {
+    let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
+    if f.link.is_some() && link(left.last()) != link(right.first()) {
+        links::unlinked(f, paragraph)
+    } else {
+        f
+    }
 }
 
 /// Whether text typed beside this run may take its format: not from an object,

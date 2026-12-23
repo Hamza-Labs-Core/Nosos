@@ -2195,11 +2195,9 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.iter().any(|run| {
-                    run.picture.is_some()
-                        || run.format.link.is_some()
-                        || run.format.generated_marker
-                })
+                || p.runs
+                    .iter()
+                    .any(|run| run.picture.is_some() || run.format.generated_marker)
             {
                 return Err("rich table cells cannot be replaced as plain text");
             }

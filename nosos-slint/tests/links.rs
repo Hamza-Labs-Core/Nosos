@@ -289,6 +289,15 @@ fn bookmarks_tables_and_tracked_text_of_a_word_file() {
     ui.set_link_place(0);
     send(&ui, "link-save");
     assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+    // The cell can still be typed in, beside the link and inside it.
+    ui.invoke_select_offsets(9, 9);
+    key(&ui, "!");
+    ui.invoke_select_offsets(7, 7);
+    key(&ui, "x");
+    assert_eq!(ui.get_notice(), "");
+    let typed = editor.borrow().session().full_text();
+    assert!(typed.contains("in a cexll!"), "{typed}");
+    ui.invoke_select_offsets(0, 0);
     // A link on tracked text goes around the tracked change.
     ui.invoke_dispatch("block".into(), "0".into());
     ui.invoke_select_offsets(3, 11);
@@ -309,7 +318,12 @@ fn bookmarks_tables_and_tracked_text_of_a_word_file() {
     }
     assert_eq!(xml.matches("w:author=\"A\"").count(), 2, "{xml}");
     assert!(xml.contains(r#"<w:hyperlink w:anchor="cell" w:tooltip="Tip">"#));
-    assert!(xml.contains(r#"<w:hyperlink w:anchor="Between">"#), "{xml}");
+    let inside = xml
+        .split(r#"<w:hyperlink w:anchor="Between">"#)
+        .nth(1)
+        .and_then(|x| x.split("</w:hyperlink>").next())
+        .unwrap_or_default();
+    assert!(inside.contains('x') && !inside.contains('!'), "{xml}");
     let again = EditSession::open(&saved).unwrap();
     assert_eq!(
         again.full_text(),
@@ -362,4 +376,21 @@ fn new_words_for_a_link_to_a_file_keep_the_link() {
     let saved = write_docx(editor.borrow().session().document()).unwrap();
     let xml = part(&saved, "word/document.xml");
     assert!(xml.contains("rId900"), "{xml}");
+}
+
+#[test]
+fn a_cell_with_a_link_accepts_typing() {
+    let body = r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:bookmarkStart w:id="8" w:name="Cell"/><w:bookmarkEnd w:id="8"/><w:r><w:t xml:space="preserve">see </w:t></w:r><w:hyperlink w:anchor="Cell" w:tooltip="Tip"><w:r><w:t>here</w:t></w:r></w:hyperlink></w:p></w:tc></w:tr></w:tbl><w:p/>"#;
+    let (ui, editor) = show(EditSession::open(&package(body)).unwrap());
+    ui.invoke_dispatch("block".into(), "0".into());
+    ui.invoke_select_offsets(0, 0);
+    key(&ui, "I");
+    assert_eq!(ui.get_notice(), "");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    assert!(xml.contains(r#"w:anchor="Cell" w:tooltip="Tip""#), "{xml}");
+    assert!(EditSession::open(&saved)
+        .unwrap()
+        .full_text()
+        .contains("Isee here"));
 }
