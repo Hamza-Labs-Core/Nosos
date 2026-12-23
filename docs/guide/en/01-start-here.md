@@ -4,13 +4,13 @@ Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, 
 
 ## Start the app
 
-- Start Nosos from its shortcut. A blank document opens, named **Untitled**.
+- Start Nosos from its shortcut. A blank document opens, named **Untitled**. It runs left to right in the English interface and right to left in the Arabic one. A file you open keeps its own direction.
 - Double-click a `.docx` or `.odt` file that opens with Nosos. The file opens in the same kind of window.
 - Start Nosos with a file from a terminal: `nosos report.docx`.
 
 ## The window
 
-- **Title bar.** The **Nosos** button, which lists the Maktab apps, **File**, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Appearance** (**Theme** in a narrow window), the language button **English**, then **Minimize**, **Maximize** and **Close**.
+- **Title bar.** The **Nosos** button, which lists the Maktab apps, **File**, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, then **Minimize**, **Maximize** and **Close**.
 - **Ribbon.** The font, the size, **Bold**, **Italic**, **Underline**, four alignment buttons, two direction buttons, **More** and **Export**.
 - **Side pane.** **Outline** lists the headings. **Pages** shows page thumbnails.
 - **The page.** Nosos shows one page at a time. Scroll to see the rest of it.
@@ -26,7 +26,7 @@ Hold the pointer over an icon button to see its name.
 
 ## Change the language and the appearance
 
-- Click **English** in the title bar to switch between English and Arabic.
+- Click **Language** in the title bar to switch between English and Arabic.
 - Click **Appearance** to switch between the light and the dark theme.
 
 See [Settings and themes](08-settings-and-themes.md#settings-and-themes).

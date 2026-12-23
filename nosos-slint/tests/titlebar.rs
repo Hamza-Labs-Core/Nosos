@@ -195,16 +195,16 @@ fn every_editor_title_bar_control_answers_the_pointer() {
         assert_eq!(ui.get_dialog(), "save", "quick save, rtl={rtl}");
         ui.invoke_dispatch("cancel".into(), "".into());
 
-        // Theme pill: the whole chrome and the pages switch.
+        // Appearance: the whole chrome and the pages switch.
+        let appearance = if rtl { "المظهر" } else { "Appearance" };
         let dark = ui.get_dark();
-        click(window, &t.get_theme_hint());
-        assert_eq!(ui.get_dark(), !dark, "theme pill, rtl={rtl}");
-        click(window, &t.get_theme_hint());
+        click(window, appearance);
+        assert_eq!(ui.get_dark(), !dark, "appearance, rtl={rtl}");
+        click(window, appearance);
         assert_eq!(ui.get_dark(), dark);
 
-        // Language pill.
-        click(window, &t.get_language_hint());
-        assert_eq!(ui.get_ui_rtl(), !rtl, "language pill, rtl={rtl}");
+        click(window, if rtl { "اللغة" } else { "Language" });
+        assert_eq!(ui.get_ui_rtl(), !rtl, "language, rtl={rtl}");
         ui.set_ui_rtl(rtl);
         let t = ui.global::<KitText>();
 

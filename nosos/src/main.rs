@@ -446,6 +446,42 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
         close(app);
     }
 
+    // A new document runs the way the interface does and is saved so. Opened
+    // again, it keeps its direction whatever the interface is.
+    for (flag, rtl) in [("--lang=ar", true), ("--lang=en", false)] {
+        let (asked, language) = start(vec![flag.into()]).unwrap();
+        let interface = interface_is_arabic(language.as_deref());
+        assert_eq!(interface, rtl);
+        let app = open(asked, interface, Some(&recovery), false).unwrap();
+        app.window.show().unwrap();
+        let direction = |app: &Opened| {
+            let state = app.window.get_state();
+            // "start" is the right side of a right-to-left paragraph.
+            (state.rtl, state.align.to_string())
+        };
+        assert_eq!(direction(&app), (rtl, "start".into()));
+        app.window.invoke_dispatch("text".into(), "123".into());
+        app.window.invoke_dispatch("enter".into(), "".into());
+        assert_eq!(direction(&app), (rtl, "start".into()));
+        let saved = dir.join(format!("new-{rtl}.docx"));
+        let name = saved.to_str().unwrap();
+        app.window.invoke_dispatch("write".into(), name.into());
+        assert!(!app.window.get_state().dirty);
+        close(app);
+        for interface in [true, false] {
+            let start = Start::Edit(Some(saved.clone()));
+            let app = open(start, interface, Some(&recovery), false).unwrap();
+            app.window.show().unwrap();
+            assert_eq!(app.window.get_ui_rtl(), interface);
+            assert_eq!(direction(&app), (rtl, "start".into()));
+            let controller = app.controller.borrow();
+            let section = &controller.session().document().section;
+            assert_eq!(section.rtl == Some(true), rtl);
+            drop(controller);
+            close(app);
+        }
+    }
+
     // A file that is no document: the editor says so, and it stays as it was.
     let app = start_with(&[odd.as_os_str()]);
     app.window.show().unwrap();
