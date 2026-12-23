@@ -1115,8 +1115,16 @@ pub fn layout_with_stops(
                         if ch.starts_with(['\t', '\n', '\r', '\u{c}']) {
                             break;
                         }
-                        // The final separator in a grouped amount marks the fraction.
-                        if ch.starts_with(['.', ',', '٫']) {
+                        // A comma before a group of three digits belongs to
+                        // the integer (1,234). Keep decimal commas in 123,45.
+                        let grouping = ch.starts_with(',')
+                            && text[v.end..]
+                                .chars()
+                                .take(4)
+                                .take_while(char::is_ascii_digit)
+                                .count()
+                                == 3;
+                        if !grouping && ch.starts_with(['.', ',', '٫']) {
                             decimal = Some(field);
                         }
                         field += widths[v.start];
@@ -1139,6 +1147,10 @@ pub fn layout_with_stops(
                 } else {
                     options.tab_width - cursor.rem_euclid(options.tab_width)
                 };
+                // A stop behind the cursor was skipped above. If the stop
+                // is ahead but its aligned field overlaps the preceding text,
+                // keep a visible separator instead of joining two numbers.
+                let gap = gap.max((u.style.size * 0.25).clamp(2., 6.));
                 units[end].tab_advance = gap;
                 units[end].leader = stop.and_then(|s| s.leader);
                 widths[u.start] = gap;

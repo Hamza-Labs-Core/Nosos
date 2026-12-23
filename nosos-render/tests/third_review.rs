@@ -1163,18 +1163,31 @@ fn r6_picture_over_the_decoder_limit_is_refunded() {
 // ---------- 4. Glyph-dense pages ----------
 
 #[test]
-fn d4_exact_line_height_has_a_floor() {
-    let text = "\u{2588}".repeat(400);
+fn d4_exact_spacing_limits_extreme_overlap() {
+    // A 1 pt pitch for 144 pt blocks can stack hundreds of large outlines
+    // on a page, exhausting the raster allowance before all text is drawn.
+    // Bound the actual work per page, without relying on runner speed.
+    let text = "\u{2588}".repeat(1800);
     let body = format!(
         r#"<w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="288"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
     );
     let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
-    let h = pages[0].lines[0].bounds.h;
-    assert!(h >= 144. * 0.8 - 0.01, "144 pt text on a {h} pt line");
-    // An ordinary exact pitch is honoured.
-    let body = r#"<w:p><w:pPr><w:spacing w:line="280" w:lineRule="exact"/></w:pPr><w:r><w:t>text</w:t></w:r></w:p>"#;
-    let pages = layout(&parse(&doc(body)).unwrap()).unwrap();
-    assert_eq!(pages[0].lines[0].bounds.h, 14.);
+    assert!(pages.len() > 1 && !pages.last().unwrap().truncated);
+    assert_eq!(all_text(&pages).trim(), text);
+    // Letter with 72 pt margins has 648 pt of body height.
+    assert!(pages.iter().all(|p| p.lines.len() <= 18));
+    let full = pages.iter().max_by_key(|p| glyphs(p)).unwrap();
+    for scale in [1., 2.] {
+        assert!(!whole(full, scale).partial);
+    }
+    for pitch in [14, 10, 6] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="{}" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>text</w:t></w:r></w:p>"#,
+            pitch * 20
+        );
+        let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+        assert_eq!(pages[0].lines[0].bounds.h, pitch as f32);
+    }
 }
 
 #[test]

@@ -25,6 +25,8 @@ pub enum Item {
     /// A run background, followed by any link and rules and then its glyphs.
     Highlight(Rect, Color),
     Line([f32; 2], [f32; 2], Color),
+    /// One tab decoration regardless of how many dots or dashes are visible.
+    Leader(Range<f32>, f32, nosos_text::TabLeader, Color),
     Image(Rect, Option<Arc<[u8]>>),
     Link(Rect, Arc<str>),
     /// A filled and/or stroked vector path (e.g. from VML), in page points.
@@ -454,7 +456,11 @@ fn lines(
             }
         }
         let exact = f.spacing[2].is_some_and(|s| s > 0.) && !f.line_rule_at_least;
-        if !exact && !line.glyphs.is_empty() {
+        if exact {
+            // Limit extreme overprinting to four em heights per line pitch.
+            // Otherwise a tiny pitch can exhaust the page's glyph area budget.
+            h = h.max(size * 0.25);
+        } else if !line.glyphs.is_empty() {
             h = h.max(size * MIN_LEADING);
             if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
                 h = h.max(line.metrics.ascent + line.metrics.descent);
@@ -744,21 +750,13 @@ impl<'a> Pager<'a> {
             }
         }
         for (gap, leader) in &line.leaders {
-            let (length, step, at) = match leader {
-                nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
-                nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
-            };
-            let mut pos = gap.start + 1.;
-            while pos + length < gap.end {
-                self.budget += 1;
-                if self.budget > BUDGET {
-                    return Err("layout limit");
-                }
-                self.page()
-                    .items
-                    .push(Item::Line([x + pos, at], [x + pos + length, at], ink));
-                pos += step;
-            }
+            // The tab glyph already counts toward the layout budget.
+            self.page().items.push(Item::Leader(
+                x + gap.start..x + gap.end,
+                baseline,
+                *leader,
+                ink,
+            ));
         }
         let mut drawable = vec![];
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {

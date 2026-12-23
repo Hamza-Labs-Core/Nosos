@@ -395,12 +395,12 @@ fn aligned_tabs_keep_amounts_on_one_line_in_both_directions() {
             |item| matches!(item,nosos_core::Item::Line(a,b,_) if (a[0]-x).abs()<0.1 && a[0]==b[0])
         ));
     }
-    assert!(
+    assert_eq!(
         page.items
             .iter()
-            .filter(|i| matches!(i,nosos_core::Item::Line(a,b,_) if a[1]==b[1]))
-            .count()
-            > 20
+            .filter(|i| matches!(i, nosos_core::Item::Leader(..)))
+            .count(),
+        6
     );
 }
 
@@ -494,5 +494,70 @@ fn decimal_tabs_skip_grouping_separators() {
         let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
         let glyphs = &pages[0].lines[0].line.glyphs;
         assert!((glyphs[glyphs.len() - 3].x - 180.).abs() < 0.1, "{amount}");
+    }
+}
+
+#[test]
+fn adjacent_tab_fields_remain_distinct() {
+    for bidi in ["", "<w:bidi/>"] {
+        for kind in ["right", "center", "decimal"] {
+            for (a, b) in [("1234567890", "9876543210"), ("Order total", "$125,500.00")] {
+                let body = format!(
+                    r#"<w:p><w:pPr><w:tabs><w:tab w:val="{kind}" w:pos="1800"/></w:tabs>{bidi}</w:pPr><w:r><w:t>{a}</w:t><w:tab/><w:t>{b}</w:t></w:r></w:p>"#
+                );
+                let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+                let line = &pages[0].lines[0].line;
+                let tab = line.glyphs.iter().find(|g| g.byte == a.len()).unwrap();
+                assert!(tab.advance >= 2., "{bidi} {kind} {a} {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn long_dotted_index_keeps_every_entry() {
+    let body=(0..3200).map(|i|format!(r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="8400" w:leader="dot"/></w:tabs></w:pPr><w:r><w:t>Entry {i}</w:t><w:tab/><w:t>123</w:t></w:r></w:p>"#)).collect::<String>();
+    let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+    assert!(pages.iter().all(|p| !p.truncated));
+    assert_eq!(
+        pages
+            .iter()
+            .map(|p| p.text.matches("Entry ").count())
+            .sum::<usize>(),
+        3200
+    );
+    assert!(pages.last().unwrap().text.contains("Entry 3199"));
+}
+
+#[test]
+fn a_passed_stop_is_skipped_and_a_grouped_integer_ends_at_the_decimal_stop() {
+    for bidi in ["", "<w:bidi/>"] {
+        for stops in [
+            r#"<w:tab w:val="right" w:pos="400"/><w:tab w:val="right" w:pos="4000"/>"#,
+            r#"<w:tab w:val="decimal" w:pos="4000"/>"#,
+        ] {
+            let body = format!(
+                r#"<w:p><w:pPr><w:tabs>{stops}</w:tabs>{bidi}</w:pPr><w:r><w:t>1234567890</w:t><w:tab/><w:t>1,234</w:t></w:r></w:p>"#
+            );
+            let page = &layout(&parse(&docx(&body)).unwrap()).unwrap()[0];
+            let row = &page.lines[0];
+            let amount: Vec<_> = row.line.glyphs.iter().filter(|g| g.byte > 10).collect();
+            let end = amount.last().unwrap();
+            let rtl = !bidi.is_empty();
+            let edge = if rtl && stops.contains("right") {
+                amount[0].x
+            } else {
+                end.x + end.advance
+            };
+            let expected = if rtl {
+                page.width - 54. - 200.
+            } else {
+                54. + 200.
+            };
+            assert!(
+                (row.bounds.x + edge - expected).abs() < 0.5,
+                "{bidi} {stops}"
+            );
+        }
     }
 }
