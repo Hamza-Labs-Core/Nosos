@@ -1276,7 +1276,7 @@ impl EditorController {
                 }
                 let apart = editor
                     .page_command(&ui, &cmd, &arg)
-                    .or_else(|| editor.flow_command(&ui, &cmd, &arg))
+                    .or_else(|| editor.flow_command(&cmd, &arg))
                     .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
                 let error = match apart {
                     Some(result) => result.err(),

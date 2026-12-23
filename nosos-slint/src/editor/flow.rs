@@ -505,18 +505,13 @@ impl EditorController {
     }
 
     /// The commands about how the pages are shown, and the ends of the document.
-    pub(super) fn flow_command(
-        &mut self,
-        ui: &EditorWindow,
-        cmd: &str,
-        arg: &str,
-    ) -> Option<Result<()>> {
+    pub(super) fn flow_command(&mut self, cmd: &str, arg: &str) -> Option<Result<()>> {
         if self.update_installing.load(Ordering::SeqCst) {
             return None;
         }
         Some(match cmd {
             "side-by-side" => {
-                self.put_side_by_side(ui);
+                self.put_side_by_side();
                 Ok(())
             }
             "document-start" => match self.layout.first_line() {
@@ -544,7 +539,7 @@ impl EditorController {
 
     /// Show pages side by side, or one under the other again. Two fit always:
     /// they get smaller when they have to.
-    fn put_side_by_side(&mut self, ui: &EditorWindow) {
+    fn put_side_by_side(&mut self) {
         self.flow.side = !self.flow.side;
         if self.flow.side {
             let (room, widest) = (self.flow.view.1, self.widest());
