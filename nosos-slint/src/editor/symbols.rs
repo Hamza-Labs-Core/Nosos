@@ -3,9 +3,12 @@
 //! Alt+X, which makes a character of its code and the other way round.
 use super::*;
 use crate::SymbolTile;
-use nosos_core::edit;
+use nosos_core::{edit, Sign};
 use nosos_text::Font;
-use std::sync::LazyLock;
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 /// There is no character or code to change before the caret.
 pub(super) const NO_CODE: &str = "no character code at the cursor";
@@ -142,6 +145,25 @@ fn name(sign: char, arabic: bool) -> String {
             })
         },
     )
+}
+
+/// The signs of each line of a text.
+type Signs = Vec<Vec<(usize, Arc<Sign>)>>;
+/// The text copied last in any window, and its signs. The clipboard has only
+/// the text.
+static COPIED: Mutex<(String, Signs)> = Mutex::new((String::new(), vec![]));
+
+pub(super) fn keep_copied(text: String, signs: Signs) {
+    *COPIED.lock().unwrap_or_else(|e| e.into_inner()) = (text, signs)
+}
+/// The signs of what is pasted, when it is what was copied last.
+pub(super) fn copied(text: &str) -> Signs {
+    let kept = COPIED.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.0 == text.replace("\r\n", "\n") {
+        kept.1.clone()
+    } else {
+        vec![]
+    }
 }
 
 /// Whether letters and digits that could be a code are meant as one, with
@@ -310,6 +332,32 @@ impl EditorController {
         self.put_readable(range, &with)
     }
 
+    pub(super) fn signs(&self, block: usize, part: Range<usize>) -> Vec<(usize, Arc<Sign>)> {
+        let para = match self.edit.document().blocks.get(block) {
+            Some(Block::Paragraph(p)) => Some(p.as_ref()),
+            _ => self.paragraph().ok(),
+        };
+        para.map_or_else(Vec::new, |p| edit::signs_in(p, part))
+    }
+
+    /// The text put in at `start` has these signs, line by line.
+    pub(super) fn put_signs(&mut self, start: DocPos, signs: &Signs) {
+        for (i, line) in signs.iter().enumerate() {
+            let block = start.block + i;
+            // In a form field, lines may have become one.
+            if block >= self.edit.block_count() {
+                break;
+            }
+            let from = if i == 0 {
+                start.offset
+            } else {
+                self.marker_len(block)
+            };
+            let line: Vec<_> = line.iter().map(|(at, s)| (from + at, s.clone())).collect();
+            self.edit.mark_signs(block, self.cursor.cell, &line)
+        }
+    }
+
     /// Put in a character that is meant as it is: in text set in Wingdings or
     /// the like, it would be another sign.
     fn put_readable(&mut self, range: DocRange, value: &str) -> Result<()> {
@@ -403,6 +451,54 @@ mod tests {
             let runs: Vec<_> = runs.iter().map(|r| (&*r.text, signs(&r.format))).collect();
             assert_eq!(runs, [("J", true), ("©", false)]);
         }
+    }
+
+    #[test]
+    fn a_sign_that_is_copied_stays_the_sign_it_is() {
+        let sign = |shown, code: &str| {
+            Arc::new(Sign {
+                font: "Bookshelf Symbol 7".into(),
+                code: code.into(),
+                shown,
+            })
+        };
+        let mut session = EditSession::new_blank(false);
+        session
+            .insert_text(DocPos::new(0, 0), "a□b□", None, false)
+            .unwrap();
+        session.mark_signs(0, None, &[(1, sign('□', "F041")), (5, sign('□', "F042"))]);
+        let mut ctrl = EditorController::new(session, None).unwrap();
+        // What copy keeps, for the text "□b□", and what paste does with it.
+        keep_copied("□b□".into(), vec![ctrl.signs(0, 1..8)]);
+        assert!(copied("other").is_empty());
+        let end = DocRange::collapsed(DocPos::new(0, 8));
+        ctrl.transact(|e| {
+            e.replace_input(end, "\nx□b□", false)?;
+            // Not where the text is another.
+            e.put_signs(DocPos::new(1, 0), &copied("□b□"));
+            e.put_signs(DocPos::new(1, 1), &copied("□b□"));
+            Ok(())
+        })
+        .unwrap();
+        let codes = |edit: &EditSession, block: usize| {
+            let Block::Paragraph(p) = &edit.document().blocks[block] else {
+                panic!()
+            };
+            let signs = edit::signs_in(p, 0..99);
+            let signs = signs.iter().map(|(at, s)| (*at, s.code.to_string()));
+            signs.collect::<Vec<_>>()
+        };
+        let pasted = [(1, "F041".to_owned()), (5, "F042".to_owned())];
+        let saved = write_docx(ctrl.edit.document()).unwrap();
+        for edit in [&ctrl.edit, &EditSession::open(&saved).unwrap()] {
+            assert_eq!(codes(edit, 0), pasted);
+            assert_eq!(codes(edit, 1), pasted);
+        }
+        // One step to undo, and to do again.
+        assert!(ctrl.edit.undo());
+        assert_eq!(ctrl.edit.document().blocks.len(), 1);
+        assert!(ctrl.edit.redo());
+        assert_eq!(codes(&ctrl.edit, 1), pasted);
     }
 
     #[test]

@@ -2807,6 +2807,7 @@ impl EditorController {
             return Ok(());
         }
         let mut out = String::new();
+        let mut signs = vec![];
         for block in a.block..=b.block {
             if block != a.block {
                 out.push('\n');
@@ -2821,10 +2822,13 @@ impl EditorController {
             let lo = if block == a.block { a.offset } else { 0 };
             let hi = if block == b.block { b.offset } else { s.len() };
             out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
+            signs.push(self.signs(block, lo..hi));
         }
         self.clipboard()?
-            .set_text(out)
-            .map_err(|_| "clipboard write failed")
+            .set_text(out.as_str())
+            .map_err(|_| "clipboard write failed")?;
+        symbols::keep_copied(out, signs);
+        Ok(())
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
@@ -3355,6 +3359,7 @@ impl EditorController {
                     self.paste_picture(ui)?;
                 } else {
                     self.replace(range, &text)?;
+                    self.put_signs(range.ordered().0, &symbols::copied(&text));
                 }
             }
             "open" => {

@@ -14,8 +14,8 @@ use crate::{
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
         escape_xml_text, half_points, heading_style_xml, highlight_name, infer_list_abstract_kind,
-        is_safe_link, is_zero_list_id, script_name, shading_xml, table_xml, MAX_SAFE_RATIO,
-        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
+        is_safe_link, is_zero_list_id, script_name, shading_xml, sign_xml, table_xml,
+        MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, SymbolFont,
 };
@@ -2900,7 +2900,9 @@ impl<'a> Placing<'_, 'a> {
         }
         let start = home.and_then(|h| h.run).map(|r| r.range().start);
         let run = Some((start, properties));
+        let sign = sign_xml(new.format, c).filter(|_| matches!(new.token, Token::Char(..)));
         let (text, xml) = match c {
+            _ if sign.is_some() => (false, sign.unwrap_or_default()),
             '\t' => (false, "<w:tab/>".to_owned()),
             '\u{2011}' => (false, "<w:noBreakHyphen/>".to_owned()),
             '\u{ad}' => (false, "<w:softHyphen/>".to_owned()),

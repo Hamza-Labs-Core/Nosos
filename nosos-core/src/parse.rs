@@ -1205,7 +1205,13 @@ impl<'a> Reader<'a> {
                 "noBreakHyphen" => text.push('\u{2011}'),
                 "softHyphen" => text.push('\u{ad}'),
                 "sym" => {
-                    text.push(symbol(attr(n, "font"), attr(n, "char")));
+                    let shown = symbol(attr(n, "font"), attr(n, "char"));
+                    text.push(shown);
+                    f.symbol = Some(Arc::new(Sign {
+                        font: attr(n, "font").into(),
+                        code: attr(n, "char").into(),
+                        shown,
+                    }));
                     // It is what it looks like. A font of signs would make
                     // another sign of it, and of the text typed beside it.
                     crate::edit::readable_fonts(&mut f, self.fonts.each_ref());

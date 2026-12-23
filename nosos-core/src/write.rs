@@ -854,6 +854,11 @@ fn write_para_xml(
             }
         };
         for ch in run.text.chars() {
+            if let Some(sign) = sign_xml(&run.format, ch) {
+                flush_seg(&mut seg, out);
+                out.push_str(&sign);
+                continue;
+            }
             match ch {
                 '\t' => {
                     flush_seg(&mut seg, out);
@@ -885,6 +890,17 @@ fn write_para_xml(
         }
     }
     out.push_str("</w:p>");
+}
+
+/// The sign a character of a text stands for, as the file named it.
+pub(crate) fn sign_xml(format: &Format, c: char) -> Option<String> {
+    let sign = format.symbol.as_ref().filter(|s| s.shown == c)?;
+    let mut xml = String::from("<w:sym w:font=\"");
+    escape_xml_attr(&sign.font, &mut xml);
+    xml.push_str("\" w:char=\"");
+    escape_xml_attr(&sign.code, &mut xml);
+    xml.push_str("\"/>");
+    Some(xml)
 }
 
 /// A table in full. `paragraph` writes the paragraphs of its cells.

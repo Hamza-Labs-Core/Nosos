@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod links;
+mod signs;
+pub use signs::signs_in;
 mod pages;
 mod pictures;
 mod replace;
@@ -3018,6 +3020,7 @@ fn inherited<const N: usize>(
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
+    f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
     f
@@ -3083,6 +3086,7 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
 
 pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
     a.object == b.object
+        && a.symbol == b.symbol
         && a.bold == b.bold
         && a.cs_bold == b.cs_bold
         && a.bold_set == b.bold_set

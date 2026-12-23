@@ -34,8 +34,20 @@ pub struct Proofing {
     pub off: bool,
 }
 
+/// A sign the file names by a font and the code it has there (`w:sym`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sign {
+    pub font: Arc<str>,
+    pub code: Arc<str>,
+    /// The character that stands for it in the text.
+    pub shown: char,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    /// The sign that [`Sign::shown`] is in this text. Any other character in
+    /// it is what it is.
+    pub symbol: Option<Arc<Sign>>,
     pub cs_font: Arc<str>,
     pub western_font: Arc<str>,
     pub cs_size: Option<f32>,

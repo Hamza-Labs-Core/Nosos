@@ -3,10 +3,10 @@
 //! drawn without those fonts, exported, and kept by a save.
 #![cfg(feature = "bundled-fonts")]
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, RunFormatPatch},
+    edit::{signs_in, DocPos, DocRange, EditSession, RunFormatPatch},
     layout, parse,
     write::{export_text, write_docx, ExportFormat},
-    Item, Page,
+    Block, Item, Page,
 };
 use nosos_text::{ttf_parser::GlyphId, Glyph};
 use std::io::{Cursor, Read, Write};
@@ -260,6 +260,34 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             }
         }
     }
+}
+
+#[test]
+fn an_unknown_sign_moved_to_another_place_keeps_its_font_and_code() {
+    let mark = sym("Bookshelf Symbol 7", "F041");
+    let source = docx(&format!(
+        "<w:p><w:r><w:t>one</w:t>{mark}</w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>"
+    ));
+    let mut edit = EditSession::open(&source).unwrap();
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let signs = signs_in(p, 3..6);
+    let from = DocRange::new(DocPos::new(0, 3), DocPos::new(0, 6));
+    edit.delete_range(from).unwrap();
+    edit.insert_text(DocPos::new(1, 0), "□□", None, false)
+        .unwrap();
+    edit.mark_signs(1, None, &signs);
+    // What is typed after it is not a sign, even if it looks like one.
+    edit.insert_text(DocPos::new(1, 3), "□", None, false)
+        .unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let body = xml(&saved);
+    assert_eq!(body.matches(&mark).count(), 1, "{body}");
+    assert_eq!(parse(&saved).unwrap().blocks.len(), 2);
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.paragraph_text(0).unwrap(), "one");
+    assert_eq!(again.paragraph_text(1).unwrap(), "□□□two");
 }
 
 #[test]
