@@ -694,7 +694,7 @@ fn alexandria_mixed_script_round_trip() {
             assert_eq!(g.font, font);
             assert_ne!(g.id, 0);
             if let Some(b) = face.glyph_bounding_box(GlyphId(g.id)) {
-                let scale = g.size / f32::from(face.units_per_em());
+                let scale = g.size * g.fit / f32::from(face.units_per_em());
                 assert!(f32::from(b.y_max) * scale - g.y <= line.metrics.ascent + 0.01);
                 assert!(g.y - f32::from(b.y_min) * scale <= line.metrics.descent + 0.01);
             }

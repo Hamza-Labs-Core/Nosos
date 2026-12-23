@@ -69,14 +69,32 @@ jobs:
           name: tabs-before-after-word-2x
           path: ${{ runner.temp }}/before-after-word-2x.png
           if-no-files-found: error
+      - name: Draw the reference pictures and the Arabic lines
+        if: always() && runner.os == 'Linux'
+        env:
+          UPDATE_GOLDENS: "1"
+          NOSOS_LINES_IMAGE: ${{ runner.temp }}/arabic-lines-2x.png
+        run: |
+          cargo test --release --locked -j 2 -p nosos-render --test documents -- english arabic
+          cargo test --release --locked -j 2 -p nosos-render --test spacing arabic_lines || test -f "$NOSOS_LINES_IMAGE"
+          cp docs/english.png docs/arabic.png "$RUNNER_TEMP"
+          git checkout -- docs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && runner.os == 'Linux'
+        with:
+          name: reference-pictures
+          path: |
+            ${{ runner.temp }}/english.png
+            ${{ runner.temp }}/arabic.png
+            ${{ runner.temp }}/arabic-lines-2x.png
       - name: Render website samples at 1x and 2x
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         env:
           SLINT_EMIT_DEBUG_INFO: "1"
           NOSOS_SHOTS: ${{ runner.temp }}/website
         run: cargo test --release --locked -j 2 -p nosos-slint --test screenshots -- --ignored
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: runner.os == 'Linux'
+        if: always() && runner.os == 'Linux'
         with:
           name: nosos-website
           path: |

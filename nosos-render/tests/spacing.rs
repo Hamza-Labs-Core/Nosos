@@ -371,3 +371,116 @@ fn spacing_is_the_same_after_an_edit_as_from_the_start() {
         }
     }
 }
+
+/// The baselines of the text of a page from the top, each once.
+fn baselines(page: &Page) -> Vec<f32> {
+    let mut all: Vec<_> = page
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyphs { origin, .. } => Some(origin[1]),
+            _ => None,
+        })
+        .collect();
+    all.sort_by(f32::total_cmp);
+    all.dedup_by(|a, b| (*a - *b).abs() < 1.);
+    all
+}
+
+/// Arabic letters are drawn in another font than the file asks for, and the
+/// lines are as high as with the one it asks for.
+#[test]
+fn arabic_lines_are_as_high_as_in_word() {
+    let path = format!(
+        "{}/tests/spacing/arabic-lines.docx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let pages = layout(&parse(&std::fs::read(path).unwrap()).unwrap()).unwrap();
+    // The title, two lines, a heading, a box, a heading, six rows of a table,
+    // a quote, a heading and a line, below the header.
+    let word = [
+        43.8, 96.2, 131.8, 147.2, 175.5, 196.7, 225.6, 247.2, 260.6, 274.4, 288.4, 302.4, 317.2,
+        355.9, 400.5, 421.7,
+    ];
+    if let Some(path) = std::env::var_os("NOSOS_LINES_IMAGE") {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let drawn = nosos_render::render_checked(&pages[0], 2., &stop).unwrap();
+        drawn.pixmap.save_png(path).unwrap();
+    }
+    assert_eq!(pages.len(), 1);
+    let ours = baselines(&pages[0]);
+    assert!(
+        ours.len() == word.len() && ours.iter().zip(word).all(|(a, b)| (a - b).abs() < 1.),
+        "{ours:?}\nin Word\n{word:?}"
+    );
+}
+
+/// Beside Arabic text a number stands on the same line, in cells of one row.
+#[test]
+fn numbers_and_arabic_text_line_up_across_a_row() {
+    let cell = |font: &str, text: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="{font}"/><w:szCs w:val="24"/><w:sz w:val="24"/><w:rtl/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let line = |font: &str| {
+        let row = table("", &[&[&cell(font, "خزان"), &cell(font, "24")]]);
+        let page = layout(&parse(&docx(&row)).unwrap()).unwrap().remove(0);
+        let height = page.lines.iter().map(|l| l.bounds.h).fold(0., f32::max);
+        (baselines(&page), height)
+    };
+    let (at, height) = line("Arial");
+    assert_eq!(at.len(), 1, "{at:?}");
+    assert!((height - 14.65).abs() < 0.1, "{height}");
+    // The heights Word has for fonts that are not here.
+    for (font, em) in [
+        ("Traditional Arabic", 1.494),
+        ("Sakkal Majalla", 1.397),
+        ("Times New Roman", 1.2207),
+        ("Noto Naskh Arabic", 1.703),
+    ] {
+        let (_, height) = line(font);
+        assert!((height - em * 12.).abs() < 0.1, "{font}: {height}");
+    }
+}
+
+/// Letters in place of those of another font stay inside its line, so that
+/// none hang out of a shaded cell, where the next row would cover them.
+#[test]
+fn arabic_letters_stay_inside_a_lower_line() {
+    for font in ["Arial", "Times New Roman", "Calibri", "Tahoma", "Segoe UI"] {
+        let run = format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:cs="{font}"/><w:szCs w:val="40"/><w:rtl/></w:rPr><w:t>أحمد في النمو السنوي قديم ج ع</w:t></w:r></w:p>"#
+        );
+        let page = layout(&parse(&docx(&run)).unwrap()).unwrap().remove(0);
+        let line = page.lines[0].bounds;
+        let mut letters = 0;
+        for item in &page.items {
+            let Item::Glyphs { origin, glyphs, .. } = item else {
+                continue;
+            };
+            for g in glyphs {
+                let face = g.font.try_face().unwrap();
+                let Some(ink) = face.glyph_bounding_box(nosos_text::ttf_parser::GlyphId(g.id))
+                else {
+                    continue;
+                };
+                letters += 1;
+                assert_eq!(g.size, 20., "{font}: the size of the text is the file's");
+                assert!(g.fit < 1., "{font}: drawn at {}", g.fit);
+                let em = g.size * g.fit / f32::from(face.units_per_em());
+                let at = origin[1] + g.y;
+                let (top, bottom) = (
+                    at - f32::from(ink.y_max) * em,
+                    at - f32::from(ink.y_min) * em,
+                );
+                // Half a point at the size of ordinary text.
+                assert!(
+                    top > line.y - 1. && bottom < line.y + line.h + 1.,
+                    "{font}: {top} to {bottom} in {line:?}"
+                );
+            }
+        }
+        assert!(letters > 15, "{font}: {letters}");
+    }
+}

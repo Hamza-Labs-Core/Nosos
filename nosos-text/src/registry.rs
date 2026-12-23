@@ -159,6 +159,28 @@ impl FontRegistry {
         Font::resolve(name, requested_bold, italic)
     }
 }
+/// Above and below the baseline and the gap between lines, in ems, as Word
+/// takes them from fonts Nosos does not have. `Some` is for one weight only.
+type Asked = (&'static str, Option<bool>, [f32; 3]);
+const ASKED: &[Asked] = &[
+    ("Aldhabi", None, [0.643, 0.357, 0.75]),
+    ("Andalus", None, [1.105, 0.421, 0.]),
+    ("Aptos", None, [0.939, 0.282, 0.]),
+    ("Arabic Typesetting", None, [0.701, 0.439, 0.008]),
+    ("Dubai", None, [1.129, 0.559, 0.]),
+    ("Georgia", None, [0.917, 0.219, 0.]),
+    ("Microsoft Sans Serif", None, [0.922, 0.21, 0.]),
+    ("Microsoft Uighur", None, [0.684, 0.316, 0.081]),
+    ("Sakkal Majalla", None, [0.884, 0.513, 0.]),
+    ("Segoe UI", None, [1.079, 0.251, 0.]),
+    ("Simplified Arabic", None, [1.18, 0.48, 0.]),
+    ("Simplified Arabic Fixed", None, [0.8, 0.292, 0.]),
+    ("Tahoma", None, [1., 0.207, 0.]),
+    ("Traditional Arabic", Some(false), [0.994, 0.5, 0.]),
+    ("Traditional Arabic", Some(true), [1.023, 0.51, 0.]),
+    ("Urdu Typesetting", None, [1.37, 0.333, 0.]),
+    ("Verdana", None, [1.005, 0.21, 0.]),
+];
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
     pub ascent: f32,
@@ -280,6 +302,25 @@ impl Font {
             underline: u.map_or(size * 0.1, |m| -(m.position as f32) * s),
             underline_thickness: u.map_or(size * 0.05, |m| m.thickness as f32 * s),
         })
+    }
+    /// Whether Arabic letters fall back to this font.
+    pub(super) fn is_arabic(self) -> bool {
+        [16, 17].map(|id| Self(id).loaded()).contains(&Some(self))
+    }
+    /// Ascent, descent and line gap, in ems, of the font a file asks for by
+    /// name, for text that may be drawn in another one. Names that are not
+    /// known have those of the font [`Font::resolve`] gives.
+    pub fn asked_line(name: &str, bold: bool, italic: bool) -> [f32; 3] {
+        let known = ASKED.iter().find(|(known, on, _)| {
+            on.is_none_or(|on| on == bold) && known.eq_ignore_ascii_case(name.trim())
+        });
+        known.map_or_else(
+            || {
+                let own = Self::resolve(name, bold, italic).metrics(1.);
+                [own.ascent, own.descent, own.line_gap]
+            },
+            |known| known.2,
+        )
     }
     /// Returns scaled font metrics. In external-font builds before any font is
     /// registered, returns zeroed [`Metrics::default`] rather than panicking;
