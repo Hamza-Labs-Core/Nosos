@@ -200,9 +200,58 @@ pub(crate) fn set_spelling_off(folder: &Path, off: bool) -> Result<()> {
     }
 }
 
+/// The file of the characters inserted last, the code of one on each line.
+const SYMBOLS: &str = "symbols.txt";
+const MOST_SYMBOLS: usize = 30;
+
+/// The characters inserted last from the list of symbols, the newest first.
+pub(crate) fn symbols(folder: &Path) -> Vec<char> {
+    let path = folder.join(SYMBOLS);
+    if fs::metadata(&path).map_or(0, |m| m.len()) > 4096 {
+        return vec![];
+    }
+    let mut all = vec![];
+    for line in fs::read_to_string(path).unwrap_or_default().lines() {
+        let sign = u32::from_str_radix(line.trim(), 16).ok();
+        if let Some(sign) = sign.and_then(char::from_u32).filter(|c| !c.is_control()) {
+            if !all.contains(&sign) {
+                all.push(sign)
+            }
+        }
+    }
+    all.truncate(MOST_SYMBOLS);
+    all
+}
+/// Keep them. Nothing is lost when that cannot be done.
+pub(crate) fn keep_symbols(folder: &Path, all: &[char]) {
+    let lines = all.iter().take(MOST_SYMBOLS);
+    let text: String = lines.map(|c| format!("{:04X}\n", u32::from(*c))).collect();
+    if fs::create_dir_all(folder).is_ok() {
+        let _ = write_bytes_atomic(text.as_bytes(), &folder.join(SYMBOLS), None, true);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_characters_used_last_are_kept_in_their_order() {
+        let folder = std::env::temp_dir().join(format!("nosos-symbols-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        assert!(symbols(&folder).is_empty());
+        keep_symbols(&folder, &['✓', '😀', '\u{a0}']);
+        assert_eq!(symbols(&folder), ['✓', '😀', '\u{a0}']);
+        // Damaged lines are passed over, and a file that is too long is not read.
+        fs::write(folder.join(SYMBOLS), "2713\r\nzz\n\nD800\n0007\n2713\n20AC").unwrap();
+        assert_eq!(symbols(&folder), ['✓', '€']);
+        fs::write(folder.join(SYMBOLS), "2713\n".repeat(1000)).unwrap();
+        assert!(symbols(&folder).is_empty());
+        let many: Vec<char> = ('a'..='z').chain('A'..='Z').collect();
+        keep_symbols(&folder, &many);
+        assert_eq!(symbols(&folder), many[..MOST_SYMBOLS]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn the_page_view_moves_into_the_folder_of_the_app_once() {

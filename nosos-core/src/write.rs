@@ -328,7 +328,7 @@ fn markdown_words(r: &Run, out: &mut String) {
     if let Some(tag) = tag {
         out.push_str(&format!("<{tag}>"))
     }
-    escape_markdown_text(&r.text, out);
+    escape_markdown_text(&crate::layout::signs(r), out);
     if let Some(tag) = tag {
         out.push_str(&format!("</{tag}>"))
     }
@@ -858,6 +858,14 @@ fn write_para_xml(
                 '\t' => {
                     flush_seg(&mut seg, out);
                     out.push_str("<w:tab/>");
+                }
+                '\u{2011}' => {
+                    flush_seg(&mut seg, out);
+                    out.push_str("<w:noBreakHyphen/>");
+                }
+                '\u{ad}' => {
+                    flush_seg(&mut seg, out);
+                    out.push_str("<w:softHyphen/>");
                 }
                 '\n' => {
                     flush_seg(&mut seg, out);
@@ -1478,7 +1486,7 @@ pub fn export_text_with_options(
                 match block {
                     Block::Paragraph(p) => {
                         for r in &p.runs {
-                            out.push_str(&r.text);
+                            out.push_str(&crate::layout::signs(r));
                         }
                     }
                     Block::Break => out.push_str("---"),
@@ -1496,7 +1504,7 @@ pub fn export_text_with_options(
                                         out.push(' ');
                                     }
                                     for r in &p.runs {
-                                        out.push_str(&r.text);
+                                        out.push_str(&crate::layout::signs(r));
                                     }
                                 }
                             }
@@ -1706,7 +1714,7 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
         if !look.is_empty() {
             out.push_str(&format!("<span style=\"{look}\">"));
         }
-        escape_xml_text(&r.text, out);
+        escape_xml_text(&crate::layout::signs(r), out);
         if !look.is_empty() {
             out.push_str("</span>");
         }

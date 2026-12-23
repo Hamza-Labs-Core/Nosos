@@ -1,0 +1,660 @@
+# writing|Punctuation|علامات الترقيم
+2013|en dash|شرطة متوسطة
+2014|em dash|شرطة طويلة
+2212|minus sign|علامة الطرح، ناقص
+2026|ellipsis, three dots|علامة الحذف، ثلاث نقاط
+2018|left single quotation mark|علامة اقتباس مفردة افتتاحية
+2019|right single quotation mark, apostrophe|علامة اقتباس مفردة ختامية، فاصلة عليا
+201A|low single quotation mark|علامة اقتباس مفردة سفلية
+201C|left double quotation mark|علامة اقتباس مزدوجة افتتاحية
+201D|right double quotation mark|علامة اقتباس مزدوجة ختامية
+201E|low double quotation mark|علامة اقتباس مزدوجة سفلية
+00AB|left angle quotation mark, guillemet|علامة تنصيص زاوية يسرى
+00BB|right angle quotation mark, guillemet|علامة تنصيص زاوية يمنى
+2039|left single angle quotation mark|علامة تنصيص زاوية مفردة يسرى
+203A|right single angle quotation mark|علامة تنصيص زاوية مفردة يمنى
+2022|bullet|نقطة تعداد
+00B7|middle dot|نقطة وسطى
+2023|triangular bullet|تعداد مثلث
+2043|hyphen bullet|تعداد شرطة
+00B6|pilcrow, paragraph sign|علامة الفقرة
+00A7|section sign|علامة القسم، المادة
+2020|dagger|علامة الخنجر
+2021|double dagger|خنجر مزدوج
+203B|reference mark|علامة مرجعية
+2042|asterism, three asterisks|ثلاث نجيمات
+00A1|inverted exclamation mark|علامة تعجب مقلوبة
+00BF|inverted question mark|علامة استفهام مقلوبة
+203C|double exclamation mark|علامتا تعجب
+2032|prime, minutes, feet|شرطة علوية، دقيقة، قدم
+2033|double prime, seconds, inches|شرطتان علويتان، ثانية، بوصة
+2044|fraction slash|شرطة الكسر المائلة
+005B|left square bracket|قوس معقوف أيسر
+005D|right square bracket|قوس معقوف أيمن
+007B|left curly bracket, brace|قوس معقوص أيسر، حاضنة
+007D|right curly bracket, brace|قوس معقوص أيمن، حاضنة
+27E8|left angle bracket|قوس زاوي أيسر
+27E9|right angle bracket|قوس زاوي أيمن
+005C|backslash|شرطة مائلة عكسية
+007C|vertical bar, pipe|خط عمودي
+007E|tilde|تلدة، مدة
+0040|at sign|علامة آت، البريد
+0023|number sign, hash|علامة الرقم، شباك
+0026|ampersand, and sign|علامة العطف، و
+002A|asterisk|نجمة
+005F|underscore, low line|شرطة سفلية
+# spaces|Spaces and hyphens|المسافات والواصلات
+00A0|non-breaking space|مسافة غير منقسمة
+202F|narrow non-breaking space|مسافة ضيقة غير منقسمة
+2011|non-breaking hyphen|واصلة غير منقسمة
+00AD|optional hyphen, soft hyphen|واصلة اختيارية
+2003|em space|مسافة طويلة
+2002|en space|مسافة متوسطة
+2009|thin space|مسافة رفيعة
+200A|hair space|مسافة شعرة
+200B|zero width space, break here|مسافة صفرية العرض
+200C|zero width non-joiner|فاصل صفري العرض، لا يصل الحروف
+200D|zero width joiner|واصل صفري العرض، يصل الحروف
+200E|left-to-right mark|علامة من اليسار إلى اليمين
+200F|right-to-left mark|علامة من اليمين إلى اليسار
+# arabic|Arabic|العربية
+064E|fatha|فتحة
+064F|damma|ضمة
+0650|kasra|كسرة
+0652|sukun|سكون
+0651|shadda|شدة
+064B|fathatan, tanween|تنوين الفتح، فتحتان
+064C|dammatan, tanween|تنوين الضم، ضمتان
+064D|kasratan, tanween|تنوين الكسر، كسرتان
+0670|superscript alef, dagger alef|ألف خنجرية
+0653|maddah above|مدة علوية
+0654|hamza above|همزة علوية
+0655|hamza below|همزة سفلية
+0640|tatweel, kashida|تطويل، كشيدة
+060C|Arabic comma|فاصلة عربية
+061B|Arabic semicolon|فاصلة منقوطة عربية
+061F|Arabic question mark|علامة استفهام عربية
+066A|Arabic percent sign|علامة النسبة المئوية العربية
+066B|Arabic decimal separator|فاصلة عشرية عربية
+066C|Arabic thousands separator|فاصلة الآلاف العربية
+066D|Arabic five pointed star|نجمة عربية خماسية
+06D4|Arabic full stop, Urdu|نقطة أردية
+FD3E|ornate left parenthesis, Quran bracket|قوس قرآني مزخرف أيسر
+FD3F|ornate right parenthesis, Quran bracket|قوس قرآني مزخرف أيمن
+06DD|end of ayah|نهاية الآية
+06DE|rub el hizb|ربع الحزب
+06E9|place of sajdah|موضع السجدة
+FDFA|sallallahou alayhe wasallam|صلى الله عليه وسلم
+FDFB|jallajalalouhou|جل جلاله
+FDF2|Allah ligature|لفظ الجلالة، الله
+FDFD|bismillah ar-rahman ar-raheem|بسم الله الرحمن الرحيم
+0610|sallallahou alayhe wassallam mark|علامة صلى الله عليه وسلم
+0611|alayhe assallam mark|علامة عليه السلام
+0612|rahmatullah alayhe mark|علامة رحمة الله عليه
+0613|radi allahou anhu mark|علامة رضي الله عنه
+06D6|small high sad with lam, waqf|علامة وقف صلى، الوصل أولى
+06D7|small high qaf with lam, waqf|علامة وقف قلى، الوقف أولى
+06D8|small high meem, waqf|علامة وقف ميم، وقف لازم
+06D9|small high lam alef, waqf|علامة وقف لا
+06DA|small high jeem, waqf|علامة وقف جيم، وقف جائز
+06DB|small high three dots, waqf|علامة وقف ثلاث نقاط، تعانق الوقف
+06DC|small high seen|سين صغيرة علوية، سكت
+0671|alef wasla|ألف وصل
+067E|peh|پ، باء فارسية
+0686|tcheh|چ، جيم فارسية
+0698|jeh|ژ، زاي فارسية
+06A4|veh|فاء بثلاث نقاط
+06AF|gaf|گ، كاف فارسية
+06A9|keheh, Persian kaf|ک، كاف فارسية مفتوحة
+06CC|Farsi yeh|ياء فارسية
+0679|tteh, Urdu|تاء أردية
+0688|ddal, Urdu|دال أردية
+0691|rreh, Urdu|راء أردية
+06BA|noon ghunna|نون غنة
+06BE|heh doachashmee|هاء بعينين
+06C1|heh goal|هاء أردية
+06D2|yeh barree|ياء بري
+0660|Arabic-Indic digit zero|رقم هندي صفر
+0661|Arabic-Indic digit one|رقم هندي واحد
+0662|Arabic-Indic digit two|رقم هندي اثنان
+0663|Arabic-Indic digit three|رقم هندي ثلاثة
+0664|Arabic-Indic digit four|رقم هندي أربعة
+0665|Arabic-Indic digit five|رقم هندي خمسة
+0666|Arabic-Indic digit six|رقم هندي ستة
+0667|Arabic-Indic digit seven|رقم هندي سبعة
+0668|Arabic-Indic digit eight|رقم هندي ثمانية
+0669|Arabic-Indic digit nine|رقم هندي تسعة
+06F0|Persian digit zero|رقم فارسي صفر
+06F1|Persian digit one|رقم فارسي واحد
+06F2|Persian digit two|رقم فارسي اثنان
+06F3|Persian digit three|رقم فارسي ثلاثة
+06F4|Persian digit four|رقم فارسي أربعة
+06F5|Persian digit five|رقم فارسي خمسة
+06F6|Persian digit six|رقم فارسي ستة
+06F7|Persian digit seven|رقم فارسي سبعة
+06F8|Persian digit eight|رقم فارسي ثمانية
+06F9|Persian digit nine|رقم فارسي تسعة
+# money|Currency|العملات
+20AC|euro sign|يورو
+0024|dollar sign|دولار
+00A3|pound sign, sterling|جنيه إسترليني
+00A5|yen sign, yuan|ين، يوان
+00A2|cent sign|سنت
+20C1|Saudi riyal sign|ريال سعودي
+FDFC|rial sign|ريال
+20BA|Turkish lira sign|ليرة تركية
+20B9|Indian rupee sign|روبية هندية
+20A8|rupee sign|روبية
+20BD|ruble sign|روبل
+20A9|won sign|وون
+20AA|new sheqel sign|شيكل
+20AB|dong sign|دونغ
+20A6|naira sign|نايرا
+20B1|peso sign|بيزو
+20A3|French franc sign|فرنك
+0192|florin, function sign|فلورن، دالة
+20B4|hryvnia sign|هريفنيا
+20B8|tenge sign|تنغي
+20BF|bitcoin sign|بيتكوين
+00A4|currency sign|علامة العملة
+# math|Mathematics|الرياضيات
+00B1|plus-minus sign|زائد أو ناقص
+2213|minus-or-plus sign|ناقص أو زائد
+00D7|multiplication sign, times|علامة الضرب
+00F7|division sign|علامة القسمة
+2260|not equal to|لا يساوي
+2248|almost equal to, approximately|يساوي تقريبا
+2261|identical to|يطابق
+2264|less than or equal to|أصغر من أو يساوي
+2265|greater than or equal to|أكبر من أو يساوي
+226A|much less than|أصغر بكثير
+226B|much greater than|أكبر بكثير
+2243|asymptotically equal to|يساوي بالتقارب
+2245|congruent to|يتطابق مع
+223C|tilde operator, similar to|يشابه
+221D|proportional to|يتناسب مع
+221E|infinity|ما لا نهاية
+221A|square root|جذر تربيعي
+221B|cube root|جذر تكعيبي
+221C|fourth root|جذر رابع
+2211|sum, summation|مجموع
+220F|product|جداء حاصل الضرب
+222B|integral|تكامل
+222C|double integral|تكامل ثنائي
+222E|contour integral|تكامل محيطي
+2202|partial differential|تفاضل جزئي
+2206|increment, delta|زيادة، دلتا
+2207|nabla, del|نابلا، تدرج
+00B0|degree sign|درجة
+2030|per mille sign|في الألف
+0025|percent sign|علامة النسبة المئوية، بالمئة
+2208|element of|ينتمي إلى
+2209|not an element of|لا ينتمي إلى
+220B|contains as member|يحتوي العنصر
+2205|empty set|مجموعة خالية
+2229|intersection|تقاطع
+222A|union|اتحاد
+2282|subset of|مجموعة جزئية من
+2283|superset of|مجموعة تحتوي
+2286|subset of or equal to|مجموعة جزئية أو تساوي
+2287|superset of or equal to|تحتوي أو تساوي
+2284|not a subset of|ليست مجموعة جزئية من
+2200|for all|لكل
+2203|there exists|يوجد
+2204|there does not exist|لا يوجد
+2227|logical and|و المنطقية
+2228|logical or|أو المنطقية
+00AC|not sign|نفي
+2234|therefore|إذن
+2235|because|لأن
+22A5|perpendicular, up tack|عمودي على
+2225|parallel to|يوازي
+2220|angle|زاوية
+221F|right angle|زاوية قائمة
+25B3|white up-pointing triangle|مثلث
+2295|circled plus|زائد في دائرة
+2297|circled times|ضرب في دائرة
+2299|circled dot operator|نقطة في دائرة
+22C5|dot operator|نقطة الضرب
+2217|asterisk operator|نجمة الضرب
+2218|ring operator, composition|دائرة، تركيب الدوال
+2308|left ceiling|سقف أيسر
+2309|right ceiling|سقف أيمن
+230A|left floor|أرضية يسرى
+230B|right floor|أرضية يمنى
+2135|alef symbol|رمز ألف
+2102|double-struck C, complex numbers|الأعداد المركبة
+2115|double-struck N, natural numbers|الأعداد الطبيعية
+211A|double-struck Q, rational numbers|الأعداد النسبية
+211D|double-struck R, real numbers|الأعداد الحقيقية
+2124|double-struck Z, integers|الأعداد الصحيحة
+2113|script small l, liter|لتر
+2118|Weierstrass elliptic function|دالة فايرشتراس
+2111|imaginary part|الجزء التخيلي
+211C|real part|الجزء الحقيقي
+210F|Planck constant over two pi|ثابت بلانك المختزل
+00B5|micro sign|ميكرو
+2126|ohm sign|أوم
+2103|degree Celsius|درجة مئوية
+2109|degree Fahrenheit|درجة فهرنهايت
+212B|angstrom sign|أنغستروم
+# numbers|Fractions, numbers|الكسور والأرقام
+00BD|one half, 1/2|نصف
+00BC|one quarter, 1/4|ربع
+00BE|three quarters, 3/4|ثلاثة أرباع
+2153|one third, 1/3|ثلث
+2154|two thirds, 2/3|ثلثان
+2155|one fifth, 1/5|خمس
+2156|two fifths, 2/5|خمسان
+2157|three fifths, 3/5|ثلاثة أخماس
+2158|four fifths, 4/5|أربعة أخماس
+2159|one sixth, 1/6|سدس
+215A|five sixths, 5/6|خمسة أسداس
+215B|one eighth, 1/8|ثمن
+215C|three eighths, 3/8|ثلاثة أثمان
+215D|five eighths, 5/8|خمسة أثمان
+215E|seven eighths, 7/8|سبعة أثمان
+2070|superscript zero|صفر مرتفع، أس
+00B9|superscript one|واحد مرتفع، أس
+00B2|superscript two|اثنان مرتفع، أس
+00B3|superscript three|ثلاثة مرتفع، أس
+2074|superscript four|أربعة مرتفع، أس
+2075|superscript five|خمسة مرتفع، أس
+2076|superscript six|ستة مرتفع، أس
+2077|superscript seven|سبعة مرتفع، أس
+2078|superscript eight|ثمانية مرتفع، أس
+2079|superscript nine|تسعة مرتفع، أس
+207F|superscript n|حرف n مرتفع، أس
+2080|subscript zero|صفر منخفض
+2081|subscript one|واحد منخفض
+2082|subscript two|اثنان منخفض
+2083|subscript three|ثلاثة منخفض
+2084|subscript four|أربعة منخفض
+2085|subscript five|خمسة منخفض
+2086|subscript six|ستة منخفض
+2087|subscript seven|سبعة منخفض
+2088|subscript eight|ثمانية منخفض
+2089|subscript nine|تسعة منخفض
+2460|circled one|واحد في دائرة
+2461|circled two|اثنان في دائرة
+2462|circled three|ثلاثة في دائرة
+2463|circled four|أربعة في دائرة
+2464|circled five|خمسة في دائرة
+2465|circled six|ستة في دائرة
+2466|circled seven|سبعة في دائرة
+2467|circled eight|ثمانية في دائرة
+2468|circled nine|تسعة في دائرة
+2469|circled ten|عشرة في دائرة
+2776|black circled one|واحد في دائرة سوداء
+2777|black circled two|اثنان في دائرة سوداء
+2778|black circled three|ثلاثة في دائرة سوداء
+2779|black circled four|أربعة في دائرة سوداء
+277A|black circled five|خمسة في دائرة سوداء
+277B|black circled six|ستة في دائرة سوداء
+277C|black circled seven|سبعة في دائرة سوداء
+277D|black circled eight|ثمانية في دائرة سوداء
+277E|black circled nine|تسعة في دائرة سوداء
+277F|black circled ten|عشرة في دائرة سوداء
+2116|numero sign|علامة رقم، نمرة
+2160|Roman numeral one|رقم روماني واحد
+2161|Roman numeral two|رقم روماني اثنان
+2162|Roman numeral three|رقم روماني ثلاثة
+2163|Roman numeral four|رقم روماني أربعة
+2164|Roman numeral five|رقم روماني خمسة
+2165|Roman numeral six|رقم روماني ستة
+2166|Roman numeral seven|رقم روماني سبعة
+2167|Roman numeral eight|رقم روماني ثمانية
+2168|Roman numeral nine|رقم روماني تسعة
+2169|Roman numeral ten|رقم روماني عشرة
+# arrows|Arrows|الأسهم
+2190|left arrow|سهم إلى اليسار
+2192|right arrow|سهم إلى اليمين
+2191|up arrow|سهم إلى أعلى
+2193|down arrow|سهم إلى أسفل
+2194|left right arrow|سهم يسار ويمين
+2195|up down arrow|سهم أعلى وأسفل
+2196|north west arrow|سهم أعلى اليسار
+2197|north east arrow|سهم أعلى اليمين
+2198|south east arrow|سهم أسفل اليمين
+2199|south west arrow|سهم أسفل اليسار
+21D0|left double arrow|سهم مزدوج إلى اليسار
+21D2|right double arrow, implies|سهم مزدوج إلى اليمين، يستلزم
+21D1|up double arrow|سهم مزدوج إلى أعلى
+21D3|down double arrow|سهم مزدوج إلى أسفل
+21D4|left right double arrow, if and only if|سهم مزدوج يسار ويمين، إذا وفقط إذا
+21B5|enter arrow, return|سهم الإدخال، رجوع
+21A9|left arrow with hook, undo|سهم معقوف إلى اليسار، تراجع
+21AA|right arrow with hook, redo|سهم معقوف إلى اليمين، إعادة
+21BA|anticlockwise circle arrow|سهم دائري عكس عقارب الساعة
+21BB|clockwise circle arrow|سهم دائري مع عقارب الساعة
+21C4|right arrow over left arrow|سهمان متعاكسان
+2794|heavy right arrow|سهم عريض إلى اليمين
+279C|heavy round-tipped right arrow|سهم مستدير إلى اليمين
+27A4|black right arrowhead|رأس سهم أسود إلى اليمين
+27A2|right arrowhead|رأس سهم إلى اليمين
+2B05|black left arrow|سهم أسود إلى اليسار
+2B06|black up arrow|سهم أسود إلى أعلى
+2B07|black down arrow|سهم أسود إلى أسفل
+27A1|black right arrow|سهم أسود إلى اليمين
+# shapes|Shapes and signs|الأشكال والعلامات
+2713|check mark, tick|علامة صح
+2714|heavy check mark, tick|علامة صح عريضة
+2717|ballot cross|علامة خطأ
+2718|heavy ballot cross|علامة خطأ عريضة
+2610|empty check box|مربع اختيار فارغ
+2611|checked box|مربع اختيار بعلامة صح
+2612|crossed box|مربع اختيار بعلامة خطأ
+2605|black star|نجمة سوداء
+2606|white star|نجمة بيضاء
+2736|six pointed star|نجمة سداسية
+2734|eight pointed star|نجمة ثمانية
+25A0|black square|مربع أسود
+25A1|white square|مربع أبيض
+25AA|small black square|مربع أسود صغير
+25AB|small white square|مربع أبيض صغير
+25CF|black circle|دائرة سوداء
+25CB|white circle|دائرة بيضاء
+25C9|fisheye, circle with dot|دائرة بداخلها نقطة
+25C6|black diamond|معين أسود
+25C7|white diamond|معين أبيض
+25CA|lozenge|معين
+2756|four diamonds|أربعة معينات
+25B2|black up triangle|مثلث أسود إلى أعلى
+25BC|black down triangle|مثلث أسود إلى أسفل
+25B6|black right triangle, play|مثلث أسود إلى اليمين، تشغيل
+25C0|black left triangle|مثلث أسود إلى اليسار
+2660|spade suit|بستوني
+2663|club suit|سباتي
+2665|heart suit|قلب
+2666|diamond suit|ديناري
+2764|heavy heart|قلب ثقيل
+263A|smiling face|وجه مبتسم
+2639|frowning face|وجه عابس
+2600|sun|شمس
+2601|cloud|سحابة
+2602|umbrella|مظلة
+2744|snowflake|ندفة ثلج
+263D|first quarter moon|هلال أول
+263E|last quarter moon|هلال أخير
+262A|star and crescent|نجمة وهلال
+260E|telephone|هاتف
+2706|telephone location sign|موضع هاتف
+2709|envelope, mail|ظرف بريد
+270E|pencil|قلم رصاص
+2712|black nib|سن قلم
+2702|scissors|مقص
+231A|watch|ساعة يد
+231B|hourglass|ساعة رملية
+2328|keyboard|لوحة مفاتيح
+2318|command key|مفتاح الأوامر
+266A|eighth note, music|نغمة موسيقية
+266B|beamed eighth notes, music|نغمتان موسيقيتان
+26A0|warning sign|علامة تحذير
+26A1|high voltage, lightning|برق، جهد عال
+2622|radioactive sign|علامة إشعاع
+2623|biohazard sign|علامة خطر حيوي
+267B|recycling symbol|رمز إعادة التدوير
+267F|wheelchair symbol|رمز الكرسي المتحرك
+2640|female sign|أنثى
+2642|male sign|ذكر
+261E|right pointing hand|يد تشير إلى اليمين
+261C|left pointing hand|يد تشير إلى اليسار
+261D|up pointing hand|يد تشير إلى أعلى
+261F|down pointing hand|يد تشير إلى أسفل
+2708|airplane|طائرة
+2693|anchor|مرساة
+2696|scales, justice|ميزان
+2699|gear|ترس، إعدادات
+00A9|copyright sign|حقوق النشر
+00AE|registered sign|علامة مسجلة
+2122|trade mark sign|علامة تجارية
+2117|sound recording copyright|حقوق التسجيل الصوتي
+2120|service mark|علامة خدمة
+2105|care of|بعناية، بواسطة
+# greek|Greek letters|اليونانية
+03B1|Greek small letter alpha|حرف يوناني صغير ألفا
+03B2|Greek small letter beta|حرف يوناني صغير بيتا
+03B3|Greek small letter gamma|حرف يوناني صغير غاما
+03B4|Greek small letter delta|حرف يوناني صغير دلتا
+03B5|Greek small letter epsilon|حرف يوناني صغير إبسلون
+03B6|Greek small letter zeta|حرف يوناني صغير زيتا
+03B7|Greek small letter eta|حرف يوناني صغير إيتا
+03B8|Greek small letter theta|حرف يوناني صغير ثيتا
+03B9|Greek small letter iota|حرف يوناني صغير يوتا
+03BA|Greek small letter kappa|حرف يوناني صغير كابا
+03BB|Greek small letter lambda|حرف يوناني صغير لامدا
+03BC|Greek small letter mu|حرف يوناني صغير ميو
+03BD|Greek small letter nu|حرف يوناني صغير نيو
+03BE|Greek small letter xi|حرف يوناني صغير كساي
+03BF|Greek small letter omicron|حرف يوناني صغير أوميكرون
+03C0|Greek small letter pi|حرف يوناني صغير باي
+03C1|Greek small letter rho|حرف يوناني صغير رو
+03C2|Greek small letter final sigma|حرف يوناني صغير سيغما نهائية
+03C3|Greek small letter sigma|حرف يوناني صغير سيغما
+03C4|Greek small letter tau|حرف يوناني صغير تاو
+03C5|Greek small letter upsilon|حرف يوناني صغير أبسلون
+03C6|Greek small letter phi|حرف يوناني صغير فاي
+03C7|Greek small letter chi|حرف يوناني صغير كاي
+03C8|Greek small letter psi|حرف يوناني صغير بساي
+03C9|Greek small letter omega|حرف يوناني صغير أوميغا
+03D1|Greek theta symbol|رمز ثيتا
+03D5|Greek phi symbol|رمز فاي
+03D6|Greek pi symbol|رمز باي
+03F5|Greek lunate epsilon symbol|رمز إبسلون
+0391|Greek capital letter alpha|حرف يوناني كبير ألفا
+0392|Greek capital letter beta|حرف يوناني كبير بيتا
+0393|Greek capital letter gamma|حرف يوناني كبير غاما
+0394|Greek capital letter delta|حرف يوناني كبير دلتا
+0395|Greek capital letter epsilon|حرف يوناني كبير إبسلون
+0396|Greek capital letter zeta|حرف يوناني كبير زيتا
+0397|Greek capital letter eta|حرف يوناني كبير إيتا
+0398|Greek capital letter theta|حرف يوناني كبير ثيتا
+0399|Greek capital letter iota|حرف يوناني كبير يوتا
+039A|Greek capital letter kappa|حرف يوناني كبير كابا
+039B|Greek capital letter lambda|حرف يوناني كبير لامدا
+039C|Greek capital letter mu|حرف يوناني كبير ميو
+039D|Greek capital letter nu|حرف يوناني كبير نيو
+039E|Greek capital letter xi|حرف يوناني كبير كساي
+039F|Greek capital letter omicron|حرف يوناني كبير أوميكرون
+03A0|Greek capital letter pi|حرف يوناني كبير باي
+03A1|Greek capital letter rho|حرف يوناني كبير رو
+03A3|Greek capital letter sigma|حرف يوناني كبير سيغما
+03A4|Greek capital letter tau|حرف يوناني كبير تاو
+03A5|Greek capital letter upsilon|حرف يوناني كبير أبسلون
+03A6|Greek capital letter phi|حرف يوناني كبير فاي
+03A7|Greek capital letter chi|حرف يوناني كبير كاي
+03A8|Greek capital letter psi|حرف يوناني كبير بساي
+03A9|Greek capital letter omega|حرف يوناني كبير أوميغا
+# latin|Latin letters|حروف لاتينية
+00C0|capital letter A with grave|حرف كبير A بنبرة مخفضة
+00C1|capital letter A with acute|حرف كبير A بنبرة حادة
+00C2|capital letter A with circumflex|حرف كبير A بقبعة
+00C3|capital letter A with tilde|حرف كبير A بمدة
+00C4|capital letter A with two dots, umlaut|حرف كبير A بنقطتين
+00C5|capital letter A with ring|حرف كبير A بحلقة
+00C6|capital letter ae|حرف كبير Æ
+00C7|capital letter C with cedilla|حرف كبير C بسديلة
+00C8|capital letter E with grave|حرف كبير E بنبرة مخفضة
+00C9|capital letter E with acute|حرف كبير E بنبرة حادة
+00CA|capital letter E with circumflex|حرف كبير E بقبعة
+00CB|capital letter E with two dots, umlaut|حرف كبير E بنقطتين
+00CC|capital letter I with grave|حرف كبير I بنبرة مخفضة
+00CD|capital letter I with acute|حرف كبير I بنبرة حادة
+00CE|capital letter I with circumflex|حرف كبير I بقبعة
+00CF|capital letter I with two dots, umlaut|حرف كبير I بنقطتين
+00D0|capital letter eth|حرف كبير إث
+00D1|capital letter N with tilde|حرف كبير N بمدة
+00D2|capital letter O with grave|حرف كبير O بنبرة مخفضة
+00D3|capital letter O with acute|حرف كبير O بنبرة حادة
+00D4|capital letter O with circumflex|حرف كبير O بقبعة
+00D5|capital letter O with tilde|حرف كبير O بمدة
+00D6|capital letter O with two dots, umlaut|حرف كبير O بنقطتين
+00D8|capital letter O with stroke|حرف كبير O بشرطة
+00D9|capital letter U with grave|حرف كبير U بنبرة مخفضة
+00DA|capital letter U with acute|حرف كبير U بنبرة حادة
+00DB|capital letter U with circumflex|حرف كبير U بقبعة
+00DC|capital letter U with two dots, umlaut|حرف كبير U بنقطتين
+00DD|capital letter Y with acute|حرف كبير Y بنبرة حادة
+00DE|capital letter thorn|حرف كبير ثورن
+00DF|small letter sharp s, eszett|حرف صغير إس الألمانية
+00E0|small letter a with grave|حرف صغير a بنبرة مخفضة
+00E1|small letter a with acute|حرف صغير a بنبرة حادة
+00E2|small letter a with circumflex|حرف صغير a بقبعة
+00E3|small letter a with tilde|حرف صغير a بمدة
+00E4|small letter a with two dots, umlaut|حرف صغير a بنقطتين
+00E5|small letter a with ring|حرف صغير a بحلقة
+00E6|small letter ae|حرف صغير æ
+00E7|small letter c with cedilla|حرف صغير c بسديلة
+00E8|small letter e with grave|حرف صغير e بنبرة مخفضة
+00E9|small letter e with acute|حرف صغير e بنبرة حادة
+00EA|small letter e with circumflex|حرف صغير e بقبعة
+00EB|small letter e with two dots, umlaut|حرف صغير e بنقطتين
+00EC|small letter i with grave|حرف صغير i بنبرة مخفضة
+00ED|small letter i with acute|حرف صغير i بنبرة حادة
+00EE|small letter i with circumflex|حرف صغير i بقبعة
+00EF|small letter i with two dots, umlaut|حرف صغير i بنقطتين
+00F0|small letter eth|حرف صغير إث
+00F1|small letter n with tilde|حرف صغير n بمدة
+00F2|small letter o with grave|حرف صغير o بنبرة مخفضة
+00F3|small letter o with acute|حرف صغير o بنبرة حادة
+00F4|small letter o with circumflex|حرف صغير o بقبعة
+00F5|small letter o with tilde|حرف صغير o بمدة
+00F6|small letter o with two dots, umlaut|حرف صغير o بنقطتين
+00F8|small letter o with stroke|حرف صغير o بشرطة
+00F9|small letter u with grave|حرف صغير u بنبرة مخفضة
+00FA|small letter u with acute|حرف صغير u بنبرة حادة
+00FB|small letter u with circumflex|حرف صغير u بقبعة
+00FC|small letter u with two dots, umlaut|حرف صغير u بنقطتين
+00FD|small letter y with acute|حرف صغير y بنبرة حادة
+00FE|small letter thorn|حرف صغير ثورن
+00FF|small letter y with two dots, umlaut|حرف صغير y بنقطتين
+0100|capital letter A with macron|حرف كبير A بخط علوي
+0101|small letter a with macron|حرف صغير a بخط علوي
+0102|capital letter A with breve|حرف كبير A بقوس قصير
+0103|small letter a with breve|حرف صغير a بقوس قصير
+0104|capital letter A with ogonek|حرف كبير A بذيل
+0105|small letter a with ogonek|حرف صغير a بذيل
+0106|capital letter C with acute|حرف كبير C بنبرة حادة
+0107|small letter c with acute|حرف صغير c بنبرة حادة
+0108|capital letter C with circumflex|حرف كبير C بقبعة
+0109|small letter c with circumflex|حرف صغير c بقبعة
+010A|capital letter C with dot above|حرف كبير C بنقطة علوية
+010B|small letter c with dot above|حرف صغير c بنقطة علوية
+010C|capital letter C with caron|حرف كبير C بعلامة كارون
+010D|small letter c with caron|حرف صغير c بعلامة كارون
+010E|capital letter D with caron|حرف كبير D بعلامة كارون
+010F|small letter d with caron|حرف صغير d بعلامة كارون
+0110|capital letter D with stroke|حرف كبير D بشرطة
+0111|small letter d with stroke|حرف صغير d بشرطة
+0112|capital letter E with macron|حرف كبير E بخط علوي
+0113|small letter e with macron|حرف صغير e بخط علوي
+0114|capital letter E with breve|حرف كبير E بقوس قصير
+0115|small letter e with breve|حرف صغير e بقوس قصير
+0116|capital letter E with dot above|حرف كبير E بنقطة علوية
+0117|small letter e with dot above|حرف صغير e بنقطة علوية
+0118|capital letter E with ogonek|حرف كبير E بذيل
+0119|small letter e with ogonek|حرف صغير e بذيل
+011A|capital letter E with caron|حرف كبير E بعلامة كارون
+011B|small letter e with caron|حرف صغير e بعلامة كارون
+011C|capital letter G with circumflex|حرف كبير G بقبعة
+011D|small letter g with circumflex|حرف صغير g بقبعة
+011E|capital letter G with breve|حرف كبير G بقوس قصير
+011F|small letter g with breve|حرف صغير g بقوس قصير
+0120|capital letter G with dot above|حرف كبير G بنقطة علوية
+0121|small letter g with dot above|حرف صغير g بنقطة علوية
+0122|capital letter G with cedilla|حرف كبير G بسديلة
+0123|small letter g with cedilla|حرف صغير g بسديلة
+0124|capital letter H with circumflex|حرف كبير H بقبعة
+0125|small letter h with circumflex|حرف صغير h بقبعة
+0126|capital letter H with stroke|حرف كبير H بشرطة
+0127|small letter h with stroke|حرف صغير h بشرطة
+0128|capital letter I with tilde|حرف كبير I بمدة
+0129|small letter i with tilde|حرف صغير i بمدة
+012A|capital letter I with macron|حرف كبير I بخط علوي
+012B|small letter i with macron|حرف صغير i بخط علوي
+012C|capital letter I with breve|حرف كبير I بقوس قصير
+012D|small letter i with breve|حرف صغير i بقوس قصير
+012E|capital letter I with ogonek|حرف كبير I بذيل
+012F|small letter i with ogonek|حرف صغير i بذيل
+0130|capital letter I with dot above|حرف كبير I بنقطة علوية
+0131|small letter dotless i|حرف صغير i بلا نقطة
+0134|capital letter J with circumflex|حرف كبير J بقبعة
+0135|small letter j with circumflex|حرف صغير j بقبعة
+0136|capital letter K with cedilla|حرف كبير K بسديلة
+0137|small letter k with cedilla|حرف صغير k بسديلة
+0139|capital letter L with acute|حرف كبير L بنبرة حادة
+013A|small letter l with acute|حرف صغير l بنبرة حادة
+013B|capital letter L with cedilla|حرف كبير L بسديلة
+013C|small letter l with cedilla|حرف صغير l بسديلة
+013D|capital letter L with caron|حرف كبير L بعلامة كارون
+013E|small letter l with caron|حرف صغير l بعلامة كارون
+0141|capital letter L with stroke|حرف كبير L بشرطة
+0142|small letter l with stroke|حرف صغير l بشرطة
+0143|capital letter N with acute|حرف كبير N بنبرة حادة
+0144|small letter n with acute|حرف صغير n بنبرة حادة
+0145|capital letter N with cedilla|حرف كبير N بسديلة
+0146|small letter n with cedilla|حرف صغير n بسديلة
+0147|capital letter N with caron|حرف كبير N بعلامة كارون
+0148|small letter n with caron|حرف صغير n بعلامة كارون
+014C|capital letter O with macron|حرف كبير O بخط علوي
+014D|small letter o with macron|حرف صغير o بخط علوي
+014E|capital letter O with breve|حرف كبير O بقوس قصير
+014F|small letter o with breve|حرف صغير o بقوس قصير
+0150|capital letter O with double acute|حرف كبير O بنبرتين حادتين
+0151|small letter o with double acute|حرف صغير o بنبرتين حادتين
+0152|capital ligature oe|حرف كبير Œ
+0153|small ligature oe|حرف صغير œ
+0154|capital letter R with acute|حرف كبير R بنبرة حادة
+0155|small letter r with acute|حرف صغير r بنبرة حادة
+0156|capital letter R with cedilla|حرف كبير R بسديلة
+0157|small letter r with cedilla|حرف صغير r بسديلة
+0158|capital letter R with caron|حرف كبير R بعلامة كارون
+0159|small letter r with caron|حرف صغير r بعلامة كارون
+015A|capital letter S with acute|حرف كبير S بنبرة حادة
+015B|small letter s with acute|حرف صغير s بنبرة حادة
+015C|capital letter S with circumflex|حرف كبير S بقبعة
+015D|small letter s with circumflex|حرف صغير s بقبعة
+015E|capital letter S with cedilla|حرف كبير S بسديلة
+015F|small letter s with cedilla|حرف صغير s بسديلة
+0160|capital letter S with caron|حرف كبير S بعلامة كارون
+0161|small letter s with caron|حرف صغير s بعلامة كارون
+0162|capital letter T with cedilla|حرف كبير T بسديلة
+0163|small letter t with cedilla|حرف صغير t بسديلة
+0164|capital letter T with caron|حرف كبير T بعلامة كارون
+0165|small letter t with caron|حرف صغير t بعلامة كارون
+0166|capital letter T with stroke|حرف كبير T بشرطة
+0167|small letter t with stroke|حرف صغير t بشرطة
+0168|capital letter U with tilde|حرف كبير U بمدة
+0169|small letter u with tilde|حرف صغير u بمدة
+016A|capital letter U with macron|حرف كبير U بخط علوي
+016B|small letter u with macron|حرف صغير u بخط علوي
+016C|capital letter U with breve|حرف كبير U بقوس قصير
+016D|small letter u with breve|حرف صغير u بقوس قصير
+016E|capital letter U with ring|حرف كبير U بحلقة
+016F|small letter u with ring|حرف صغير u بحلقة
+0170|capital letter U with double acute|حرف كبير U بنبرتين حادتين
+0171|small letter u with double acute|حرف صغير u بنبرتين حادتين
+0172|capital letter U with ogonek|حرف كبير U بذيل
+0173|small letter u with ogonek|حرف صغير u بذيل
+0174|capital letter W with circumflex|حرف كبير W بقبعة
+0175|small letter w with circumflex|حرف صغير w بقبعة
+0176|capital letter Y with circumflex|حرف كبير Y بقبعة
+0177|small letter y with circumflex|حرف صغير y بقبعة
+0178|capital letter Y with two dots, umlaut|حرف كبير Y بنقطتين
+0179|capital letter Z with acute|حرف كبير Z بنبرة حادة
+017A|small letter z with acute|حرف صغير z بنبرة حادة
+017B|capital letter Z with dot above|حرف كبير Z بنقطة علوية
+017C|small letter z with dot above|حرف صغير z بنقطة علوية
+017D|capital letter Z with caron|حرف كبير Z بعلامة كارون
+017E|small letter z with caron|حرف صغير z بعلامة كارون
+1E0C|capital letter D with dot below|حرف كبير D بنقطة سفلية
+1E0D|small letter d with dot below|حرف صغير d بنقطة سفلية
+1E24|capital letter H with dot below|حرف كبير H بنقطة سفلية
+1E25|small letter h with dot below|حرف صغير h بنقطة سفلية
+1E62|capital letter S with dot below|حرف كبير S بنقطة سفلية
+1E63|small letter s with dot below|حرف صغير s بنقطة سفلية
+1E6C|capital letter T with dot below|حرف كبير T بنقطة سفلية
+1E6D|small letter t with dot below|حرف صغير t بنقطة سفلية
+1E92|capital letter Z with dot below|حرف كبير Z بنقطة سفلية
+1E93|small letter z with dot below|حرف صغير z بنقطة سفلية
+0259|small letter schwa|حرف صغير شوا

@@ -148,12 +148,15 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
             | '\u{64b}'..='\u{65f}'
             | '\u{670}'
             | '\u{6d6}'..='\u{6ed}'
-            | 'ـ' => {
+            | 'ـ'
+            // Where a word may be divided.
+            | '\u{ad}' => {
                 if let Some(pair) = offsets.last_mut() {
                     pair.1 = end
                 }
                 continue;
             }
+            '\u{2011}' => '-',
             '٠'..='٩' | '۰'..='۹' => char::from(b'0' + (c as u32 % 16) as u8),
             _ => c,
         };

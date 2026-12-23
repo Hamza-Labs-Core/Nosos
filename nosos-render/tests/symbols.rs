@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Signs of Wingdings and the like, fixed hyphens and optional ones: read,
+//! drawn without those fonts, exported, and kept by a save.
+#![cfg(feature = "bundled-fonts")]
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession, RunFormatPatch},
+    layout, parse,
+    write::{export_text, write_docx, ExportFormat},
+    Item, Page,
+};
+use nosos_text::{ttf_parser::GlyphId, Glyph};
+use std::io::{Cursor, Read, Write};
+
+fn package(parts: &[(&str, String)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn docx(body: &str) -> Vec<u8> {
+    package(&[(
+        "word/document.xml",
+        format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        ),
+    )])
+}
+/// Each piece of text on the page: its baseline and its glyphs.
+fn pieces(page: &Page) -> Vec<(f32, Vec<Glyph>)> {
+    page.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { origin, glyphs, .. } => Some((origin[1], glyphs.clone())),
+            _ => None,
+        })
+        .collect()
+}
+fn glyph(g: &Glyph, c: char) -> bool {
+    g.font.try_face().unwrap().glyph_index(c) == Some(GlyphId(g.id))
+}
+fn xml(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    zip::ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+fn page(body: &str) -> Page {
+    let doc = parse(&docx(&format!("<w:p>{body}</w:p>"))).unwrap();
+    layout(&doc).unwrap().remove(0)
+}
+fn all(page: &Page) -> Vec<Glyph> {
+    pieces(page).into_iter().flat_map(|p| p.1).collect()
+}
+fn sym(font: &str, code: &str) -> String {
+    format!(r#"<w:sym w:font="{font}" w:char="{code}"/>"#)
+}
+
+#[test]
+fn signs_are_drawn_without_their_fonts() {
+    for (font, code, sign) in [
+        ("Wingdings", "F0FC", '✔'),
+        ("Wingdings", "fc", '✔'),
+        ("Wingdings 2", "F052", '☑'),
+        ("Wingdings 3", "F070", '▲'),
+        ("Symbol", "F061", 'α'),
+        ("Symbol", "F0A5", '∞'),
+        // A letter of a font that is no symbol font.
+        ("Arial", "0041", 'A'),
+        // Nobody knows what these look like.
+        ("Unknown Signs", "F041", '□'),
+        ("Wingdings", "zz", '□'),
+        ("Wingdings", "D800", '□'),
+    ] {
+        for look in [
+            "",
+            r#"<w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings" w:cs="Wingdings"/></w:rPr>"#,
+        ] {
+            let page = page(&format!("<w:r>{look}{}</w:r>", sym(font, code)));
+            assert_eq!(page.text, format!("{sign}\n"), "{font} {code}");
+            let glyphs = all(&page);
+            assert!(
+                glyphs.len() == 1 && glyph(&glyphs[0], sign),
+                "{font} {code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn letters_in_a_symbol_font_are_drawn_as_signs_and_stay_letters() {
+    let font = |name: &str, text: &str| {
+        format!(
+            r#"<w:r><w:rPr><w:rFonts w:ascii="{name}" w:hAnsi="{name}"/></w:rPr><w:t>{text}</w:t></w:r>"#
+        )
+    };
+    let shown = page(&font("Wingdings", "J&#xF0FC;"));
+    let glyphs = all(&shown);
+    assert!(glyph(&glyphs[0], '☺') && glyph(&glyphs[1], '✔'));
+    assert_eq!(shown.text, "J\u{f0fc}\n");
+    // Arabic beside it stays Arabic, and text in another font is as it was.
+    assert!(glyph(&all(&page(&font("Arial", "J")))[0], 'J'));
+    let body = format!("<w:p>{}</w:p>", font("Symbol", "abc"));
+    let doc = parse(&docx(&body)).unwrap();
+    for format in [
+        ExportFormat::Html,
+        ExportFormat::Markdown,
+        ExportFormat::PlainText,
+    ] {
+        let text = export_text(&doc, format).unwrap();
+        assert!(text.contains("αβχ"), "{text}");
+    }
+}
+
+#[test]
+fn a_fixed_hyphen_holds_its_word_together_and_an_optional_one_shows_at_the_end() {
+    let shown =
+        page("<w:r><w:t>a</w:t><w:noBreakHyphen/><w:t>b</w:t><w:softHyphen/><w:t>c</w:t></w:r>");
+    assert_eq!(shown.text, "a\u{2011}b\u{ad}c\n");
+    let glyphs = all(&shown);
+    assert!(glyph(&glyphs[1], '-') && glyphs[1].advance > 1.);
+    let hyphens = glyphs.iter().filter(|g| glyph(g, '-') && g.advance > 0.);
+    assert_eq!(hyphens.count(), 1, "the optional one is not seen");
+    // Long words, each with a hyphen in the middle.
+    let mut broken = 0;
+    for start in 0..12 {
+        let long = |hyphen: &str| {
+            let word =
+                format!(r#"<w:t>mmmmmmmm</w:t>{hyphen}<w:t xml:space="preserve">mmmmmmmm </w:t>"#);
+            page(&format!(
+                "<w:r><w:t>{}</w:t>{}</w:r>",
+                "i".repeat(start),
+                word.repeat(20)
+            ))
+        };
+        let ends = |page: &Page, c: char| {
+            let lines = page.lines.iter();
+            lines
+                .filter(|l| page.text[l.start..l.start + l.line.range.len()].ends_with(c))
+                .count()
+        };
+        let fixed = long("<w:noBreakHyphen/>");
+        assert!(fixed.lines.len() > 3);
+        assert_eq!(ends(&fixed, '\u{2011}'), 0);
+        let optional = long("<w:softHyphen/>");
+        let seen = all(&optional)
+            .iter()
+            .filter(|g| glyph(g, '-') && g.advance > 0.)
+            .count();
+        assert_eq!(seen, ends(&optional, '\u{ad}'));
+        broken += seen;
+    }
+    assert!(broken > 0);
+}
+
+#[test]
+fn an_edit_beside_a_sign_keeps_it_as_it_is_in_the_file() {
+    let marks = format!(
+        "<w:noBreakHyphen/>{}<w:softHyphen/>",
+        sym("Wingdings", "F0FC")
+    );
+    let source = docx(&format!(
+        r#"<w:p><w:r><w:t>one</w:t>{marks}<w:t>two</w:t></w:r></w:p>"#
+    ));
+    let mut edit = EditSession::open(&source).unwrap();
+    assert!(write_docx(edit.document()).unwrap() == source);
+    // Text before and after, and another look for all of it.
+    edit.insert_text(DocPos::new(0, 0), "x", None, false)
+        .unwrap();
+    let end = edit.paragraph_text(0).unwrap().len();
+    edit.insert_text(DocPos::new(0, end), "y", None, false)
+        .unwrap();
+    let range = DocRange::new(DocPos::new(0, 0), DocPos::new(0, end + 1));
+    let bold = RunFormatPatch {
+        bold: Some(true),
+        ..Default::default()
+    };
+    edit.apply_run_format(range, &bold).unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let body = xml(&saved);
+    for part in [
+        "<w:noBreakHyphen/>",
+        "<w:softHyphen/>",
+        &sym("Wingdings", "F0FC"),
+    ] {
+        assert_eq!(body.matches(part).count(), 1, "{part}: {body}");
+    }
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.paragraph_text(0).unwrap(), "xone\u{2011}✔\u{ad}twoy");
+    // Deleted, it is gone, and undone it is what it was.
+    let at = "xone\u{2011}".len();
+    let sign = DocRange::new(DocPos::new(0, at), DocPos::new(0, at + '✔'.len_utf8()));
+    edit.delete_range(sign).unwrap();
+    assert!(!xml(&write_docx(edit.document()).unwrap()).contains("w:sym"));
+    assert!(edit.undo());
+    assert!(xml(&write_docx(edit.document()).unwrap()).contains(&sym("Wingdings", "F0FC")));
+}
+
+#[test]
+fn hyphens_that_are_typed_are_written_as_word_does() {
+    for source in [None, Some(docx("<w:p><w:r><w:t>ab</w:t></w:r></w:p>"))] {
+        let mut edit = match &source {
+            Some(bytes) => EditSession::open(bytes).unwrap(),
+            None => {
+                let mut edit = EditSession::new_blank(false);
+                edit.insert_text(DocPos::new(0, 0), "ab", None, false)
+                    .unwrap();
+                edit
+            }
+        };
+        edit.insert_text(DocPos::new(0, 1), "\u{2011}\u{ad}\u{a0}✓", None, false)
+            .unwrap();
+        let saved = write_docx(edit.document()).unwrap();
+        let body = xml(&saved);
+        assert!(body.contains("<w:noBreakHyphen/><w:softHyphen/>"), "{body}");
+        let again = EditSession::open(&saved).unwrap();
+        let text = again.paragraph_text(0).unwrap();
+        assert_eq!(text, "a\u{2011}\u{ad}\u{a0}✓b");
+    }
+}

@@ -2882,6 +2882,8 @@ impl<'a> Placing<'_, 'a> {
         let run = Some((start, properties));
         let (text, xml) = match c {
             '\t' => (false, "<w:tab/>".to_owned()),
+            '\u{2011}' => (false, "<w:noBreakHyphen/>".to_owned()),
+            '\u{ad}' => (false, "<w:softHyphen/>".to_owned()),
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
             _ if new.field.is_some() => (false, page_field(new.format.field, new.field)),

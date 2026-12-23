@@ -271,6 +271,9 @@ impl Font {
         }
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
+        if self.base_id() == SIGNS_ID {
+            return SIGNS.as_ref();
+        }
         if let Some(index) = self.base_id().checked_sub(ALEXANDRIA_BASE) {
             return ALEXANDRIA.get()?.get(usize::from(index));
         }

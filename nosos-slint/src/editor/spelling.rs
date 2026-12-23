@@ -8,7 +8,7 @@ use super::*;
 use crate::{SpellMark, SpellingState};
 use nosos_core::{
     edit::{ParagraphAt, TextMatch},
-    Change,
+    Change, SymbolFont,
 };
 use nosos_spell::{letters, words, Language, Tags};
 use std::{
@@ -212,6 +212,8 @@ fn checked(para: &Paragraph, within: Range<usize>) -> Vec<(Range<usize>, String,
             || format.field.is_some()
             || format.change == Some(Change::Deletion)
             || proof.is_some_and(|p| p.off)
+            // Signs, written with letters.
+            || SymbolFont::named(&format.font).is_some()
         {
             continue;
         }
@@ -220,7 +222,8 @@ fn checked(para: &Paragraph, within: Range<usize>) -> Vec<(Range<usize>, String,
             complex: proof.and_then(|p| p.complex.as_deref()),
         };
         if let Some(language) = Language::of(word.text, tags) {
-            out.push((range, word.text.to_owned(), language))
+            // Where the word may be divided is not part of it.
+            out.push((range, word.text.replace('\u{ad}', ""), language))
         }
     }
     out

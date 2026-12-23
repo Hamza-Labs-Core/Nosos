@@ -653,6 +653,29 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         while ui.get_state().undo && ui.get_state().words > words {
             ui.invoke_dispatch("undo".into(), "".into());
         }
+        // The window of symbols, with a group and with what was searched for.
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("symbols".into(), "".into());
+            ui.set_symbol_group(1);
+            ui.set_symbol_chosen(0);
+            ui.invoke_command("symbols-show".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-symbols-{lang}-{theme}.png")),
+            );
+            ui.set_symbol_query(if lang == "ar" { "سهم" } else { "arrow" }.into());
+            ui.invoke_command("symbols-show".into(), "".into());
+            save(
+                surface,
+                &folder.join(format!("feature-symbols-found-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+        }
         // The footer open on the page with its number, and the page setup.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

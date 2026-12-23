@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The window that finds a character and inserts it, the ones used last, and
+//! Alt+X, which makes a character of its code and the other way round.
+use super::*;
+use crate::SymbolTile;
+use nosos_text::Font;
+use std::sync::LazyLock;
+
+/// There is no character or code to change before the caret.
+pub(super) const NO_CODE: &str = "no character code at the cursor";
+/// The most characters found at a time.
+const FOUND: usize = 300;
+/// The characters used last that are kept.
+const RECENT: usize = 30;
+/// The size of a picture in the window, in logical pixels.
+const SIDE: f32 = 40.;
+
+/// A character in the list, with its names.
+struct Entry {
+    sign: char,
+    names: [&'static str; 2],
+    /// The names in both languages, as they are searched.
+    key: String,
+}
+struct Group {
+    names: [&'static str; 2],
+    entries: Vec<Entry>,
+}
+static GROUPS: LazyLock<Vec<Group>> = LazyLock::new(|| {
+    let mut groups: Vec<Group> = vec![];
+    for line in include_str!("characters.txt").lines() {
+        let mut parts = line.trim_end().split('|');
+        let (Some(code), Some(en), Some(ar)) = (parts.next(), parts.next(), parts.next()) else {
+            continue;
+        };
+        if code.starts_with('#') {
+            groups.push(Group {
+                names: [en, ar],
+                entries: vec![],
+            });
+            continue;
+        }
+        let sign = u32::from_str_radix(code, 16).ok().and_then(char::from_u32);
+        if let (Some(group), Some(sign)) = (groups.last_mut(), sign) {
+            group.entries.push(Entry {
+                sign,
+                names: [en, ar],
+                key: format!(" {}", crate::normalize(&format!("{en} {ar}")).0),
+            })
+        }
+    }
+    groups
+});
+fn entries() -> impl Iterator<Item = &'static Entry> {
+    GROUPS.iter().flat_map(|g| &g.entries)
+}
+
+/// What the window is about.
+#[derive(Default)]
+pub(super) struct Symbols {
+    recent: Vec<char>,
+    /// Pictures of characters, for one size.
+    drawn: HashMap<char, Image>,
+    side: u32,
+}
+
+/// Letters that stand for a character with nothing to see.
+fn abbreviation(sign: char) -> &'static str {
+    match sign {
+        '\u{a0}' => "NBSP",
+        '\u{202f}' => "NNBSP",
+        '\u{ad}' => "SHY",
+        '\u{2002}' => "EN",
+        '\u{2003}' => "EM",
+        '\u{2009}' => "THIN",
+        '\u{200a}' => "HAIR",
+        '\u{200b}' => "ZWSP",
+        '\u{200c}' => "ZWNJ",
+        '\u{200d}' => "ZWJ",
+        '\u{200e}' => "LRM",
+        '\u{200f}' => "RLM",
+        _ => "",
+    }
+}
+/// Whether a character can be in a text at all, and means the same everywhere.
+fn is_text(c: char) -> bool {
+    let code = c as u32;
+    !c.is_control()
+        && !matches!(code, 0xe000..=0xf8ff | 0xfdd0..=0xfdef | 0xfff9..=0xfffc | 0xf0000..)
+        && code & 0xfffe != 0xfffe
+}
+/// The character for what was typed: itself, or its code, as in U+2713.
+fn exact(query: &str) -> Option<char> {
+    let query = query.trim();
+    let mut letters = query.chars();
+    if let (Some(only), None) = (letters.next(), letters.next()) {
+        return Some(only).filter(|c| is_text(*c) && !c.is_ascii_alphanumeric());
+    }
+    let digits = query.strip_prefix("U+").or(query.strip_prefix("u+"));
+    let code = digits.unwrap_or(query);
+    if digits.is_none() && code.len() < 4 || code.starts_with('+') {
+        return None;
+    }
+    let sign = char::from_u32(u32::from_str_radix(code, 16).ok()?)?;
+    Some(sign).filter(|c| is_text(*c))
+}
+/// The characters whose names have words that begin as those typed, the best
+/// first: a name that begins with them, then one where a word does.
+fn found(query: &str) -> Vec<char> {
+    let wanted = crate::normalize(query).0;
+    let words: Vec<String> = wanted.split_whitespace().map(|w| format!(" {w}")).collect();
+    let mut all: Vec<(usize, char)> = entries()
+        .filter(|e| !words.is_empty() && words.iter().all(|w| e.key.contains(w.as_str())))
+        .map(|e| (e.key.find(words[0].as_str()).unwrap_or(0).min(1), e.sign))
+        .collect();
+    all.sort_by_key(|(place, _)| *place);
+    let mut signs: Vec<char> = all.into_iter().map(|(_, sign)| sign).collect();
+    if let Some(sign) = exact(query) {
+        signs.retain(|s| *s != sign);
+        signs.insert(0, sign);
+    }
+    signs.truncate(FOUND);
+    signs
+}
+fn name(sign: char, arabic: bool) -> String {
+    entries().find(|e| e.sign == sign).map_or_else(
+        || {
+            let word = if arabic { "محرف" } else { "Character" };
+            format!("{word} {sign}")
+        },
+        |e| {
+            // Other words to find it by come after it.
+            let full = e.names[usize::from(arabic)];
+            let first = full.split([',', '،']).next().unwrap_or(full);
+            // پ is shown with what it is.
+            let own = first.trim().chars().count() == 1;
+            let shown = if own { full } else { first };
+            let mut letters = shown.trim().chars();
+            letters.next().map_or_else(String::new, |c| {
+                c.to_uppercase().chain(letters).collect::<String>()
+            })
+        },
+    )
+}
+
+/// What Alt+X makes of the end of `text`, and where that begins: a character of
+/// the code there, or the code of the last character. All of a selection has to
+/// be the code or the character.
+fn switched(text: &str, whole: bool) -> Option<(usize, String)> {
+    let digits = text
+        .bytes()
+        .rev()
+        .take(if whole { 9 } else { 6 })
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    let begin = text.len() - digits;
+    let prefix = ["U+", "u+"].iter().any(|p| text[..begin].ends_with(p));
+    let read = |count: usize| {
+        let code = u32::from_str_radix(&text[text.len() - count..], 16).ok()?;
+        char::from_u32(code).filter(|c| is_text(*c))
+    };
+    let sign = if whole || prefix {
+        let start = if prefix { begin - 2 } else { begin };
+        read(digits)
+            .filter(|_| (2..=6).contains(&digits) && (start == 0 || !whole))
+            .map(|sign| (start, sign))
+    } else {
+        // Digits may stand right before the code: the longest code of a
+        // character that can be seen, or else all of them.
+        (2..=digits)
+            .rev()
+            .filter_map(|count| Some((text.len() - count, read(count)?)))
+            .find(|(_, sign)| Font::draws(*sign))
+            .or_else(|| Some((begin, read(digits).filter(|_| digits >= 2)?)))
+    };
+    if let Some((start, sign)) = sign {
+        return Some((start, sign.to_string()));
+    }
+    let (start, last) = text.char_indices().next_back()?;
+    ((!whole || start == 0) && is_text(last)).then(|| (start, format!("{:04X}", u32::from(last))))
+}
+
+impl EditorController {
+    pub(super) fn symbol_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
+        match cmd {
+            "symbols" => {
+                self.edit.ensure_editable()?;
+                // Another window may have added some.
+                if let Some(folder) = self.settings.as_deref() {
+                    self.symbols.recent = crate::settings::symbols(folder);
+                }
+                ui.set_symbol_query("".into());
+                ui.set_symbol_group(i32::from(self.symbols.recent.is_empty()));
+                self.show_symbols(ui);
+                ui.set_dialog("symbols".into());
+                Ok(())
+            }
+            "symbol-insert" => {
+                let code = u32::from_str_radix(arg, 16).ok();
+                let sign = code.and_then(char::from_u32).filter(|c| is_text(*c));
+                let sign = sign.ok_or(NO_CODE)?;
+                self.replace_input(self.cursor.range, &sign.to_string(), false)?;
+                ui.set_dialog("".into());
+                self.symbols.recent.retain(|s| *s != sign);
+                self.symbols.recent.insert(0, sign);
+                self.symbols.recent.truncate(RECENT);
+                // Not kept is no reason to refuse the character.
+                if let Some(folder) = self.settings.as_deref() {
+                    crate::settings::keep_symbols(folder, &self.symbols.recent);
+                }
+                Ok(())
+            }
+            _ => self.switch_code(),
+        }
+    }
+
+    /// Fill the window: with a group, or with what was typed.
+    pub(super) fn show_symbols(&mut self, ui: &EditorWindow) {
+        let arabic = ui.get_ui_rtl();
+        let query = ui.get_symbol_query();
+        let group = usize::try_from(ui.get_symbol_group()).unwrap_or(0);
+        let signs: Vec<char> = if !query.trim().is_empty() {
+            found(&query)
+        } else if let Some(group) = group.checked_sub(1).and_then(|i| GROUPS.get(i)) {
+            group.entries.iter().map(|e| e.sign).collect()
+        } else {
+            self.symbols.recent.clone()
+        };
+        let side = (SIDE * ui.window().scale_factor()).round().clamp(8., 512.) as u32;
+        if self.symbols.side != side {
+            self.symbols.side = side;
+            self.symbols.drawn.clear();
+        }
+        let tiles = signs
+            .into_iter()
+            .map(|sign| SymbolTile {
+                code: format!("{:04X}", u32::from(sign)).into(),
+                name: name(sign, arabic).into(),
+                mark: abbreviation(sign).into(),
+                picture: self.symbol_picture(sign),
+            })
+            .collect();
+        ui.set_symbol_tiles(model(tiles));
+        let recent = if arabic { "الأخيرة" } else { "Recent" };
+        let names = GROUPS.iter().map(|g| g.names[usize::from(arabic)]);
+        let names = std::iter::once(recent).chain(names).map(Into::into);
+        ui.set_symbol_groups(model(names.collect()));
+        ui.set_symbol_chosen(0);
+    }
+
+    fn symbol_picture(&mut self, sign: char) -> Image {
+        if !abbreviation(sign).is_empty() {
+            return Image::default();
+        }
+        let side = self.symbols.side;
+        let draw = || {
+            // A mark stands on a letter: here, on a dotted circle.
+            let mut text = String::new();
+            if UnicodeSegmentation::graphemes(format!("a{sign}").as_str(), true).count() == 1 {
+                text.push('◌')
+            }
+            text.push(sign);
+            let map = nosos_render::sign(&text, side);
+            map.map_or_else(Image::default, |map| {
+                let (w, h) = (map.width(), map.height());
+                let pixels = crate::Pixels::clone_from_slice(map.data(), w, h);
+                Image::from_rgba8_premultiplied(pixels)
+            })
+        };
+        // Codes that were typed may be of any character.
+        if self.symbols.drawn.len() > 2_000 {
+            self.symbols.drawn.clear();
+        }
+        self.symbols.drawn.entry(sign).or_insert_with(draw).clone()
+    }
+
+    fn switch_code(&mut self) -> Result<()> {
+        let (start, end) = self.cursor.range.ordered();
+        if start.block != end.block {
+            return Err(NO_CODE);
+        }
+        let text = self.text()?;
+        let whole = !self.cursor.range.is_collapsed();
+        let from = if whole { start.offset } else { 0 };
+        let piece = text.get(from..end.offset).ok_or(NO_CODE)?;
+        let (at, with) = switched(piece, whole).ok_or(NO_CODE)?;
+        let range = DocRange {
+            anchor: DocPos::new(start.block, from + at),
+            focus: end,
+        };
+        self.replace_input(range, &with, false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_character_of_the_list_can_be_seen_and_has_its_names() {
+        let mut seen = std::collections::HashSet::new();
+        assert_eq!(GROUPS.len(), 11);
+        for entry in entries() {
+            let sign = entry.sign;
+            assert!(seen.insert(sign), "{sign} is there twice");
+            assert!(is_text(sign));
+            let hidden = !abbreviation(sign).is_empty() || sign == '\u{2011}';
+            assert!(hidden || Font::draws(sign), "no font has {sign}");
+            for (name, arabic) in entry.names.into_iter().zip([false, true]) {
+                assert!(!name.trim().is_empty());
+                let letters = name.chars().any(|c| ('\u{620}'..='\u{64a}').contains(&c));
+                assert_eq!(letters, arabic, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_codes_and_the_character_itself_find_it() {
+        for (query, sign) in [
+            ("check mark", '✓'),
+            ("CHECK", '✓'),
+            ("علامة صح", '✓'),
+            ("شدة", '\u{651}'),
+            ("فاصلة عربية", '،'),
+            ("قوس قرآني", '﴾'),
+            ("2713", '✓'),
+            ("U+20AC", '€'),
+            ("u+1f600", '😀'),
+            ("€", '€'),
+            ("non-breaking hyphen", '\u{2011}'),
+            ("alpha", 'α'),
+        ] {
+            assert_eq!(found(query).first(), Some(&sign), "{query}");
+        }
+        assert!(found("arrow").len() > 15);
+        for nothing in [
+            "", "  ", "zzzz", "U+D800", "U+110000", "U+0007", "+123", "U+E000",
+        ] {
+            assert!(found(nothing).is_empty(), "{nothing}");
+        }
+        assert_eq!(name('✓', false), "Check mark");
+        assert_eq!(name('✓', true), "علامة صح");
+    }
+
+    #[test]
+    fn a_code_and_its_character_take_each_others_place() {
+        for (text, whole, result) in [
+            ("tick 2713", false, Some((5, "✓"))),
+            ("U+2713", false, Some((0, "✓"))),
+            ("12713", false, Some((1, "✓"))),
+            ("see 1F600", false, Some((4, "😀"))),
+            ("✓", false, Some((0, "2713"))),
+            ("a", false, Some((0, "0061"))),
+            ("0061", false, Some((0, "a"))),
+            ("شَ", false, Some((2, "064E"))),
+            ("😀", false, Some((0, "1F600"))),
+            ("2713", true, Some((0, "✓"))),
+            ("U+2713", true, Some((0, "✓"))),
+            ("€", true, Some((0, "20AC"))),
+            // Several characters, or none that can be written.
+            ("tick 2713", true, None),
+            ("ab✓", true, None),
+            ("", false, None),
+            ("\u{fffc}", false, None),
+            ("a\t", false, None),
+        ] {
+            let result = result.map(|(at, text): (usize, &str)| (at, text.to_owned()));
+            assert_eq!(switched(text, whole), result, "{text}");
+        }
+    }
+}
