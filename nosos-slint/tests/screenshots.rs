@@ -474,7 +474,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             assert!(ui.get_picture().shown, "{}", ui.get_notice());
             let side = if lang == "ar" { "left" } else { "right" };
             ui.invoke_dispatch(format!("picture-{side}").into(), "".into());
-            ui.invoke_dispatch("picture-centimetres".into(), "4.5".into());
+            ui.invoke_dispatch("picture-centimeters".into(), "4.5".into());
             CLOCK.set(CLOCK.get() + Duration::from_millis(400));
             save(
                 surface,

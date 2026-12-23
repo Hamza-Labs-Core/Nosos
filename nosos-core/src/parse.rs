@@ -1365,7 +1365,7 @@ impl<'a> Reader<'a> {
                         w.unwrap_or(72.).clamp(1., 100_000.),
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
-                    let factor = (1024. / w.max(h)).min(1.);
+                    let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
                     let locked = !(self.word
                         && self.main
                         && factor == 1.
@@ -1394,6 +1394,7 @@ impl<'a> Reader<'a> {
                         side: side.map(|(side, _)| side),
                         alt: alt.into(),
                         locked,
+                        cropped: crate::drawing::cropped(n),
                         source: target,
                         data,
                         width: w * factor,

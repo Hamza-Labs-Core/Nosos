@@ -105,6 +105,38 @@ impl Pager<'_> {
         Ok(())
     }
 
+    /// A paragraph with deep indents may have too little room beside a picture
+    /// that others stand beside. Its text goes under that picture.
+    fn clear_narrow(&mut self, p: &Paragraph) {
+        let f = &p.format;
+        let lead = f.indent[0].max(0.) + f.indent[2].max(0.);
+        let end = f.indent[1].max(0.);
+        let room = |[left, right]: [f32; 2]| {
+            let ltr = self.width - left.max(lead) - right.max(end);
+            let rtl = self.width - left.max(end) - right.max(lead);
+            match f.bidi {
+                Some(true) => rtl,
+                Some(false) => ltr,
+                None => ltr.min(rtl),
+            }
+        };
+        let narrow: Vec<bool> = self
+            .bands
+            .iter()
+            .map(|b| room(self.taken(b.top, b.bottom - b.top)) < NARROWEST)
+            .collect();
+        let mut narrow = narrow.into_iter();
+        let mut under = vec![];
+        self.bands.retain(|b| {
+            let goes = narrow.next().unwrap_or(false);
+            if goes {
+                under.push((b.top, b.bottom))
+            }
+            !goes
+        });
+        self.exclusions.extend(under)
+    }
+
     /// Place a paragraph's pictures at the sides, and break its lines again
     /// where one stands beside them. `rows` are its lines in the full column,
     /// and the lines given back, if any, take their place.
@@ -116,6 +148,7 @@ impl Pager<'_> {
         if sided(p) {
             self.side_pictures(p)?;
         }
+        self.clear_narrow(p);
         if self.bands.is_empty() {
             return Ok(None);
         }
@@ -231,6 +264,29 @@ mod tests {
                 beside >= 4 && under >= 2,
                 "{side:?} {rtl}: {beside} {under}"
             );
+        }
+    }
+
+    #[test]
+    fn deep_indents_put_the_text_under_the_picture() {
+        for (side, rtl) in [
+            (Side::Left, false),
+            (Side::Right, false),
+            (Side::Left, true),
+        ] {
+            let mut doc = document(side, rtl, 100.);
+            let room = doc.section.width - doc.section.margins[1] - doc.section.margins[3];
+            for block in &mut doc.blocks {
+                if let Block::Paragraph(p) = block {
+                    p.format.indent = [room / 2. - 30., room / 2. - 60., 0.];
+                }
+            }
+            let pages = layout(&doc).unwrap();
+            let rect = picture(&pages[0]);
+            for line in &pages[0].lines {
+                let b = line.bounds;
+                assert!(b.y >= rect.y + rect.h - 0.1, "{side:?} {rtl}: {b:?}");
+            }
         }
     }
 

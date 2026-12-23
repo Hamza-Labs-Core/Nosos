@@ -51,7 +51,7 @@ impl EditSession {
         if crate::drawing::kind(data).is_none() {
             return Err(NOT_A_PICTURE);
         }
-        let sound = |v: f32| (1. ..=1024.).contains(&v);
+        let sound = |v: f32| (1. ..=crate::LONGEST_SIDE).contains(&v);
         if !sound(picture.width) || !sound(picture.height) {
             return Err("invalid selection");
         }
@@ -146,7 +146,8 @@ impl EditSession {
             return Ok(());
         }
         if old.data != picture.data {
-            self.check_picture(&picture, Some(old))?
+            self.check_picture(&picture, Some(old))?;
+            picture.cropped = false
         }
         if at.1.is_some() && picture.side.is_some() && old.side != picture.side {
             return Err(NO_PICTURE_HERE);
@@ -289,6 +290,26 @@ mod tests {
         };
         assert!(s.insert_picture(DocPos::new(0, 1), big).is_err());
         assert!(pictures(&s).is_empty());
+    }
+
+    #[test]
+    fn a_picture_can_fill_the_largest_page() {
+        let mut s = session();
+        let large = Picture {
+            width: 1500.,
+            height: 1100.,
+            ..picture(1)
+        };
+        s.insert_picture(DocPos::new(0, 1), large).unwrap();
+        let mut s = reopened(&s);
+        let found = pictures(&s).remove(0);
+        assert_eq!((found.width, found.height), (1500., 1100.));
+        assert!(!found.locked);
+        let next = Picture {
+            data: Some(png(2)),
+            ..found
+        };
+        s.change_picture((0, None), 1, next).unwrap();
     }
 
     #[test]

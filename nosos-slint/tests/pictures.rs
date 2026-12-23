@@ -127,10 +127,10 @@ fn a_picture_is_put_in_changed_and_saved() {
         section.width - section.margins[1]
     };
     assert!((shown.x + shown.w - doc_width).abs() < 0.5, "{shown:?}");
-    send(&ui, "picture-centimetres", "٤٫٠");
+    send(&ui, "picture-centimeters", "٤٫٠");
     assert_eq!(ui.get_picture().width, "4.0");
-    send(&ui, "picture-centimetres", "wide");
-    assert!(ui.get_notice().contains("centimetres"));
+    send(&ui, "picture-centimeters", "wide");
+    assert!(ui.get_notice().contains("centimeters"));
     // The corner was dragged half as far again.
     send(
         &ui,
@@ -191,6 +191,44 @@ fn a_picture_is_put_in_changed_and_saved() {
         send(&ui, "undo", "");
     }
     assert!(!ui.get_state().dirty);
+}
+
+#[test]
+fn a_picture_behind_the_text_goes_beside_its_paragraph() {
+    let mut doc = document(vec![text("First"), text("Second"), text("Third")]);
+    let data = std::fs::read(&File::picture("behind.png", 40, 20).0).unwrap();
+    if let Block::Paragraph(p) = &mut doc.blocks[2] {
+        p.runs.insert(
+            0,
+            Run {
+                text: "\u{fffc}".into(),
+                format: Default::default(),
+                picture: Some(Picture {
+                    data: Some(data.into()),
+                    anchor: Some([60., 500.]),
+                    width: 40.,
+                    height: 20.,
+                    cropped: true,
+                    ..Default::default()
+                }),
+            },
+        )
+    }
+    let (ui, editor) = show(EditSession::from_document(doc));
+    ui.invoke_dispatch("block".into(), "2".into());
+    ui.invoke_select_offsets(0, 3);
+    assert!(ui.get_picture().shown);
+    send(&ui, "picture-left", "");
+    let shown = ui.get_picture();
+    assert_eq!(shown.side, "left");
+    assert!(shown.y < 250., "{shown:?}");
+    // A picture in the place of a cropped one says what became of the crop.
+    let file = File::picture("whole.png", 60, 30);
+    send(&ui, "picture-replace", "");
+    send(&ui, "write", file.path());
+    assert!(ui.get_notice().contains("cropped"), "{}", ui.get_notice());
+    let now = pictures(editor.borrow().session().document());
+    assert!(!now[0].cropped && now[0].side == Some(Side::Left));
 }
 
 #[test]

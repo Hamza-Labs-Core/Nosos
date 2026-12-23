@@ -20,7 +20,7 @@ pub(super) const NONE_OPEN: &str = "no header or footer is open";
 /// What was typed is no length.
 pub(super) const BAD_LENGTH: &str = "not a length for a page";
 
-/// Points in a centimetre.
+/// Points in a centimeter.
 const CM: f32 = 72. / 2.54;
 /// The kinds of paper to choose from, in points, upright.
 const PAPERS: [[f32; 2]; 5] = [
@@ -107,14 +107,14 @@ fn arabic_fields<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Option<
         .map(|r| r.text.chars().any(|c| matches!(c, '٠'..='٩' | '۰'..='۹')))
 }
 
-/// A length in centimetres, without needless zeros.
+/// A length in centimeters, without needless zeros.
 fn shown(points: f32) -> String {
     let text = format!("{:.2}", points / CM);
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
 fn length(typed: &str) -> Result<f32> {
-    pictures::centimetres(typed)
+    pictures::centimeters(typed)
         .map(|v| v * CM)
         .ok_or(BAD_LENGTH)
 }

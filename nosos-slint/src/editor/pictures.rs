@@ -18,6 +18,8 @@ use std::{
 
 /// The picture is large and is made ready while the window goes on.
 pub(super) const PREPARING: &str = "the picture is being prepared";
+/// The picture that was replaced was cropped, and the new one is not.
+pub(super) const CROP_GONE: &str = "the crop was removed";
 /// The command is about a picture, and none is chosen.
 pub(super) const NONE_CHOSEN: &str = "no picture is chosen";
 /// What was typed is no width a picture can have.
@@ -25,7 +27,7 @@ pub(super) const BAD_WIDTH: &str = "not a width for a picture";
 
 /// The character that stands for a picture in the text.
 const MARK: usize = '\u{fffc}'.len_utf8();
-/// Points in a centimetre.
+/// Points in a centimeter.
 const CM: f32 = 72. / 2.54;
 /// A pixel of a picture is this many points, as on a screen at full size.
 const PIXEL: f32 = 0.75;
@@ -57,8 +59,8 @@ fn print(width: usize, height: usize, pixels: &[u8]) -> u64 {
     hash.finish()
 }
 
-/// A length in centimetres, however its digits and its point are written.
-pub(super) fn centimetres(typed: &str) -> Option<f32> {
+/// A length in centimeters, however its digits and its point are written.
+pub(super) fn centimeters(typed: &str) -> Option<f32> {
     let plain: String = typed
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -337,7 +339,11 @@ impl EditorController {
                 let wide = picture.width;
                 (picture.width, picture.height) = self.fitted(at.0, wide, height * wide / width);
                 picture.data = Some(photo.data);
+                let cropped = picture.cropped;
                 self.edit.change_picture(at, offset, picture)?;
+                if cropped {
+                    self.hint = Some(CROP_GONE)
+                }
                 self.choose(at, offset);
                 Ok(())
             }
@@ -542,19 +548,23 @@ impl EditorController {
                 picture.anchor = None;
             })?,
             "picture-left" | "picture-right" => self.change(|_, picture| {
+                // Where it stood on the page says nothing about its place
+                // beside the text.
+                if picture.side.is_none() {
+                    picture.anchor = Some([0.; 2])
+                }
                 picture.side = Some(if cmd == "picture-left" {
                     Side::Left
                 } else {
                     Side::Right
                 });
-                picture.anchor = picture.anchor.or(Some([0.; 2]));
             })?,
             "picture-width" => {
                 let width = arg.parse().map_err(|_| BAD_WIDTH)?;
                 self.set_width(width)?
             }
-            "picture-centimetres" => {
-                let width = centimetres(arg).filter(|w| *w > 0.).ok_or(BAD_WIDTH)?;
+            "picture-centimeters" => {
+                let width = centimeters(arg).filter(|w| *w > 0.).ok_or(BAD_WIDTH)?;
                 self.set_width(width * CM)?
             }
             "picture-delete" => self.remove_picture()?,
@@ -582,7 +592,7 @@ mod tests {
             ("0", Some(0.)),
             ("inf", None),
         ] {
-            assert_eq!(centimetres(typed), value, "{typed}");
+            assert_eq!(centimeters(typed), value, "{typed}");
         }
     }
 

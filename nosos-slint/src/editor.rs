@@ -436,13 +436,17 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "يجري تجهيز الصورة، وستظهر بعد لحظات.",
             "Preparing the picture. It will appear in a moment.",
         ),
+        pictures::CROP_GONE => (
+            "كانت الصورة السابقة مقتصة. تظهر الصورة الجديدة كاملة.",
+            "The old picture was cropped. The new one is shown whole.",
+        ),
         pictures::NONE_CHOSEN => (
             "انقر صورة في المستند أولًا.",
             "Click a picture in the document first.",
         ),
         pictures::BAD_WIDTH => (
             "اكتب العرض بالسنتيمتر، مثل 8.5.",
-            "Type the width in centimetres, such as 8.5.",
+            "Type the width in centimeters, such as 8.5.",
         ),
         pages::NO_BREAK_HERE => (
             "لا يوضع فاصل صفحة في الترويسة أو التذييل.",
@@ -458,7 +462,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         ),
         pages::BAD_LENGTH => (
             "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
-            "Type the lengths in centimetres, such as 2.5.",
+            "Type the lengths in centimeters, such as 2.5.",
         ),
         nosos_core::edit::NO_ROOM => (
             "لا تترك هذه الهوامش مكانًا للنص، أو أن حجم الورق غير مناسب. جرّب قيمًا أخرى.",
@@ -473,8 +477,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
-            "This match can't be edited here. To change a header or footer, double-click it, or use Replace all.",
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
+            "This match can't be edited here, such as text in a note or a comment, or text deleted in review. To change a header or footer, double-click it, or use Replace all.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -1098,7 +1102,9 @@ impl EditorController {
                 }
                 let pick = c.borrow().picture_picker(&cmd);
                 if let Some(pick) = pick.filter(|_| !c.borrow().is_update_installing(&ui)) {
+                    picker.set(true);
                     picked = pick(ui.get_ui_rtl());
+                    picker.set(false);
                     if picked.is_none() {
                         return;
                     }
@@ -2290,11 +2296,9 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.iter().any(|run| {
-                    run.picture.is_some()
-                        || run.format.link.is_some()
-                        || run.format.generated_marker
-                })
+                || p.runs
+                    .iter()
+                    .any(|run| run.picture.is_some() || run.format.generated_marker)
             {
                 return Err("rich table cells cannot be replaced as plain text");
             }
