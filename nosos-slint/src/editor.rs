@@ -7,6 +7,7 @@ use maktab_kit::{
 };
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
@@ -36,8 +37,10 @@ use super::{
 };
 
 mod links;
+mod pages;
 mod pictures;
 mod replace;
+mod spelling;
 use super::matching::Query;
 
 /// How often unsaved work is copied for recovery, when it changed.
@@ -202,6 +205,10 @@ pub struct EditorController {
     copy_folder: Option<PathBuf>,
     /// Why the last save was refused, or what it left beside the file.
     save_refused: Option<Refused>,
+    /// Why the document could not be written into its own file.
+    unwritten: Option<&'static str>,
+    /// The copy that is offered then, or that was restored.
+    copy: Option<PlainCopy>,
     /// The version an interrupted save left beside the file.
     interrupted: Option<maktab_kit::store::Recovered>,
     /// The document is signed, and the user was told what an edit does.
@@ -234,6 +241,8 @@ pub struct EditorController {
     /// What the open link dialog is about.
     linking: Option<links::Linking>,
     photos: pictures::Photos,
+    margins: pages::Margins,
+    spelling: spelling::Spelling,
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
@@ -289,6 +298,11 @@ pub(crate) const INSTALL_DIR_SAVE_ERROR: &str = "cannot save inside install dire
 
 /// No recovery copy can be kept. The notice says why.
 const NO_COPY: &str = "no recovery copy";
+/// The file cannot take the changes, so a copy is offered.
+const COPY_OFFERED: &str = "a copy can be saved";
+const COPY_SAVED: &str = "a copy was saved";
+/// What was restored is a new file, as the old one could not take the changes.
+const COPY_RESTORED: &str = "a copy was restored";
 /// The document is signed: an edit removes the signature.
 const SIGNED: &str = "the document is signed";
 /// The first edit of a signed document is not made until the user knows.
@@ -321,6 +335,30 @@ const LINK_REFUSED: &str = "the link is not a web or mail address";
 /// Part of the page in view could not be rasterized within budget.
 const PARTIAL_RENDER: &str = "partial render";
 
+/// What a copy lacks, in words.
+fn lost_name(lost: Lost, arabic: bool) -> Option<&'static str> {
+    let (ar, en) = match lost {
+        Lost::Headers => ("الترويسات والتذييلات", "headers and footers"),
+        Lost::Notes => (
+            "مواضع الحواشي والتعليقات (نصها في آخر النسخة)",
+            "the places of notes and comments (their text is at the end)",
+        ),
+        Lost::Changes => ("سجل التغييرات المتعقّبة", "the record of tracked changes"),
+        Lost::Drawings => (
+            "بعض الرسوم والصور أو مواضعها",
+            "some drawings and pictures, or their places",
+        ),
+        Lost::Macros => ("وحدات الماكرو", "macros"),
+        Lost::Styles => (
+            "أنماط الملف وحقول النماذج",
+            "the file's styles and form fields",
+        ),
+        Lost::Formatting => ("التنسيق والجداول", "formatting and tables"),
+        _ => return None,
+    };
+    Some(if arabic { ar } else { en })
+}
+
 fn untitled(arabic: bool) -> &'static str {
     if arabic {
         "بدون عنوان"
@@ -332,6 +370,10 @@ fn untitled(arabic: bool) -> &'static str {
 /// What to tell the user about a save, and about what an edit may not do.
 fn explained(message: &str, arabic: bool) -> Option<&'static str> {
     let (ar, en) = match message {
+        nosos_core::write::REVISION_SAVE_ERROR => (
+            "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا.",
+            "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first.",
+        ),
         store::CHANGED_ERROR => (
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
@@ -357,6 +399,30 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
         ),
+        spelling::NO_MISTAKES => (
+            "لا توجد كلمات أخرى تحتاج إلى مراجعة إملائية.",
+            "There are no more words to check for spelling.",
+        ),
+        spelling::NO_MISTAKES_IN_MARGIN => (
+            "انتهت مراجعة الترويسة أو التذييل المفتوح فقط. أغلقه لمراجعة نص المستند.",
+            "Only this header or footer was checked, and it has no more words to check. Close it to check the text of the document.",
+        ),
+        spelling::SEARCHING => (
+            "يجري البحث عن الكلمة التالية…",
+            "Looking for the next word…",
+        ),
+        spelling::FIXED_WORD => (
+            "لا يمكن تعديل هذه الكلمة هنا.",
+            "This word can't be changed here.",
+        ),
+        crate::settings::WORDS_NOT_KEPT => (
+            "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
+            "Your dictionary could not be saved. The change holds in this window only.",
+        ),
+        crate::settings::SPELLING_NOT_KEPT => (
+            "تعذّر حفظ هذا الاختيار. يسري في هذه النافذة فقط.",
+            "This choice could not be saved. It holds in this window only.",
+        ),
         crate::settings::AUTHOR_NOT_KEPT => (
             "تعذّر حفظ اسم المؤلف. سيبقى الاسم السابق ظاهرًا مع التغييرات المتعقّبة.",
             "Couldn't save the author name. Tracked changes will still show the previous name.",
@@ -380,6 +446,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         NOT_READ => (
             "تعذّرت قراءة جزء من هذا المستند، لذلك فُتح للقراءة فقط حفاظًا على ملفك.",
             "Part of this document couldn't be read, so it is open read-only to protect your file.",
+        ),
+        COPY_SAVED => (
+            "حُفظت النسخة. ما زالت تغييراتك في هذه النافذة غير محفوظة في ملف المستند نفسه.",
+            "The copy is saved. In this window your changes are still not saved in the document's own file.",
         ),
         NOT_LAID_OUT => (
             "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
@@ -453,13 +523,37 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب العرض بالسنتيمتر، مثل 8.5.",
             "Type the width in centimeters, such as 8.5.",
         ),
+        pages::NO_BREAK_HERE => (
+            "لا يوضع فاصل صفحة في الترويسة أو التذييل.",
+            "A page break can't go in a header or footer.",
+        ),
+        pages::NO_NUMBER_HERE => (
+            "لا يمكن وضع رقم الصفحة هنا. ضع المؤشر في نص الترويسة أو التذييل، خارج الجداول والحقول.",
+            "A page number can't go here. Put the cursor in the text of the header or footer, outside tables and form fields.",
+        ),
+        pages::NONE_OPEN => (
+            "افتح ترويسة أو تذييلًا أولًا: انقر نقرًا مزدوجًا أعلى الصفحة أو أسفلها.",
+            "Open a header or footer first: double-click at the top or bottom of the page.",
+        ),
+        pages::BAD_LENGTH => (
+            "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
+            "Type the lengths in centimeters, such as 2.5.",
+        ),
+        nosos_core::edit::NO_ROOM => (
+            "لا تترك هذه الهوامش مكانًا للنص، أو أن حجم الورق غير مناسب. جرّب قيمًا أخرى.",
+            "These margins leave no room for text, or the paper size can't be used. Try other values.",
+        ),
+        nosos_core::STORY_TOO_TALL => (
+            "الترويسة أو التذييل أطول من أن تتسع له الصفحة.",
+            "The header or footer is too tall for the page.",
+        ),
         nosos_core::edit::NOT_LINKABLE => (
             "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
             "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
-            "This match can't be edited here, such as text in a header, a note or a comment, or text deleted in review.",
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
+            "This match can't be edited here, such as text in a note or a comment, or text deleted in review. To change a header or footer, double-click it, or use Replace all.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -613,6 +707,8 @@ impl EditorController {
             copy_failure: None,
             copy_folder: None,
             save_refused: None,
+            unwritten: None,
+            copy: None,
             interrupted: None,
             signature_told: false,
             signature_removed: false,
@@ -632,6 +728,8 @@ impl EditorController {
             link: None,
             linking: None,
             photos: Default::default(),
+            margins: Default::default(),
+            spelling: Default::default(),
             resume: None,
             desktop: Desktop::default(),
             recent_folder: None,
@@ -724,14 +822,16 @@ impl EditorController {
     /// Where the user is, for the window that shows the document again.
     fn view(&self, ui: &EditorWindow) -> View {
         let place = |at: DocPos| (at.block, at.offset);
+        // A header that is open is closed then: back to the text.
+        let cursor = self.body_cursor();
         View {
             rtl: ui.get_ui_rtl(),
             dark: ui.get_dark(),
             copy: self.protection == Some(Protection::Copy),
             zoom: self.zoom,
-            anchor: place(self.cursor.range.anchor),
-            focus: place(self.cursor.range.focus),
-            cell: self.cursor.cell,
+            anchor: place(cursor.range.anchor),
+            focus: place(cursor.range.focus),
+            cell: cursor.cell,
             page: self.viewed.as_ref().map(|(page, _)| *page),
             scroll: (ui.get_reading_x(), ui.get_reading_y()),
         }
@@ -903,16 +1003,23 @@ impl EditorController {
     /// Copy unsaved work for recovery, or remove a copy that has no use.
     fn keep_copy(&mut self) -> bool {
         let place = self.place().map(Path::to_owned);
-        let Some(recovery) = &mut self.recovery else {
+        if self.recovery.is_none() {
+            return false;
+        }
+        let dirty = self.dirty();
+        let (whole, part) = self.whole();
+        let Some(mut recovery) = self.recovery.take() else {
             return false;
         };
         // A copy that is still on offer is not replaced by a new one.
-        if self.edit.is_dirty() {
-            recovery.copy(&self.edit, place.as_deref(), self.stamp);
+        if dirty {
+            let edit = whole.as_ref().unwrap_or_else(|| self.body());
+            recovery.copy_with(edit, part, place.as_deref(), self.stamp);
         } else {
             recovery.clear();
         }
         let failure = recovery.failed();
+        self.recovery = Some(recovery);
         let warn = failure.is_some() && !self.warned;
         if warn {
             self.warned = true;
@@ -973,14 +1080,22 @@ impl EditorController {
             .source
             .as_deref()
             .and_then(|path| Protection::of(path, found.stamp.is_none()));
+        let lost = found.lost.clone();
         self.recovery = Some(found.adopt());
         self.offers.clear();
         self.introduce();
+        if let Some(lost) = lost {
+            self.copy = Some(PlainCopy {
+                bytes: vec![],
+                lost,
+            });
+            self.hint = Some(COPY_RESTORED);
+        }
         self.go(p0, l0, 0, None, false)
     }
 
     pub fn session(&self) -> &EditSession {
-        &self.edit
+        self.body()
     }
 
     fn is_update_installing(&self, ui: &EditorWindow) -> bool {
@@ -1027,6 +1142,7 @@ impl EditorController {
             }
         });
         ui.set_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_word_list_notices(nosos_spell::NOTICES.into());
         // A file the user opened is a recent one. A passing copy is not, and
         // neither is one an update closed: it is in the list already.
         let recent = self
@@ -1109,6 +1225,17 @@ impl EditorController {
                     }
                     return;
                 }
+                // A word list was read. The rest of the window is as it was.
+                if cmd == "spelling-ready" {
+                    editor.mark_spelling(&ui);
+                    return;
+                }
+                // The words to choose from came.
+                if cmd == "spelling-words" {
+                    editor.take_answers();
+                    ui.set_spelling(editor.spelling_state());
+                    return;
+                }
                 // Do not re-publish the editing state: that would scroll the
                 // viewport back to the caret, even when it is off screen.
                 if cmd == "paper-preview" {
@@ -1141,9 +1268,15 @@ impl EditorController {
                     }
                     return;
                 }
-                let error = editor
-                    .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
-                    .err();
+                let apart = editor
+                    .page_command(&ui, &cmd, &arg)
+                    .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
+                let error = match apart {
+                    Some(result) => result.err(),
+                    None => editor
+                        .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
+                        .err(),
+                };
                 // The next match is looked for once the page is laid out anew.
                 let error = error.or_else(|| {
                     if cmd != "replace" {
@@ -1186,6 +1319,7 @@ impl EditorController {
                 let error = editor
                     .transact(|e| e.input_edited(text.as_str(), caret))
                     .err();
+                editor.spelling.typing = true;
                 editor.sync(&ui, error);
             }
         });
@@ -1201,6 +1335,7 @@ impl EditorController {
                     return;
                 }
                 let error = editor.select_offsets(anchor, caret).err();
+                editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
         });
@@ -1216,6 +1351,7 @@ impl EditorController {
                     return;
                 }
                 let error = editor.hit(x, y, extend).err();
+                editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
         });
@@ -1243,7 +1379,7 @@ impl EditorController {
             c.try_borrow()
                 .ok()
                 .and_then(|e| {
-                    let page = e.layout.page(i as usize)?;
+                    let page = e.sheet(i as usize)?;
                     let dpr = weak.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
@@ -1309,11 +1445,9 @@ impl EditorController {
         HostGuards {
             document: Box::new(document),
             has_unsaved_changes: Box::new(move || {
-                changed.upgrade().is_some_and(|editor| {
-                    editor
-                        .try_borrow()
-                        .map_or(true, |editor| editor.edit.is_dirty())
-                })
+                changed
+                    .upgrade()
+                    .is_some_and(|editor| editor.try_borrow().map_or(true, |editor| editor.dirty()))
             }),
             is_busy: Box::new(move || {
                 files::asking()
@@ -1385,9 +1519,13 @@ impl EditorController {
             let change = self.edit.last_change();
             layout_touched = true;
             let keep_page = before_page;
-            self.layout
-                .apply_edit(self.edit.document(), change, keep_page)?;
-            self.layout.ensure_all(self.edit.document())?;
+            if self.in_margin() {
+                self.layout = self.laid_out()?;
+            } else {
+                self.layout
+                    .apply_edit(self.edit.document(), change, keep_page)?;
+                self.layout.ensure_all(self.edit.document())?;
+            }
             if self.layout.layout_stopped()
                 || !self
                     .layout
@@ -1435,7 +1573,7 @@ impl EditorController {
             self.cursor = before;
             self.typing = typing;
             if layout_touched {
-                self.layout = init_layout(self.edit.document())?;
+                self.layout = self.laid_out()?;
             }
         }
         // What an edit ran into matters less than why there is no editing.
@@ -1449,9 +1587,9 @@ impl EditorController {
     /// and undone counts: it can still be brought back.
     fn untouched(&self) -> bool {
         self.place().is_none()
-            && self.edit.revision() == 0
-            && !self.edit.is_dirty()
-            && !self.edit.can_redo()
+            && self.body().revision() == 0
+            && !self.dirty()
+            && !self.body().can_redo()
     }
 
     /// Open another document: here when nothing was done in this window yet,
@@ -2628,7 +2766,8 @@ impl EditorController {
             );
             return Err(INSTALL_DIR_SAVE_ERROR);
         }
-        let source = self.source.as_deref();
+        let source = self.source.clone();
+        let source = source.as_deref();
         let kind = match path
             .extension()
             .and_then(|e| e.to_str())
@@ -2644,7 +2783,7 @@ impl EditorController {
                         "save as .docx"
                     });
                 }
-                let bytes = write_docx(self.edit.document())?;
+                let bytes = self.written()?;
                 write_bytes_atomic(&bytes, path, source, false)?;
                 self.took(path, &bytes);
                 return Ok(());
@@ -2709,10 +2848,17 @@ impl EditorController {
             match answer {
                 Answer::Files(paths) => {
                     let Some(path) = paths.first() else { return };
-                    let saved = editor.transact(|e| e.save_chosen(&ui, path));
+                    // The document is saved, not the header that is open.
+                    let saved = editor.close_margin().and_then(|()| {
+                        editor.transact(|e| {
+                            e.unwritten = None;
+                            let saved = e.save_chosen(&ui, path);
+                            saved.map_err(|error| e.offer_copy(&ui, error))
+                        })
+                    });
                     let closing = std::mem::take(&mut editor.closing);
                     editor.sync(&ui, saved.err());
-                    if closing && !editor.edit.is_dirty() {
+                    if closing && !editor.dirty() {
                         drop(editor);
                         let _ = ui.hide();
                         return;
@@ -2748,7 +2894,7 @@ impl EditorController {
             // A new file, or one that is never saved over.
             return self.save(path);
         };
-        let bytes = write_docx(self.edit.document())?;
+        let bytes = self.written()?;
         let refused = saving::save(path, &bytes, stamp, ui.get_ui_rtl()).err();
         // One that was kept is beside the file, and the notice says where.
         if matches!(refused, None | Some(Refused::Kept(_))) {
@@ -2760,6 +2906,81 @@ impl EditorController {
         let reason = saving::reason(&refused);
         self.save_refused = Some(refused);
         Err(reason)
+    }
+
+    /// The document as its file is to be.
+    fn written(&mut self) -> Result<Vec<u8>> {
+        self.unwritten = None;
+        write_docx(self.edit.document()).inspect_err(|reason| self.unwritten = Some(reason))
+    }
+
+    /// A save was refused. When that is because the file cannot take the
+    /// changes, offer to save what is on screen as a new file.
+    fn offer_copy(&mut self, ui: &EditorWindow, error: &'static str) -> &'static str {
+        // An update waits for the answer to its own question.
+        if self.unwritten.is_none() || ui.get_asking_update() {
+            return error;
+        }
+        let Ok(copy) = plain_copy(self.edit.document()) else {
+            return error;
+        };
+        if self.ask_for_name(ui, "save-copy").is_err() {
+            return error;
+        }
+        let path = PathBuf::from(ui.get_destination().as_str()).with_extension("docx");
+        ui.set_destination(path.to_string_lossy().as_ref().into());
+        self.closing = false;
+        self.copy = Some(copy);
+        COPY_OFFERED
+    }
+
+    /// Write the offered copy. The document stays as it is, not saved.
+    fn save_copy(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        if !has_extension(path, &["docx"]) {
+            return Err("save as .docx");
+        }
+        if self.is_in_managed_install_dir(path) {
+            return Err(INSTALL_DIR_SAVE_ERROR);
+        }
+        let copy = self.copy.as_ref().ok_or("no destination")?;
+        write_bytes_atomic(&copy.bytes, path, self.source.as_deref(), false)?;
+        ui.set_dialog("".into());
+        ui.invoke_focus_editor();
+        self.hint = Some(COPY_SAVED);
+        Ok(())
+    }
+
+    /// What to tell of a copy: why it is offered, and what it lacks.
+    fn about_copy(&self, offered: bool, arabic: bool) -> String {
+        let lost = self.copy.as_ref().map_or(&[][..], |copy| &copy.lost);
+        let names: Vec<&str> = lost.iter().filter_map(|l| lost_name(*l, arabic)).collect();
+        let mut out = String::new();
+        if offered {
+            let reason = self.unwritten.unwrap_or_default();
+            let own = explained(reason, arabic).unwrap_or(if arabic {
+                "لا يستطيع ملف المستند حفظ تغييراتك."
+            } else {
+                "The file of this document can't take your changes."
+            });
+            out.push_str(own);
+            out.push_str(if arabic {
+                "\nأو احفظ نسخة في ملف جديد فيها النص كله"
+            } else {
+                "\nOr save a copy as a new file. It has all of your text"
+            });
+        } else {
+            out.push_str(if arabic {
+                "استُعيد النص كله في ملف جديد"
+            } else {
+                "All of your text was restored, as a new file"
+            });
+        }
+        if !names.is_empty() {
+            out.push_str(if arabic { "، دون: " } else { ", without: " });
+            out.push_str(&names.join(if arabic { "، " } else { ", " }));
+        }
+        out.push('.');
+        out
     }
 
     /// The kind of file this document can be saved as.
@@ -2804,13 +3025,16 @@ impl EditorController {
                 return Err(INSTALL_DIR_SAVE_ERROR);
             }
         }
-        let (Some(stamp), Some(path)) = (self.stamp, self.place()) else {
+        let (Some(stamp), true) = (self.stamp, self.place().is_some()) else {
             return self.ask_for_name(ui, "save");
         };
         if !self.edit.is_dirty() {
             return Ok(());
         }
-        let bytes = write_docx(self.edit.document())?;
+        let bytes = self.written()?;
+        let Some(path) = self.place() else {
+            return Err("no destination");
+        };
         let Err(refused) = saving::save(path, &bytes, stamp, ui.get_ui_rtl()) else {
             self.in_place(&bytes);
             return Ok(());
@@ -2929,12 +3153,12 @@ impl EditorController {
             }
             "save" => {
                 self.closing = false;
-                self.save_in_place(ui)?
+                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?
             }
             "save-close" => {
                 // For an update the window stays until every window is ready.
                 self.closing = !ui.get_asking_update();
-                self.save_in_place(ui)?;
+                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?;
                 if self.edit.is_dirty() {
                     // It asks for a name now.
                 } else if ui.get_asking_update() {
@@ -3138,12 +3362,14 @@ impl EditorController {
                 ui.set_dialog("".into());
                 ui.invoke_focus_editor();
             }
+            "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
             "write" => {
                 let path = Path::new(arg);
                 if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm"]) {
                     return Err("save as .docx");
                 }
-                self.save(path)?;
+                self.unwritten = None;
+                self.save(path).map_err(|e| self.offer_copy(ui, e))?;
                 ui.set_dialog("".into());
                 if self.closing && !self.edit.is_dirty() {
                     ui.hide().map_err(|_| "could not close editor")?;
@@ -3159,18 +3385,18 @@ impl EditorController {
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
-        if !self.edit.is_dirty() {
+        if !self.dirty() {
             if let Some(recovery) = self.recovery.as_mut().filter(|r| r.kept()) {
                 recovery.clear()
             }
         }
         let mut state = ui.get_state();
-        state.dirty = self.edit.is_dirty();
+        state.dirty = self.dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
         state.protection = self.protection.map_or("", Protection::name).into();
         state.read_only = self.view_only.is_some() || self.restricted;
-        state.undo = self.edit.can_undo();
+        state.undo = self.edit.can_undo() || self.body().can_undo();
         state.redo = self.edit.can_redo();
         state.name = self
             .saved
@@ -3184,6 +3410,9 @@ impl EditorController {
         let result = self.update(ui, &mut state);
         ui.set_state(state);
         ui.set_picture(self.picture_state());
+        ui.set_margin(self.margin_state());
+        ui.set_spelling(self.spelling_state());
+        self.mark_spelling(ui);
         if let Ok(text) = self.text() {
             let anchor = self.input_anchor(text.len());
             ui.invoke_sync_input(
@@ -3226,6 +3455,10 @@ impl EditorController {
                 told = super::truncation_notice(kind, self.layout.pages().len(), ar);
                 told.as_str()
             }
+            COPY_OFFERED | COPY_RESTORED => {
+                told = self.about_copy(message == COPY_OFFERED, ar);
+                told.as_str()
+            }
             TOLD => {
                 let refused = self.save_refused.as_ref();
                 told = refused.map_or_else(String::new, |refused| refused.message(ar));
@@ -3262,13 +3495,6 @@ impl EditorController {
             }
             m if explained(m, ar).is_some() => explained(m, ar).unwrap_or_default(),
             m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
-            nosos_core::write::REVISION_SAVE_ERROR => {
-                if ar {
-                    "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا."
-                } else {
-                    "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first."
-                }
-            }
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }
@@ -3310,7 +3536,7 @@ impl EditorController {
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
-                if self.outline_dirty {
+                if self.outline_dirty && !self.in_margin() {
                     let mut outline = Vec::new();
                     self.outline_blocks.clear();
                     for (i, b) in self.edit.document().blocks.iter().enumerate() {
@@ -3334,13 +3560,13 @@ impl EditorController {
                     ui.set_outline(model(outline));
                     self.outline_dirty = false;
                 }
-                state.words = self.edit.word_count() as i32;
+                state.words = self.body().word_count() as i32;
                 state.version = state.version.wrapping_add(1);
             }
             self.frame = Some(key);
         }
-        state.pages = self.layout.pages().len() as i32;
-        state.page = shown as i32;
+        state.pages = self.page_count() as i32;
+        state.page = self.page_shown() as i32;
         state.zoom = self.zoom;
         state.w = page.width;
         state.h = page.height;

@@ -19,6 +19,7 @@ use crate::{
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section,
 };
+pub(crate) mod pages;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
@@ -258,6 +259,8 @@ struct Out {
 struct NewToken<'b> {
     token: Token,
     format: &'b Format,
+    /// The result of a new page field.
+    field: Option<&'b str>,
     picture: Option<&'b Picture>,
 }
 /// Blocks written as one paragraph.
@@ -448,16 +451,6 @@ fn same_table_layout(a: &Rows, b: &Rows) -> bool {
                         && a.mirrored == b.mirrored
                 })
         })
-}
-fn same_section(a: &Section, b: &Section) -> bool {
-    a.first == b.first
-        && a.even == b.even
-        && a.headers == b.headers
-        && a.footers == b.footers
-        && a.width == b.width
-        && a.height == b.height
-        && a.margins == b.margins
-        && a.rtl == b.rtl
 }
 fn text_of(paragraphs: &[Paragraph]) -> impl Iterator<Item = &str> {
     paragraphs
@@ -725,6 +718,7 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
             out.push(NewToken {
                 token: Token::Object(first.format.object),
                 format: &first.format,
+                field: first.format.field.map(|_| first.text.as_str()),
                 picture: group.iter().find_map(|r| r.picture.as_ref()),
             });
             continue;
@@ -737,6 +731,7 @@ fn push_tokens<'b>(p: &'b Paragraph, out: &mut Vec<NewToken<'b>>) {
                     Token::Char(c, first.format.run)
                 },
                 format: &first.format,
+                field: None,
                 picture: None,
             })
         }
@@ -1013,6 +1008,7 @@ impl<'a> Saver<'a> {
                     let token = NewToken {
                         token: Token::PageBreak,
                         format: plain(),
+                        field: None,
                         picture: None,
                     };
                     if let Some(Output::Group(g)) = outputs.last_mut() {
@@ -1078,6 +1074,7 @@ impl<'a> Saver<'a> {
                 fresh.push(NewToken {
                     token: Token::End(g.id),
                     format: plain(),
+                    field: None,
                     picture: None,
                 })
             }
@@ -1277,6 +1274,7 @@ impl<'a> Saver<'a> {
             tokens.push(NewToken {
                 token: Token::End(0),
                 format: &p.format,
+                field: None,
                 picture: None,
             });
             let result = self
@@ -1351,7 +1349,13 @@ impl<'a> Saver<'a> {
                 leaf: from,
                 paragraph,
             };
-            if from < to && leaves[from].format.object != 0 {
+            // A page number is an object of its own, whatever is around it: a
+            // simple field, a content control, a tracked change.
+            let holds_field = run.is_none()
+                && leaves[from..to.max(from)]
+                    .iter()
+                    .any(|l| l.format.field.is_some());
+            if from < to && leaves[from].format.object != 0 && !holds_field {
                 item.kind = Kind::Object;
                 item.len = 1;
                 tokens.push(Token::Object(leaves[from].format.object));
@@ -1961,10 +1965,31 @@ impl<'a> Saver<'a> {
                 ops.push(Op::val(tag, &half.to_string()))
             }
         }
-        if have.language != want.language {
-            if let Some(language) = want.language {
-                ops.push(Op::Attrs("lang", vec![("bidi", language.into())], vec![]))
+        let mut languages = vec![];
+        if have.proofing != want.proofing {
+            let had = have.proofing.as_deref().cloned().unwrap_or_default();
+            let proof = want.proofing.as_deref().cloned().unwrap_or_default();
+            if had.off != proof.off {
+                ops.push(Op::toggle("noProof", proof.off))
             }
+            for (name, old, new) in [
+                ("val", had.latin, proof.latin),
+                ("bidi", had.complex, proof.complex),
+            ] {
+                if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
+                    let mut value = String::new();
+                    escape_xml_attr(&new, &mut value);
+                    languages.push((name, value))
+                }
+            }
+        }
+        if have.language != want.language && !languages.iter().any(|(name, _)| *name == "bidi") {
+            if let Some(language) = want.language {
+                languages.push(("bidi", language.into()))
+            }
+        }
+        if !languages.is_empty() {
+            ops.push(Op::Attrs("lang", languages, vec![]))
         }
         self.properties(run.and_then(|r| find(r, "rPr")), "rPr", &RPR, ops)
     }
@@ -2688,6 +2713,16 @@ impl<'a> Placing<'_, 'a> {
                     was.map(|was| saver.changed_drawing(item.node, was, now))
                         .transpose()?
                 }
+                (Token::Object(_), None) => new
+                    .field
+                    .filter(|_| have.field.is_some() && name(item.node) == "t")
+                    .filter(|text| **text != saver.trace.leaves[item.leaf].text)
+                    .map(|text| {
+                        let raw = saver.slice(item.node);
+                        let mut xml = start_tag(raw);
+                        escape_xml_text(text, &mut xml);
+                        xml + &end_tag(raw)
+                    }),
                 _ => None,
             };
             self.line.push(Out {
@@ -2736,7 +2771,7 @@ impl<'a> Placing<'_, 'a> {
                 self.end();
                 return Ok(());
             }
-            Token::Object(_) if new.picture.is_some() => '\u{fffc}',
+            Token::Object(_) if new.picture.is_some() || new.field.is_some() => '\u{fffc}',
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
@@ -2840,6 +2875,7 @@ impl<'a> Placing<'_, 'a> {
             '\t' => (false, "<w:tab/>".to_owned()),
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
+            _ if new.field.is_some() => (false, page_field(new.format.field, new.field)),
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
                 (false, saver.new_drawing(picture)?)
@@ -2867,6 +2903,22 @@ impl<'a> Placing<'_, 'a> {
         });
         Ok(())
     }
+}
+
+/// A field that shows the page number or the number of pages.
+fn page_field(field: Option<crate::PageField>, result: Option<&str>) -> String {
+    let instruction = match field {
+        Some(crate::PageField::NumPages) => "NUMPAGES",
+        _ => "PAGE",
+    };
+    let mut text = String::new();
+    escape_xml_text(result.unwrap_or("1"), &mut text);
+    format!(
+        "<w:fldChar w:fldCharType=\"begin\"/>\
+         <w:instrText xml:space=\"preserve\"> {instruction} </w:instrText>\
+         <w:fldChar w:fldCharType=\"separate\"/><w:t>{text}</w:t>\
+         <w:fldChar w:fldCharType=\"end\"/>"
+    )
 }
 
 /// Add elements at the end of a part's root. `{}` in them is the prefix the
@@ -3179,23 +3231,54 @@ fn no_template(parts: &Parts) -> Option<String> {
 
 /// Write `doc` back into the package it came from.
 pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
+    if doc.sections.iter().any(|(_, s)| s.added) {
+        let mut text = doc.clone();
+        text.sections.retain(|(_, s)| !s.added);
+        return pages::finish(save_text(&text, origin, false)?.0, doc);
+    }
+    let (bytes, setup) = save_text(doc, origin, false)?;
+    match setup {
+        Setup::Same => Ok(bytes),
+        Setup::Changed => pages::finish(bytes, doc),
+        // The headers of a section that is gone were those of the next too.
+        Setup::Fewer => Ok(pages::finish(bytes.clone(), doc).unwrap_or(bytes)),
+    }
+}
+/// How the page setup of a document compares with that of its file.
+enum Setup {
+    Same,
+    Fewer,
+    Changed,
+}
+
+/// Write the text of `doc` into the package. A header or footer (`story`) is
+/// saved on its own, as the body of the package.
+fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, Setup)> {
     let (read, trace) = parse_traced(&origin.0)?;
     let dropped = read
         .sections
         .len()
         .checked_sub(doc.sections.len())
         .ok_or("page setup changes cannot be saved into this file yet")?;
-    if !same_section(&doc.section, &read.section)
+    let changed = !doc.stories.is_empty()
+        || !pages::same(&doc.section, &read.section)
         || doc
             .sections
             .iter()
             .zip(&read.sections[dropped..])
-            .any(|((_, a), (_, b))| !same_section(a, b))
-    {
-        return Err("page setup changes cannot be saved into this file yet");
-    }
+            .any(|((_, a), (_, b))| !pages::same(a, b));
+    let setup = match (changed && !story, dropped) {
+        (true, _) => Setup::Changed,
+        (false, 0) => Setup::Same,
+        (false, _) => Setup::Fewer,
+    };
     let side = |d: &Document| {
-        let mut names: Vec<_> = d.running.iter().collect();
+        // The headers that were edited are saved after this.
+        let mut names: Vec<_> = d
+            .running
+            .iter()
+            .filter(|(name, _)| !doc.stories.contains_key(*name))
+            .collect();
         names.sort_by_key(|(name, _)| name.as_str());
         let mut out = String::new();
         for (_, paragraphs) in names {
@@ -3207,7 +3290,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         }
         out
     };
-    if side(doc) != side(&read) {
+    if !story && side(doc) != side(&read) {
         return Err("header, footer, note or comment changes cannot be saved into this file yet");
     }
     // Paragraphs number themselves by lists the file defines.
@@ -3362,7 +3445,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     let types = no_template(&parts);
     if saver.edits.is_empty() {
         let Some(types) = types else {
-            return Ok(origin.0.to_vec());
+            return Ok((origin.0.to_vec(), setup));
         };
         // A template saved as a document is no longer the file that was
         // signed: its signature would only fail, so it goes.
@@ -3371,7 +3454,7 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         if unsigned {
             unsign(&parts, &mut changed)?
         }
-        return repack(&origin.0, changed, unsigned);
+        return Ok((repack(&origin.0, changed, unsigned)?, setup));
     }
     let mut declared = String::new();
     let relationships = if strict { STRICT } else { TRANSITIONAL };
@@ -3555,11 +3638,11 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     }
     if outline(&reopened, false, &known) != outline(doc, true, &known)
         || reopened.sections.len() != doc.sections.len()
-        || side(&reopened) != side(doc)
+        || !story && side(&reopened) != side(doc)
     {
         return Err("the saved file would not read back as the edited document");
     }
-    Ok(bytes)
+    Ok((bytes, setup))
 }
 
 /// Whether a saved text has these fields, each around the letters it shows,
@@ -3712,6 +3795,7 @@ impl<'a> Saver<'a> {
                 tokens.push(NewToken {
                     token: Token::End(0),
                     format: &p.format,
+                    field: None,
                     picture: None,
                 });
                 let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;

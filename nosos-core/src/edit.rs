@@ -7,9 +7,12 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod links;
+mod pages;
 mod pictures;
 mod replace;
 pub use links::{LinkPlace, NOT_LINKABLE};
+pub(crate) use pages::like;
+pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
 pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
@@ -273,13 +276,17 @@ enum UndoPayload {
         old_text_bytes: usize,
         old_word_count: usize,
     },
+    /// The page setup, the headers and the footers.
+    Pages(Box<pages::Pages>),
+    /// Several changes that are one step, in the order they were made.
+    Group(Vec<UndoPayload>),
 }
 
 impl UndoPayload {
     fn markers(&self) -> Option<&[MarkerDelta]> {
         match self {
             UndoPayload::Blocks { markers, .. } => Some(markers),
-            UndoPayload::Paragraphs { .. } => None,
+            UndoPayload::Paragraphs { .. } | UndoPayload::Pages(_) | UndoPayload::Group(_) => None,
         }
     }
 
@@ -312,6 +319,11 @@ impl UndoPayload {
                 .map(|(_, p)| approx_para_bytes(p))
                 .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
                 .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Pages(pages) => pages.approx_bytes(),
+            UndoPayload::Group(group) => group
+                .iter()
+                .map(UndoPayload::approx_bytes)
+                .fold(0, usize::saturating_add),
         }
     }
 }
@@ -616,7 +628,7 @@ impl EditSession {
         self.redo_stack.push_back(current);
         self.revision = prev.revision;
         self.last_typing_pos = None;
-        self.last_change = Some(change);
+        self.last_change = change;
         self.trim_history();
         true
     }
@@ -657,7 +669,7 @@ impl EditSession {
         self.undo_stack.push_back(current);
         self.revision = next.revision;
         self.last_typing_pos = None;
-        self.last_change = Some(change);
+        self.last_change = change;
         self.trim_history();
         true
     }
@@ -721,7 +733,7 @@ impl EditSession {
 
     fn record_change(&mut self, payload: UndoPayload, checkpoint: bool) {
         let change = change_from_payload(&payload);
-        self.last_change = Some(change);
+        self.last_change = change;
         if checkpoint {
             self.clear_redo();
             let bytes = payload.approx_bytes();
@@ -758,6 +770,29 @@ impl EditSession {
             }
             self.revision = self.alloc_revision();
         }
+    }
+
+    /// Make one step of the last two.
+    fn join_steps(&mut self) {
+        // Neither was too large to keep, or there is nothing to join.
+        if self.undo_stack.len() < 2 {
+            return;
+        }
+        let (Some(second), Some(first)) = (self.undo_stack.pop_back(), self.undo_stack.pop_back())
+        else {
+            return;
+        };
+        self.undo_stack.push_back(UndoEntry {
+            payload: UndoPayload::Group(vec![first.payload, second.payload]),
+            revision: first.revision,
+            approx_bytes: first.approx_bytes.saturating_add(second.approx_bytes),
+        });
+        if let Some(txn) = &mut self.txn {
+            if txn.saved_undo.is_none() {
+                txn.undo_pushed = txn.undo_pushed.saturating_sub(1)
+            }
+        }
+        self.last_change = None;
     }
 
     /// Return the flat UTF-8 text of paragraph `block`, or `None` if `block` is not a paragraph.
@@ -2507,8 +2542,10 @@ fn approx_block_bytes(b: &Block) -> usize {
     total
 }
 
-fn change_from_payload(payload: &UndoPayload) -> EditChange {
-    match payload {
+fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
+    Some(match payload {
+        // Every page can look different after it.
+        UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
@@ -2537,7 +2574,7 @@ fn change_from_payload(payload: &UndoPayload) -> EditChange {
                 new_len: new_l,
             }
         }
-    }
+    })
 }
 
 fn apply_undo_payload(
@@ -2545,8 +2582,19 @@ fn apply_undo_payload(
     text_bytes: &mut usize,
     word_count: &mut usize,
     payload: UndoPayload,
-) -> (UndoPayload, EditChange) {
+) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Pages(mut pages) => {
+            pages.swap(doc);
+            (UndoPayload::Pages(pages), None)
+        }
+        UndoPayload::Group(group) => {
+            let undone = group.into_iter().rev();
+            let inverse = undone
+                .map(|payload| apply_undo_payload(doc, text_bytes, word_count, payload).0)
+                .collect();
+            (UndoPayload::Group(inverse), None)
+        }
         UndoPayload::Paragraphs {
             mut old,
             old_text_bytes,
@@ -2559,7 +2607,7 @@ fn apply_undo_payload(
                 old_text_bytes: std::mem::replace(text_bytes, old_text_bytes),
                 old_word_count: std::mem::replace(word_count, old_word_count),
             };
-            (inverse, change)
+            (inverse, Some(change))
         }
         UndoPayload::Blocks {
             start,
@@ -2628,11 +2676,11 @@ fn apply_undo_payload(
             }
             (
                 inverse,
-                EditChange {
+                Some(EditChange {
                     start_block: change_start,
                     old_len: change_old_len,
                     new_len: change_new_len,
-                },
+                }),
             )
         }
     }
@@ -2870,6 +2918,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         cs_italic: f.cs_italic,
         rtl: f.rtl,
         letter_spacing: f.letter_spacing,
+        proofing: f.proofing,
         ..paragraph.clone()
     }
 }
@@ -2983,6 +3032,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change_author == b.change_author
         && a.hidden == b.hidden
         && a.language == b.language
+        && a.proofing == b.proofing
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control

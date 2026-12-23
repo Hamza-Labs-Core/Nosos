@@ -22,7 +22,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
-| <kbd>Esc</kbd> | Close a box, or cancel text your input method has not finished |
+| <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
 
 ## Format
 
@@ -59,6 +59,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd> + click | Open a link |
+| <kbd>F7</kbd> | Go to the next word to check for spelling |
+| <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
 | <kbd>Alt+Q</kbd> | Open the command field |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |

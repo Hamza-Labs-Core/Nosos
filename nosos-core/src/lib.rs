@@ -8,6 +8,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
+pub mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 mod theme;
@@ -16,10 +17,22 @@ pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use parse::parse;
+pub use patch::pages::Story;
 use std::sync::Arc;
 pub use theme::ThemeNames;
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+/// What a file says about checking the spelling of some text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proofing {
+    /// The language of Latin text in it, such as `en-GB`.
+    pub latin: Option<Arc<str>>,
+    /// The language of Arabic and other complex text in it, such as `ar-SA`.
+    pub complex: Option<Arc<str>>,
+    /// It is not to be checked (`w:noProof`), such as a name or some code.
+    pub off: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
     pub cs_font: Arc<str>,
@@ -30,6 +43,8 @@ pub struct Format {
     pub bold_set: bool,
     pub hidden: bool,
     pub language: Option<&'static str>,
+    /// The languages to check the spelling in.
+    pub proofing: Option<Arc<Proofing>>,
     pub level: usize,
     pub indent: [f32; 3],
     pub spacing: [Option<f32>; 3],
@@ -385,6 +400,8 @@ pub struct Section {
     pub header_distance: f32,
     /// Footer distance from bottom edge (`pgMar/@footer`), in points.
     pub footer_distance: f32,
+    /// The section was made here: the file has no end of one at its end.
+    pub added: bool,
 }
 impl Default for Section {
     fn default() -> Self {
@@ -400,6 +417,7 @@ impl Default for Section {
             continuous: false,
             header_distance: 36.,
             footer_distance: 36.,
+            added: false,
         }
     }
 }
@@ -410,6 +428,9 @@ pub struct Document {
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     pub running: std::collections::HashMap<String, Vec<Paragraph>>,
+    /// The headers and footers that were edited or made here, by the path of
+    /// their part. [`running`](Self::running) has their paragraphs too.
+    pub stories: std::collections::BTreeMap<String, Arc<Story>>,
     pub endnotes: Vec<Paragraph>,
     pub section: Section,
     pub blocks: Vec<Block>,

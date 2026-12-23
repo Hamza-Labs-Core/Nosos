@@ -26,6 +26,7 @@ use unicode_casefold::UnicodeCaseFold;
 // The window, compiled by the build script with the Maktab kit.
 slint::include_modules!();
 pub use nosos_core;
+pub use nosos_spell;
 
 fn document_fonts() -> Result<()> {
     nosos_text::register_alexandria(&ALEXANDRIA).map_err(|_| "invalid Alexandria font")

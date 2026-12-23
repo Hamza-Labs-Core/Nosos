@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
-version="0.1.29"
+version="0.1.31"
 edition="2021"
 rust-version="1.95"
 
@@ -11,6 +11,7 @@ nosos-core.workspace=true
 nosos-text.workspace=true
 unicode-segmentation="1"
 nosos-render.workspace=true
+nosos-spell.workspace=true
 # The kit enables the native window behaviour, which needs a renderer: the
 # app's own, the software one.
 slint={workspace=true,features=["renderer-software"]}

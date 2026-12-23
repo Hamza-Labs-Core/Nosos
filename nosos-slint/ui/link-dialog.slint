@@ -56,6 +56,8 @@ export component LinkDialog inherits Rectangle {
     // The row chosen in `places`, or -1 when the address counts.
     in-out property <int> place: -1;
     in property <bool> exists;
+    // The link is in a header or footer, which has no places of its own.
+    in property <bool> in-margin;
     in property <string> notice;
     callback save();
     callback remove();
@@ -117,7 +119,8 @@ export component LinkDialog inherits Rectangle {
         accessible-role: list; accessible-label: root.ar ? "العناوين والإشارات المرجعية" : "Headings and bookmarks";
         if root.places.length == 0: Text {
             width: parent.width; height: parent.height; wrap: word-wrap;
-            text: root.ar ? "لا توجد عناوين ولا إشارات مرجعية في هذا المستند." : "This document has no headings or bookmarks.";
+            text: root.in-margin ? (root.ar ? "تقود الروابط في الترويسة والتذييل إلى عناوين الويب والبريد." : "Links in a header or footer lead to web and mail addresses.") :
+                root.ar ? "لا توجد عناوين ولا إشارات مرجعية في هذا المستند." : "This document has no headings or bookmarks.";
             color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
         }
         list-keys := FocusScope {
