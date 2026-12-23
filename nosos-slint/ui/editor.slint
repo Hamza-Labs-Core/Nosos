@@ -1065,7 +1065,7 @@ export component DocumentEditor inherits Rectangle {
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: parent.asks ? 168px : 252px;
+            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
@@ -1086,10 +1086,24 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: box.recover ? root.recovered :
                     root.dialog == "close" ? root.state.name :
-                    root.dialog == "link" ? root.destination :
+                    root.dialog == "link" ? "" :
                     root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
                     root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
                     root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+            }
+            // All of the address, from its start: the site is what matters most.
+            if root.dialog == "link": Rectangle {
+                x: 18px; y: 46px; width: parent.width - 36px; height: 92px; clip: true;
+                background: root.p.subtle; border-color: root.p.inner; border-width: 1px; border-radius: 6px;
+                address := ScrollView {
+                    x: 8px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                    content-width: self.visible-width; content-height: max(self.visible-height, full.preferred-height);
+                    full := Text {
+                        x: 0px; y: 0px; width: address.visible-width - 8px; height: self.preferred-height;
+                        text: root.destination; color: root.p.primary; font-size: 12.5px;
+                        wrap: char-wrap; horizontal-alignment: left; vertical-alignment: top;
+                    }
+                }
             }
             Rectangle {
                 visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
@@ -1109,7 +1123,7 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
+                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }

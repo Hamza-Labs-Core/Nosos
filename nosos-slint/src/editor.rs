@@ -1206,19 +1206,7 @@ impl EditorController {
     }
 
     fn ask_link(&mut self, ui: &EditorWindow, url: String) -> Result<()> {
-        use nosos_core::LinkScheme;
-        // Marks that turn the direction of text can make an address read as
-        // another one.
-        let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if url.contains(turns)
-            || !matches!(
-                nosos_core::classify_link(&url),
-                LinkScheme::Http | LinkScheme::Https | LinkScheme::Mailto
-            )
-        {
-            return Err(LINK_REFUSED);
-        }
-        let url = url.trim().to_owned();
+        let url = super::desktop::address(&url).ok_or(LINK_REFUSED)?;
         ui.set_destination(url.as_str().into());
         ui.set_dialog("link".into());
         self.link = Some(url);
@@ -1243,10 +1231,23 @@ impl EditorController {
             if !laid.contains(&(block, cell)) {
                 return;
             }
-            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            let mut text = String::new();
+            let mut labels = vec![];
+            for r in &p.runs {
+                let start = text.len();
+                text.push_str(&r.text);
+                if r.format.generated_marker {
+                    labels.push(start..text.len());
+                }
+            }
             let (text, map) = super::normalize(&text);
             for (i, _) in text.match_indices(&needle) {
                 let (start, end) = (map[i].0, map[i + needle.len() - 1].1);
+                // The number of a list is drawn, not written: nothing can be
+                // typed over it.
+                if labels.iter().any(|l| l.start < end && start < l.end) {
+                    continue;
+                }
                 let place = (block, cell, start);
                 if hits.last().is_none_or(|last| *last != (place, end)) {
                     hits.push((place, end))

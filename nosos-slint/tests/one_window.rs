@@ -107,6 +107,25 @@ fn search_goes_through_paragraphs_and_cells_and_comes_round() {
 }
 
 #[test]
+fn search_passes_over_the_numbers_of_lists() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut numbered = paragraph("1. ");
+    numbered.runs[0].format.generated_marker = true;
+    numbered.runs.extend(paragraph("body text 1").runs);
+    let (ui, editor) = edit(document(vec![Block::Paragraph(Box::new(numbered))]));
+    // Neither the number nor words that begin in it.
+    ui.set_find_text("1. b".into());
+    send(&ui, "find-next", "");
+    assert_eq!(ui.get_find_status(), "0 / 0");
+    ui.set_find_text("1".into());
+    send(&ui, "find-next", "");
+    assert_eq!(ui.get_find_status(), "1 / 1");
+    send(&ui, "text", "Z");
+    let text = editor.borrow().session().paragraph_text(0).unwrap();
+    assert_eq!(text, "1. body text Z");
+}
+
+#[test]
 fn a_link_opens_only_after_it_is_confirmed() {
     i_slint_backend_testing::init_no_event_loop();
     let link = |url: &str| {
@@ -119,6 +138,7 @@ fn a_link_opens_only_after_it_is_confirmed() {
         link("javascript:alert(1)"),
         link("https://example.org/\u{202e}gro.elpmaxe"),
         body("plain"),
+        link("mailto:a@b.c\" --attach \"C:/secret.txt"),
     ]));
     let click = || {
         let state = ui.get_state();
@@ -147,6 +167,13 @@ fn a_link_opens_only_after_it_is_confirmed() {
     send(&ui, "link", "");
     assert!(ui.get_notice().contains("no link"));
     assert!(ASKED.with_borrow(Vec::is_empty));
+    // What is shown is what is opened, and it is an address and no more.
+    send(&ui, "block", "4");
+    click();
+    let shown = ui.get_destination();
+    assert_eq!(shown, "mailto:a@b.c%22%20--attach%20%22C:/secret.txt");
+    send(&ui, "open-link", "");
+    assert_eq!(ASKED.take(), [shown.as_str()]);
 }
 
 #[test]

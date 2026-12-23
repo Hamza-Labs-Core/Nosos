@@ -2968,6 +2968,7 @@ dependencies = [
  "tracing",
  "unicode-casefold",
  "unicode-segmentation",
+ "url",
  "zip",
 ]
 
