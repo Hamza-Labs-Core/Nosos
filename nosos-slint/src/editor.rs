@@ -451,8 +451,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق.",
-            "This match can't be edited here, such as text in a header, a note or a comment.",
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
+            "This match can't be edited here, such as text in a header, a note or a comment, or text deleted in review.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -2255,11 +2255,9 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.iter().any(|run| {
-                    run.picture.is_some()
-                        || run.format.link.is_some()
-                        || run.format.generated_marker
-                })
+                || p.runs
+                    .iter()
+                    .any(|run| run.picture.is_some() || run.format.generated_marker)
             {
                 return Err("rich table cells cannot be replaced as plain text");
             }
