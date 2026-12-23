@@ -124,6 +124,9 @@ pub const MAX_PAGES: usize = 10_000;
 /// Glyphs and rows placed on a single page (per-page bound so long documents
 /// paginate to the end while hostile single-page inputs stay bounded).
 const PAGE_BUDGET: usize = 120_000;
+/// A paragraph or table row is shaped before it is split across pages.
+/// Keep the previous staging allowance independent of one page's drawing budget.
+const PENDING_BUDGET: usize = 350_000;
 /// Bound retained rows and drawing items across pages, including repeated headers.
 const DOCUMENT_BUDGET: usize = 3_000_000;
 /// Glyphs and rows shaped per page, including clipped headers and notes.
@@ -689,10 +692,6 @@ struct Pager<'a> {
     paused_at: Option<PageStart>,
     /// Populated when `STOP_CONVERGED` is triggered (index into `convergence_tail.pages`).
     converged_at: Option<usize>,
-    /// `true` if any header, footer, or running part contains a dynamic page field.
-    has_running_page_field: bool,
-    /// `true` if any section uses different odd/even headers or footers.
-    has_even_headers: bool,
 }
 impl<'a> Pager<'a> {
     fn maybe_stop_at_clean_page(&mut self) -> Result<()> {
@@ -712,31 +711,18 @@ impl<'a> Pager<'a> {
                 let target_old = ps.block_idx as isize - tail.delta_blocks;
                 if target_old >= 0 {
                     let old_block = target_old as usize;
-                    let first = tail
-                        .page_starts
-                        .partition_point(|start| start.block_idx < old_block);
-                    let found = tail
-                        .page_starts
-                        .iter()
-                        .enumerate()
-                        .skip(first)
-                        .take_while(|(_, start)| start.block_idx == old_block)
-                        .find(|(idx, old_ps)| {
-                            let old_page = tail.base_old_page + *idx;
-                            old_ps.clean_boundary
-                                && (!self.has_running_page_field || old_page == q)
-                                && old_ps.section_idx == ps.section_idx
-                                && old_ps.block_idx == old_block
-                                && old_ps.suppress_before == ps.suppress_before
-                                && old_ps.skip_first_before == ps.skip_first_before
-                                && q + tail.pages.len() - *idx <= MAX_PAGES
-                                && (!self.has_even_headers
-                                    || q.is_multiple_of(2) == old_page.is_multiple_of(2))
-                                && (!self.section.first
-                                    || (q == ps.first_page) == (old_page == old_ps.first_page))
-                        })
-                        .map(|(idx, _)| idx);
-                    if let Some(old_idx) = found {
+                    // Reuse a suffix only at its original page number. Even a
+                    // body text box can contain a PAGE field, and odd/even
+                    // headers depend on the physical page.
+                    let old_idx = q - tail.base_old_page;
+                    if tail.page_starts.get(old_idx).is_some_and(|old| {
+                        old.clean_boundary
+                            && old.section_idx == ps.section_idx
+                            && old.block_idx == old_block
+                            && old.suppress_before == ps.suppress_before
+                            && old.skip_first_before == ps.skip_first_before
+                            && old.first_page == ps.first_page
+                    }) {
                         self.pages.pop();
                         self.page_lines.pop();
                         self.page_starts.pop();
@@ -833,9 +819,8 @@ impl<'a> Pager<'a> {
         {
             self.saw_numpages = true;
         }
-        // Every row costs at least ten units to place, so the rest of the
-        // budget bounds the rows worth shaping.
-        let max = max_lines.min(PAGE_BUDGET.saturating_sub(self.budget) / 10 + 1);
+        // Each staged row costs at least ten units and may land on a later page.
+        let max = max_lines.min(PENDING_BUDGET / 10 + 1);
         match lines(
             p,
             width,
@@ -1751,7 +1736,7 @@ impl<'a> Pager<'a> {
                 for (pi, p) in c.paragraphs.iter().enumerate() {
                     let rows = self.flow(p, (w - pad_x).max(1.), [0.; 2], usize::MAX)?;
                     pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
-                    if pending + self.budget > PAGE_BUDGET {
+                    if pending > PENDING_BUDGET {
                         return Err("table content limit");
                     }
                     let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
@@ -2402,34 +2387,6 @@ impl DocumentLayout {
             .section_idx
             .min(num_sections.saturating_sub(1));
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
-        let para_has_field = |p: &Paragraph| {
-            p.runs.iter().any(|r| r.format.field.is_some())
-                || p.format.graphics.as_deref().is_some_and(|gs| {
-                    gs.iter().any(|g| {
-                        g.textboxes.iter().any(|tb| {
-                            tb.paragraphs
-                                .iter()
-                                .any(|tp| tp.runs.iter().any(|r| r.format.field.is_some()))
-                        })
-                    })
-                })
-        };
-        let has_running_page_field = doc
-            .header
-            .iter()
-            .chain(&doc.footer)
-            .chain(doc.running.values().flatten())
-            .any(para_has_field)
-            || (!self.editing
-                && doc.blocks.iter().any(|b| match b {
-                    Block::Paragraph(p) => para_has_field(p),
-                    Block::Table(rows) => rows
-                        .iter()
-                        .flatten()
-                        .any(|c| c.paragraphs.iter().any(para_has_field)),
-                    Block::Break => false,
-                }));
-        let has_even_headers = doc.section.even || doc.sections.iter().any(|(_, s)| s.even);
         let mut pager = Pager {
             editing: self.editing,
             block: Some(self.frontier.block_idx),
@@ -2477,8 +2434,6 @@ impl DocumentLayout {
             convergence_tail: convergence_tail.as_ref(),
             paused_at: None,
             converged_at: None,
-            has_running_page_field,
-            has_even_headers,
         };
         let mut resumed_first_section = resume_page > 0;
         let resume_block_idx = self.frontier.block_idx;
@@ -2529,9 +2484,15 @@ impl DocumentLayout {
                     pager.block = Some(b_idx);
                     if !pager.placed && pager.pages.len() > resume_page + 1 {
                         if let Some(ps) = pager.page_starts.last_mut() {
-                            ps.section_idx = sec_idx;
-                            ps.block_idx = b_idx;
-                            ps.clean_boundary = true;
+                            // A manual break can start the page in the previous
+                            // section. A continuous section inherits that page's
+                            // top margin, headers and size until the next break.
+                            if ps.section_idx == sec_idx {
+                                ps.block_idx = b_idx;
+                                ps.clean_boundary = true;
+                            } else {
+                                ps.clean_boundary = false;
+                            }
                         }
                         pager.maybe_stop_at_clean_page()?;
                     }
@@ -2580,25 +2541,18 @@ impl DocumentLayout {
             Err(STOP_CONVERGED) => {
                 let old_idx = converged_at.unwrap_or(0);
                 let mut tail = convergence_tail.take().expect("convergence tail present");
-                let new_base = self.pages.len();
-                let old_base = tail.base_old_page + old_idx;
-                let delta_pages = new_base as isize - old_base as isize;
                 let delta_blocks = tail.delta_blocks;
                 let tail_pages = tail.pages.split_off(old_idx);
                 let mut tail_lines = tail.page_lines.split_off(old_idx);
                 let mut tail_starts = tail.page_starts.split_off(old_idx);
-                if delta_pages != 0 || delta_blocks != 0 {
+                if delta_blocks != 0 {
                     for pl in &mut tail_lines {
                         for bl in pl {
-                            bl.page = (bl.page as isize + delta_pages) as usize;
                             bl.block = (bl.block as isize + delta_blocks) as usize;
                         }
                     }
                     for ps in &mut tail_starts {
                         ps.block_idx = (ps.block_idx as isize + delta_blocks) as usize;
-                        if ps.first_page >= old_base {
-                            ps.first_page = (ps.first_page as isize + delta_pages) as usize;
-                        }
                     }
                 }
                 self.pages.extend(tail_pages);
@@ -2612,10 +2566,6 @@ impl DocumentLayout {
                 if !self.frontier.finished {
                     self.frontier.block_idx =
                         (self.frontier.block_idx as isize + delta_blocks) as usize;
-                    if self.frontier.first_page >= old_base {
-                        self.frontier.first_page =
-                            (self.frontier.first_page as isize + delta_pages) as usize;
-                    }
                 }
                 self.frontier.clipped |= clipped;
                 self.frontier.saw_numpages |= saw_numpages;

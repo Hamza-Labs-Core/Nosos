@@ -702,3 +702,70 @@ fn editing_a_table_spanning_pages_keeps_every_cell_addressable() {
     assert_eq!(engine.pages(), fresh);
     assert_eq!(lines, engine.all_lines());
 }
+
+#[test]
+fn moving_a_text_box_updates_its_page_field() {
+    let xml = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>
+    <w:p><w:r><w:t>Before</w:t></w:r></w:p>
+    <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+    <w:p><w:r><w:t>After</w:t><w:pict><v:rect style="position:absolute;width:150pt;height:40pt"><v:textbox inset="0,0,0,0"><w:txbxContent><w:p><w:r><w:t>Box</w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>99</w:t></w:r></w:fldSimple></w:p></w:txbxContent></v:textbox></v:rect></w:pict></w:r></w:p>
+    </w:body></w:document>"#;
+    let mut s = EditSession::open(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
+    let mut e = DocumentLayout::new(s.document(), true).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    s.insert_page_break(0).unwrap();
+    e.apply_edit(s.document(), s.last_change(), 0).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    assert!(e.pages()[2].text.contains("Box3"));
+    let (fresh, lines) = layout_for_editing(s.document()).unwrap();
+    assert_eq!(e.pages(), fresh);
+    assert_eq!(e.all_lines(), lines);
+}
+
+#[test]
+fn continuous_section_after_a_break_keeps_the_original_page_margin() {
+    let body = (0..60)
+        .map(|i| format!("<w:p><w:r><w:t>After {i}</w:t></w:r></w:p>"))
+        .collect::<String>();
+    let xml = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+    <w:p><w:r><w:t>Before</w:t></w:r></w:p>
+    <w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="2160" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:pPr><w:r><w:br w:type="page"/></w:r></w:p>
+    {body}<w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr></w:body></w:document>"#
+    );
+    let mut s = EditSession::open(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
+    let mut e = DocumentLayout::new(s.document(), true).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    s.insert_text(DocPos::new(4, 0), "x", None, false).unwrap();
+    e.apply_edit(s.document(), s.last_change(), 1).unwrap();
+    e.ensure_all(s.document()).unwrap();
+    assert_eq!(e.pages()[1].lines[0].bounds.y, 108.);
+    let (fresh, lines) = layout_for_editing(s.document()).unwrap();
+    assert_eq!(e.pages(), fresh);
+    assert_eq!(e.all_lines(), lines);
+}
+
+#[test]
+fn a_single_paragraph_or_table_row_can_span_many_pages() {
+    let mut lines = String::new();
+    for i in 0..12_100 {
+        if i % 4 == 0 {
+            lines.push_str(&format!("<w:t>{i}</w:t>"));
+        }
+        lines.push_str("<w:br/>");
+    }
+    let text = (0..9_000).map(|i| format!("w{i:05} ")).collect::<String>();
+    let cell = format!("<w:tc><w:p><w:r><w:t>{text}END</w:t></w:r></w:p></w:tc>");
+    for body in [
+        format!("<w:p><w:r>{lines}<w:t>TAIL</w:t></w:r></w:p>"),
+        format!("<w:tbl><w:tr>{cell}{cell}</w:tr></w:tbl><w:p><w:r><w:t>TAIL</w:t></w:r></w:p>"),
+    ] {
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        );
+        let doc = parse(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
+        let (pages, _) = layout_for_editing(&doc).unwrap();
+        assert_eq!(pages[0].truncation, TruncationKind::None);
+        assert!(pages.last().unwrap().text.contains("TAIL"));
+    }
+}
