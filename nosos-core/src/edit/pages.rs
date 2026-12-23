@@ -24,6 +24,9 @@ pub struct StoryAt {
     pub which: usize,
 }
 
+/// What was replaced in the body, and where the new text is.
+pub type Replaced = Vec<(TextMatch, std::ops::Range<usize>)>;
+
 /// The paper and the margins, in points. The margins are top, right, bottom
 /// and left.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -193,7 +196,7 @@ impl EditSession {
         found: &[TextMatch],
         find: impl Fn(&Document) -> Vec<TextMatch>,
         with: impl Fn(&str) -> String,
-    ) -> Result<(Vec<(TextMatch, std::ops::Range<usize>)>, [usize; 2])> {
+    ) -> Result<(Replaced, [usize; 2])> {
         let body = self.replace_matches(found, &with)?;
         let mut now = Pages::of(&self.doc);
         let mut seen = std::collections::BTreeSet::new();
@@ -216,7 +219,8 @@ impl EditSession {
                 text.blocks = shown
                     .map(|p| Block::Paragraph(Box::new(p.clone())))
                     .collect();
-                if !seen.insert(name.clone()) || find(&text).is_empty() {
+                let there = find(&text).len();
+                if !seen.insert(name.clone()) || there == 0 {
                     continue;
                 }
                 let at = StoryAt {
@@ -224,17 +228,22 @@ impl EditSession {
                     header,
                     which,
                 };
-                let (name, story) = self.open_story(at, 1, 1)?;
+                // The body has changed by now: a header that can't be changed
+                // is left as it is, and counted.
+                let Ok((name, story)) = self.open_story(at, 1, 1) else {
+                    counts[0] += there;
+                    continue;
+                };
                 let mut own = Self::from_document(story.doc.clone());
                 let matches = find(own.document());
                 counts[0] += matches.len();
                 if own.ensure_editable().is_err() {
                     continue;
                 }
-                let done = own.replace_matches(&matches, &with)?;
-                if done.is_empty() {
-                    continue;
-                }
+                let done = match own.replace_matches(&matches, &with) {
+                    Ok(done) if !done.is_empty() => done,
+                    _ => continue,
+                };
                 counts[1] += done.len();
                 let doc = own.document().clone();
                 now.running.insert(name.clone(), paragraphs(&doc));
