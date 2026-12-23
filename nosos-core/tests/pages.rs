@@ -39,7 +39,7 @@ const FOOTER: &str = r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:
 /// Two sections. The second says nothing of headers, so it shows those of the
 /// first, and it is on its side.
 fn report() -> Vec<u8> {
-    let first = r#"<w:sectPr w:rsidR="00B2"><w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838" w:code="9"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1300" w:header="708" w:footer="708" w:gutter="140"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+    let first = r#"<w:sectPr w:rsidR="00B200C2"><w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838" w:code="9"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1300" w:header="708" w:footer="708" w:gutter="140"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
     let last = r#"<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:lnNumType w:countBy="5"/></w:sectPr>"#;
     let body = format!(
         r#"<w:p><w:r><w:t>Part one</w:t></w:r></w:p><w:p><w:pPr>{first}</w:pPr><w:r><w:t>Its end</w:t></w:r></w:p><w:p><w:r><w:t>Part two</w:t></w:r></w:p><w:p><w:r><w:t>More of it</w:t></w:r></w:p>{last}"#
@@ -332,7 +332,7 @@ fn paper_and_margins_are_set_by_section() {
     // The last section, with what the engine does not know, is as it was.
     let last = |s: &str| s[s.rfind("<w:sectPr").unwrap()..].to_owned();
     assert_eq!(last(&main), last(&part(&bytes, "word/document.xml")));
-    assert!(main.contains(r#"<w:cols w:space="708"/>"#) && main.contains(r#"w:rsidR="00B2""#));
+    assert!(main.contains(r#"<w:cols w:space="708"/>"#) && main.contains(r#"w:rsidR="00B200C2""#));
     let read = parse(&saved).unwrap();
     for (a, b) in read.sections[0].1.margins.iter().zip(turned.margins) {
         assert!((a - b).abs() < 0.06, "{:?}", read.sections[0].1.margins);
