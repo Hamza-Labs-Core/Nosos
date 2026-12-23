@@ -945,6 +945,7 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
             "expected EN install-dir block notice, got: {}",
             ui.get_update_message()
         );
+        assert!(ui.get_update_message().contains("existing.docx"));
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
         assert!(ui.window().is_visible());
 
@@ -1000,28 +1001,14 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
         assert!(ui.get_state().dirty);
         assert!(!inside_export.exists());
 
-        // 5. Save As outside install_dir succeeds and clears dirty, but handoff MUST
-        //    remain blocked while `existing.docx` is still inside install_dir.
+        // Saving a copy releases the open path. Setup keeps the original.
         let safe_doc = dir.join("saved-safely.docx");
         ui.set_dialog("save".into());
         ui.invoke_dispatch("write".into(), safe_doc.to_string_lossy().as_ref().into());
         assert!(!ui.get_state().dirty);
         assert!(safe_doc.is_file());
 
-        ui.invoke_retry_update();
-        pump();
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
-        assert!(
-            ui.get_update_message()
-                .contains("User documents were found"),
-            "expected install-dir scan block notice while existing.docx remains, got: {}",
-            ui.get_update_message()
-        );
-        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui.window().is_visible());
-
-        // 6. Once the pre-existing file is moved out of install_dir, Retry proceeds cleanly.
-        std::fs::remove_file(&install_doc).unwrap();
+        assert!(install_doc.exists());
         ui.invoke_retry_update();
         wait_until(Duration::from_secs(5), || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
@@ -1031,10 +1018,7 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
             log_text.contains("handoff_blocked_install_dir"),
             "log: {log_text}"
         );
-        assert!(
-            log_text.contains("handoff_blocked_install_dir_docs"),
-            "log: {log_text}"
-        );
+        assert!(!log_text.contains("existing.docx"));
 
         editor.borrow_mut().closed();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1243,11 +1227,17 @@ fn dismiss_invalidates_queued_successful_check_completion() {
 }
 
 #[test]
-fn pre_existing_nested_install_dir_docs_block_handoff_even_for_outside_doc() {
+fn nested_documents_do_not_block_handoff_for_an_outside_document() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("nested-preexisting-docs");
         let cfg = test_config(&dir);
         let install_dir = cfg.install_dir.clone();
+        use maktab_kit::update::owned_tree::{write_manifest, DEFAULT_MAX_MANIFEST_BYTES};
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::write(install_dir.join("Nosos.exe"), b"bin").unwrap();
+        std::fs::write(install_dir.join("Nosos.ico"), b"icon").unwrap();
+        std::fs::write(install_dir.join("uninstall.exe"), b"uninst").unwrap();
+        write_manifest(&install_dir, DEFAULT_MAX_MANIFEST_BYTES).unwrap();
         let nested_dir = install_dir.join("projects").join("2026");
         std::fs::create_dir_all(&nested_dir).unwrap();
         let nested_doc = nested_dir.join("report.txt");
@@ -1281,40 +1271,21 @@ fn pre_existing_nested_install_dir_docs_block_handoff_even_for_outside_doc() {
             ui.get_update_phase() == UpdatePhase::Available
         });
 
-        // Active doc is outside install_dir and clean, yet pre-existing nested .txt inside
-        // install_dir MUST block handoff with bilingual message.
         ui.invoke_install_update();
-        pump();
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
-        assert!(ui
-            .get_update_message()
-            .contains("User documents were found"));
-        assert!(!ui.get_update_installing());
-        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui.window().is_visible());
-
-        ui.invoke_dispatch("language".into(), "".into());
-        assert!(ui.get_ui_rtl());
-        assert!(ui.get_update_message().contains("عُثر على مستندات مستخدم"));
-
-        // Moving the nested doc out of install_dir unblocks Retry cleanly.
-        std::fs::remove_file(&nested_doc).unwrap();
-        ui.invoke_retry_update();
         wait_until(Duration::from_secs(5), || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
-
+        assert!(nested_doc.exists());
         editor.borrow_mut().closed();
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
 
 #[test]
-fn pre_replacement_boundary_check_aborts_and_unfreezes_when_doc_appears_mid_handoff() {
+fn late_document_is_left_for_setup_at_the_replacement_boundary() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("pre-replacement-guard");
         let cfg = test_config(&dir);
         let install_dir = cfg.install_dir.clone();
-        let log_file = cfg.log_file.clone().unwrap();
         std::fs::create_dir_all(&install_dir).unwrap();
 
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
@@ -1364,29 +1335,9 @@ fn pre_replacement_boundary_check_aborts_and_unfreezes_when_doc_appears_mid_hand
         std::fs::write(&late_doc, b"late doc").unwrap();
         proceed_tx.send(()).unwrap();
 
-        // Pre-replacement guard MUST abort before replacement, map back to Blocked,
-        // unfreeze the editor, and keep the window visible.
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Blocked
-        });
-        assert_eq!(
-            replacement_calls.load(Ordering::SeqCst),
-            0,
-            "platform replacement must NOT run when pre-replacement guard detects user docs"
-        );
-        assert!(!ui.get_update_installing());
-        assert!(!ui.get_update_busy());
-        assert!(ui.window().is_visible());
-        assert!(ui
-            .get_update_message()
-            .contains("User documents were found"));
+        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        assert_eq!(replacement_calls.load(Ordering::SeqCst), 1);
         assert!(late_doc.is_file());
-
-        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
-        assert!(
-            log_text.contains("handoff_blocked_before_replacement"),
-            "log: {log_text}"
-        );
 
         editor.borrow_mut().closed();
         let _ = ui.hide();
@@ -1484,12 +1435,11 @@ fn viewer_opened_on_install_dir_document_blocks_handoff() {
 }
 
 #[test]
-fn pre_exit_revalidation_aborts_when_user_doc_appears_before_exit() {
+fn late_document_does_not_block_exit() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("pre-exit-revalidation-docs");
         let cfg = test_config(&dir);
         let install_dir = cfg.install_dir.clone();
-        let log_file = cfg.log_file.clone().unwrap();
         std::fs::create_dir_all(&install_dir).unwrap();
 
         let (entered_tx, entered_rx) = mpsc::channel::<()>();
@@ -1532,23 +1482,8 @@ fn pre_exit_revalidation_aborts_when_user_doc_appears_before_exit() {
         std::fs::write(&late_doc, b"precious").unwrap();
         proceed_tx.send(()).unwrap();
 
-        // Pre-exit revalidation MUST abort exit, unfreeze editor, and show Blocked.
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Blocked
-        });
-        assert!(!ui.get_update_installing());
-        assert!(!ui.get_update_busy());
-        assert!(ui.window().is_visible());
-        assert!(ui
-            .get_update_message()
-            .contains("User documents were found"));
+        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
         assert!(late_doc.is_file());
-
-        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
-        assert!(
-            log_text.contains("handoff_aborted_install_dir_docs"),
-            "log: {log_text}"
-        );
 
         editor.borrow_mut().closed();
         let _ = ui.hide();

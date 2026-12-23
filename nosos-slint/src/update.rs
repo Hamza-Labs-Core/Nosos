@@ -184,11 +184,7 @@ pub enum HandoffDecision {
     /// The active document resides inside the managed installation directory
     /// that an update replaces; handoff is refused until saved elsewhere.
     BlockedInstallDir,
-    /// One or more pre-existing user documents were found inside the managed
-    /// installation directory; handoff is refused until they are moved out.
-    BlockedInstallDirDocs(Vec<PathBuf>),
-    /// The managed installation directory could not be scanned exhaustively;
-    /// handoff fails closed until the directory can be verified safely.
+    /// The installation root is linked, inaccessible or not a directory.
     BlockedInstallDirScanIncomplete(String),
     /// A check or install handoff is already in progress.
     Busy,
@@ -243,38 +239,22 @@ fn scan_install_dirs_safety(dirs: &[PathBuf]) -> InstallDirSafety {
     }
 }
 
-fn guard_install_dirs_before_replacement(dirs: &[PathBuf]) -> Result<(), UpdateError> {
-    match scan_install_dirs_safety(dirs) {
-        InstallDirSafety::Clean => Ok(()),
-        InstallDirSafety::ContainsUserFiles(docs) => {
-            let sample: Vec<String> = docs
-                .iter()
-                .take(5)
-                .map(|p| p.display().to_string())
-                .collect();
-            tracing::warn!(
-                dirs = ?dirs,
-                count = docs.len(),
-                sample = %sample.join(", "),
-                "aborting update replacement: user documents found inside install directory"
-            );
-            Err(UpdateError::UnsafePath(format!(
-                "{INSTALL_DIR_DOCS_ERR_PREFIX} {} document(s): {}",
-                docs.len(),
-                sample.join(", ")
-            )))
-        }
-        InstallDirSafety::Incomplete(reason) => {
-            tracing::warn!(
-                dirs = ?dirs,
-                reason = %reason,
-                "aborting update replacement: install directory scan incomplete"
-            );
-            Err(UpdateError::UnsafePath(format!(
-                "{INSTALL_DIR_SCAN_INCOMPLETE_ERR_PREFIX} {reason}"
-            )))
-        }
+// Setup carries unowned entries over without following nested links.
+fn unsafe_install_root(dir: &std::path::Path) -> bool {
+    use maktab_kit::update::owned_tree::{is_symlink_or_reparse, normalize_root_path};
+    match std::fs::symlink_metadata(normalize_root_path(dir)) {
+        Ok(meta) => !meta.is_dir() || is_symlink_or_reparse(&meta),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
+}
+
+fn guard_install_dirs_before_replacement(dirs: &[PathBuf]) -> Result<(), UpdateError> {
+    if dirs.iter().any(|dir| unsafe_install_root(dir)) {
+        return Err(UpdateError::UnsafePath(format!(
+            "{INSTALL_DIR_SCAN_INCOMPLETE_ERR_PREFIX} invalid installation folder"
+        )));
+    }
+    Ok(())
 }
 
 /// Fail-closed pre-replacement guard run inside the production handoff backend
@@ -894,8 +874,7 @@ impl UpdateModel {
     }
 
     /// Attempts to begin install handoff for the staged update, refusing safely
-    /// if the active document resides inside the managed installation directory,
-    /// if pre-existing user documents exist inside the installation directory
+    /// if the installation root is unsafe, or if there are unsaved edits.
     /// (or the scan cannot complete exhaustively), or if there are unsaved edits.
     pub fn begin_handoff_for_path(
         &mut self,
@@ -918,22 +897,18 @@ impl UpdateModel {
             self.status = StatusState::Blocked;
             return HandoffDecision::BlockedInstallDir;
         }
-        match self.scan_protected_install_dirs() {
-            InstallDirSafety::Clean => {}
-            InstallDirSafety::ContainsUserFiles(docs) => {
-                self.dismissed = false;
-                self.last_error = None;
-                self.blocked_reason = Some(BlockReason::InstallDirContainsDocs);
-                self.status = StatusState::Blocked;
-                return HandoffDecision::BlockedInstallDirDocs(docs);
-            }
-            InstallDirSafety::Incomplete(reason) => {
-                self.dismissed = false;
-                self.last_error = None;
-                self.blocked_reason = Some(BlockReason::InstallDirScanIncomplete);
-                self.status = StatusState::Blocked;
-                return HandoffDecision::BlockedInstallDirScanIncomplete(reason);
-            }
+        if self
+            .protected_install_dirs()
+            .iter()
+            .any(|dir| unsafe_install_root(dir))
+        {
+            self.dismissed = false;
+            self.last_error = None;
+            self.blocked_reason = Some(BlockReason::InstallDirScanIncomplete);
+            self.status = StatusState::Blocked;
+            return HandoffDecision::BlockedInstallDirScanIncomplete(
+                "invalid installation folder".to_owned(),
+            );
         }
         if dirty {
             self.dismissed = false;
@@ -1175,7 +1150,23 @@ impl UpdateState {
     fn sync_ui<W: UpdateHost>(&mut self, ui: &W) {
         self.model.set_lang(Lang::from_rtl(ui.is_rtl()));
         ui.set_installing(self.model.is_installing());
-        ui.apply_update_banner(&self.model.banner_view());
+        let mut view = self.model.banner_view();
+        if self.model.blocked_reason == Some(BlockReason::InstallDir) {
+            if let Some(path) = self
+                .open_document_path
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone())
+            {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                view.message = if ui.is_rtl() {
+                    format!("احفظ «{name}» خارج مجلد تثبيت «نصوص» ثم أعد المحاولة.")
+                } else {
+                    format!("Save “{name}” outside the Nosos installation folder, then try again.")
+                };
+            }
+        }
+        ui.apply_update_banner(&view);
     }
 }
 
@@ -1467,23 +1458,6 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                         "active document resides inside managed installation directory",
                     );
                 }
-                HandoffDecision::BlockedInstallDirDocs(docs) => {
-                    let sample: Vec<String> = docs
-                        .iter()
-                        .take(5)
-                        .map(|p| p.display().to_string())
-                        .collect();
-                    log_update_event(
-                        log_file.as_deref(),
-                        "WARN",
-                        "handoff_blocked_install_dir_docs",
-                        &format!(
-                            "found {} user document(s) inside installation directory: {}",
-                            docs.len(),
-                            sample.join(", ")
-                        ),
-                    );
-                }
                 HandoffDecision::BlockedInstallDirScanIncomplete(reason) => {
                     log_update_event(
                         log_file.as_deref(),
@@ -1610,45 +1584,11 @@ impl<W: UpdateHost> UpdateRuntime<W> {
                                 state.sync_ui(&ui);
                                 return;
                             }
-                            match state.model.scan_protected_install_dirs() {
-                                InstallDirSafety::Clean => {}
-                                InstallDirSafety::ContainsUserFiles(docs) => {
-                                    state.installing_flag.store(false, Ordering::SeqCst);
-                                    state.model.handoff_aborted_install_dir_docs();
-                                    let log_file = state.model.config().log_file.clone();
-                                    let sample: Vec<String> = docs
-                                        .iter()
-                                        .take(5)
-                                        .map(|p| p.display().to_string())
-                                        .collect();
-                                    log_update_event(
-                                        log_file.as_deref(),
-                                        "WARN",
-                                        "handoff_aborted_install_dir_docs",
-                                        &format!(
-                                            "found {} user document(s) inside install directory before exit: {}; aborting close and unfreezing",
-                                            docs.len(),
-                                            sample.join(", ")
-                                        ),
-                                    );
-                                    state.sync_ui(&ui);
-                                    return;
-                                }
-                                InstallDirSafety::Incomplete(reason) => {
-                                    state.installing_flag.store(false, Ordering::SeqCst);
-                                    state.model.handoff_aborted_install_dir_scan_incomplete();
-                                    let log_file = state.model.config().log_file.clone();
-                                    log_update_event(
-                                        log_file.as_deref(),
-                                        "WARN",
-                                        "handoff_aborted_install_dir_scan_incomplete",
-                                        &format!(
-                                            "install directory safety scan incomplete before exit ({reason}); aborting close and unfreezing"
-                                        ),
-                                    );
-                                    state.sync_ui(&ui);
-                                    return;
-                                }
+                            if guard_install_dirs_before_replacement(&state.model.protected_install_dirs()).is_err() {
+                                state.installing_flag.store(false, Ordering::SeqCst);
+                                state.model.handoff_aborted_install_dir_scan_incomplete();
+                                state.sync_ui(&ui);
+                                return;
                             }
                         }
                     }
@@ -2652,6 +2592,70 @@ mod tests {
         );
     }
 
+    fn write_windows_install(dir: &Path, released: bool) {
+        use maktab_kit::update::owned_tree::{write_manifest, DEFAULT_MAX_MANIFEST_BYTES};
+
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("Nosos.exe"), b"bin").unwrap();
+        fs::write(dir.join("Nosos.ico"), b"icon").unwrap();
+        fs::write(dir.join("uninstall.exe"), b"uninst").unwrap();
+        if released {
+            // Freeze the v0.1.14 setup (Kit v0.9.4) format independently of today's writer.
+            fs::write(
+                dir.join(".maktab-manifest"),
+                concat!(
+                    "maktab-manifest-v1\n",
+                    "51a1f05af85e342e3c849b47d387086476282d5f50dc240c19216d6edfb1eb5a Nosos.exe\n",
+                    "c2d4b446a44ce54fab8e01150e24dd24f3d850c7c14dcfe31f6321341dd86874 Nosos.ico\n",
+                    "3f562cab81de064c9430011f8541281004bf2677662b4256249ffd139ee4c509 uninstall.exe\n",
+                ),
+            )
+            .unwrap();
+        } else {
+            fs::write(dir.join(".maktab-version"), b"0.1.15\n").unwrap();
+            write_manifest(dir, DEFAULT_MAX_MANIFEST_BYTES).unwrap();
+        }
+    }
+
+    #[test]
+    fn released_and_current_installs_allow_setup_to_preserve_personal_files() {
+        let root = std::env::temp_dir().join(format!("nosos-layout-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for released in [true, false] {
+            let install = root.join(if released { "released" } else { "current" });
+            write_windows_install(&install, released);
+            assert_eq!(scan_install_dir_safety(&install), InstallDirSafety::Clean);
+            let dirs = std::slice::from_ref(&install);
+            guard_install_dirs_before_replacement(dirs).unwrap();
+            for change in ["clean", "personal", "modified"] {
+                if change == "personal" {
+                    fs::write(install.join("memo.docx"), b"personal").unwrap();
+                } else if change == "modified" {
+                    fs::write(install.join("Nosos.exe"), b"changed").unwrap();
+                }
+                guard_install_dirs_before_replacement(dirs).unwrap();
+                let mut cfg = test_config();
+                cfg.install_dir = install.clone();
+                cfg.staging_dir = root.join("staging");
+                let mut model = UpdateModel::new(cfg, true, Lang::En);
+                assert_eq!(
+                    model.request_manual_check(Duration::from_secs(5)),
+                    ManualCheckAction::StartWorker
+                );
+                let staged = sample_staged("0.2.0");
+                model.finish_check(Duration::from_secs(6), 0, Ok(Some(staged.clone())));
+                assert_eq!(
+                    model.begin_handoff_for_path(false, None),
+                    HandoffDecision::Proceed(staged)
+                );
+            }
+            assert!(
+                matches!(scan_install_dir_safety(&install), InstallDirSafety::ContainsUserFiles(files) if files.len() == 2)
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn scan_install_dir_detects_nested_user_docs_and_ignores_install_metadata() {
         let root =
@@ -2662,17 +2666,7 @@ mod tests {
         // Nonexistent install dir scans cleanly.
         assert_eq!(scan_install_dir_safety(&install), InstallDirSafety::Clean);
 
-        // Expected binaries and installer metadata files scan cleanly.
-        fs::create_dir_all(install.join("bin")).unwrap();
-        fs::write(install.join("nosos.exe"), b"bin").unwrap();
-        fs::write(install.join("uninstall.exe"), b"uninst").unwrap();
-        fs::write(
-            install.join(maktab_kit::update::INSTALL_MARKER),
-            b"app=Nosos\n",
-        )
-        .unwrap();
-        fs::write(install.join(".nosos-version"), b"0.1.6\n").unwrap();
-        fs::write(install.join(".maktab-kit-managed"), b"1\n").unwrap();
+        write_windows_install(&install, false);
         assert_eq!(scan_install_dir_safety(&install), InstallDirSafety::Clean);
 
         // Nested user documents across case-insensitive extensions are detected.
@@ -2758,7 +2752,7 @@ mod tests {
         let outside_dir = root.join("outside-target");
         fs::create_dir_all(&clean_target).unwrap();
         fs::create_dir_all(&outside_dir).unwrap();
-        fs::write(clean_target.join("nosos.bin"), b"bin").unwrap();
+        write_windows_install(&clean_target, true);
         let outside_bin = outside_dir.join("shared.bin");
         fs::write(&outside_bin, b"shared").unwrap();
 
@@ -2849,7 +2843,7 @@ mod tests {
             }
         }
 
-        // 4. Multi-dir helper blocks unless EVERY protected managed install dir is Clean.
+        // A second managed folder with a personal document does not block setup.
         let second_with_doc = root.join("second-managed");
         fs::create_dir_all(&second_with_doc).unwrap();
         let second_doc = second_with_doc.join("memo.docx");
@@ -2860,7 +2854,7 @@ mod tests {
             scan_install_dirs_safety(&protected),
             InstallDirSafety::ContainsUserFiles(vec![second_doc])
         );
-        assert!(guard_install_dirs_before_replacement(&protected).is_err());
+        guard_install_dirs_before_replacement(&protected).unwrap();
 
         let protected_incomplete =
             protected_install_dirs_for(&clean_target, std::slice::from_ref(&not_a_dir));
@@ -2915,8 +2909,7 @@ mod tests {
     }
 
     #[test]
-    fn pre_existing_install_dir_docs_block_handoff_and_production_guard_aborts_before_replacement()
-    {
+    fn an_unrelated_nested_document_allows_handoff_for_an_outside_document() {
         let root =
             std::env::temp_dir().join(format!("nosos-preexisting-doc-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -2931,61 +2924,20 @@ mod tests {
         cfg.install_dir = install.clone();
         cfg.staging_dir = root.join("staging");
 
-        // 1. UpdateModel blocks handoff even though active document is outside install_dir.
-        let mut model = UpdateModel::new(cfg.clone(), true, Lang::En);
+        let mut model = UpdateModel::new(cfg, true, Lang::En);
         assert_eq!(
             model.request_manual_check(Duration::from_secs(5)),
             ManualCheckAction::StartWorker
         );
         let staged = sample_staged("0.2.0");
-        model.finish_check(Duration::from_secs(6), 0, Ok(Some(staged.clone())));
+        model.finish_check(Duration::from_secs(6), 0, Ok(Some(staged)));
 
         assert_eq!(
             model.begin_handoff_for_path(false, Some(&outside_doc)),
-            HandoffDecision::BlockedInstallDirDocs(vec![nested_doc.clone()])
+            HandoffDecision::Proceed(sample_staged("0.2.0"))
         );
-        assert!(model.is_blocked_with_staged());
-        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
-        assert!(model
-            .banner_view()
-            .message
-            .contains("User documents were found"));
-        model.set_lang(Lang::Ar);
-        assert!(model
-            .banner_view()
-            .message
-            .contains("عُثر على مستندات مستخدم"));
-
-        // 2. ProductionUpdateBackend::handoff aborts at the pre-replacement boundary BEFORE
-        // touching the staged installer (which doesn't even exist on disk here).
-        let backend = ProductionUpdateBackend::new();
-        let err = backend
-            .handoff(&cfg, &staged, Lang::En)
-            .expect_err("production handoff must abort before replacement when user docs exist");
-        assert!(
-            is_install_dir_blocked_error(&err) == Some(BlockReason::InstallDirContainsDocs),
-            "expected pre-replacement install-dir blocked error, got: {err:?}"
-        );
-
-        // 3. Mapping that error back through UpdateModel::handoff_failed restores Blocked & unfreezes.
-        fs::remove_file(&nested_doc).unwrap();
-        assert_eq!(
-            model.begin_handoff_for_path(false, Some(&outside_doc)),
-            HandoffDecision::Proceed(staged.clone())
-        );
-        assert!(model.is_installing());
-        model.handoff_failed(err);
-        assert!(!model.is_installing());
-        assert_eq!(model.banner_view().phase, UpdatePhase::Blocked);
-        assert!(model
-            .banner_view()
-            .message
-            .contains("عُثر على مستندات مستخدم"));
-        model.set_lang(Lang::En);
-        assert!(model
-            .banner_view()
-            .message
-            .contains("User documents were found"));
+        guard_install_dir_before_replacement(&install).unwrap();
+        assert!(nested_doc.exists());
 
         let _ = fs::remove_dir_all(&root);
     }
