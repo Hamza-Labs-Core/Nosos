@@ -31,6 +31,10 @@
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |
+| <kbd>Ctrl+Shift+=</kbd> | مرتفع |
+| <kbd>Ctrl+=</kbd> | منخفض |
+| <kbd>Ctrl+Shift+A</kbd> | أحرف لاتينية كبيرة |
+| <kbd>Ctrl+Shift+K</kbd> | أحرف لاتينية كبيرة مصغّرة |
 | <kbd>Ctrl+K</kbd> | إضافة رابط أو تعديله |
 
 ## الملفات

@@ -603,6 +603,55 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         }
         controller.borrow_mut().check_spelling(false);
         ui.invoke_dispatch("undo".into(), "".into());
+        // Superscript, subscript and capitals, with their buttons.
+        ui.invoke_dispatch("block".into(), "2".into());
+        ui.invoke_dispatch("end".into(), "".into());
+        let words = ui.get_state().words;
+        for (look, letters) in [
+            (
+                "",
+                if lang == "ar" {
+                    " المساحة 120 م"
+                } else {
+                    " Area 120 m"
+                },
+            ),
+            ("superscript", "2"),
+            (
+                "superscript",
+                if lang == "ar" {
+                    " والماء H"
+                } else {
+                    " and H"
+                },
+            ),
+            ("subscript", "2"),
+            ("subscript", "O "),
+            ("small-caps", "Oasis Library "),
+        ] {
+            if !look.is_empty() {
+                ui.invoke_dispatch(look.into(), "".into());
+            }
+            for letter in letters.chars() {
+                ui.invoke_dispatch("text".into(), letter.to_string().into());
+            }
+        }
+        ui.invoke_dispatch("inspector".into(), "".into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-letters-{lang}-{theme}.png")),
+            );
+        }
+        ui.invoke_dispatch("inspector".into(), "".into());
+        while ui.get_state().undo && ui.get_state().words > words {
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
         // The footer open on the page with its number, and the page setup.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

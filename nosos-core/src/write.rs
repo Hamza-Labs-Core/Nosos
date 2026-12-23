@@ -2,7 +2,7 @@
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
-    Result,
+    Result, Run, Script,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
@@ -166,6 +166,18 @@ fn write_frame(frame: &crate::Frame, out: &mut String) {
     }
 }
 
+/// What Word calls superscript, subscript and neither.
+pub(crate) fn script_name(script: Script) -> &'static str {
+    match script {
+        Script::Above => "superscript",
+        Script::Below => "subscript",
+        _ => "baseline",
+    }
+}
+pub(crate) fn half_points(points: f32) -> String {
+    ((points.clamp(-200., 200.) * 2.).round() as i32).to_string()
+}
+
 fn write_run_props(f: &Format, out: &mut String) {
     let mut inner = String::new();
     let has_fonts = !f.font.is_empty() || !f.western_font.is_empty() || !f.cs_font.is_empty();
@@ -210,8 +222,17 @@ fn write_run_props(f: &Format, out: &mut String) {
             "<w:iCs w:val=\"0\"/>"
         });
     }
+    if f.caps {
+        inner.push_str("<w:caps/>");
+    }
+    if f.small_caps {
+        inner.push_str("<w:smallCaps/>");
+    }
     if f.strike {
         inner.push_str("<w:strike/>");
+    }
+    if f.double_strike {
+        inner.push_str("<w:dstrike/>");
     }
     let proof = f.proofing.as_deref();
     if proof.is_some_and(|p| p.off) {
@@ -222,6 +243,12 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
     if let Some(col) = f.color {
         inner.push_str(&format!("<w:color w:val=\"{}\"/>", hex_color(col)));
+    }
+    if f.raised != 0. {
+        inner.push_str(&format!(
+            "<w:position w:val=\"{}\"/>",
+            half_points(f.raised)
+        ));
     }
     if let Some(sz) = f.size.filter(|v| v.is_finite()) {
         let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
@@ -241,6 +268,12 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
     if let Some(shade) = f.shade {
         inner.push_str(&shading_xml(shade));
+    }
+    if f.script != Script::None {
+        inner.push_str(&format!(
+            "<w:vertAlign w:val=\"{}\"/>",
+            script_name(f.script)
+        ));
     }
     if f.rtl {
         inner.push_str("<w:rtl/>");
@@ -278,6 +311,26 @@ fn escape_markdown_text(s: &str, out: &mut String) {
             '\n' | '\r' => out.push(' '),
             c => out.push(c),
         }
+    }
+}
+
+/// Markdown has no sign of its own for superscript and subscript. Their HTML
+/// is part of it, and without it m² would read m2.
+fn script_tag(f: &Format) -> Option<&'static str> {
+    match f.script {
+        Script::Above => Some("sup"),
+        Script::Below => Some("sub"),
+        _ => None,
+    }
+}
+fn markdown_words(r: &Run, out: &mut String) {
+    let tag = script_tag(&r.format);
+    if let Some(tag) = tag {
+        out.push_str(&format!("<{tag}>"))
+    }
+    escape_markdown_text(&r.text, out);
+    if let Some(tag) = tag {
+        out.push_str(&format!("</{tag}>"))
     }
 }
 
@@ -1489,11 +1542,12 @@ pub fn export_text_with_options(
                             if r.format.italic {
                                 out.push('*');
                             }
-                            if r.format.strike {
+                            let strike = r.format.strike || r.format.double_strike;
+                            if strike {
                                 out.push_str("~~");
                             }
-                            escape_markdown_text(&r.text, &mut out);
-                            if r.format.strike {
+                            markdown_words(r, &mut out);
+                            if strike {
                                 out.push_str("~~");
                             }
                             if r.format.italic {
@@ -1515,7 +1569,7 @@ pub fn export_text_with_options(
                                         out.push(' ');
                                     }
                                     for r in &p.runs {
-                                        escape_markdown_text(&r.text, &mut out);
+                                        markdown_words(r, &mut out);
                                     }
                                 }
                                 out.push_str(" |");
@@ -1630,11 +1684,36 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
         if r.format.underline {
             out.push_str("<u>");
         }
-        if r.format.strike {
+        let strike = r.format.strike || r.format.double_strike;
+        if r.format.double_strike {
+            out.push_str("<s style=\"text-decoration-style:double\">");
+        } else if strike {
             out.push_str("<s>");
         }
+        let script = script_tag(&r.format);
+        if let Some(tag) = script {
+            out.push_str(&format!("<{tag}>"));
+        }
+        let mut look = String::new();
+        if r.format.caps {
+            look.push_str("text-transform:uppercase;")
+        } else if r.format.small_caps {
+            look.push_str("font-variant:small-caps;")
+        }
+        if r.format.raised != 0. {
+            look.push_str(&format!("vertical-align:{}pt;", r.format.raised))
+        }
+        if !look.is_empty() {
+            out.push_str(&format!("<span style=\"{look}\">"));
+        }
         escape_xml_text(&r.text, out);
-        if r.format.strike {
+        if !look.is_empty() {
+            out.push_str("</span>");
+        }
+        if let Some(tag) = script {
+            out.push_str(&format!("</{tag}>"));
+        }
+        if strike {
             out.push_str("</s>");
         }
         if r.format.underline {

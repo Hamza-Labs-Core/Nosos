@@ -10,7 +10,7 @@ use nosos_core::{
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
-    Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
+    Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, Script, TextLine,
     MAX_PAGES,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -2335,6 +2335,11 @@ impl EditorController {
                         || prev.italic != run.format.italic
                         || prev.underline != run.format.underline
                         || prev.strike != run.format.strike
+                        || prev.double_strike != run.format.double_strike
+                        || prev.script != run.format.script
+                        || prev.raised != run.format.raised
+                        || prev.caps != run.format.caps
+                        || prev.small_caps != run.format.small_caps
                         || prev.color != run.format.color
                         || prev.highlight != run.format.highlight
                         || prev.shade != run.format.shade
@@ -2624,7 +2629,21 @@ impl EditorController {
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
             "underline" => run.underline = Some(!f.underline),
-            "strike" => run.strike = Some(!f.strike),
+            "strike" => run.strike = Some(!(f.strike || f.double_strike)),
+            "superscript" | "subscript" => {
+                let script = if cmd == "superscript" {
+                    Script::Above
+                } else {
+                    Script::Below
+                };
+                run.script = Some(if f.script == script {
+                    Script::None
+                } else {
+                    script
+                })
+            }
+            "caps" => run.caps = Some(!f.caps),
+            "small-caps" => run.small_caps = Some(!f.small_caps),
             "font" => {
                 if arg.is_empty() || arg.len() > 128 {
                     return Err("invalid font name");
@@ -3590,7 +3609,11 @@ impl EditorController {
         state.bold = run.bold;
         state.italic = run.italic;
         state.underline = run.underline;
-        state.strike = run.strike;
+        state.strike = run.strike || run.double_strike;
+        state.superscript = run.script == Script::Above;
+        state.subscript = run.script == Script::Below;
+        state.caps = run.caps;
+        state.small_caps = run.small_caps && !run.caps;
         state.rtl = para.bidi.unwrap_or(row.line.rtl);
         state.align = match para.align.as_ref() {
             "center" => "center",

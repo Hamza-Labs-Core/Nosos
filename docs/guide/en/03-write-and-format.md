@@ -21,6 +21,8 @@
 Select text first. The change applies to the selection. With nothing selected, it applies to what you type next.
 
 - **Bold**, **Italic** and **Underline** are in the ribbon. **Strikethrough** is in the **More** row.
+- **Superscript** and **Subscript** set small letters above and below the line, as in m² and H₂O. They are in the **More** row. Press <kbd>Ctrl+Shift+=</kbd> or <kbd>Ctrl+=</kbd>, and press it again to go back to the line.
+- **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
 - To set the colour of the text, open the format panel. Click **Inspector** in the status bar, then choose a colour under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.

@@ -20,6 +20,7 @@ export struct EditorState {
     page: int, pages: int, words: int, block: int, zoom: int, version: int,
     w: float, h: float, x: float, y: float, caret-height: float,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
+    superscript: bool, subscript: bool, caps: bool, small-caps: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
@@ -387,7 +388,7 @@ export component DocumentEditor inherits Rectangle {
     pure function letter(key: string) -> string {
         return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f"
             : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
-            : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "ع" || key == "‘" ? "u"
+            : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
             : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
@@ -472,6 +473,10 @@ export component DocumentEditor inherits Rectangle {
         { id: 72, ar: "إعداد الصفحة…", en: "Page setup…" },
         { id: 73, ar: "التدقيق الإملائي", en: "Check spelling" },
         { id: 74, ar: "تسطير الأخطاء الإملائية أو إيقافه", en: "Turn the lines under misspelled words on or off" },
+        { id: 75, ar: "مرتفع", en: "Superscript", keys: "Ctrl+Shift+=" },
+        { id: 76, ar: "منخفض", en: "Subscript", keys: "Ctrl+=" },
+        { id: 77, ar: "أحرف لاتينية كبيرة", en: "All capitals", keys: "Ctrl+Shift+A" },
+        { id: 78, ar: "أحرف لاتينية كبيرة مصغّرة", en: "Small capitals", keys: "Ctrl+Shift+K" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -550,6 +555,10 @@ export component DocumentEditor inherits Rectangle {
         { id: "page-setup", value: "" },
         { id: "spelling-next", value: "" },
         { id: "spelling", value: "" },
+        { id: "superscript", value: "" },
+        { id: "subscript", value: "" },
+        { id: "caps", value: "" },
+        { id: "small-caps", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -736,8 +745,18 @@ export component DocumentEditor inherits Rectangle {
                     icon: FormatIcons.strikethrough; checked: root.state.strike; enabled: !root.update-installing;
                     clicked => { root.dispatch("strike",""); }
                 }
+                for tool[i] in [
+                    {id:"superscript",on:root.state.superscript,icon:NososIcons.superscript},
+                    {id:"subscript",on:root.state.subscript,icon:NososIcons.subscript}
+                ]: IconButton {
+                    x: root.at(260px + i * 34px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: tool.icon; checked: tool.on;
+                    text: root.ar ? ["مرتفع","منخفض"][i] : ["Superscript","Subscript"][i];
+                    clicked => { root.dispatch(tool.id,""); }
+                }
                 for tool[i] in ["bullet","decimal"]: IconButton {
-                    x: root.at(270px + i * 34px,self.width); y: 8px;
+                    x: root.at(338px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: i == 0 ? FormatIcons.bullets : FormatIcons.numbering; directional: true;
                     checked: root.state.list == tool;
@@ -745,25 +764,25 @@ export component DocumentEditor inherits Rectangle {
                     clicked => { root.dispatch(tool,""); }
                 }
                 IconButton {
-                    x: root.at(348px,self.width); y: 8px;
+                    x: root.at(416px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: InsertIcons.table; text: root.ar ? "إدراج جدول" : "Insert table";
                     clicked => { root.dispatch("table",""); }
                 }
                 IconButton {
-                    x: root.at(382px,self.width); y: 8px;
+                    x: root.at(450px,self.width); y: 8px;
                     enabled: !root.update-installing && !root.margin.shown;
                     icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
                 IconButton {
-                    x: root.at(416px,self.width); y: 8px;
+                    x: root.at(484px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: NososIcons.link; text: root.ar ? "رابط" : "Link";
                     clicked => { root.dispatch("link-edit",""); }
                 }
                 IconButton {
-                    x: root.at(450px,self.width); y: 8px;
+                    x: root.at(518px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: InsertIcons.image; text: root.ar ? "إدراج صورة" : "Insert picture";
                     clicked => { root.dispatch("picture",""); }
@@ -773,7 +792,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"page-number",icon:NososIcons.page-number},
                     {id:"page-setup",icon:NososIcons.page-setup}
                 ]: IconButton {
-                    x: root.at(494px + i * 34px,self.width); y: 8px;
+                    x: root.at(562px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
@@ -781,7 +800,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
-                    x: root.at(606px,self.width); y: 8px;
+                    x: root.at(674px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
@@ -793,7 +812,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
                 ]: IconButton {
-                    x: root.at(650px + i * 34px,self.width); y: 8px;
+                    x: root.at(718px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","التدقيق الإملائي","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Check spelling","Find in document","Fit width","About Nosos"][i];
@@ -961,7 +980,10 @@ export component DocumentEditor inherits Rectangle {
                                     else if key == "b" { root.dispatch("bold",""); }
                                     else if key == "i" { root.dispatch("italic",""); }
                                     else if key == "u" { root.dispatch("underline",""); }
-                                    else if key == "a" { root.dispatch("all",""); }
+                                    else if key == "a" { root.dispatch(shift ? "caps" : "all",""); }
+                                    // The plus is on the key of "=", or on one of its own.
+                                    else if key == "+" || (key == "=" && shift) { root.dispatch("superscript",""); }
+                                    else if key == "=" { root.dispatch("subscript",""); }
                                     else if key == "c" { root.dispatch("copy",""); }
                                     else if key == "x" { root.dispatch("cut",""); }
                                     else if key == "v" { root.dispatch("paste",""); }
@@ -1211,11 +1233,11 @@ export component DocumentEditor inherits Rectangle {
                 x: root.ar ? 0px : parent.width - self.width; width: 244px;
                 Rectangle { x: root.ar ? 243px : 0px; width: 1px; background: root.p.outer; }
                 ScrollView {
-                    content-height: max(self.height, 326px);
+                    content-height: max(self.height, 364px);
                     content-width: self.width;
                     Rectangle {
                         x: root.ar ? 0px : 1px; y: 0px;
-                        width: 243px; height: max(workspace.height, 326px); background: root.p.page;
+                        width: 243px; height: max(workspace.height, 364px); background: root.p.page;
                         Caption { x: 14px; width: 215px; height: 17px; y: 13px; text: root.ar ? "الخط" : "Typography"; }
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
@@ -1238,10 +1260,27 @@ export component DocumentEditor inherits Rectangle {
                             hint: root.ar ? "تباعد الأسطر" : "Line spacing";
                             value: root.state.spacing + ""; picked(i,v) => { root.dispatch("spacing",v); }
                         }
-                        for pos in [123,246,322]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
-                        Caption { x: 14px; width: 215px; height: 17px; y: 137px; text: root.ar ? "الفقرة" : "Paragraph"; }
                         Rectangle {
-                            x: 14px; y: 164px; width: 215px; height: 30px; border-radius: 6px;
+                            x: 14px; y: 117px; width: 215px; height: 30px; border-radius: 6px;
+                            border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
+                            for look[i] in [
+                                {id:"superscript",on:root.state.superscript,icon:NososIcons.superscript},
+                                {id:"subscript",on:root.state.subscript,icon:NososIcons.subscript},
+                                {id:"caps",on:root.state.caps,icon:NososIcons.caps},
+                                {id:"small-caps",on:root.state.small-caps,icon:NososIcons.small-caps}
+                            ]: IconButton {
+                                enabled: !root.update-installing;
+                                x: 3px + (root.ar ? 3 - i : i) * 52px;
+                                y: 3px; width: 52px; height: 24px; checked: look.on;
+                                icon: look.icon;
+                                text: root.ar ? ["مرتفع","منخفض","أحرف لاتينية كبيرة","أحرف لاتينية كبيرة مصغّرة"][i] : ["Superscript","Subscript","All capitals","Small capitals"][i];
+                                clicked => { root.dispatch(look.id,""); }
+                            }
+                        }
+                        for pos in [161,284,360]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 175px; text: root.ar ? "الفقرة" : "Paragraph"; }
+                        Rectangle {
+                            x: 14px; y: 202px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
                             for lang[i] in [0,1]: IconButton {
                                 enabled: !root.update-installing;
@@ -1253,7 +1292,7 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                         Rectangle {
-                            x: 14px; y: 202px; width: 215px; height: 30px; border-radius: 6px;
+                            x: 14px; y: 240px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
                             for align[i] in [
                                 {id:"start",icon:root.state.rtl ? {path:FormatIcons.align-start.mirrored} : FormatIcons.align-start},
@@ -1269,12 +1308,12 @@ export component DocumentEditor inherits Rectangle {
                                 clicked => { root.dispatch(align.id,""); }
                             }
                         }
-                        Caption { x: 14px; width: 215px; height: 17px; y: 260px; text: root.ar ? "لون النص" : "Ink"; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 298px; text: root.ar ? "لون النص" : "Ink"; }
                         for swatch[i] in [
                             {hex:"080808",ink:#080808},{hex:"555555",ink:#555555},{hex:"2686eb",ink:#2686eb},
                             {hex:"7058e8",ink:#7058e8},{hex:"3f8f52",ink:#3f8f52}
                         ]: Rectangle {
-                            x: root.ar ? 205px - i * 28px : 11px + i * 28px; y: 284px;
+                            x: root.ar ? 205px - i * 28px : 11px + i * 28px; y: 322px;
                             accessible-role: button;
                             private property <string> color-name: root.ar ? ["أسود","رمادي","أزرق","بنفسجي","أخضر"][i] : ["Black","Gray","Blue","Purple","Green"][i];
                             accessible-action-default => { root.dispatch("ink",swatch.hex); }

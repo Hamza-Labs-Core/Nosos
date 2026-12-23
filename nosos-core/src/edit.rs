@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reversible rich-text document editing session (`EditSession`), addressing, and undo/redo journal.
 use crate::{
-    Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Section,
+    Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Script,
+    Section,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -94,7 +95,12 @@ pub struct RunFormatPatch {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    /// One line through the text. It takes the place of two.
     pub strike: Option<bool>,
+    pub script: Option<Script>,
+    /// Capitals and small capitals take each other's place.
+    pub caps: Option<bool>,
+    pub small_caps: Option<bool>,
     pub rtl: Option<bool>,
     pub font: Option<Arc<str>>,
     pub cs_font: Option<Arc<str>>,
@@ -110,6 +116,9 @@ impl RunFormatPatch {
             && self.italic.is_none()
             && self.underline.is_none()
             && self.strike.is_none()
+            && self.script.is_none()
+            && self.caps.is_none()
+            && self.small_caps.is_none()
             && self.rtl.is_none()
             && self.font.is_none()
             && self.cs_font.is_none()
@@ -134,6 +143,18 @@ impl RunFormatPatch {
         }
         if let Some(s) = self.strike {
             f.strike = s;
+            f.double_strike = false;
+        }
+        if let Some(script) = self.script {
+            f.script = script;
+        }
+        if let Some(caps) = self.caps {
+            f.caps = caps;
+            f.small_caps &= !caps;
+        }
+        if let Some(small) = self.small_caps {
+            f.small_caps = small;
+            f.caps &= !small;
         }
         if let Some(r) = self.rtl {
             f.rtl = r;
@@ -2913,6 +2934,11 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         italic: f.italic,
         underline: f.underline,
         strike: f.strike,
+        double_strike: f.double_strike,
+        script: f.script,
+        raised: f.raised,
+        caps: f.caps,
+        small_caps: f.small_caps,
         bold_set: f.bold_set,
         cs_bold: f.cs_bold,
         cs_italic: f.cs_italic,
@@ -3017,6 +3043,11 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.cs_italic == b.cs_italic
         && a.underline == b.underline
         && a.strike == b.strike
+        && a.double_strike == b.double_strike
+        && a.script == b.script
+        && a.raised.to_bits() == b.raised.to_bits()
+        && a.caps == b.caps
+        && a.small_caps == b.small_caps
         && a.rtl == b.rtl
         && a.bidi == b.bidi
         && a.font == b.font
