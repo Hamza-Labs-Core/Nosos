@@ -300,7 +300,8 @@ fn replaced(source: &[u8], find: &str, with: &str) -> String {
     ui.set_find_text(find.into());
     ui.set_replace_text(with.into());
     send(&ui, "replace-all");
-    body_of(&write_docx(editor.borrow().session().document()).unwrap())
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    body_of(&saved)
 }
 
 #[test]

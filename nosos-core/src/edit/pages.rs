@@ -5,7 +5,8 @@
 //! ([`EditSession::open_story`]) and put back as one step
 //! ([`EditSession::put_story`]).
 use super::*;
-use crate::{patch::pages, PageField, Story};
+use crate::{package, patch::pages, PageField, Story};
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
 /// The size and the margins of a page do not leave room for text.
