@@ -9,7 +9,7 @@ use crate::{
 };
 use nosos_core::{
     edit::{ParagraphAt, NO_PICTURE_HERE, PICTURE_LOCKED},
-    Item, Picture, Rect, Section, Side,
+    Item, Picture, Rect, Side,
 };
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -54,8 +54,8 @@ fn print(width: usize, height: usize, pixels: &[u8]) -> u64 {
     hash.finish()
 }
 
-/// A width in centimetres, however its digits and its point are written.
-fn centimetres(typed: &str) -> Option<f32> {
+/// A length in centimetres, however its digits and its point are written.
+pub(super) fn centimetres(typed: &str) -> Option<f32> {
     let plain: String = typed
         .chars()
         .filter(|c| !c.is_whitespace())
@@ -68,7 +68,7 @@ fn centimetres(typed: &str) -> Option<f32> {
         .collect();
     let plain = plain.trim_end_matches("cm").trim_end_matches("سم");
     let value: f32 = plain.parse().ok()?;
-    (value.is_finite() && value > 0.).then_some(value)
+    (value.is_finite() && value >= 0.).then_some(value)
 }
 
 impl EditorController {
@@ -264,12 +264,7 @@ impl EditorController {
 
     /// The largest size of these proportions that fits a page here.
     fn fitted(&self, block: usize, width: f32, height: f32) -> (f32, f32) {
-        let doc = self.edit.document();
-        let section: &Section = doc
-            .sections
-            .iter()
-            .find(|(end, _)| *end > block)
-            .map_or(&doc.section, |(_, section)| section);
+        let section = self.section_here(block);
         let [top, right, bottom, left] = section.margins;
         // A line is a little taller than the picture in it.
         let tall = (section.height - top - bottom) * 0.96;
@@ -556,7 +551,7 @@ impl EditorController {
                 self.set_width(width)?
             }
             "picture-centimetres" => {
-                let width = centimetres(arg).ok_or(BAD_WIDTH)?;
+                let width = centimetres(arg).filter(|w| *w > 0.).ok_or(BAD_WIDTH)?;
                 self.set_width(width * CM)?
             }
             "picture-delete" => self.remove_picture()?,
@@ -581,7 +576,7 @@ mod tests {
             ("", None),
             ("wide", None),
             ("-2", None),
-            ("0", None),
+            ("0", Some(0.)),
             ("inf", None),
         ] {
             assert_eq!(centimetres(typed), value, "{typed}");

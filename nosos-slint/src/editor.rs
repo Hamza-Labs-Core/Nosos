@@ -28,6 +28,7 @@ use super::{
 };
 
 mod links;
+mod pages;
 mod pictures;
 mod replace;
 use super::matching::Query;
@@ -225,6 +226,7 @@ pub struct EditorController {
     /// What the open link dialog is about.
     linking: Option<links::Linking>,
     photos: pictures::Photos,
+    margins: pages::Margins,
     desktop: Desktop,
 }
 
@@ -431,6 +433,30 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب العرض بالسنتيمتر، مثل 8.5.",
             "Type the width in centimetres, such as 8.5.",
         ),
+        pages::NO_BREAK_HERE => (
+            "لا يوضع فاصل صفحة في الترويسة أو التذييل.",
+            "A page break can't go in a header or footer.",
+        ),
+        pages::NO_NUMBER_HERE => (
+            "لا يمكن وضع رقم الصفحة هنا. ضع المؤشر في نص الترويسة أو التذييل، خارج الجداول والحقول.",
+            "A page number can't go here. Put the cursor in the text of the header or footer, outside tables and form fields.",
+        ),
+        pages::NONE_OPEN => (
+            "افتح ترويسة أو تذييلًا أولًا: انقر نقرًا مزدوجًا أعلى الصفحة أو أسفلها.",
+            "Open a header or footer first: double-click at the top or bottom of the page.",
+        ),
+        pages::BAD_LENGTH => (
+            "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
+            "Type the lengths in centimetres, such as 2.5.",
+        ),
+        nosos_core::edit::NO_ROOM => (
+            "لا تترك هذه الهوامش مكانًا للنص، أو أن حجم الورق غير مناسب. جرّب قيمًا أخرى.",
+            "These margins leave no room for text, or the paper size can't be used. Try other values.",
+        ),
+        nosos_core::STORY_TOO_TALL => (
+            "الترويسة أو التذييل أطول من أن تتسع له الصفحة.",
+            "The header or footer is too tall for the page.",
+        ),
         nosos_core::edit::NOT_LINKABLE => (
             "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
             "A link can't go here. Only text can be a link.",
@@ -611,6 +637,7 @@ impl EditorController {
             link: None,
             linking: None,
             photos: Default::default(),
+            margins: Default::default(),
             desktop: Desktop::default(),
         };
         if let Some((page, line)) = first {
@@ -782,16 +809,23 @@ impl EditorController {
     /// Copy unsaved work for recovery, or remove a copy that has no use.
     fn keep_copy(&mut self) -> bool {
         let place = self.place().map(Path::to_owned);
-        let Some(recovery) = &mut self.recovery else {
+        if self.recovery.is_none() {
+            return false;
+        }
+        let dirty = self.dirty();
+        let (whole, part) = self.whole();
+        let Some(mut recovery) = self.recovery.take() else {
             return false;
         };
         // A copy that is still on offer is not replaced by a new one.
-        if self.edit.is_dirty() {
-            recovery.copy(&self.edit, place.as_deref(), self.stamp);
+        if dirty {
+            let edit = whole.as_ref().unwrap_or_else(|| self.body());
+            recovery.copy_with(edit, part, place.as_deref(), self.stamp);
         } else {
             recovery.clear();
         }
         let failure = recovery.failed();
+        self.recovery = Some(recovery);
         let warn = failure.is_some() && !self.warned;
         if warn {
             self.warned = true;
@@ -860,7 +894,7 @@ impl EditorController {
     }
 
     pub fn session(&self) -> &EditSession {
-        &self.edit
+        self.body()
     }
 
     fn is_update_installing(&self, ui: &EditorWindow) -> bool {
@@ -994,13 +1028,16 @@ impl EditorController {
                     }
                     return;
                 }
-                let error = editor
-                    .transact(|e| match &picked {
-                        Some(path) if cmd != "open-picked" => e.picked_picture(&ui, &cmd, path),
-                        Some(path) => e.open(&ui, path),
-                        None => e.command(&ui, cmd.as_str(), arg.as_str()),
-                    })
-                    .err();
+                let error = match editor.page_command(&ui, &cmd, &arg) {
+                    Some(result) => result.err(),
+                    None => editor
+                        .transact(|e| match &picked {
+                            Some(path) if cmd != "open-picked" => e.picked_picture(&ui, &cmd, path),
+                            Some(path) => e.open(&ui, path),
+                            None => e.command(&ui, cmd.as_str(), arg.as_str()),
+                        })
+                        .err(),
+                };
                 // The next match is looked for once the page is laid out anew.
                 let error = error.or_else(|| {
                     if cmd != "replace" {
@@ -1091,7 +1128,7 @@ impl EditorController {
             c.try_borrow()
                 .ok()
                 .and_then(|e| {
-                    let page = e.layout.page(i as usize)?;
+                    let page = e.sheet(i as usize)?;
                     let dpr = weak.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
@@ -1181,9 +1218,13 @@ impl EditorController {
             let change = self.edit.last_change();
             layout_touched = true;
             let keep_page = before_page;
-            self.layout
-                .apply_edit(self.edit.document(), change, keep_page)?;
-            self.layout.ensure_all(self.edit.document())?;
+            if self.in_margin() {
+                self.layout = self.laid_out()?;
+            } else {
+                self.layout
+                    .apply_edit(self.edit.document(), change, keep_page)?;
+                self.layout.ensure_all(self.edit.document())?;
+            }
             if self.layout.layout_stopped()
                 || !self
                     .layout
@@ -1231,7 +1272,7 @@ impl EditorController {
             self.cursor = before;
             self.typing = typing;
             if layout_touched {
-                self.layout = init_layout(self.edit.document())?;
+                self.layout = self.laid_out()?;
             }
         }
         // What an edit ran into matters less than why there is no editing.
@@ -1243,7 +1284,7 @@ impl EditorController {
 
     /// Nothing was opened, typed or saved in this window yet.
     fn untouched(&self) -> bool {
-        self.place().is_none() && self.edit.revision() == 0 && !self.edit.is_dirty()
+        self.place().is_none() && self.body().revision() == 0 && !self.dirty()
     }
 
     /// Open another document: here when nothing was done in this window yet,
@@ -2702,18 +2743,18 @@ impl EditorController {
         self.sync_open_document_path();
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
-        if !self.edit.is_dirty() {
+        if !self.dirty() {
             if let Some(recovery) = self.recovery.as_mut().filter(|r| r.kept()) {
                 recovery.clear()
             }
         }
         let mut state = ui.get_state();
-        state.dirty = self.edit.is_dirty();
+        state.dirty = self.dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
         state.protection = self.protection.map_or("", Protection::name).into();
         state.read_only = self.view_only.is_some() || self.restricted;
-        state.undo = self.edit.can_undo();
+        state.undo = self.edit.can_undo() || self.body().can_undo();
         state.redo = self.edit.can_redo();
         state.name = self
             .saved
@@ -2727,6 +2768,7 @@ impl EditorController {
         let result = self.update(ui, &mut state);
         ui.set_state(state);
         ui.set_picture(self.picture_state());
+        ui.set_margin(self.margin_state());
         if let Ok(text) = self.text() {
             let anchor = self.input_anchor(text.len());
             ui.invoke_sync_input(
@@ -2843,7 +2885,7 @@ impl EditorController {
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
-                if self.outline_dirty {
+                if self.outline_dirty && !self.in_margin() {
                     let mut outline = Vec::new();
                     self.outline_blocks.clear();
                     for (i, b) in self.edit.document().blocks.iter().enumerate() {
@@ -2867,13 +2909,13 @@ impl EditorController {
                     ui.set_outline(model(outline));
                     self.outline_dirty = false;
                 }
-                state.words = self.edit.word_count() as i32;
+                state.words = self.body().word_count() as i32;
                 state.version = state.version.wrapping_add(1);
             }
             self.frame = Some(key);
         }
-        state.pages = self.layout.pages().len() as i32;
-        state.page = shown as i32;
+        state.pages = self.page_count() as i32;
+        state.page = self.page_shown() as i32;
         state.zoom = self.zoom;
         state.w = page.width;
         state.h = page.height;

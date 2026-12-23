@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: MPL-2.0
+// Headers and footers that are open on the page, and the page setup.
+import { Tokens, IconButton, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+
+// The header or footer that is open.
+export struct MarginState {
+    shown: bool,
+    header: bool,
+    // The pages it is for: 0 all of them, 1 the first one, 2 the even ones.
+    which: int,
+    // The section has another one on its first page, or on even pages.
+    first: bool, even: bool,
+    // There is a section before, and its header is shown here too.
+    later: bool, linked: bool,
+    // The digits of page numbers.
+    arabic: bool,
+    // Where it ends and the body begins, in points.
+    edge: float,
+}
+
+// The page setup as it is typed, in centimetres.
+export struct PageForm {
+    width: string, height: string,
+    top: string, bottom: string, left: string, right: string,
+    header: string, footer: string,
+    // The row of the paper, or -1 for another size.
+    paper: int,
+    wide: bool,
+    // 0 the whole document, 1 this section, 2 from here on.
+    scope: int,
+    // There are more sections than one, and a new one can start here.
+    sections: bool, split: bool,
+}
+
+// Dims the body and marks the edge of the header.
+export component MarginShade inherits Rectangle {
+    in property <MarginState> margin;
+    in property <float> scale;
+    in property <color> page;
+    private property <length> edge: root.margin.edge * root.scale * 1px;
+    private property <bool> ar: Tokens.rtl;
+    Rectangle {
+        y: root.margin.header ? root.edge : 0px;
+        height: root.margin.header ? parent.height - root.edge : root.edge;
+        background: root.page.with-alpha(0.55);
+    }
+    for i in floor(root.width / 9px): Rectangle {
+        x: i * 9px + 2px; y: root.edge; width: 5px; height: 1px; background: Tokens.accent;
+    }
+    Rectangle {
+        x: root.ar ? parent.width - self.width - 10px : 10px;
+        y: root.margin.header ? root.edge : root.edge - self.height;
+        width: label.preferred-width + 16px; height: 22px; background: Tokens.accent-soft;
+        label := Text {
+            text: root.margin.header ? (root.ar ?
+                    ["الترويسة","ترويسة الصفحة الأولى","ترويسة الصفحات الزوجية"][root.margin.which] :
+                    ["Header","First page header","Even page header"][root.margin.which]) :
+                (root.ar ? ["التذييل","تذييل الصفحة الأولى","تذييل الصفحات الزوجية"][root.margin.which] :
+                    ["Footer","First page footer","Even page footer"][root.margin.which]);
+            font-size: 11.5px; font-weight: 500; color: Tokens.accent-ink;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}
+
+// What can be done with the header, in a bar over the page.
+export component MarginBar inherits Rectangle {
+    in property <MarginState> margin;
+    in property <bool> enabled: true;
+    callback run(string);
+    private property <bool> ar: Tokens.rtl;
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? self.width - offset - span : offset;
+    }
+    width: 332px; height: 42px;
+    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox;
+    accessible-label: root.ar ? "أدوات الترويسة والتذييل" : "Header and footer tools";
+    TouchArea {}
+    for tool[i] in [
+        {id: "page-number", icon: NososIcons.page-number},
+        {id: "page-count", icon: NososIcons.page-count}
+    ]: IconButton {
+        x: root.place(8px + i * 32px, self.width); y: 7px; enabled: root.enabled; icon: tool.icon;
+        text: root.ar ? ["رقم الصفحة","عدد الصفحات"][i] : ["Page number","Number of pages"][i];
+        clicked => { root.run(tool.id); }
+    }
+    IconButton {
+        x: root.place(72px, self.width); y: 7px; enabled: root.enabled;
+        icon: NososIcons.arabic-digits; accessible-checkable: true; checked: root.margin.arabic;
+        text: root.ar ? "أرقام عربية" : "Arabic digits";
+        clicked => { root.run("page-digits"); }
+    }
+    for tool[i] in [
+        {id: "margin-first", icon: NososIcons.first-page, on: root.margin.first},
+        {id: "margin-even", icon: NososIcons.even-pages, on: root.margin.even},
+        {id: "margin-linked", icon: NososIcons.link, on: root.margin.linked}
+    ]: IconButton {
+        x: root.place(118px + i * 32px, self.width); y: 7px;
+        enabled: root.enabled && (i < 2 || root.margin.later);
+        icon: tool.icon; accessible-checkable: true; checked: tool.on;
+        text: root.ar ? ["صفحة أولى مختلفة","صفحات زوجية مختلفة","كالقسم السابق"][i] :
+            ["Different first page","Different even pages","Same as previous section"][i];
+        clicked => { root.run(tool.id); }
+    }
+    for tool[i] in [
+        {id: "margin-other", icon: root.margin.header ? NososIcons.footer : NososIcons.header},
+        {id: "page-setup", icon: NososIcons.page-setup}
+    ]: IconButton {
+        x: root.place(224px + i * 32px, self.width); y: 7px; enabled: root.enabled; icon: tool.icon;
+        text: i == 1 ? (root.ar ? "إعداد الصفحة" : "Page setup") :
+            root.margin.header ? (root.ar ? "التذييل" : "Footer") : (root.ar ? "الترويسة" : "Header");
+        clicked => { root.run(tool.id); }
+    }
+    for at in [108, 214]: Rectangle {
+        x: root.place(at * 1px, self.width); y: 10px; width: 1px; height: 22px; background: Tokens.border-card;
+    }
+    IconButton {
+        x: root.place(root.width - 38px, self.width); y: 7px; enabled: root.enabled; icon: AppIcons.close;
+        text: root.margin.header ? (root.ar ? "إغلاق الترويسة" : "Close the header") : (root.ar ? "إغلاق التذييل" : "Close the footer");
+        clicked => { root.run("margin-close"); }
+    }
+}
+
+component Label inherits Text {
+    color: Tokens.ink-body; font-size: 12px; font-weight: 500;
+    vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+// A length in centimetres, under its name.
+component Length inherits Rectangle {
+    in-out property <string> value <=> input.text;
+    in property <string> label;
+    in property <bool> enabled;
+    callback edited();
+    callback accepted();
+    callback escaped();
+    public function start() { input.focus(); input.select-all(); }
+    width: 112px; height: 52px;
+    Label { x: 0px; y: 0px; width: parent.width; height: 18px; text: root.label; accessible-role: none; }
+    Rectangle {
+        y: 20px; height: 32px; border-radius: 6px; border-width: 1px; background: Tokens.base;
+        border-color: input.has-focus ? Tokens.accent : Tokens.border-control;
+        input := TextInput {
+            x: Tokens.rtl ? 30px : 9px; width: parent.width - 39px; enabled: root.enabled;
+            color: Tokens.ink; font-size: 12.5px; single-line: true; vertical-alignment: center;
+            horizontal-alignment: Tokens.rtl ? right : left;
+            accessible-role: text-input;
+            accessible-label: root.label + (Tokens.rtl ? "، بالسنتيمتر" : ", in centimetres");
+            edited => { root.edited(); }
+            accepted => { root.accepted(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.escaped(); return accept; }
+                return reject;
+            }
+        }
+        Text {
+            x: Tokens.rtl ? 8px : parent.width - 28px; width: 20px; text: Tokens.rtl ? "سم" : "cm";
+            font-size: 11.5px; color: Tokens.ink-body; vertical-alignment: center; accessible-role: none;
+        }
+    }
+}
+
+// One of a few choices, of which one holds.
+component Choice inherits Rectangle {
+    in property <string> label;
+    in property <bool> chosen;
+    in property <bool> enabled;
+    callback clicked();
+    width: name.preferred-width + 24px; height: 30px; border-radius: 6px; border-width: 1px;
+    opacity: root.enabled ? 1 : 0.6;
+    background: root.chosen ? Tokens.accent-soft : touch.has-hover ? Tokens.control : Tokens.base;
+    border-color: root.chosen ? Tokens.accent : Tokens.border-control;
+    accessible-role: radio-button; accessible-label: root.label;
+    accessible-checkable: true; accessible-checked: root.chosen; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    name := Text {
+        text: root.label; font-size: 12.5px; font-weight: 500;
+        color: root.chosen ? Tokens.accent-ink : Tokens.ink;
+        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " || e.text == Key.Return { root.clicked(); return accept; }
+            return reject;
+        }
+        Rectangle { visible: keys.has-focus; border-width: 2px; border-color: Tokens.focus; border-radius: 6px; }
+    }
+}
+
+export component PageDialog inherits Rectangle {
+    in property <bool> open;
+    in-out property <PageForm> form;
+    in property <string> notice;
+    callback paper(int);
+    callback turn(bool);
+    callback save();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    public function start() { top.start(); }
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? root.width - offset - span : offset;
+    }
+    width: 520px; height: 460px;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        title := Text {
+            x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
+            font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
+            text: root.ar ? "إعداد الصفحة" : "Page setup";
+        }
+        Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.ar ? "الورق" : "Paper"; }
+        HorizontalLayout {
+            x: root.place(18px, self.width); y: 67px; width: self.preferred-width; height: 30px; spacing: 6px;
+            for name[i] in root.ar ? ["Legal","Letter","A5","A3","A4"] : ["A4","A3","A5","Letter","Legal"]: Choice {
+                private property <int> row: root.ar ? 4 - i : i;
+                label: name; enabled: root.open; chosen: root.form.paper == self.row;
+                clicked => { root.paper(self.row); }
+            }
+        }
+        for i in 2: IconButton {
+            x: root.place(436px + i * 34px, self.width); y: 67px; enabled: root.open;
+            icon: i == 0 ? NososIcons.portrait : NososIcons.landscape;
+            accessible-checkable: true; checked: root.form.wide == (i == 1);
+            text: i == 0 ? (root.ar ? "عمودي" : "Portrait") : (root.ar ? "أفقي" : "Landscape");
+            clicked => { root.turn(i == 1); }
+        }
+        Length {
+            x: root.place(18px, self.width); y: 106px; label: root.ar ? "عرض الورق" : "Paper width";
+            enabled: root.open; value <=> root.form.width;
+            edited => { root.form.paper = -1; } accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(142px, self.width); y: 106px; label: root.ar ? "ارتفاع الورق" : "Paper height";
+            enabled: root.open; value <=> root.form.height;
+            edited => { root.form.paper = -1; } accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Rectangle { x: 18px; y: 172px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
+        Label { x: 18px; y: 182px; width: parent.width - 36px; height: 18px; text: root.ar ? "الهوامش" : "Margins"; font-weight: 600; }
+        top := Length {
+            x: root.place(18px, self.width); y: 204px; label: root.ar ? "أعلى" : "Top";
+            enabled: root.open; value <=> root.form.top;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(142px, self.width); y: 204px; label: root.ar ? "أسفل" : "Bottom";
+            enabled: root.open; value <=> root.form.bottom;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.ar ? 18px : 266px; y: 204px; label: root.ar ? "يسار" : "Left";
+            enabled: root.open; value <=> root.form.left;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.ar ? 142px : 390px; y: 204px; label: root.ar ? "يمين" : "Right";
+            enabled: root.open; value <=> root.form.right;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(18px, self.width); y: 264px; label: root.ar ? "الترويسة من الحافة" : "Header from edge";
+            enabled: root.open; value <=> root.form.header;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(142px, self.width); y: 264px; label: root.ar ? "التذييل من الحافة" : "Footer from edge";
+            enabled: root.open; value <=> root.form.footer;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Label { x: 18px; y: 326px; width: parent.width - 36px; height: 18px; text: root.ar ? "التطبيق على" : "Apply to"; }
+        for i in 3: Choice {
+            x: root.place(18px + i * 164px, self.width); y: 347px; width: 156px;
+            label: root.ar ? ["المستند كله","هذا القسم","من هنا إلى النهاية"][i] : ["Whole document","This section","From here on"][i];
+            enabled: root.open && (i == 0 || i == 1 && root.form.sections || i == 2 && root.form.split);
+            chosen: root.form.scope == i;
+            clicked => { root.form.scope = i; }
+        }
+        Text {
+            x: root.place(18px, self.width); y: parent.height - 60px; width: 330px; height: 48px; text: root.notice;
+            color: Tokens.info-ink; font-size: 12px; wrap: word-wrap; overflow: elide;
+            horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+        }
+        confirm := IconLabelButton {
+            primary: true; size: 32px; x: root.place(root.width - 18px - self.width, self.width); y: parent.height - 49px;
+            enabled: root.open; icon: AppIcons.check; label: root.ar ? "تطبيق" : "Apply";
+            clicked => { root.save(); }
+        }
+        IconLabelButton {
+            size: 32px; x: root.ar ? confirm.x + confirm.width + 8px : confirm.x - 8px - self.width; y: parent.height - 49px;
+            enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
+            clicked => { root.cancel(); }
+        }
+    }
+}

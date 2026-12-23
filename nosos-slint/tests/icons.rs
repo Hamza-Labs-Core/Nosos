@@ -409,7 +409,15 @@ fn ribbon_preserves_quick_commands() {
                 "Picture: left, text beside it",
                 "Picture: right, text beside it",
                 "Picture: description…",
-                "Picture: replace…"
+                "Picture: replace…",
+                "Header",
+                "Footer",
+                "Insert the page number",
+                "Insert the number of pages",
+                "Page numbers: Arabic or Western digits",
+                "Different first page header",
+                "Different even page headers",
+                "Page setup…"
             ]
         );
     }

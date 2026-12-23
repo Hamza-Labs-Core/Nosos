@@ -84,7 +84,7 @@ pub(crate) struct Recovery {
     busy: Arc<AtomicBool>,
     failed: Arc<Mutex<Option<Failure>>>,
     /// The revision of the last copy.
-    copied: Option<u64>,
+    copied: Option<(u64, u64)>,
     /// The copy was removed, and no copy was started since.
     cleared: bool,
     /// `finish` already settled this window, so `Drop` does not wait again.
@@ -155,14 +155,26 @@ impl Recovery {
     /// Keep a copy of the document as it is now, unless the last one is of the
     /// same revision. The work is done on a worker.
     pub fn copy(&mut self, edit: &EditSession, path: Option<&Path>, stamp: Option<FileStamp>) {
+        self.copy_with(edit, 0, path, stamp)
+    }
+
+    /// The same, for a document put together with a part that is open. `part`
+    /// tells the states of that part from each other.
+    pub fn copy_with(
+        &mut self,
+        edit: &EditSession,
+        part: u64,
+        path: Option<&Path>,
+        stamp: Option<FileStamp>,
+    ) {
         self.finished = false;
         // A copy that failed is tried again, though nothing changed: the
         // folder may take it now.
-        let done = self.copied == Some(edit.revision()) && self.failed().is_none();
+        let done = self.copied == Some((edit.revision(), part)) && self.failed().is_none();
         if done || self.busy.swap(true, Ordering::AcqRel) {
             return;
         }
-        self.copied = Some(edit.revision());
+        self.copied = Some((edit.revision(), part));
         self.cleared = false;
         let round = self.round.load(Ordering::Acquire);
         let (place, rounds, busy, failed) = (

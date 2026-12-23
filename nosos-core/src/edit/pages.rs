@@ -107,6 +107,33 @@ impl Pages {
     fn count(&self) -> usize {
         self.sections.len() + 1
     }
+    /// Set the paper and the margins of some sections.
+    fn set_up(
+        &mut self,
+        sections: std::ops::RangeInclusive<usize>,
+        setup: PageSetup,
+    ) -> Result<()> {
+        for index in sections {
+            if index >= self.count() {
+                break;
+            }
+            let s = self.get_mut(index);
+            setup.put(s);
+            let [_, right, _, left] = s.margins;
+            // Room for a few words in each line, and for a few lines.
+            if crate::layout::validate_section(s).is_err()
+                || s.width - left - right < 72.
+                || s.height - s.margins[0] - s.margins[2] < 72.
+                || s.width > 1584.
+                || s.height > 1584.
+                || !(0. ..=s.height / 2.).contains(&s.header_distance)
+                || !(0. ..=s.height / 2.).contains(&s.footer_distance)
+            {
+                return Err(NO_ROOM);
+            }
+        }
+        Ok(())
+    }
     fn slot(&mut self, at: StoryAt) -> &mut Option<String> {
         let s = self.get_mut(at.section);
         let set = if at.header {
@@ -165,27 +192,20 @@ impl EditSession {
     ) -> Result<()> {
         self.ensure_editable()?;
         let mut now = Pages::of(&self.doc);
-        for index in sections {
-            if index >= now.count() {
-                break;
-            }
-            let s = now.get_mut(index);
-            setup.put(s);
-            let [_, right, _, left] = s.margins;
-            // Room for a few words in each line, and for a few lines.
-            if crate::layout::validate_section(s).is_err()
-                || s.width - left - right < 72.
-                || s.height - s.margins[0] - s.margins[2] < 72.
-                || s.width > 1584.
-                || s.height > 1584.
-                || !(0. ..=s.height / 2.).contains(&s.header_distance)
-                || !(0. ..=s.height / 2.).contains(&s.footer_distance)
-            {
-                return Err(NO_ROOM);
-            }
-        }
+        now.set_up(sections, setup)?;
         self.change_pages(now);
         Ok(())
+    }
+
+    /// Set the paper and the margins of the pages from this block on, as one
+    /// step. The block starts a page. Gives the index of its section.
+    pub fn set_page_setup_from(&mut self, block: usize, setup: PageSetup) -> Result<usize> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        let index = self.split_section(&mut now, block);
+        now.set_up(index..=usize::MAX, setup)?;
+        self.change_pages(now);
+        Ok(index)
     }
 
     /// End a section before this block, so that the pages from there on can
@@ -193,20 +213,26 @@ impl EditSession {
     /// there, which may have done so already.
     pub fn start_section(&mut self, block: usize) -> Result<usize> {
         self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        let index = self.split_section(&mut now, block);
+        if now.count() > self.doc.sections.len() + 1 {
+            self.change_pages(now)
+        }
+        Ok(index)
+    }
+    fn split_section(&self, now: &mut Pages, block: usize) -> usize {
         let index = self.section_of(block);
         let start = index
             .checked_sub(1)
             .map_or(0, |before| self.doc.sections[before].0);
         if block == start || block >= self.doc.blocks.len() {
-            return Ok(index);
+            return index;
         }
-        let mut now = Pages::of(&self.doc);
         let mut before = now.get(index).clone();
         before.added = true;
         now.sections.insert(index, (block, before));
         now.get_mut(index + 1).continuous = false;
-        self.change_pages(now);
-        Ok(index + 1)
+        index + 1
     }
 
     /// Give the first page of a section headers and footers of its own.
