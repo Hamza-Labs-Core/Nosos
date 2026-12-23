@@ -470,7 +470,8 @@ fn outline(doc: &Document, holders: bool, known: &HashSet<Arc<str>>) -> String {
             let link = r.format.link.as_ref().filter(|l| writes_link(l, known));
             if !text.is_empty() && r.format.object == 0 && link != last {
                 out.push('\u{5}');
-                out.push_str(link.map_or("", |l| l));
+                // A new link is written with these two letters escaped.
+                out.push_str(&link.map_or("", |l| l).replace("{}", "%7B%7D"));
                 out.push('\u{6}');
                 last = link
             }
