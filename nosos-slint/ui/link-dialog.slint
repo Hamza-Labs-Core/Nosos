@@ -73,8 +73,8 @@ export component LinkDialog inherits Rectangle {
     }
     function reveal() {
         let top = root.place * 28px;
-        list.content-y = clamp(clamp(list.content-y, list.visible-height - top - 28px, -top),
-            min(0px, list.visible-height - list.content-height), 0px);
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - 28px, -top),
+            min(0px, rows.visible-height - rows.content-height), 0px);
     }
 
     width: 520px; height: 432px;
@@ -130,14 +130,14 @@ export component LinkDialog inherits Rectangle {
                 return reject;
             }
         }
-        list := ScrollView {
+        rows := ScrollView {
             x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
             content-width: self.visible-width;
             content-height: max(self.visible-height, root.places.length * 28px);
             for row[i] in root.places: Rectangle {
                 private property <bool> chosen: i == root.place;
                 private property <length> indent: row.level == 0 ? 30px : 10px + (min(row.level, 6) - 1) * 14px;
-                y: i * 28px; width: list.visible-width; height: 28px; border-radius: 5px;
+                y: i * 28px; width: rows.visible-width; height: 28px; border-radius: 5px;
                 background: self.chosen ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
                 accessible-role: list-item; accessible-label: row.title;
                 accessible-item-index: i; accessible-item-selectable: true; accessible-item-selected: self.chosen;

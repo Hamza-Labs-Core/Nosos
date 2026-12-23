@@ -1729,12 +1729,13 @@ impl<'a> Reader<'a> {
             self.paragraph_count += 1;
             f.source = self.paragraph_count;
             // A mark between two paragraphs belongs to the one after it.
-            for mark in n
+            let marks: Vec<Node<'_>> = n
                 .prev_siblings()
                 .skip(1)
                 .take_while(|s| !matches!(tag(*s), "p" | "tbl"))
                 .filter(|s| self.word && tag(*s) == "bookmarkStart")
-            {
+                .collect();
+            for mark in marks {
                 self.bookmark(mark)
             }
             if self.record_trace {
