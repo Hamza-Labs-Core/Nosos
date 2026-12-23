@@ -1348,12 +1348,13 @@ impl<'a> Saver<'a> {
                 leaf: from,
                 paragraph,
             };
-            // The run in a simple field has the format of the page number.
-            let field = run.is_none() && tag == "fldSimple";
-            if from < to
-                && leaves[from].format.object != 0
-                && !(field && leaves[from].format.field.is_some())
-            {
+            // A page number is an object of its own, whatever is around it: a
+            // simple field, a content control, a tracked change.
+            let holds_field = run.is_none()
+                && leaves[from..to.max(from)]
+                    .iter()
+                    .any(|l| l.format.field.is_some());
+            if from < to && leaves[from].format.object != 0 && !holds_field {
                 item.kind = Kind::Object;
                 item.len = 1;
                 tokens.push(Token::Object(leaves[from].format.object));
@@ -1816,7 +1817,7 @@ impl<'a> Saver<'a> {
                     // A mark that comes next is in what it is in; text further
                     // on that took the place of other text, in what that was.
                     let next = (n + 1..k)
-                        .any(|n| home[n].is_some())
+                        .any(|n| home(&state, &new[n]).is_some())
                         .then_some(inside[n + 1])
                         .flatten()
                         .or_else(|| after.map(|i| &items[i].path[..]))

@@ -515,7 +515,16 @@ impl EditorController {
         let block = self.cursor.range.focus.block;
         let last = self.edit.document().sections.len();
         self.transact(|e| match form.scope {
-            2 => e.edit.set_page_setup_from(block, setup).map(|_| ()),
+            2 => {
+                let index = e.edit.set_page_setup_from(block, setup)?;
+                // A page break before it is gone, and the text moved up.
+                let ends = &e.edit.document().sections;
+                let start = index.checked_sub(1).map_or(0, |i| ends[i].0);
+                if start + 1 == block && e.cursor.cell.is_none() {
+                    e.cursor = Cursor::at(DocPos::new(start, e.cursor.range.focus.offset))
+                }
+                Ok(())
+            }
             1 => e.edit.set_page_setup(index..=index, setup),
             _ => e.edit.set_page_setup(0..=last, setup),
         })?;

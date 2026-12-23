@@ -361,7 +361,7 @@ export component DocumentEditor inherits Rectangle {
         }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { if name == "page-setup" { page-dialog.start(); } }
     }
@@ -1016,8 +1016,8 @@ export component DocumentEditor inherits Rectangle {
                     }
                 }
                 if root.notice != "" && root.dialog == "": Rectangle {
-                    height: 34px; y: 0px; background: root.p.blue-bg;
-                    Text { text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    height: max(34px, told.preferred-height + 14px); y: 0px; background: root.p.blue-bg;
+                    told := Text { width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 if root.margin.shown && !root.picture.shown && root.dialog == "": MarginBar {
                     x: (parent.width - self.width) / 2;
@@ -1310,7 +1310,7 @@ export component DocumentEditor inherits Rectangle {
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : 252px;
+            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : root.dialog == "save-copy" ? 330px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
@@ -1328,6 +1328,7 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "picture" ? (root.ar ? "إدراج صورة" : "Insert a picture") :
                     root.dialog == "picture-replace" ? (root.ar ? "استبدال الصورة" : "Replace the picture") :
                     root.dialog == "picture-describe" ? (root.ar ? "وصف الصورة" : "Describe the picture") :
+                    root.dialog == "save-copy" ? (root.ar ? "هل تريد حفظ نسخة من عملك؟" : "Save a copy of your work?") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
@@ -1374,7 +1375,7 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
+                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
@@ -1386,7 +1387,8 @@ export component DocumentEditor inherits Rectangle {
                 icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
                 label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
                     self.inserts ? (root.dialog == "picture" ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "استبدال" : "Replace")) :
-                    root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
+                    root.dialog == "export" ? (root.ar ? "تصدير" : "Export") :
+                    root.dialog == "save-copy" ? (root.ar ? "حفظ نسخة" : "Save a copy") : (root.ar ? "حفظ" : "Save");
                 clicked => {
                     root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }

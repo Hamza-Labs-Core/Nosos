@@ -8,6 +8,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
+pub mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 mod theme;
