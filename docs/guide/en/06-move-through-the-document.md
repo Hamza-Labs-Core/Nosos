@@ -18,7 +18,7 @@ Click **Outline** or **Thumbnails** in the status bar to open the side pane on o
 
 ## Zoom
 
-- Click **Zoom in** and **Zoom out** in the status bar. Each step is 10 %. The zoom goes from 30 % to 250 %.
+- Click **Zoom in** and **Zoom out** in the status bar. Each step is 10%. The zoom goes from 30% to 250%.
 - Click **Fit width** in the **More** row to make the page as wide as the window.
 
 ## Follow a link

@@ -5,7 +5,7 @@ Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). 
 ## Open a file
 
 1. Press <kbd>Ctrl+O</kbd>, or click **File** and then **Open a document…**. You can also click **Open a document** in the **More** row.
-2. On Windows, choose the file in the **Open a document** box, then click **Open**. On other systems, type the path of the file and press <kbd>Enter</kbd>, or click **Open**.
+2. On Windows, choose the file in the **Open a document** box, then click **Open**. The box lists `.docx` and `.odt` files. For a `.docm` file, choose **All files** first. On other systems, type the path of the file and press <kbd>Enter</kbd>, or click **Open**.
 
 A path that is wrapped in quotes, as a file manager's copy-as-path command gives, is accepted too.
 
@@ -16,11 +16,12 @@ A path that is wrapped in quotes, as a file manager's copy-as-path command gives
 
 ## If the file does not open
 
-The window stays on a blank document and shows a line with the name of the file and the reason:
+A line in the window names the file and gives the reason:
 
 - **The file is damaged or is not a Word or OpenDocument file.** The file is not changed. Open it in the program that made it, or check that it has the right extension.
 - **The file is too large or too complex to open.** Nosos reads files up to 64 MB. Split the file and try again.
-- **The path is wrong or the file cannot be read.** Check the name of the file and that you are allowed to open it.
+
+If the path is wrong or the file cannot be read, the **Open a document** box stays open and says so. Check the path and that you are allowed to open the file.
 
 ## If the file opens for reading only
 

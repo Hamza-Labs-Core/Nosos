@@ -13,7 +13,7 @@ These things do not work in this version of Nosos.
 
 - **Replace.** The search box finds text. It has no Replace.
 - **Tracked changes in a file you save as a new Word file.** Nosos cannot write them. Accept or reject them in the original document first.
-- **Pictures in the text.** There is no command to insert a picture. Text that covers a picture cannot be replaced.
+- **Pictures in the text.** There is no command to insert a picture. A selection that holds a picture cannot be replaced by typing.
 
 ## Tables and objects
 

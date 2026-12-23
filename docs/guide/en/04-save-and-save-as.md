@@ -23,7 +23,7 @@ This works for Word files: `.docx` and `.docm`.
 ## Save As
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, click **File** and then **Save as…**, or click **Save as** in the **More** row.
-2. The **Save as** box shows a path. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file.
+2. The **Save as** box shows a path. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
 3. Change the path if you want, then press <kbd>Enter</kbd> or click **Save**.
 
 **Save as** never replaces a file that already exists. If the path is taken, enter a new name in the same box. The name must end in `.docx`, or in `.docm` when the document holds macros.

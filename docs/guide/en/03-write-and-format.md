@@ -9,9 +9,10 @@
 ## Type
 
 - Type to replace a selection, or to add text at the caret.
-- <kbd>Enter</kbd> starts a new paragraph. <kbd>Ctrl+Enter</kbd> adds a page break.
+- <kbd>Enter</kbd> starts a new paragraph.
 - <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
-- <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. <kbd>Enter</kbd> inside a table adds a paragraph after it.
+- <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
+- <kbd>Enter</kbd> inside a table adds a paragraph after the table.
 - <kbd>Ctrl+X</kbd>, <kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> cut, copy and paste text. Copy puts plain text on the clipboard.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
@@ -19,7 +20,7 @@
 
 Select text first. The change applies to the selection. With nothing selected, it applies to what you type next.
 
-- **Bold**, **Italic**, **Underline** and **Strikethrough** are in the ribbon. **Strikethrough** is in the **More** row.
+- **Bold**, **Italic** and **Underline** are in the ribbon. **Strikethrough** is in the **More** row.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
 - To set the colour of the text, open the format panel. Click **Inspector** in the status bar, then choose a colour under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
@@ -37,7 +38,7 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 ## Insert a table or a page break
 
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
-- Click **Page break** or press <kbd>Ctrl+Enter</kbd> to start a new page.
+- Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## What Nosos refuses to change
 
