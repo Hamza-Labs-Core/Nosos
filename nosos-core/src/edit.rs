@@ -2235,6 +2235,18 @@ impl EditSession {
         col: usize,
         text: &str,
     ) -> Result<()> {
+        self.set_cell_text_as(block, row, col, text, None)
+    }
+
+    /// The same, with a format for the text that is new.
+    pub fn set_cell_text_as(
+        &mut self,
+        block: usize,
+        row: usize,
+        col: usize,
+        text: &str,
+        format: Option<&Format>,
+    ) -> Result<()> {
         self.ensure_editable()?;
         if text.len() > MAX_PARAGRAPH_BYTES {
             return Err("cell text exceeds 128 KiB layout limit");
@@ -2316,7 +2328,9 @@ impl EditSession {
                         (&left, &right),
                         &fmt,
                     );
-                    if prefix == end {
+                    if let Some(f) = format {
+                        run_fmt = authored(f.clone(), &fmt)
+                    } else if prefix == end {
                         run_fmt = outside_link(run_fmt, &left, &right, &fmt)
                     }
                     left.push(Run {
@@ -2328,8 +2342,7 @@ impl EditSession {
                 left.extend(right);
                 coalesce_runs(left)
             } else {
-                let mut run_fmt = fmt.clone();
-                run_fmt.change_author = Some(author());
+                let run_fmt = authored(format.unwrap_or(&fmt).clone(), &fmt);
                 vec![Run {
                     text: text.to_string(),
                     format: run_fmt,
@@ -3000,10 +3013,11 @@ fn inherited<const N: usize>(
         .into_iter()
         .flatten()
         .map(|r| &r.format)
-        .find(|f| lends_format(f))
+        // The mark of a list has a look of its own.
+        .find(|f| lends_format(f) && !f.generated_marker)
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
-    unmarked(&mut f, paragraph);
+    f.generated_marker = false;
     f.stands_in = false;
     f.change_author = Some(author());
     f

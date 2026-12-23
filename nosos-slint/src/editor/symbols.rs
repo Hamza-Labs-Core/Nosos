@@ -87,7 +87,7 @@ fn abbreviation(sign: char) -> &'static str {
 fn is_text(c: char) -> bool {
     let code = c as u32;
     !c.is_control()
-        && !matches!(code, 0xe000..=0xf8ff | 0xfdd0..=0xfdef | 0xfff9..=0xfffc | 0xf0000..)
+        && !matches!(code, 0xe000..=0xf8ff | 0xfdd0..=0xfdef | 0xfff9..=0xfffc | 0x40000..=0xdffff | 0xf0000..)
         && code & 0xfffe != 0xfffe
 }
 /// The character for what was typed: itself, or its code, as in U+2713.
@@ -144,6 +144,15 @@ fn name(sign: char, arabic: bool) -> String {
     )
 }
 
+/// Whether letters and digits that could be a code are meant as one, with
+/// `before` in front of them. Word takes them all and leaves it to
+/// the user to select fewer. The end of a word without a digit in it, as in
+/// "made", is no code: there it is about the last letter.
+fn is_code(digits: &str, before: &str) -> bool {
+    digits.contains(|c: char| c.is_ascii_digit())
+        || !digits.is_empty() && !before.ends_with(char::is_alphanumeric)
+}
+
 /// What Alt+X makes of the end of `text`, and where that begins: a character of
 /// the code there, or the code of the last character. All of a selection has to
 /// be the code or the character.
@@ -170,9 +179,13 @@ fn switched(text: &str, whole: bool) -> Option<(usize, String)> {
         // character that can be seen, or else all of them.
         (2..=digits)
             .rev()
+            .filter(|count| is_code(&text[text.len() - count..], &text[..text.len() - count]))
             .filter_map(|count| Some((text.len() - count, read(count)?)))
             .find(|(_, sign)| Font::draws(*sign))
-            .or_else(|| Some((begin, read(digits).filter(|_| digits >= 2)?)))
+            .or_else(|| {
+                let sign = read(digits).filter(|_| is_code(&text[begin..], &text[..begin]))?;
+                (digits >= 2).then_some((begin, sign))
+            })
     };
     if let Some((start, sign)) = sign {
         return Some((start, sign.to_string()));
@@ -363,6 +376,36 @@ mod tests {
     }
 
     #[test]
+    fn in_a_cell_of_a_symbol_font_a_character_is_the_one_that_was_chosen() {
+        let signs = Format {
+            font: "Wingdings".into(),
+            western_font: "Wingdings".into(),
+            ..Default::default()
+        };
+        let mut session = EditSession::new_blank(false);
+        let table = session.insert_table(0, 1, 1).unwrap();
+        session
+            .set_cell_text_as(table, 0, 0, "J", Some(&signs))
+            .unwrap();
+        let mut ctrl = EditorController::new(session, None).unwrap();
+        ctrl.cursor.cell = Some((0, 0, 0));
+        ctrl.cursor.range = DocRange::collapsed(DocPos::new(table, 1));
+        ctrl.transact(|e| e.put_readable(e.cursor.range, "©"))
+            .unwrap();
+        let saved = nosos_core::write::write_docx(ctrl.edit.document()).unwrap();
+        let again = EditSession::open(&saved).unwrap();
+        for edit in [&ctrl.edit, &again] {
+            let Block::Table(rows) = &edit.document().blocks[table] else {
+                panic!()
+            };
+            let runs = &rows[0][0].paragraphs[0].runs;
+            let signs = |f| nosos_core::SymbolFont::named(edit::fonts(f)[0]).is_some();
+            let runs: Vec<_> = runs.iter().map(|r| (&*r.text, signs(&r.format))).collect();
+            assert_eq!(runs, [("J", true), ("©", false)]);
+        }
+    }
+
+    #[test]
     fn a_code_and_its_character_take_each_others_place() {
         for (text, whole, result) in [
             ("tick 2713", false, Some((5, "✓"))),
@@ -373,6 +416,18 @@ mod tests {
             ("a", false, Some((0, "0061"))),
             ("0061", false, Some((0, "a"))),
             ("شَ", false, Some((2, "064E"))),
+            // As in Word, all that could be a code is one.
+            ("cafe", false, Some((0, "쫾"))),
+            ("the bed", false, Some((4, "\u{bed}"))),
+            ("word2713", false, Some((4, "✓"))),
+            ("رمز2713", false, Some((6, "✓"))),
+            // The end of a word is none.
+            ("made", false, Some((3, "0065"))),
+            ("decade", false, Some((5, "0065"))),
+            ("added", false, Some((4, "0064"))),
+            ("facade", false, Some((5, "0065"))),
+            ("word", false, Some((3, "0064"))),
+            ("made", true, None),
             ("😀", false, Some((0, "1F600"))),
             ("2713", true, Some((0, "✓"))),
             ("U+2713", true, Some((0, "✓"))),

@@ -2189,8 +2189,9 @@ impl EditorController {
         }
         for r in &p.runs {
             if offset <= r.text.len() {
-                if r.format.note.is_some() && self.cursor.range.is_collapsed() {
-                    // What is typed beside a note mark looks like the text.
+                let note = r.format.note.is_some() && self.cursor.range.is_collapsed();
+                if note || r.format.generated_marker {
+                    // What is typed beside a note or list mark looks like the text.
                     return Ok(nosos_core::edit::typed_format(p, start.offset));
                 }
                 return Ok(r.format.clone());
@@ -2601,7 +2602,8 @@ impl EditorController {
                 return Err("invalid selection");
             }
             text.replace_range(start.offset..end.offset, value);
-            self.edit.set_cell_text(start.block, r, c, &text)?;
+            self.edit
+                .set_cell_text_as(start.block, r, c, &text, self.typing.as_ref())?;
             DocPos::new(start.block, start.offset + value.len())
         } else if value.is_empty() {
             self.edit.delete_range(range)?
