@@ -8,6 +8,7 @@ mod editor;
 pub mod plural;
 mod recovery;
 pub mod reopen;
+mod saving;
 mod settings;
 pub mod update;
 pub use editor::{Desktop, EditorController};
