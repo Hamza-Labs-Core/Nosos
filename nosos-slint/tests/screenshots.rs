@@ -206,6 +206,7 @@ fn screenshots() {
     reports(&surface, folder);
     samples(&surface, folder);
     matches(&surface, folder);
+    updates(&surface, folder);
 }
 
 /// A sample report with a header, a footnote on its introduction and a comment
@@ -373,6 +374,80 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();
+    }
+}
+
+/// What "Update now" shows with several windows open: the question about
+/// unsaved changes, what it waits for and why it stopped. Then the window that
+/// could not bring its document back.
+fn updates(surface: &MinimalSoftwareWindow, folder: &Path) {
+    use maktab_kit::update::{
+        peers::{Progress, Stopped},
+        Lang,
+    };
+    use nosos_slint::UpdatePhase;
+    let config = nosos_slint::update::default_update_config().unwrap();
+    for (lang, name, bytes) in [
+        (
+            Lang::Ar,
+            "دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+        ),
+        (
+            Lang::En,
+            "Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+        ),
+    ] {
+        let rtl = lang == Lang::Ar;
+        let locale = if rtl { "ar" } else { "en" };
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            let show = |editor: EditorController| {
+                let ui = EditorWindow::new().unwrap();
+                ui.set_ui_rtl(rtl);
+                ui.set_dark(dark);
+                let editor = editor.attach(&ui);
+                let view = ui.global::<nosos_slint::PageView>();
+                view.on_remember(|_| {});
+                ui.show().unwrap();
+                view.set_choice(if dark { 1 } else { -1 });
+                slint::platform::update_timers_and_animations();
+                (ui, editor)
+            };
+            let shot = |name: &str| {
+                slint::platform::update_timers_and_animations();
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                let file = format!("update-{name}-{locale}-{theme}.png");
+                save(surface, &folder.join(file));
+            };
+            let session = EditSession::open(bytes).unwrap();
+            let (ui, _editor) = show(EditorController::new(session, Some(name.into())).unwrap());
+            for (name, phase, message) in [
+                (
+                    "waiting",
+                    UpdatePhase::Waiting,
+                    Progress::CloseOthers.message(&config, lang),
+                ),
+                (
+                    "stopped",
+                    UpdatePhase::Blocked,
+                    Stopped::Refused.message(&config, lang),
+                ),
+            ] {
+                ui.set_update_phase(phase);
+                ui.set_update_message(message.into());
+                shot(name);
+            }
+            ui.set_update_phase(UpdatePhase::Idle);
+            ui.set_asking_update(true);
+            ui.set_dialog("close".into());
+            shot("question");
+            ui.hide().unwrap();
+            let gone = folder.join("no such folder").join(name);
+            let (ui, _editor) = show(EditorController::reopened(&gone, "", rtl).unwrap());
+            shot("missing");
+            ui.hide().unwrap();
+        }
     }
 }
 

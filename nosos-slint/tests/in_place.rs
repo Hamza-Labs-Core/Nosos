@@ -166,3 +166,28 @@ fn an_interrupted_save_is_told_of_once() {
         fs::remove_dir_all(folder).unwrap();
     }
 }
+
+#[test]
+fn an_interrupted_save_waits_for_what_an_update_has_to_tell() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("cut-update");
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    simulate_interrupted(&path, &document("text"), &document("other")).unwrap();
+    let recovered = folder.join("a (recovered).docx");
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let editor = EditorController::reopened(&path, "", false).unwrap();
+    let _editor = editor.some_not_reopened().attach(&ui);
+    ui.show().unwrap();
+    let notice = ui.get_notice();
+    assert!(notice.contains("could not be reopened"), "{notice}");
+    // The other version is still there, and is told of the next time.
+    assert!(!recovered.exists());
+    ui.hide().unwrap();
+    let (ui, _editor) = open(&path, false);
+    assert!(ui.get_notice().contains("a (recovered).docx"));
+    assert_eq!(text(&recovered), "other");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
