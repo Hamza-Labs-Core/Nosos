@@ -733,14 +733,16 @@ impl EditorController {
     /// Where the user is, for the window that shows the document again.
     fn view(&self, ui: &EditorWindow) -> View {
         let place = |at: DocPos| (at.block, at.offset);
+        // A header that is open is closed then: back to the text.
+        let cursor = self.body_cursor();
         View {
             rtl: ui.get_ui_rtl(),
             dark: ui.get_dark(),
             copy: self.protection == Some(Protection::Copy),
             zoom: self.zoom,
-            anchor: place(self.cursor.range.anchor),
-            focus: place(self.cursor.range.focus),
-            cell: self.cursor.cell,
+            anchor: place(cursor.range.anchor),
+            focus: place(cursor.range.focus),
+            cell: cursor.cell,
             page: self.viewed.as_ref().map(|(page, _)| *page),
             scroll: (ui.get_reading_x(), ui.get_reading_y()),
         }
@@ -1321,11 +1323,9 @@ impl EditorController {
         HostGuards {
             document: Box::new(document),
             has_unsaved_changes: Box::new(move || {
-                changed.upgrade().is_some_and(|editor| {
-                    editor
-                        .try_borrow()
-                        .map_or(true, |editor| editor.edit.is_dirty())
-                })
+                changed
+                    .upgrade()
+                    .is_some_and(|editor| editor.try_borrow().map_or(true, |editor| editor.dirty()))
             }),
             is_busy: Box::new(move || {
                 picking.get()
