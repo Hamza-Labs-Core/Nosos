@@ -581,7 +581,9 @@ impl Paragraph<'_> {
                 continue;
             };
             grow(&mut line.metrics, line_metrics(&u.style, u.font));
-            let scale = u.style.size / face.units_per_em() as f32;
+            let (fit, rise) = fitted(&u.style, u.font);
+            let size = u.style.size * fit;
+            let scale = size / face.units_per_em() as f32;
             let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
@@ -624,11 +626,11 @@ impl Paragraph<'_> {
                 clusters[i] = true;
                 line.glyphs.push(Glyph {
                     font: u.font,
-                    size: u.style.size,
+                    size,
                     id: info.glyph_id as u16,
                     byte,
                     x: line.width + pos.x_offset as f32 * scale,
-                    y: -(pos.y_offset as f32) * scale,
+                    y: -(pos.y_offset as f32) * scale - rise * u.style.size,
                     advance,
                     span: part[i].span,
                     slant: u.style.italic && !u.font.italic(),
@@ -747,7 +749,8 @@ impl Paragraph<'_> {
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
-            let width = w as f32 * a.style.size / f.units_per_em() as f32;
+            let size = a.style.size * fitted(&a.style, a.font).0;
+            let width = w as f32 * size / f.units_per_em() as f32;
             if width <= remaining {
                 stretch.insert(a.start);
                 remaining -= width
@@ -803,6 +806,25 @@ fn line_metrics(style: &Style, font: Font) -> Metrics {
         }
         _ => own,
     }
+}
+/// How Arabic letters drawn in place of another font fit its line: their size
+/// and how far they stand above the baseline, in ems.
+///
+/// The Arabic letters of Arial, Times New Roman and Calibri are smaller than
+/// the bundled ones and stand a little higher, and so stay inside a lower
+/// line. As they are, the dots of a final yeh would hang out of a shaded cell.
+fn fitted(style: &Style, font: Font) -> (f32, f32) {
+    /// From the baseline up to the hamza on an alef, and down to those dots.
+    const LETTERS: [f32; 2] = [0.9, 0.434];
+    let Some([ascent, descent, gap]) = style.asked else {
+        return (1., 0.);
+    };
+    if !font.is_arabic() || Some(font) == style.font.primary() {
+        return (1., 0.);
+    }
+    let below = descent + gap / 2.;
+    let fit = ((ascent + gap + descent) / (LETTERS[0] + LETTERS[1])).clamp(0.7, 1.);
+    (fit, (LETTERS[1] * fit - below).clamp(0., 0.15))
 }
 fn grow(line: &mut Metrics, font: Metrics) {
     line.ascent = line.ascent.max(font.ascent);

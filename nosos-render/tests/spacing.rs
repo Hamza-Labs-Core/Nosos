@@ -443,3 +443,42 @@ fn numbers_and_arabic_text_line_up_across_a_row() {
         assert!((height - em * 12.).abs() < 0.1, "{font}: {height}");
     }
 }
+
+/// Letters in place of those of another font stay inside its line, so that
+/// none hang out of a shaded cell, where the next row would cover them.
+#[test]
+fn arabic_letters_stay_inside_a_lower_line() {
+    for font in ["Arial", "Times New Roman", "Calibri", "Tahoma", "Segoe UI"] {
+        let run = format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:cs="{font}"/><w:szCs w:val="40"/><w:rtl/></w:rPr><w:t>أحمد في النمو السنوي قديم ج ع</w:t></w:r></w:p>"#
+        );
+        let page = layout(&parse(&docx(&run)).unwrap()).unwrap().remove(0);
+        let line = page.lines[0].bounds;
+        let mut letters = 0;
+        for item in &page.items {
+            let Item::Glyphs { origin, glyphs, .. } = item else {
+                continue;
+            };
+            for g in glyphs {
+                let face = g.font.try_face().unwrap();
+                let Some(ink) = face.glyph_bounding_box(nosos_text::ttf_parser::GlyphId(g.id))
+                else {
+                    continue;
+                };
+                letters += 1;
+                let em = g.size / f32::from(face.units_per_em());
+                let at = origin[1] + g.y;
+                let (top, bottom) = (
+                    at - f32::from(ink.y_max) * em,
+                    at - f32::from(ink.y_min) * em,
+                );
+                // Half a point at the size of ordinary text.
+                assert!(
+                    top > line.y - 1. && bottom < line.y + line.h + 1.,
+                    "{font}: {top} to {bottom} in {line:?}"
+                );
+            }
+        }
+        assert!(letters > 15, "{font}: {letters}");
+    }
+}
