@@ -4,8 +4,9 @@
 //! close to the largest that did.
 #![cfg(feature = "bundled-fonts")]
 use nosos_core::{
-    edit::EditSession, layout_for_editing, parse, Block, Cell, Document, Graphic, GraphicPlacement,
-    PageField, Paragraph, PathCommand, Run, TruncationKind, VectorPath,
+    edit::EditSession, layout, layout_for_editing, parse, Block, Cell, Document, Graphic,
+    GraphicPlacement, GraphicTextBox, Item, PageField, Paragraph, PathCommand, Picture, Rect, Run,
+    TruncationKind, VectorPath,
 };
 use std::io::{Cursor, Write};
 
@@ -223,5 +224,179 @@ fn far_larger_work_still_stops() {
         ("header on 500 pages, characters", 4_000),
     ] {
         assert!(!open(&build(kind, n)).1, "{kind}: {n}");
+    }
+    // Text shaped again on every page, although little of it is placed.
+    let mark = format!("a{}", "\u{301}".repeat(60_000));
+    let boxed = |text: String| {
+        let mut doc = document(pages(400));
+        doc.header = vec![text_box(vec![paragraph(text); 5])];
+        doc
+    };
+    let mut numbered = paragraph(words(100_000));
+    numbered.runs.insert(0, page_number());
+    let row = vec![vec![cell(vec![numbered.clone(); 3])]];
+    std::thread::scope(|s| {
+        for (kind, doc) in [
+            ("text box in a header", boxed(words(100_000))),
+            ("oversized cluster in it", boxed(mark)),
+            (
+                "row with a page number",
+                document(vec![Block::Table(row), body("end".into())]),
+            ),
+            (
+                "paragraphs with a page number",
+                document(vec![Block::Paragraph(Box::new(numbered)); 30]),
+            ),
+        ] {
+            s.spawn(move || {
+                let start = std::time::Instant::now();
+                let pages = layout(&doc).unwrap();
+                let took = start.elapsed();
+                println!("{kind}: {} pages in {took:?}", pages.len());
+                let stopped = pages[0].truncation == TruncationKind::LayoutStopped;
+                assert!(stopped, "{kind}: {} pages", pages.len());
+                assert!(took.as_secs() < 60, "{kind} took {took:?}");
+            });
+        }
+    });
+}
+
+fn page_number() -> Run {
+    let mut run = run("1".into());
+    run.format.field = Some(PageField::Page);
+    run
+}
+/// A box of 300 by 60 points at the top of the page.
+fn text_box(paragraphs: Vec<Paragraph>) -> Paragraph {
+    let mut p = paragraph(String::new());
+    p.runs.clear();
+    p.format.graphics = Some(
+        vec![Graphic {
+            width: 300.,
+            height: 60.,
+            placement: GraphicPlacement::Inline,
+            paths: vec![],
+            textboxes: vec![GraphicTextBox {
+                rect: Rect {
+                    x: 0.,
+                    y: 0.,
+                    w: 300.,
+                    h: 60.,
+                },
+                paragraphs,
+            }],
+            placeholder: None,
+            text_offset: 0,
+            preserve_on_text_edit: false,
+            source_id: 0,
+        }]
+        .into(),
+    );
+    p
+}
+
+/// An ordinary long report: a text box and a page number in the header, and
+/// paragraphs with a page number that go over from one page to the next.
+#[test]
+fn a_thousand_pages_with_a_header_text_box_open_in_full() {
+    let mut boxed = paragraph(words(150));
+    boxed.runs.push(page_number());
+    let mut header = paragraph("Annual report ".into());
+    header.runs.push(page_number());
+    let mut doc = document(
+        (0..7_600)
+            .map(|i| {
+                let mut p = paragraph(words(300));
+                // One and a half lines, as many reports are set.
+                p.format.spacing = [None, Some(12.), Some(-1.5)];
+                if i % 3 == 0 {
+                    p.runs.push(page_number());
+                }
+                Block::Paragraph(Box::new(p))
+            })
+            .collect(),
+    );
+    doc.header = vec![text_box(vec![boxed]), header];
+    for (kind, pages) in [
+        ("shown", layout(&doc).unwrap()),
+        ("edited", layout_for_editing(&doc).unwrap().0),
+    ] {
+        println!("{kind}: {} pages, {:?}", pages.len(), pages[0].truncation);
+        assert!(pages.len() >= 1_000, "{kind}: {}", pages.len());
+        assert_eq!(pages[0].truncation, TruncationKind::None, "{kind}");
+        assert!(pages[999].text.contains("Annual report 1000\n"), "{kind}");
+    }
+}
+
+/// A paragraph or row at the end of a page that goes over to the next takes
+/// its floating pictures along. They have room there beside those of the page.
+#[test]
+fn floating_pictures_that_move_to_the_next_page_are_all_shown() {
+    let mut dot = tiny_skia::Pixmap::new(8, 8).unwrap();
+    dot.fill(tiny_skia::Color::from_rgba8(24, 96, 168, 255));
+    let dot: std::sync::Arc<[u8]> = dot.encode_png().unwrap().into();
+    let floating = |text: &str, n: usize, size: [f32; 2], decoded: bool| {
+        let mut p = paragraph(text.into());
+        p.runs.extend((0..n).map(|_| {
+            let mut run = run("\u{fffc}".into());
+            run.picture = Some(Picture {
+                anchor: Some([0., 0.]),
+                data: decoded.then(|| dot.clone()),
+                source: "word/media/a.png".into(),
+                width: size[0],
+                height: size[1],
+            });
+            run
+        }));
+        p
+    };
+    let count = |doc: &Document| {
+        let (pages, lines) = layout_for_editing(doc).unwrap();
+        let shown: Vec<usize> = pages
+            .iter()
+            .map(|page| {
+                let images = page.items.iter();
+                images.filter(|i| matches!(i, Item::Image(..))).count()
+            })
+            .collect();
+        (pages[0].truncation, shown, lines)
+    };
+    let page = [595.28, 841.89];
+    for (kind, n, size, decoded) in [
+        ("many", 200, [5., 5.], false),
+        ("many to the limit", 256, [5., 5.], true),
+        ("large", 4, page, true),
+    ] {
+        for row in [false, true] {
+            let first = || floating("a1", n, size, decoded);
+            let build = |fill: usize| {
+                let mut blocks: Vec<_> = (0..fill).map(|_| body("a1".into())).collect();
+                blocks.push(if row {
+                    Block::Table(vec![vec![cell(vec![first()])]])
+                } else {
+                    Block::Paragraph(Box::new(first()))
+                });
+                blocks.push(Block::Paragraph(Box::new(first())));
+                document(blocks)
+            };
+            // As many lines as push the first of the two over to page two.
+            let fill = (10..200)
+                .find(|&fill| {
+                    let (_, _, lines) = count(&build(fill));
+                    lines.iter().any(|l| l.block == fill && l.page == 1)
+                })
+                .unwrap();
+            let doc = build(fill);
+            let (truncation, shown, _) = count(&doc);
+            assert_eq!(truncation, TruncationKind::None, "{kind}, row: {row}");
+            assert_eq!(shown.iter().sum::<usize>(), 2 * n, "{kind}, row: {row}");
+            // The renderer draws all that the layout lets through.
+            for page in &layout_for_editing(&doc).unwrap().0 {
+                for scale in [0.2, 1., 2.] {
+                    let drawn = nosos_render::render_checked(page, scale, &Default::default());
+                    assert!(!drawn.unwrap().partial, "{kind}, row: {row}, at {scale}");
+                }
+            }
+        }
     }
 }

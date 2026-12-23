@@ -848,26 +848,26 @@ fn f3_render_bounds_repeated_blits() {
         h: page.height,
     };
     let blob: std::sync::Arc<[u8]> = png(3000, 3000).into();
-    // Four page areas of pictures are allowed, and all four are drawn.
-    for _ in 0..4 {
+    // Eight page areas of pictures are allowed, and all eight are drawn.
+    for _ in 0..8 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let r = whole(&page, 2.);
-    assert!(!r.partial, "four full-page blits were cut");
+    assert!(!r.partial, "eight full-page blits were cut");
     let px = r.pixmap.pixel(600, 200).unwrap();
     assert!(
         px.red() > 150 && px.green() < 80,
         "the drawn copies are not visible: {px:?}"
     );
-    for _ in 4..128 {
+    for _ in 8..128 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let t = Instant::now();
     let r = whole(&page, 2.);
     let took = t.elapsed();
-    assert!(r.partial, "124 dropped blits were not reported");
+    assert!(r.partial, "120 dropped blits were not reported");
     assert!(took < LIMIT, "128 full-page blits took {took:?}");
-    // The copies left out lie over the four that were drawn, and each is
+    // The copies left out lie over the eight that were drawn, and each is
     // marked where it would be. The reader sees the mark, away from its
     // diagonals, and not the picture under it.
     let px = r.pixmap.pixel(600, 200).unwrap();
@@ -945,7 +945,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
             .collect(),
         color: [0, 0, 0],
     });
-    // Pictures: six page areas where four are allowed, and exactly four.
+    // Pictures: ten page areas where eight are allowed, and exactly eight.
     let blob: std::sync::Arc<[u8]> = png(64, 64).into();
     let sheet = |copies: usize| {
         let mut page = layout(&Document::default()).unwrap().remove(0);
@@ -977,8 +977,8 @@ fn r1_omitted_content_is_reported_at_every_scale() {
     for scale in scales {
         for (name, page, partial) in [
             ("glyphs", &dense, true),
-            ("six pictures", &sheet(6), true),
-            ("four pictures", &sheet(4), false),
+            ("ten pictures", &sheet(10), true),
+            ("eight pictures", &sheet(8), false),
             ("fills", &ruled, true),
         ] {
             let t = Instant::now();
@@ -1010,7 +1010,7 @@ fn r1_one_oversized_picture_does_not_blank_the_rest() {
         h: page.height,
     };
     let blob: std::sync::Arc<[u8]> = png(64, 64).into();
-    for _ in 0..5 {
+    for _ in 0..9 {
         page.items.push(Item::Image(full, Some(blob.clone())))
     }
     let small = Rect {
@@ -1021,8 +1021,8 @@ fn r1_one_oversized_picture_does_not_blank_the_rest() {
     };
     page.items.push(Item::Image(small, Some(blob)));
     let r = whole(&page, 1.);
-    assert!(r.partial, "the fifth page-sized picture was not reported");
-    // The fifth copy is a placeholder over the four drawn before it.
+    assert!(r.partial, "the ninth page-sized picture was not reported");
+    // The ninth copy is a placeholder over the eight drawn before it.
     let px = r.pixmap.pixel(300, 100).unwrap();
     assert!(
         px.red() > 200 && px.green() > 200 && px.blue() > 200 && px.red() < 250,

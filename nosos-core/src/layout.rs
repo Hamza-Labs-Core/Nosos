@@ -138,6 +138,10 @@ const DOCUMENT_BUDGET: usize = 3_000_000;
 /// Glyphs and rows shaped between two page starts, including clipped headers
 /// and notes. A row that covers many pages is shaped on its first one.
 const PAGE_SHAPED: usize = 700_000;
+/// Glyphs and rows shaped in one layout pass. Text is shaped once, twice at
+/// most; what is left is for text shaped again on every page, such as a text
+/// box in a header or a paragraph with a page number that covers many pages.
+const DOCUMENT_SHAPED: usize = 2 * DOCUMENT_BUDGET;
 /// Total uncached header/footer shaping across a layout pass, preventing a
 /// hostile document with hundreds of distinct section widths and giant headers
 /// from defeating the running-header cache.
@@ -150,7 +154,9 @@ const MAX_CROWDED_PAGES: usize = 12;
 /// Floating drawings, and pictures of any kind, on one page.
 const PAGE_FLOATS: usize = 256;
 const PAGE_PICTURES: usize = 1024;
-/// Decoded picture area on one page, in page areas.
+/// Decoded picture area on one page, in page areas. A paragraph or row that
+/// opens the page has as much again for its floating pictures; the renderer
+/// allows for both.
 const PAGE_PICTURE_AREA: f32 = 4.;
 /// Indents leave at least this much of the column.
 const MIN_WIDTH: f32 = 36.;
@@ -664,6 +670,8 @@ struct Pager<'a> {
     budget: usize,
     points: usize,
     shaped: usize,
+    /// All that was shaped in this pass. A new page does not reset it.
+    shaped_total: usize,
     running_shaped: usize,
     crowded_pages: usize,
     /// Glyphs on the current page, and whether body text has been placed on it.
@@ -671,6 +679,8 @@ struct Pager<'a> {
     placed: bool,
     pictures: usize,
     picture_area: f32,
+    /// Floating drawings on this page that are not charged to it.
+    moved: usize,
     clipped: bool,
     behind: Vec<Item>,
     pending: Vec<(OwnedRow, &'a Paragraph, f32)>,
@@ -843,6 +853,7 @@ impl<'a> Pager<'a> {
         }
         // Each staged row costs at least ten units and may land on a later page.
         let max = max_lines.min(PENDING_BUDGET / 10 + 1);
+        let chars = p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
         match lines(
             p,
             width,
@@ -856,17 +867,23 @@ impl<'a> Pager<'a> {
             self.total_pages,
         ) {
             Err("paragraph limit") => {
+                // Finding out that it is too much was work as well.
+                self.shaped_total += chars;
+                if self.shaped_total > DOCUMENT_SHAPED {
+                    return Err("layout limit");
+                }
                 self.clipped = true;
                 Ok(vec![])
             }
             Ok(rows) => {
-                let chars = p.runs.iter().map(|r| r.text.chars().count()).sum();
-                self.shaped += rows
+                let cost = rows
                     .iter()
                     .map(|r| r.line.glyphs.len() + 10)
                     .sum::<usize>()
                     .max(chars);
-                if self.shaped > PAGE_SHAPED {
+                self.shaped += cost;
+                self.shaped_total += cost;
+                if self.shaped > PAGE_SHAPED || self.shaped_total > DOCUMENT_SHAPED {
                     return Err("layout limit");
                 }
                 self.clipped |= rows.last().is_some_and(|r| r.line.truncated);
@@ -897,6 +914,23 @@ impl<'a> Pager<'a> {
         }
         true
     }
+    /// The floating pictures of a paragraph or table row, on the page its
+    /// first line is on. One that opens a page may have come over from the page
+    /// before with as many as fit there, so it does not share the allowance of
+    /// the page. Whether it did come over is not asked: a layout that resumes
+    /// at this page cannot know.
+    fn block_floats<'p>(&mut self, of: impl IntoIterator<Item = &'p Paragraph>) -> Result<()> {
+        if self.placed {
+            return of.into_iter().try_for_each(|p| self.floats(p));
+        }
+        let page = (self.pictures, self.picture_area);
+        let (before, moved) = (self.behind.len(), self.moved);
+        (self.pictures, self.picture_area, self.moved) = (0, 0., before);
+        let result = of.into_iter().try_for_each(|p| self.floats(p));
+        (self.pictures, self.picture_area) = page;
+        self.moved = moved + self.behind.len() - before;
+        result
+    }
     fn floats(&mut self, p: &Paragraph) -> Result<()> {
         for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
             if let Some([x, y]) = i.anchor {
@@ -911,7 +945,7 @@ impl<'a> Pager<'a> {
                 if !(visible.w > 0. && visible.h > 0.) {
                     continue;
                 }
-                if self.behind.len() >= PAGE_FLOATS {
+                if self.behind.len() - self.moved >= PAGE_FLOATS {
                     self.clipped = true;
                     break;
                 }
@@ -1158,6 +1192,7 @@ impl<'a> Pager<'a> {
         self.placed = false;
         self.pictures = 0;
         self.picture_area = 0.;
+        self.moved = 0;
         let page = self.pages.len();
         let which = if s.first && page == self.first_page + 1 {
             1
@@ -1644,7 +1679,7 @@ impl<'a> Pager<'a> {
             }
             if !anchored_placed {
                 self.in_clean_block_start = false;
-                self.floats(p)?;
+                self.block_floats([p])?;
                 let anchor_y = if self.pages.len() == pages_before_space {
                     para_top
                 } else {
@@ -1852,11 +1887,7 @@ impl<'a> Pager<'a> {
                 }
                 if first_visual {
                     self.in_clean_block_start = false;
-                    for c in cells {
-                        for p in &c.paragraphs {
-                            self.floats(p)?;
-                        }
-                    }
+                    self.block_floats(cells.iter().flat_map(|c| &c.paragraphs))?;
                 }
                 if row_has_page_field && self.pages.len() != flowed_page {
                     flowed_page = self.pages.len();
@@ -2437,12 +2468,14 @@ impl DocumentLayout {
             budget: 0,
             points: 0,
             shaped: 0,
+            shaped_total: 0,
             running_shaped: 0,
             crowded_pages: 0,
             page_glyphs: 0,
             placed: false,
             pictures: 0,
             picture_area: 0.,
+            moved: 0,
             clipped: self.frontier.clipped,
             pending: vec![],
             behind: vec![],
