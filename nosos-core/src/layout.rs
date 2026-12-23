@@ -121,16 +121,23 @@ struct OwnedRow {
 }
 /// Hard page safety ceiling for pathological documents (e.g. infinite page breaks).
 pub const MAX_PAGES: usize = 10_000;
-/// Glyphs and rows placed on a single page (per-page bound so long documents
-/// paginate to the end while hostile single-page inputs stay bounded).
-const PAGE_BUDGET: usize = 120_000;
-/// A paragraph or table row is shaped before it is split across pages.
-/// Keep the previous staging allowance independent of one page's drawing budget.
-const PENDING_BUDGET: usize = 350_000;
+// Every document that a layout of 350,000 units and 512 pages could show has
+// to open in full. These two are that allowance, for the whole document: within
+// it, none of the limits on work below stops the layout.
+const SMALL_DOCUMENT: usize = 350_000;
+const SMALL_DOCUMENT_PAGES: usize = 512;
+/// Glyphs, rows and drawings placed on a single page (per-page bound so long
+/// documents paginate to the end while hostile single-page inputs stay
+/// bounded). Not below [`SMALL_DOCUMENT`], which may all be on one page.
+const PAGE_BUDGET: usize = SMALL_DOCUMENT;
+/// A paragraph or table row is shaped before it is split across pages, so it
+/// may hold as much as can be shaped between two page starts.
+const PENDING_BUDGET: usize = PAGE_SHAPED;
 /// Bound retained rows and drawing items across pages, including repeated headers.
 const DOCUMENT_BUDGET: usize = 3_000_000;
-/// Glyphs and rows shaped per page, including clipped headers and notes.
-const PAGE_SHAPED: usize = 200_000;
+/// Glyphs and rows shaped between two page starts, including clipped headers
+/// and notes. A row that covers many pages is shaped on its first one.
+const PAGE_SHAPED: usize = 700_000;
 /// Total uncached header/footer shaping across a layout pass, preventing a
 /// hostile document with hundreds of distinct section widths and giant headers
 /// from defeating the running-header cache.
@@ -587,8 +594,10 @@ struct PageStart {
     first_page: usize,
     suppress_before: bool,
     skip_first_before: bool,
-    /// Work retained on this page, charged when the page is finished.
+    /// Work retained on this page, charged when the page is finished: all of
+    /// it, and without the points of drawings.
     cost: usize,
+    plain_cost: usize,
 }
 /// Continuation cursor at the lazy frontier of a [`DocumentLayout`].
 #[derive(Clone, Debug)]
@@ -650,7 +659,10 @@ struct Pager<'a> {
     running_content: std::collections::HashMap<usize, Arc<RunningContent<'a>>>,
     notes: std::collections::BTreeMap<String, Vec<&'a Paragraph>>,
     completed_cost: usize,
+    completed_plain: usize,
+    /// Work on the current page, and the points of its drawings beside it.
     budget: usize,
+    points: usize,
     shaped: usize,
     running_shaped: usize,
     crowded_pages: usize,
@@ -694,6 +706,16 @@ struct Pager<'a> {
     converged_at: Option<usize>,
 }
 impl<'a> Pager<'a> {
+    /// The document so far fits the allowance no limit on work may undercut.
+    fn small(&self) -> bool {
+        self.pages.len() <= SMALL_DOCUMENT_PAGES
+            && self.completed_plain + self.budget <= SMALL_DOCUMENT
+    }
+    /// More is placed on this page, or in the document, than it may hold.
+    fn over_budget(&self) -> bool {
+        let page = self.budget + self.points;
+        (page > PAGE_BUDGET || self.completed_cost + page > DOCUMENT_BUDGET) && !self.small()
+    }
     fn maybe_stop_at_clean_page(&mut self) -> Result<()> {
         let q = self.pages.len().saturating_sub(1);
         if q <= self.resume_page {
@@ -898,7 +920,7 @@ impl<'a> Pager<'a> {
                 }
                 // Only retained drawings take space in the display list.
                 self.budget += 10;
-                if self.budget > PAGE_BUDGET {
+                if self.over_budget() {
                     return Err("layout limit");
                 }
                 // A bitmap keeps its frame so that it is not rescaled. A
@@ -930,11 +952,14 @@ impl<'a> Pager<'a> {
         if let Some(start) = self.page_starts.last_mut() {
             // The last page of a resumed prefix was already finalized.
             if self.pages.len() > self.resume_page {
-                start.cost = self.budget;
-                self.completed_cost += self.budget;
-                if self.completed_cost > DOCUMENT_BUDGET {
+                start.cost = self.budget + self.points;
+                start.plain_cost = self.budget;
+                if self.over_budget() {
                     return Err("layout limit");
                 }
+                self.completed_cost += self.budget + self.points;
+                self.completed_plain += self.budget;
+                (self.budget, self.points) = (0, 0);
             }
         }
         Ok(())
@@ -967,7 +992,7 @@ impl<'a> Pager<'a> {
             h * 0.69
         };
         self.budget += line.glyphs.len() + 10;
-        if self.budget > PAGE_BUDGET {
+        if self.over_budget() {
             return Err("layout limit");
         }
         self.page_glyphs += line.glyphs.len();
@@ -981,7 +1006,7 @@ impl<'a> Pager<'a> {
                         stop.position
                     };
                 self.budget += 1;
-                if self.budget > PAGE_BUDGET {
+                if self.over_budget() {
                     return Err("layout limit");
                 }
                 self.page()
@@ -1117,8 +1142,10 @@ impl<'a> Pager<'a> {
             suppress_before: false,
             skip_first_before: false,
             cost: 0,
+            plain_cost: 0,
         });
         self.budget = 0;
+        self.points = 0;
         self.shaped = 0;
         self.exclusions.clear();
         self.last_style = None;
@@ -1333,7 +1360,7 @@ impl<'a> Pager<'a> {
     fn crowded(&mut self, glyphs: usize) -> Result<()> {
         if self.placed && self.page_glyphs + glyphs > PAGE_GLYPHS {
             self.crowded_pages += 1;
-            if self.crowded_pages > MAX_CROWDED_PAGES {
+            if self.crowded_pages > MAX_CROWDED_PAGES && !self.small() {
                 return Err("layout limit");
             }
             self.new_page()?;
@@ -1383,12 +1410,9 @@ impl<'a> Pager<'a> {
         origin_y: f32,
         behind: bool,
     ) -> Result<()> {
-        self.budget += 10
-            + g.paths
-                .iter()
-                .map(|path| 4 + path.commands.len())
-                .sum::<usize>();
-        if self.budget > PAGE_BUDGET {
+        self.budget += 10 + g.paths.len() * 4;
+        self.points += g.paths.iter().map(|p| p.commands.len()).sum::<usize>();
+        if self.over_budget() {
             return Err("layout limit");
         }
         if g.placeholder.is_some() {
@@ -1712,7 +1736,7 @@ impl<'a> Pager<'a> {
             };
             let total = cells.iter().map(natural).sum::<f32>();
             self.budget += cells.len() * 4;
-            if self.budget > PAGE_BUDGET {
+            if self.over_budget() {
                 return Err("table limit");
             }
             let mut flowed_page = self.pages.len();
@@ -1780,7 +1804,7 @@ impl<'a> Pager<'a> {
             let mut row_used = 0f32;
             loop {
                 self.budget += parts.len() * 5;
-                if self.budget > PAGE_BUDGET {
+                if self.over_budget() {
                     return Err("table limit");
                 }
                 let mut h = parts
@@ -2190,6 +2214,7 @@ impl DocumentLayout {
             suppress_before: false,
             skip_first_before: false,
             cost: 0,
+            plain_cost: 0,
         });
         self.frontier = Frontier {
             section_idx: resume_start.section_idx,
@@ -2381,6 +2406,7 @@ impl DocumentLayout {
             None
         };
         let completed_cost = self.page_starts.iter().map(|p| p.cost).sum();
+        let completed_plain = self.page_starts.iter().map(|p| p.plain_cost).sum();
         let num_sections = doc.sections.len() + 1;
         let start_sec_idx = self
             .frontier
@@ -2407,7 +2433,9 @@ impl DocumentLayout {
             running_content: Default::default(),
             notes,
             completed_cost,
+            completed_plain,
             budget: 0,
+            points: 0,
             shaped: 0,
             running_shaped: 0,
             crowded_pages: 0,
@@ -2558,7 +2586,10 @@ impl DocumentLayout {
                 self.pages.extend(tail_pages);
                 self.page_lines.extend(tail_lines);
                 self.page_starts.extend(tail_starts);
-                if self.page_starts.iter().map(|p| p.cost).sum::<usize>() > DOCUMENT_BUDGET {
+                let sum = |cost: fn(&PageStart) -> usize| self.page_starts.iter().map(cost).sum();
+                let (cost, plain): (usize, usize) = (sum(|p| p.cost), sum(|p| p.plain_cost));
+                let small = self.pages.len() <= SMALL_DOCUMENT_PAGES && plain <= SMALL_DOCUMENT;
+                if cost > DOCUMENT_BUDGET && !small {
                     self.reset_pages(None);
                     return self.ensure_all(doc);
                 }

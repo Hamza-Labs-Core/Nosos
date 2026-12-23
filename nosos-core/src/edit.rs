@@ -468,15 +468,17 @@ impl EditSession {
                 payload,
             );
         }
+        // What was pushed and evicted was counted until the copy was taken, so
+        // the copy still holds it. One pushed here may be among the evicted:
+        // put those back before taking the pushed ones off.
         if let Some(undo) = txn.saved_undo {
             self.undo_stack = undo;
-        } else {
-            for _ in 0..txn.undo_pushed {
-                self.undo_stack.pop_back();
-            }
-            for evicted in txn.undo_evicted.into_iter().rev() {
-                self.undo_stack.push_front(evicted);
-            }
+        }
+        for evicted in txn.undo_evicted.into_iter().rev() {
+            self.undo_stack.push_front(evicted);
+        }
+        for _ in 0..txn.undo_pushed {
+            self.undo_stack.pop_back();
         }
         if let Some(redo) = txn.saved_redo {
             self.redo_stack = redo;
@@ -3118,5 +3120,44 @@ mod tests {
         assert_eq!(s.full_text(), "hello world again");
         assert_eq!(s.word_count(), 3);
         let _ = p;
+    }
+
+    #[test]
+    fn rollback_after_an_edit_too_large_for_the_history_keeps_the_earlier_steps() {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        let block = doc.blocks[0].clone();
+        doc.blocks = vec![block; 60_000];
+        let mut s = EditSession::from_document(doc);
+        s.insert_text(DocPos::default(), "before", None, false)
+            .unwrap();
+        let blocks = s.block_count();
+        s.begin_transaction();
+        s.insert_text(DocPos::new(1, 0), "one", None, false)
+            .unwrap();
+        s.delete_range(DocRange::new(DocPos::new(2, 0), DocPos::new(blocks - 1, 0)))
+            .unwrap();
+        assert!(!s.can_undo(), "the edit fits the history");
+        s.rollback_transaction();
+        assert_eq!(s.block_count(), blocks);
+        assert_eq!(s.full_text().trim_end(), "before");
+        assert!(s.undo());
+        assert!(s.full_text().trim_end().is_empty());
+        assert!(!s.can_undo());
+    }
+
+    #[test]
+    fn rollback_of_more_steps_than_the_history_holds_keeps_the_earlier_ones() {
+        let mut s = EditSession::new_blank(false);
+        s.insert_text(DocPos::default(), "a", None, false).unwrap();
+        s.insert_text(DocPos::default(), "b", None, false).unwrap();
+        s.begin_transaction();
+        for _ in 0..MAX_UNDO_STEPS + 5 {
+            s.insert_text(DocPos::default(), "x", None, false).unwrap();
+        }
+        s.rollback_transaction();
+        for text in ["ba", "a", ""] {
+            assert_eq!(s.full_text(), text);
+            assert_eq!(s.undo(), !text.is_empty());
+        }
     }
 }
