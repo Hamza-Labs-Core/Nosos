@@ -417,7 +417,7 @@ impl EditSession {
             },
             None => {
                 let base = pages::Base::Blank {
-                    rtl: section.rtl == Some(true),
+                    rtl: section.rtl == Some(true) || self.starts_rtl(at.section),
                 };
                 let doc = pages::read(&pages::package(&self.doc)?, &base)?;
                 (self.new_part(at.header)?, Story { doc, base })
@@ -435,6 +435,20 @@ impl EditSession {
             }
         }
         Ok((name, Arc::new(story)))
+    }
+
+    /// Whether the first text of a section runs from right to left. Few
+    /// Arabic documents say so of the section itself.
+    fn starts_rtl(&self, section: usize) -> bool {
+        let before = section
+            .checked_sub(1)
+            .and_then(|i| self.doc.sections.get(i));
+        let from = before.map_or(0, |(end, _)| *end);
+        let mut texts = self.doc.blocks.iter().skip(from).filter_map(|b| match b {
+            Block::Paragraph(p) if p.runs.iter().any(|r| !r.text.trim().is_empty()) => Some(p),
+            _ => None,
+        });
+        texts.next().is_some_and(|p| p.format.rtl)
     }
 
     /// Put an edited header or footer back, as one step. `name` and `story`

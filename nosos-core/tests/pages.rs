@@ -220,6 +220,8 @@ fn a_new_page_number_is_a_field() {
         let saved = save(&edit);
         let footer = part(&saved, &name);
         assert!(footer.contains(" PAGE </w:instrText>"), "{footer}");
+        // It runs the way the document does.
+        assert_eq!(footer.contains("<w:bidi/>"), rtl, "{footer}");
         let number = if rtl { "٣" } else { "3" };
         let mut read = EditSession::open(&saved).unwrap();
         assert_eq!(text(&read, &name), format!("– {number} –|"));
