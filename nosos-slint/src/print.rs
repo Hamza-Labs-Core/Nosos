@@ -211,7 +211,7 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
     };
     let rule = Stroke::new(0.7);
     for (index, item) in page.items.iter().enumerate() {
-        if index % 256 == 0 {
+        if index.is_multiple_of(256) {
             cancel.check()?;
         }
         match item {
