@@ -444,8 +444,103 @@ fn numbered_list_split_merge_undo_redo_keeps_markers_in_sync() {
     assert_eq!(markers(&s), vec!["1.  First", "2.  Second", "3.  Third"]);
 }
 
+fn formatted_paragraphs() -> Vec<u8> {
+    // Groups of three share a border and a between-rule. Put groups both
+    // across natural page boundaries and next to explicit page breaks.
+    let mut xml = String::from(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>"#,
+    );
+    for i in 0..120 {
+        let border = if i % 4 != 3 {
+            r#"<w:pBdr><w:top w:val="single" w:sz="8" w:color="224466"/><w:bottom w:val="single" w:sz="8" w:color="224466"/><w:between w:val="single" w:sz="8" w:color="557799"/></w:pBdr><w:shd w:fill="DDEEFF"/>"#
+        } else {
+            ""
+        };
+        let page_break = if i % 31 == 30 {
+            "<w:pageBreakBefore/>"
+        } else {
+            ""
+        };
+        xml.push_str(&format!(r#"<w:p><w:pPr>{page_break}{border}
+            <w:tabs><w:tab w:val="left" w:pos="1600" w:leader="dot"/><w:tab w:val="right" w:pos="4400" w:leader="hyphen"/><w:tab w:val="bar" w:pos="4700"/></w:tabs>
+            <w:spacing w:before="120" w:after="80" w:line="200" w:lineRule="exact"/>
+            </w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>A{i}</w:t><w:tab/><w:tab/><w:t>42</w:t></w:r></w:p>"#));
+    }
+    xml.push_str(r#"<w:sectPr><w:pgSz w:w="8000" w:h="5600"/><w:pgMar w:top="800" w:right="800" w:bottom="800" w:left="800"/></w:sectPr></w:body></w:document>"#);
+    pack_docx(&[("word/document.xml", xml.as_bytes())])
+}
+
 #[test]
 fn random_edits_match_fresh_pages_and_caret_maps() {
+    compare_random_edits(&paragraph_docx(320));
+}
+
+#[test]
+fn random_edits_preserve_exact_spacing_leaders_and_adjacent_paragraph_properties() {
+    let bytes = formatted_paragraphs();
+    let doc = parse(&bytes).unwrap();
+    let (pages, _) = layout_for_editing(&doc).unwrap();
+    assert!(pages.len() > 4);
+    let first = &pages[0].lines[0];
+    assert_eq!(first.bounds.h, 10.);
+    assert_eq!(first.bounds.y, 46.);
+    // 10 pt line, 4 pt after and 6 pt before the next paragraph.
+    assert_eq!(pages[0].lines[1].bounds.y, 66.);
+    assert_eq!(pages[1].lines[0].bounds.y, 40.);
+    assert!(pages
+        .iter()
+        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 46.));
+    assert!(pages[0]
+        .items
+        .iter()
+        .any(|item| matches!(item, nosos_core::Item::Leader(..))));
+    assert!(pages[0]
+        .items
+        .iter()
+        .any(|item| matches!(item, nosos_core::Item::Line(..))));
+    compare_random_edits(&bytes);
+}
+
+#[test]
+fn editing_between_matching_paragraph_borders_preserves_the_join_rules() {
+    let bytes = formatted_paragraphs();
+    let mut session = EditSession::open(&bytes).unwrap();
+    let mut engine = DocumentLayout::new(session.document(), true).unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    // The middle paragraph of a group straddling a natural page boundary.
+    let block = engine.page_lines(1)[0].block;
+    let middle = block - block % 4 + 1;
+    session
+        .insert_text(DocPos::new(middle, 0), "new words ", None, false)
+        .unwrap();
+    engine
+        .apply_edit(session.document(), session.last_change(), 0)
+        .unwrap();
+    engine.ensure_all(session.document()).unwrap();
+    let (fresh, lines) = layout_for_editing(session.document()).unwrap();
+    assert_eq!(engine.pages(), fresh);
+    assert_eq!(engine.all_lines(), lines);
+
+    // Paragraph borders and shading are preserved as source properties even
+    // when the renderer does not paint them. Check each neighbour separately.
+    let properties = |data: &[u8]| {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+        let xml = std::io::read_to_string(archive.by_name("word/document.xml").unwrap()).unwrap();
+        xml.split("<w:pPr>")
+            .skip(1)
+            .map(|part| part.split("</w:pPr>").next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let original = properties(&bytes);
+    let saved = properties(&write_docx(session.document()).unwrap());
+    for index in middle - 1..=middle + 1 {
+        assert!(original[index].contains("<w:between "));
+        assert!(original[index].contains("<w:shd "));
+        assert_eq!(original[index], saved[index]);
+    }
+}
+
+fn compare_random_edits(bytes: &[u8]) {
     // Fixed seed for reproducibility. Alternate between nearby and distant edits,
     // including edits beyond the initial page and changes that shift page breaks.
     let mut seed = 0x3785_62adu32;
@@ -455,7 +550,7 @@ fn random_edits_match_fresh_pages_and_caret_maps() {
         seed ^= seed << 5;
         seed as usize
     };
-    let mut session = EditSession::open(&paragraph_docx(320)).unwrap();
+    let mut session = EditSession::open(bytes).unwrap();
     let mut engine = DocumentLayout::new(session.document(), true).unwrap();
     engine.ensure_page(session.document(), 0).unwrap();
     for step in 0..80 {
