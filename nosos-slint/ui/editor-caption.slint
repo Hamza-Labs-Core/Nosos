@@ -5,6 +5,7 @@ import { Tokens, KitText, Suite, SuiteApp, PaletteItem, IconPaths, Glyph, Toolti
     TooltipState, IconButton, AppIcons, EditIcons, NavIcons, Icon, PageView, PageSample,
     FileCommand, FileMenu, RecentFiles, } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
 
 component PaperMenu inherits Rectangle {
     width: 60px;
@@ -148,7 +149,7 @@ component Button inherits Rectangle {
     }
 }
 
-/// A keyboard shortcut chip such as "Ctrl+K".
+/// A keyboard shortcut chip such as "Alt+Q".
 component Chip inherits Rectangle {
     in property <string> text;
     width: chip-text.preferred-width + 10px;
@@ -239,7 +240,7 @@ export component TitleBar inherits Rectangle {
         return { id: id, ar: root.commands[id].ar, en: root.commands[id].en, keys: root.commands[id].keys, enabled: true };
     }
 
-    /// Open the command palette with an empty query (the field and Ctrl+K).
+    /// Open the command palette with an empty query (the field and Alt+Q).
     public function open-palette() {
         RecentFiles.refresh();
         root.query = "";
@@ -308,23 +309,23 @@ export component TitleBar inherits Rectangle {
         }
         Rectangle { width: 1px; height: 16px; background: Tokens.border-card; }
         if root.show-save: Button {
-            enabled: root.commands.length > 55;
+            enabled: root.commands.length > 64;
             width: 28px; label: Tokens.rtl ? "ملف" : "File";
             trigger => { file-menu.show(); }
             Icon { icon: NososIcons.menu; width: 16px; height: 16px; color: Tokens.ink-body; }
             file-menu := FileMenu {
                 y: 30px;
                 most-height: min(560px, root.window-height - 52px);
-                commands: [root.entry(55), root.entry(48), root.entry(0), root.entry(45), root.entry(1)];
+                commands: [root.entry(64), root.entry(48), root.entry(0), root.entry(45), root.entry(1)];
                 command(id) => { root.command(id); }
                 closed => { root.menu-closed(); }
             }
         }
         if root.show-new: IconButton {
-            enabled: root.commands.length > 55;
+            enabled: root.commands.length > 64;
             icon: EditIcons.new;
             text: Tokens.rtl ? "مستند جديد" : "New document";
-            clicked => { root.command(55); }
+            clicked => { root.command(64); }
         }
         if root.show-save: IconButton {
             icon: AppIcons.save;
@@ -361,7 +362,7 @@ export component TitleBar inherits Rectangle {
                 mouse-cursor: root.can-rename ? text : default;
                 clicked => { root.start-rename(); }
             }
-            if root.editing: title-input := TextInput {
+            if root.editing: title-input := Field {
                 x: 6px;
                 width: parent.width - 12px;
                 init => { self.text = root.document; self.select-all(); self.focus(); }
@@ -407,7 +408,8 @@ export component TitleBar inherits Rectangle {
         background: Tokens.glass;
         border-color: field-area.has-hover || field-focus.has-focus ? Tokens.border-strong : Tokens.border-control;
         accessible-role: button;
-        accessible-label: KitText.command-field-label;
+        // The kit's own label names Ctrl+K, which is for links here, as in Word.
+        accessible-label: KitText.command-field;
         accessible-action-default => { root.open-palette(); }
         field-focus := FocusScope {
             focus-on-click: false;
@@ -428,13 +430,14 @@ export component TitleBar inherits Rectangle {
                 Glyph { width: 13px; height: 13px; stroke: Tokens.ink-body; commands: IconPaths.search; }
                 Text {
                     text: KitText.command-field;
+                    accessible-role: none;
                     color: field-area.has-hover ? Tokens.ink-secondary : Tokens.ink-body;
                     font-size: 13px;
                     vertical-alignment: center;
                     overflow: elide;
                 }
             }
-            shortcut := Chip { text: "Ctrl+K"; }
+            shortcut := Chip { text: "Alt+Q"; }
         }
         field-area := TouchArea {
             mouse-cursor: pointer;
@@ -645,7 +648,7 @@ export component TitleBar inherits Rectangle {
                             Rectangle {
                                 width: parent.width - 23px;
                                 height: 30px;
-                                input := TextInput {
+                                input := Field {
                                     init => { self.focus(); }
                                     text <=> root.query;
                                     edited => {

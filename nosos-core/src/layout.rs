@@ -2,6 +2,10 @@
 use super::*;
 use nosos_text::{Font, Glyph, Line, Options, Span, Style};
 use std::ops::Range;
+
+mod beside;
+use beside::{sided, Band};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f32,
@@ -434,6 +438,7 @@ fn lines(
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
+    beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
     let lines = |plain| {
         lines_with(
@@ -448,6 +453,7 @@ fn lines(
             default_tab_stop,
             total_pages,
             plain,
+            beside,
         )
     };
     match lines(false) {
@@ -470,6 +476,7 @@ fn lines_with(
     default_tab_stop: f32,
     total_pages: Option<usize>,
     plain: bool,
+    beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -700,7 +707,7 @@ fn lines_with(
             .any(|g| matches!(g.placement, GraphicPlacement::Inline))
     });
     // The caret needs a line to stand on beside a floating picture or inline VML graphic.
-    if text.is_empty() && (!gaps.is_empty() || has_inline_graphic) && !editing {
+    if text.is_empty() && (!gaps.is_empty() || has_inline_graphic) && !editing && !sided(p) {
         return Ok(vec![]);
     }
     let options = Options {
@@ -732,15 +739,28 @@ fn lines_with(
             ..*s
         })
         .collect();
-    let mut out = vec![];
+    let mut out: Vec<OwnedRow> = vec![];
     let mut page_break = false;
-    let lines =
-        nosos_text::layout_with_stops(&text, &spans, options, &rel_tabs).map_err(|error| {
-            match error {
-                nosos_text::Error::Font => "no fonts registered",
-                _ => "paragraph limit",
-            }
-        })?;
+    // What the pictures at the sides take from each line, beyond the indents.
+    let taken: Vec<[f32; 2]> = beside
+        .iter()
+        .enumerate()
+        .map(|(i, [left, right])| {
+            let lead = start + if i == 0 { first } else { 0. };
+            let (l, r) = match direction {
+                Some(true) => (end, lead),
+                _ => (lead, end),
+            };
+            [(left - l).max(0.), (right - r).max(0.)]
+        })
+        .collect();
+    let narrower: Vec<f32> = taken.iter().map(|[l, r]| l + r).collect();
+    let lines = nosos_text::layout_beside(&text, &spans, options, &rel_tabs, &narrower).map_err(
+        |error| match error {
+            nosos_text::Error::Font => "no fonts registered",
+            _ => "paragraph limit",
+        },
+    )?;
     for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
@@ -777,7 +797,8 @@ fn lines_with(
         // The first line is set in a box narrowed, or for a hanging indent
         // widened, at its starting edge. Alignment happens inside that box.
         let indent = if out.is_empty() { first } else { 0. };
-        let space = (width - indent - line.width).max(0.);
+        let [left, right] = taken.get(out.len()).copied().unwrap_or_default();
+        let space = (width - indent - left - right - line.width).max(0.);
         let dx = match &*f.align {
             "center" => space / 2.,
             "right" if f.bidi == Some(true) => 0.,
@@ -789,7 +810,7 @@ fn lines_with(
             _ if line.rtl => space,
             _ => 0.,
         };
-        let dx = dx + if line.rtl { end } else { start + indent };
+        let dx = dx + left + if line.rtl { end } else { start + indent };
         let line_rtl = f.bidi.or(rtl).unwrap_or(line.rtl);
         if let Some(spacing) = f.spacing[2] {
             h = if spacing < 0. {
@@ -847,9 +868,9 @@ fn lines_with(
             dx,
             column_width,
             extent: if line_rtl {
-                [end, column_width - start - first.min(0.)]
+                [end + left, column_width - start - first.min(0.) - right]
             } else {
-                [start + first.min(0.), column_width - end]
+                [start + first.min(0.) + left, column_width - end - right]
             },
             edge: Edge::default(),
             space: [0.; 2],
@@ -1016,6 +1037,10 @@ struct Pager<'a> {
     pending: Vec<(OwnedRow, &'a Paragraph, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
+    /// The pictures at the sides of this page, and what they take from the
+    /// lines of the paragraph being broken.
+    bands: Vec<Band>,
+    insets: Vec<[f32; 2]>,
     /// Suppress `w:before` at the top of a page created by natural overflow (as Word does).
     suppress_before: bool,
     /// Final page count supplied on a second pass when any `NUMPAGES` field is present.
@@ -1199,6 +1224,7 @@ impl<'a> Pager<'a> {
             page_num,
             self.doc.default_tab_stop.unwrap_or(36.),
             self.total_pages,
+            &self.insets,
         ) {
             Err("paragraph limit") => {
                 // Finding out that it is too much was work as well.
@@ -1267,7 +1293,8 @@ impl<'a> Pager<'a> {
     }
     fn floats(&mut self, p: &Paragraph) -> Result<()> {
         for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
-            if let Some([x, y]) = i.anchor {
+            // Pictures at a side have a place of their own.
+            if let Some([x, y]) = i.anchor.filter(|_| i.side.is_none()) {
                 let (w, h) = (self.section.width, self.section.height);
                 let visible = Rect {
                     x: x.max(0.),
@@ -1733,6 +1760,7 @@ impl<'a> Pager<'a> {
         self.points = 0;
         self.shaped = 0;
         self.exclusions.clear();
+        self.bands.clear();
         self.boxes.clear();
         self.suppress_before = false;
         self.bottom = s.height - s.margins[2];
@@ -2255,6 +2283,12 @@ impl<'a> Pager<'a> {
             rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
             enclose(&mut rows, p, around, spaces);
         }
+        if !self.bands.is_empty() || sided(p) {
+            if let Some(flowed) = self.wrapped(p, &rows)? {
+                rows = flowed;
+                enclose(&mut rows, p, around, spaces);
+            }
+        }
         let n = rows.len();
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
@@ -2382,6 +2416,7 @@ impl<'a> Pager<'a> {
         self.in_clean_block_start = true;
         self.before_applied = false;
         self.skip_next_before = false;
+        self.below_bands();
         for (ri, cells) in rows.iter().enumerate() {
             let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
             let Some(first) = cells.first() else { continue };
@@ -3198,6 +3233,8 @@ impl DocumentLayout {
             boxes: vec![],
             cell: None,
             exclusions: vec![],
+            bands: vec![],
+            insets: vec![],
             total_pages: self.total_pages,
             saw_numpages: self.frontier.saw_numpages,
             suppress_before: self.frontier.suppress_before,

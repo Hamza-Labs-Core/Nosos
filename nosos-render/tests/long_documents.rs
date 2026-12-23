@@ -976,6 +976,7 @@ fn edits_around_floating_pictures_across_section_widths() {
             source: "picture".into(),
             width: 24.,
             height: 24.,
+            ..Default::default()
         });
         p.runs.push(pic);
         let mut next = p.runs[0].clone();

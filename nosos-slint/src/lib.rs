@@ -5,6 +5,8 @@
 mod chrome;
 pub mod desktop;
 mod editor;
+mod matching;
+mod photo;
 pub mod plural;
 mod recovery;
 pub mod reopen;

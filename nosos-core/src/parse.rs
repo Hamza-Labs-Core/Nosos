@@ -980,6 +980,10 @@ impl<'a> Reader<'a> {
         let mut f = base.clone();
         let mut picture = None;
         let mut text = String::new();
+        if self.word && self.main && tag(n) == "bookmarkStart" {
+            self.bookmark(n);
+            return Ok(());
+        }
         // What stands for something other than its text is one object.
         if f.object == 0
             && matches!(
@@ -1239,15 +1243,16 @@ impl<'a> Reader<'a> {
                 }
                 "hyperlink" | "a" => {
                     let href = if self.word {
-                        self.rels
-                            .get(attr(n, "id"))
-                            .map(|r| r.0.clone())
-                            .unwrap_or_default()
+                        let target = self.rels.get(attr(n, "id")).map(|r| &r.0);
+                        link_target(target, attr(n, "anchor"))
                     } else {
-                        Arc::from(attr(n, "href"))
+                        Some(Arc::from(attr(n, "href"))).filter(|h: &Arc<str>| !h.is_empty())
                     };
-                    if !href.is_empty() {
-                        f.link = Some(href);
+                    let inside = href.as_deref().is_some_and(|h| h.starts_with('#'));
+                    f.link = href.or(f.link);
+                    // A link inside the document looks as the file says: most
+                    // are the lines of a table of contents.
+                    if f.link.is_some() && !(self.word && inside) {
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
                     }
@@ -1360,7 +1365,20 @@ impl<'a> Reader<'a> {
                         w.unwrap_or(72.).clamp(1., 100_000.),
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
-                    let factor = (1024. / w.max(h)).min(1.);
+                    let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
+                    let locked = !(self.word
+                        && self.main
+                        && factor == 1.
+                        && data.is_some()
+                        && crate::drawing::plain(n));
+                    // Text wraps beside a picture in the body, not in a cell.
+                    let side = Some(n)
+                        .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
+                        .and_then(crate::drawing::side);
+                    let alt = n
+                        .descendants()
+                        .find(|x| tag(*x) == "docPr")
+                        .map_or("", |x| attr(x, "descr"));
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
                             child(a, dir)
@@ -1372,7 +1390,11 @@ impl<'a> Reader<'a> {
                         })
                     });
                     picture = Some(Picture {
-                        anchor,
+                        anchor: side.map_or(anchor, |(_, down)| Some([0., down])),
+                        side: side.map(|(side, _)| side),
+                        alt: alt.into(),
+                        locked,
+                        cropped: crate::drawing::cropped(n),
                         source: target,
                         data,
                         width: w * factor,
@@ -1651,6 +1673,13 @@ impl<'a> Reader<'a> {
             }
         }
     }
+    /// A place in the body that a link can lead to.
+    fn bookmark(&mut self, n: Node<'_>) {
+        let name = attr(n, "name");
+        if !name.is_empty() {
+            self.doc.bookmarks.push((name.into(), self.paragraph_count))
+        }
+    }
     fn paragraph(&mut self, n: Node<'_>) -> Result<Paragraph> {
         self.charge(64)?;
         let mut f = self.default.clone();
@@ -1750,6 +1779,16 @@ impl<'a> Reader<'a> {
         if self.main {
             self.paragraph_count += 1;
             f.source = self.paragraph_count;
+            // A mark between two paragraphs belongs to the one after it.
+            let marks: Vec<Node<'_>> = n
+                .prev_siblings()
+                .skip(1)
+                .take_while(|s| !matches!(tag(*s), "p" | "tbl"))
+                .filter(|s| self.word && tag(*s) == "bookmarkStart")
+                .collect();
+            for mark in marks {
+                self.bookmark(mark)
+            }
             if self.record_trace {
                 self.trace.paragraphs.push((n.range(), f.clone()));
             }
@@ -2197,6 +2236,15 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+}
+/// Where a link of a DOCX file leads: an address, with the place in it when it
+/// names one, or `#` and the name of a bookmark of the document itself.
+pub(crate) fn link_target(target: Option<&Arc<str>>, anchor: &str) -> Option<Arc<str>> {
+    match target.filter(|t| !t.is_empty()) {
+        Some(target) if anchor.is_empty() || target.contains('#') => Some(target.clone()),
+        None if anchor.is_empty() => None,
+        target => Some(format!("{}#{anchor}", target.map_or("", |t| t)).into()),
     }
 }
 pub(crate) fn directory(path: &str) -> String {

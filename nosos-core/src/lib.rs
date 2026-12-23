@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+mod drawing;
 pub mod edit;
 mod error;
 mod layout;
@@ -61,6 +62,7 @@ pub struct Format {
     pub hyphenate: bool,
     pub eastern: bool,
     pub list: Arc<str>,
+    /// The address a link leads to, or `#` and the name of a bookmark.
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
     /// Author active when this run was typed or inserted, so later author
@@ -96,6 +98,10 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
+    /// Written in the place of text of the same [`run`](Self::run) by a
+    /// replacement: a field or a bookmark around that text stays around it.
+    /// Text typed over all of a field takes the field away instead.
+    pub stands_in: bool,
     /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
     pub field: Option<PageField>,
     /// `true` on the second and later runs of a multi-run page field result so
@@ -122,6 +128,9 @@ pub struct Format {
     pub para_mark_font: Arc<str>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
+    /// Names a link inside the document can lead to, given to this paragraph
+    /// since it was read. A save writes them as bookmarks.
+    pub bookmarks: Option<Arc<[Arc<str>]>>,
 }
 
 /// The space between two paragraphs of which one asks for space after it and
@@ -290,14 +299,32 @@ pub enum Change {
     Deletion,
     Comment,
 }
-#[derive(Clone, Debug)]
+/// The side of the text column a picture stands at, with text beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+/// The longest side of a picture, in points: that of the largest page.
+pub(crate) const LONGEST_SIDE: f32 = 1584.;
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
-    /// Floating drawing origin in page points. Excluded from text flow.
+    /// Floating drawing origin in page points. Excluded from text flow. For a
+    /// picture at a side it is measured from the side and from the top of the
+    /// paragraph.
     pub anchor: Option<[f32; 2]>,
     pub data: Option<Arc<[u8]>>,
     pub source: Arc<str>,
     pub width: f32,
     pub height: f32,
+    /// What it shows, for people who do not see it.
+    pub alt: Arc<str>,
+    pub side: Option<Side>,
+    /// Its source holds more than one plain picture, so it stays as it is.
+    pub locked: bool,
+    /// The file shows a part of it only. The crop goes when another picture
+    /// takes its place.
+    pub cropped: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -416,6 +443,9 @@ pub struct Document {
     pub default_tab_stop: Option<f32>,
     /// Count of undrawn objects per kind, in encounter order.
     pub undrawn_counts: Vec<(UndrawnKind, usize)>,
+    /// The bookmarks of a DOCX body: the name of each and the number of the
+    /// paragraph it starts in ([`Format::source`]).
+    pub bookmarks: Vec<(Arc<str>, u32)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,

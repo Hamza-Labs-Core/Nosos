@@ -580,7 +580,7 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
     assert!(ui.get_state().dirty);
     // From the command field, in both languages.
     let commands = ui.get_commands();
-    let row = commands.iter().find(|c| c.id == 55).unwrap();
+    let row = commands.iter().find(|c| c.id == 64).unwrap();
     assert_eq!(
         (row.en.as_str(), row.ar.as_str()),
         ("New document", "مستند جديد")
@@ -594,6 +594,9 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
     assert!(ui.get_state().bold);
     hold_control(&ui, "ب");
     assert!(ui.get_finding());
+    // From the search box as well, where the keyboard is now.
+    hold_control(&ui, "ا");
+    assert!(ui.get_replacing());
     send(&ui, "find-close", "");
     files::stand_in(|ask| {
         ASKED.with_borrow_mut(|asked| asked.push(ask.title.clone()));

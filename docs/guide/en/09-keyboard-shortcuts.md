@@ -31,6 +31,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+K</kbd> | Add or change a link |
 
 ## Files
 
@@ -48,6 +49,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl+F</kbd> | Find in the document |
+| <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
 | <kbd>Shift+Enter</kbd>, <kbd>Shift+F3</kbd> | Previous match |
 | <kbd>Esc</kbd> | Close the search |
@@ -57,7 +59,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd> + click | Open a link |
-| <kbd>Ctrl+K</kbd> | Open the command field |
+| <kbd>Alt+Q</kbd> | Open the command field |
 | <kbd>↑</kbd>, <kbd>↓</kbd> then <kbd>Enter</kbd> | Choose and run a command |
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |

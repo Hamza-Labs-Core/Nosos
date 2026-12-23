@@ -21,7 +21,7 @@ Hold the pointer over an icon button to see its name.
 
 ## Run any command by name
 
-1. Click the command field, or press <kbd>Ctrl+K</kbd>.
+1. Click the command field, or press <kbd>Alt+Q</kbd>.
 2. Type part of a command, in Arabic or English, or its shortcut.
 3. Choose with <kbd>↑</kbd> and <kbd>↓</kbd>, then press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to close the list.
 

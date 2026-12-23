@@ -4,7 +4,7 @@
 
 Nosos looks for a new version by itself. You can also check at any time.
 
-1. Press <kbd>Ctrl+K</kbd> and run **Check for updates**.
+1. Press <kbd>Alt+Q</kbd> and run **Check for updates**.
 2. When a new version is ready, a bar under the title bar says **Version x.y.z is available.** Click **Update now**.
 3. Nothing is installed until you choose it. Each update is checked against the publisher's signature before it runs.
 

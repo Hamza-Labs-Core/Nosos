@@ -40,11 +40,35 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
+## Add a link
+
+1. Select the text that becomes the link. With nothing selected, you type the text in the next step.
+2. Press <kbd>Ctrl+K</kbd>, or click **Link** in the **More** row.
+3. Type a web or mail address, or choose a heading or a bookmark of the document from the list.
+4. Click **Add**.
+
+To change a link, click in it and press <kbd>Ctrl+K</kbd> again. **Remove link** in the same box takes the link off and keeps the text.
+
+To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document goes to its place at once. For an address, Nosos shows all of it first and opens it when you agree.
+
+## Insert a picture
+
+- Click **Insert picture** in the **More** row and choose a PNG, JPEG, GIF or BMP file. You can also drop the file on the page, or copy a picture and press <kbd>Ctrl+V</kbd>.
+- Click a picture to select it. A bar opens over the page.
+- Drag a corner to size it, or type the width in centimeters in the bar. The picture keeps its shape.
+- **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.
+- **Describe the picture** opens a box for the words a screen reader reads.
+- **Replace the picture** puts another file in its place and keeps its width, place and description. **Delete the picture** removes it.
+- To move a picture, cut it and paste it where you want it.
+
 ## What Nosos refuses to change
 
 A line under the ribbon tells you when an edit is not made:
 
 - Formatting is available in body paragraphs, not inside a table cell.
+- A new picture goes in the text of the document, not in a table cell.
+- A picture that is part of a group or a drawing stays as it is. You can only delete it.
+- Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - A cell that holds a picture, a note or a comment cannot have its text changed here.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save.
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.

@@ -58,6 +58,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -j 4
       - run: cargo test --release --locked -j 4 --no-fail-fast
+        env:
+          # Tests leave the Word files they save here, for the check below.
+          NOSOS_PACKAGES: ${{ runner.temp }}/packages
+      - name: Check saved Word files with the Open XML SDK
+        if: runner.os == 'Linux'
+        run: dotnet run --project packaging/validate -- "$RUNNER_TEMP/packages"
       - name: Compare invoice tabs and line spacing with Word at 2x
         if: runner.os == 'Linux'
         env:
@@ -104,6 +110,7 @@ jobs:
             ${{ runner.temp }}/website/compact-*.png
             ${{ runner.temp }}/website/paper-*.png
             ${{ runner.temp }}/website/report-*.png
+            ${{ runner.temp }}/website/feature-*.png
             ${{ runner.temp }}/website/update-*.png
             ${{ runner.temp }}/website/buttons-*.png
             ${{ runner.temp }}/website/menu-*.png

@@ -35,6 +35,11 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod links;
+mod pictures;
+mod replace;
+use super::matching::Query;
+
 /// How often unsaved work is copied for recovery, when it changed.
 const COPY_EVERY: Duration = Duration::from_secs(10);
 
@@ -218,12 +223,17 @@ pub struct EditorController {
     viewed: Option<(usize, Range<usize>)>,
     /// The matches of the last search, for the next step through them.
     found: Option<Found>,
+    /// What the last step over all matches did.
+    outcome: replace::Outcome,
     /// The page as drawn on the other paper, for switching back at once.
     preview: Option<(Frame, Image)>,
     /// The name of a file that could not be opened, and why.
     refused: Option<(String, &'static str)>,
     /// The link that waits for the user to confirm it.
     link: Option<String>,
+    /// What the open link dialog is about.
+    linking: Option<links::Linking>,
+    photos: pictures::Photos,
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
@@ -248,7 +258,7 @@ type Spot = (usize, u8, Place);
 /// with its end.
 struct Found {
     revision: u64,
-    words: String,
+    query: Query,
     hits: Vec<(Spot, usize)>,
 }
 
@@ -298,11 +308,11 @@ const NOT_LAID_OUT: &str = "cannot edit incomplete layout";
 const NO_TEXT: &str = "no editable text at this location";
 /// The file is not one that can be shown. The notice says why.
 const REFUSED: &str = "the file cannot be opened";
+pub(crate) const FILE_UNREADABLE: &str = "the file cannot be read";
 /// An update closed the document, and its file is no longer there.
 const NOT_REOPENED: &str = "the file cannot be reopened";
 /// An update closed documents that did not come back.
 const SOME_NOT_REOPENED: &str = "some files cannot be reopened";
-const FILE_UNREADABLE: &str = "the file cannot be read";
 const NO_WINDOW: &str = "the new window cannot be started";
 /// The caret is on another page, so an edit would change what nobody sees.
 const AWAY: &str = "the caret is not on this page";
@@ -398,6 +408,58 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
+        ),
+        links::NO_ADDRESS => (
+            "اكتب عنوانًا، أو اختر موضعًا في المستند.",
+            "Type an address, or choose a place in the document.",
+        ),
+        links::BAD_ADDRESS => (
+            "لا يصلح هذا عنوانًا لرابط. اكتب عنوان ويب مثل example.com أو عنوان بريد.",
+            "This can't be used as a link. Type a web address such as example.com, or a mail address.",
+        ),
+        links::GONE => (
+            "لم يعد الموضع الذي يشير إليه هذا الرابط في المستند.",
+            "The place this link leads to is no longer in the document.",
+        ),
+        nosos_core::edit::NO_PICTURE_HERE => (
+            "لا يمكن وضع صورة هنا. ضع المؤشر في نص المستند، خارج الجداول والحقول.",
+            "A picture can't go here. Put the cursor in the text of the document, outside tables and form fields.",
+        ),
+        nosos_core::edit::NOT_A_PICTURE => (
+            "تعذّرت قراءة هذه الصورة. اختر صورة PNG أو JPEG أو GIF أو BMP سليمة.",
+            "This picture couldn't be read. Choose a PNG, JPEG, GIF or BMP picture that isn't damaged.",
+        ),
+        nosos_core::edit::PICTURE_LOCKED => (
+            "لا يمكن تغيير هذه الصورة هنا، وتبقى كما هي في الملف.",
+            "This picture can't be changed here. It stays as it is in the file.",
+        ),
+        super::photo::TOO_LARGE => (
+            "الصورة أكبر من أن يتسع لها المستند. جرّب نسخة أصغر منها.",
+            "The picture is too large for this document. Try a smaller copy of it.",
+        ),
+        pictures::PREPARING => (
+            "يجري تجهيز الصورة، وستظهر بعد لحظات.",
+            "Preparing the picture. It will appear in a moment.",
+        ),
+        pictures::CROP_GONE => (
+            "كانت الصورة السابقة مقتصة. تظهر الصورة الجديدة كاملة.",
+            "The old picture was cropped. The new one is shown whole.",
+        ),
+        pictures::NONE_CHOSEN => (
+            "انقر صورة في المستند أولًا.",
+            "Click a picture in the document first.",
+        ),
+        pictures::BAD_WIDTH => (
+            "اكتب العرض بالسنتيمتر، مثل 8.5.",
+            "Type the width in centimeters, such as 8.5.",
+        ),
+        nosos_core::edit::NOT_LINKABLE => (
+            "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
+            "A link can't go here. Only text can be a link.",
+        ),
+        replace::KEPT => (
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
+            "This match can't be edited here, such as text in a header, a note or a comment, or text deleted in review.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -564,9 +626,12 @@ impl EditorController {
             view_only,
             viewed: None,
             found: None,
+            outcome: Default::default(),
             preview: None,
             refused: None,
             link: None,
+            linking: None,
+            photos: Default::default(),
             resume: None,
             desktop: Desktop::default(),
             recent_folder: None,
@@ -1018,6 +1083,12 @@ impl EditorController {
                     }
                     return;
                 }
+                if c.borrow().asks_picture(&cmd) {
+                    if !c.borrow().is_update_installing(&ui) {
+                        Self::pick_picture(&c, &ui, &cmd);
+                    }
+                    return;
+                }
                 let mut editor = c.borrow_mut();
                 if editor.is_update_installing(&ui) {
                     if cmd.as_str() != "refresh" {
@@ -1063,6 +1134,14 @@ impl EditorController {
                 let error = editor
                     .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
                     .err();
+                // The next match is looked for once the page is laid out anew.
+                let error = error.or_else(|| {
+                    if cmd != "replace" {
+                        return None;
+                    }
+                    let words = ui.get_find_text();
+                    editor.transact(|e| e.find(&ui, &words, false)).err()
+                });
                 editor.sync(&ui, error);
                 let asks = match cmd.as_str() {
                     "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
@@ -1440,8 +1519,11 @@ impl EditorController {
         // What the window says, and the work it offers, is still so.
         let (hint, refused) = (self.hint, self.refused.take());
         let offers = std::mem::take(&mut self.offers);
+        // A picture that is still being made ready goes into this one.
+        let photos = std::mem::take(&mut self.photos);
         self.go_on_with(next);
         (self.hint, self.refused, self.offers) = (hint, refused, offers);
+        self.photos = photos;
         Ok(())
     }
 
@@ -1535,7 +1617,7 @@ impl EditorController {
             .page(self.shown())
             .and_then(|page| page.link(x, y))
             .map(str::to_owned);
-        link.map_or(Ok(()), |url| self.ask_link(ui, url))
+        link.map_or(Ok(()), |url| self.follow(ui, url))
     }
 
     fn ask_link(&mut self, ui: &EditorWindow, url: String) -> Result<()> {
@@ -1567,36 +1649,36 @@ impl EditorController {
     /// body is selected. One in a header, a footer or a note is only marked on
     /// its page: the caret cannot go there and stays where it was.
     fn find(&mut self, ui: &EditorWindow, words: &str, back: bool) -> Result<()> {
-        let needle = super::normalize(words).0;
-        if needle.is_empty() {
+        let Some(query) = self.query(ui, words) else {
             ui.set_find_status("".into());
             return Ok(());
-        }
-        let revision = self.edit.revision();
-        let found = match self.found.take() {
-            Some(found) if found.revision == revision && found.words == needle => found,
-            _ => Found {
-                revision,
-                hits: self.search(&needle),
-                words: needle,
-            },
         };
+        let found = self.found(&query);
         self.step(ui, &found.hits, back);
         self.found = Some(found);
         Ok(())
     }
 
-    /// Every place these normalized words are at, in reading order.
-    fn search(&self, needle: &str) -> Vec<(Spot, usize)> {
-        let matches = |text: &str| {
-            let (text, map) = super::normalize(text);
-            let mut found: Vec<Range<usize>> = text
-                .match_indices(needle)
-                .map(|(i, _)| map[i].0..map[i + needle.len() - 1].1)
-                .collect();
-            found.dedup();
-            found
-        };
+    fn query(&self, ui: &EditorWindow, words: &str) -> Option<Query> {
+        Query::new(words, ui.get_find_exact(), ui.get_find_whole())
+    }
+
+    /// The matches in the document as it is now.
+    fn found(&mut self, query: &Query) -> Found {
+        let revision = self.edit.revision();
+        match self.found.take() {
+            Some(found) if found.revision == revision && found.query == *query => found,
+            _ => Found {
+                revision,
+                hits: self.search(query),
+                query: query.clone(),
+            },
+        }
+    }
+
+    /// Every place the words are at, in reading order.
+    fn search(&self, query: &Query) -> Vec<(Spot, usize)> {
+        let matches = |text: &str| query.ranges(text);
         // The pages each paragraph is on, with the offset it reaches them at.
         let mut laid = HashMap::<_, Vec<(usize, usize)>>::new();
         let mut hits: Vec<(Spot, usize)> = vec![];
@@ -1812,6 +1894,14 @@ impl EditorController {
 
     fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
         let page = self.shown();
+        // A hand that shakes while it clicks a picture selects no text.
+        if if extend {
+            self.on_chosen(x, y)
+        } else {
+            self.hit_picture(x, y)
+        } {
+            return Ok(());
+        }
         if self.layout.page_lines(page).is_empty() {
             // A page with nothing to put the caret in, such as a picture.
             return Ok(());
@@ -1881,6 +1971,10 @@ impl EditorController {
         }
         for r in &p.runs {
             if offset <= r.text.len() {
+                if r.format.note.is_some() && self.cursor.range.is_collapsed() {
+                    // What is typed beside a note mark looks like the text.
+                    return Ok(nosos_core::edit::typed_format(p, start.offset));
+                }
                 return Ok(r.format.clone());
             }
             offset -= r.text.len();
@@ -2200,6 +2294,10 @@ impl EditorController {
             && Self::clamp_grapheme_boundary(&old, hi) == hi
         {
             let inserted = &prefix[lo..];
+            if self.has_picture() && !inserted.is_empty() && !inserted.contains('\u{FFFC}') {
+                self.leave_picture();
+                return self.replace_input(self.cursor.range, inserted, false);
+            }
             if inserted.contains('\u{FFFC}') || self.range_touches_picture(lo, hi)? {
                 return Err("inline pictures cannot be replaced as plain text");
             }
@@ -2266,11 +2364,9 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.iter().any(|run| {
-                    run.picture.is_some()
-                        || run.format.link.is_some()
-                        || run.format.generated_marker
-                })
+                || p.runs
+                    .iter()
+                    .any(|run| run.picture.is_some() || run.format.generated_marker)
             {
                 return Err("rich table cells cannot be replaced as plain text");
             }
@@ -2305,6 +2401,9 @@ impl EditorController {
     }
 
     fn erase(&mut self, back: bool) -> Result<()> {
+        if self.has_picture() {
+            return self.remove_picture();
+        }
         let range = self.cursor.range;
         if !range.is_collapsed() {
             return self.replace(range, "");
@@ -2460,6 +2559,9 @@ impl EditorController {
                 .clipboard()?
                 .set_text(text)
                 .map_err(|_| "clipboard write failed");
+        }
+        if self.has_picture() {
+            return self.copy_picture();
         }
         let (a, b) = self.cursor.range.ordered();
         if a == b {
@@ -2779,10 +2881,16 @@ impl EditorController {
     }
 
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
+        if matches!(cmd, "commit" | "text" | "enter" | "paste") {
+            self.leave_picture();
+        }
         let range = self.cursor.range;
         let pos = range.focus;
         if !matches!(cmd, "refresh" | "language") {
             self.hint = None;
+        }
+        if self.picture_command(ui, cmd, arg)? {
+            return Ok(());
         }
         match cmd {
             "refresh" => {}
@@ -2907,16 +3015,17 @@ impl EditorController {
             }
             "copy" | "cut" => {
                 self.copy()?;
-                if cmd == "cut" {
+                if cmd == "cut" && self.has_picture() {
+                    self.remove_picture()?;
+                } else if cmd == "cut" {
                     self.replace(range, "")?;
                 }
             }
             "paste" => {
-                let text = self
-                    .clipboard()?
-                    .get_text()
-                    .map_err(|_| "clipboard read failed")?;
-                if !text.is_empty() {
+                let text = self.clipboard()?.get_text().unwrap_or_default();
+                if text.is_empty() {
+                    self.paste_picture(ui)?;
+                } else {
                     self.replace(range, &text)?;
                 }
             }
@@ -2933,10 +3042,15 @@ impl EditorController {
                 self.open(ui, Path::new(path))?;
             }
             "find-next" | "find-previous" => self.find(ui, arg, cmd == "find-previous")?,
+            "replace" => self.replace_one(ui)?,
+            "replace-all" => self.replace_all(ui)?,
             "link" => {
                 let link = self.run()?.link.ok_or(NO_LINK)?;
-                self.ask_link(ui, link.to_string())?;
+                self.follow(ui, link.to_string())?;
             }
+            "link-edit" => self.edit_link(ui)?,
+            "link-save" => self.save_link(ui)?,
+            "link-remove" => self.remove_link(ui)?,
             "open-link" => {
                 ui.set_dialog("".into());
                 if let Some(url) = self.link.take() {
@@ -3050,6 +3164,7 @@ impl EditorController {
             );
         let result = self.update(ui, &mut state);
         ui.set_state(state);
+        ui.set_picture(self.picture_state());
         if let Ok(text) = self.text() {
             let anchor = self.input_anchor(text.len());
             ui.invoke_sync_input(
@@ -3100,6 +3215,10 @@ impl EditorController {
             INTERRUPTED => {
                 let found = self.interrupted.as_ref();
                 told = found.map_or_else(String::new, |found| found.message(ar));
+                told.as_str()
+            }
+            replace::REPLACED => {
+                told = self.outcome.told(ar);
                 told.as_str()
             }
             REFUSED => {
@@ -3263,9 +3382,12 @@ impl EditorController {
         state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
         let (a, b) = self.cursor.range.ordered();
         let mut marks = self.list_marks(src.page);
+        // A picture that is chosen has a frame instead.
+        let chosen = self.has_picture();
         for s in self.layout.page_lines(src.page) {
             let l = self.line(s);
-            if s.block < a.block
+            if chosen
+                || s.block < a.block
                 || s.block > b.block
                 || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
             {
@@ -3749,6 +3871,7 @@ mod tests {
             source: "word/media/image1.png".into(),
             width: 10.0,
             height: 10.0,
+            ..Default::default()
         };
         doc.blocks[0] = Block::Paragraph(Box::new(Paragraph {
             format: Format::default(),

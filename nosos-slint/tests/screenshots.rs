@@ -478,6 +478,88 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 );
             }
         }
+        ui.set_replacing(true);
+        ui.set_replace_text(
+            if lang == "ar" {
+                "المقاهي"
+            } else {
+                "Sunday"
+            }
+            .into(),
+        );
+        ui.set_find_whole(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            for step in ["one", "all"] {
+                let command = if step == "one" {
+                    "find-next"
+                } else {
+                    "replace-all"
+                };
+                ui.invoke_command(command.into(), word.into());
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-replace-{step}-{lang}-{theme}.png")),
+                );
+            }
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
+        // The dialog of a link, for the match that is selected.
+        ui.invoke_dispatch("find-close".into(), "".into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("link-edit".into(), "".into());
+            assert_eq!(ui.get_dialog(), "link-edit", "{}", ui.get_notice());
+            ui.set_link_place(1);
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("link-save".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-done-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
+        // A picture beside the introduction, chosen.
+        let photo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/library.jpg");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("block".into(), "2".into());
+            ui.invoke_dispatch("drop".into(), photo.to_str().unwrap().into());
+            assert!(ui.get_picture().shown, "{}", ui.get_notice());
+            let side = if lang == "ar" { "left" } else { "right" };
+            ui.invoke_dispatch(format!("picture-{side}").into(), "".into());
+            ui.invoke_dispatch("picture-centimeters".into(), "4.5".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("picture-describe".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-words-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+            for _ in 0..3 {
+                ui.invoke_dispatch("undo".into(), "".into());
+            }
+        }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();
@@ -626,6 +708,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
         height: 124.,
         anchor: None,
         source: "library.jpg".into(),
+        ..Default::default()
     });
     doc.blocks = vec![
         heading("مكتبة الواحة  |  Oasis Library", 22., [21, 58, 104]),

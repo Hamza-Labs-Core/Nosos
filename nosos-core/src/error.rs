@@ -61,6 +61,10 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("serialized docx exceeds reader budgets", ErrorKind::Limit),
     ("table content limit", ErrorKind::Limit),
     ("table limit", ErrorKind::Limit),
+    (
+        "the pictures exceed the size limit of a document",
+        ErrorKind::Limit,
+    ),
     // Corrupt
     ("XML encoding", ErrorKind::Corrupt),
     ("bad central header", ErrorKind::Corrupt),
@@ -144,6 +148,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("failed to verify docx zip", ErrorKind::Other),
     ("failed to write temporary file", ErrorKind::Other),
     ("failed to write zip entry", ErrorKind::Other),
+    ("invalid selection", ErrorKind::Other),
     ("no fonts registered", ErrorKind::Other),
     ("no previous block to merge with", ErrorKind::Other),
     ("position is not inside a paragraph", ErrorKind::Other),

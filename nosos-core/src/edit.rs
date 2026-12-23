@@ -6,6 +6,15 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod links;
+mod pictures;
+mod replace;
+pub use links::{LinkPlace, NOT_LINKABLE};
+pub use pictures::{
+    MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
+};
+pub use replace::{ParagraphAt, TextMatch};
+
 /// Floating pictures used to keep a document out of the editor. They no longer
 /// do, and nothing returns this. It stays for hosts that still name it.
 pub const FLOATING_PICTURE_ERROR: &str =
@@ -258,9 +267,22 @@ enum UndoPayload {
         old_word_count: usize,
         markers: Vec<MarkerDelta>,
     },
+    /// Some paragraphs, wherever they are, without a change in their number.
+    Paragraphs {
+        old: Vec<(ParagraphAt, Paragraph)>,
+        old_text_bytes: usize,
+        old_word_count: usize,
+    },
 }
 
 impl UndoPayload {
+    fn markers(&self) -> Option<&[MarkerDelta]> {
+        match self {
+            UndoPayload::Blocks { markers, .. } => Some(markers),
+            UndoPayload::Paragraphs { .. } => None,
+        }
+    }
+
     fn approx_bytes(&self) -> usize {
         match self {
             UndoPayload::Blocks {
@@ -283,6 +305,13 @@ impl UndoPayload {
                 }
                 total
             }
+            // At most what the document itself holds. Counted as no more than
+            // half of the history, so that this step can always be undone.
+            UndoPayload::Paragraphs { old, .. } => old
+                .iter()
+                .map(|(_, p)| approx_para_bytes(p))
+                .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
+                .min(MAX_HISTORY_BYTES / 2),
         }
     }
 }
@@ -910,6 +939,7 @@ impl EditSession {
                                     mid_right.first(),
                                     (start.block == end.block).then(|| right.first()).flatten(),
                                 ],
+                                (&left, &mid_right),
                                 &head.format,
                             )
                         });
@@ -1083,6 +1113,7 @@ impl EditSession {
                                 mid_right.first(),
                                 right.first(),
                             ],
+                            (&left, &right),
                             &head_fmt,
                         )
                     });
@@ -1207,6 +1238,7 @@ impl EditSession {
                                 .then(|| tail_runs.first())
                                 .flatten(),
                         ],
+                        (&first_runs, &tail_runs),
                         &head_fmt,
                     )
                 });
@@ -1220,7 +1252,7 @@ impl EditSession {
             };
             let tail_run_fmt = match format {
                 Some(f) => unlinked(f),
-                None => inherited([tail_runs.first()], &next_para_fmt),
+                None => inherited([tail_runs.first()], (&[], &tail_runs), &next_para_fmt),
             };
             let mid_run_fmt = match format {
                 Some(f) => unlinked(f),
@@ -2218,15 +2250,19 @@ impl EditSession {
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
                 if !inserted.is_empty() {
-                    let run_fmt = inherited(
+                    let mut run_fmt = inherited(
                         [
                             (prefix != end).then(|| mid_right.first()).flatten(),
                             left.last(),
                             mid_right.first(),
                             right.first(),
                         ],
+                        (&left, &right),
                         &fmt,
                     );
+                    if prefix == end {
+                        run_fmt = outside_link(run_fmt, &left, &right, &fmt)
+                    }
                     left.push(Run {
                         text: inserted.to_string(),
                         format: run_fmt,
@@ -2272,7 +2308,8 @@ impl EditSession {
     }
 
     /// A link around a form field is written around all of the field, so a
-    /// link change is refused where it covers part of one.
+    /// link change is refused where it covers part of one. So is a tracked
+    /// change around a field, and the link goes around that.
     fn check_linked_fields(&self, start: DocPos, end: DocPos) -> Result<()> {
         for block in start.block..=end.block {
             let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
@@ -2293,7 +2330,7 @@ impl EditSession {
             for run in &para.runs {
                 let next = at + run.text.len();
                 let f = &run.format;
-                if f.control != 0 && f.control_in_link {
+                if f.control != 0 && (f.control_in_link || f.change.is_some()) {
                     if next > from && at < to {
                         covered.push(f.control)
                     }
@@ -2472,6 +2509,7 @@ fn approx_block_bytes(b: &Block) -> usize {
 
 fn change_from_payload(payload: &UndoPayload) -> EditChange {
     match payload {
+        UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
             old_blocks,
@@ -2509,6 +2547,20 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, EditChange) {
     match payload {
+        UndoPayload::Paragraphs {
+            mut old,
+            old_text_bytes,
+            old_word_count,
+        } => {
+            replace::swap_paragraphs(doc, &mut old);
+            let change = replace::paragraphs_change(&old);
+            let inverse = UndoPayload::Paragraphs {
+                old,
+                old_text_bytes: std::mem::replace(text_bytes, old_text_bytes),
+                old_word_count: std::mem::replace(word_count, old_word_count),
+            };
+            (inverse, change)
+        }
         UndoPayload::Blocks {
             start,
             old_blocks,
@@ -2563,10 +2615,7 @@ fn apply_undo_payload(
             let mut change_start = start;
             let mut change_old_len = new_len;
             let mut change_new_len = restored_len;
-            let UndoPayload::Blocks {
-                markers: ref inv_m, ..
-            } = inverse;
-            if !inv_m.is_empty() {
+            if let Some(inv_m) = inverse.markers().filter(|m| !m.is_empty()) {
                 let min_m = inv_m.iter().map(|(b, _, _)| *b).min().unwrap_or(start);
                 let max_m = inv_m.iter().map(|(b, _, _)| *b).max().unwrap_or(start);
                 let end_new = (start + restored_len).max(max_m + 1);
@@ -2611,7 +2660,8 @@ fn approx_para_bytes(p: &Paragraph) -> usize {
         if let Some(ref pic) = r.picture {
             bytes = bytes
                 .saturating_add(pic.source.len())
-                .saturating_add(pic.data.as_ref().map_or(0, |d| d.len()));
+                // The steps that keep a picture share its data.
+                .saturating_add(pic.data.as_ref().map_or(0, |d| d.len().min(256 * 1024)));
         }
     }
     bytes
@@ -2705,7 +2755,10 @@ fn insert_into_paragraph(
     let (mut left, right) = split_runs_at(para, offset);
     let fmt = match explicit_fmt {
         Some(f) => authored(f.clone(), &para.format),
-        None => inherited([left.last(), right.first()], &para.format),
+        None => {
+            let f = inherited([left.last(), right.first()], (&left, &right), &para.format);
+            outside_link(f, &left, &right, &para.format)
+        }
     };
     left.push(Run {
         text: text.to_string(),
@@ -2715,23 +2768,37 @@ fn insert_into_paragraph(
     left.extend(right);
     para.runs = coalesce_runs(left);
     if !text.is_empty() {
-        if let Some(existing) = para.format.graphics.as_deref() {
-            let shift = text.len();
-            let updated: Vec<crate::Graphic> = existing
-                .iter()
-                .cloned()
-                .map(|mut g| {
-                    if (offset == 0 && g.text_offset > 0) || (offset > 0 && g.text_offset >= offset)
-                    {
-                        g.text_offset = g.text_offset.saturating_add(shift);
-                    }
-                    g
-                })
-                .collect();
-            para.format.graphics = Some(Arc::from(updated));
-        }
+        shift_graphics(para, offset, text.len());
     }
     offset + text.len()
+}
+
+/// Move the drawings after a place where text was put in.
+fn shift_graphics(para: &mut Paragraph, offset: usize, shift: usize) {
+    if let Some(existing) = para.format.graphics.as_deref() {
+        let updated: Vec<crate::Graphic> = existing
+            .iter()
+            .cloned()
+            .map(|mut g| {
+                if (offset == 0 && g.text_offset > 0) || (offset > 0 && g.text_offset >= offset) {
+                    g.text_offset = g.text_offset.saturating_add(shift);
+                }
+                g
+            })
+            .collect();
+        para.format.graphics = Some(Arc::from(updated));
+    }
+}
+
+/// Text typed beside a link is not in it: only text between two parts of one
+/// is.
+fn outside_link(f: Format, left: &[Run], right: &[Run], paragraph: &Format) -> Format {
+    let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
+    if f.link.is_some() && link(left.last()) != link(right.first()) {
+        links::unlinked(f, paragraph)
+    } else {
+        f
+    }
 }
 
 /// Whether text typed beside this run may take its format: not from an object,
@@ -2767,21 +2834,69 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
         };
     }
     f.generated_marker = false;
+    f.stands_in = false;
     f.change_author = Some(author());
     f
 }
 
+/// The look of the text nearest to a caret that has only a note mark, an
+/// object or deleted text beside it: typing goes on as before the mark. No
+/// link, field or form field comes along. `around` is what is before the caret
+/// and what is after it.
+fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
+    let text = |r: &&Run| {
+        let f = &r.format;
+        lends_format(f) && !f.generated_marker && f.link.is_none() && !r.text.trim().is_empty()
+    };
+    let near = left.iter().rev().find(text);
+    let Some(near) = near.or_else(|| right.iter().find(text)) else {
+        return paragraph.clone();
+    };
+    let f = near.format.clone();
+    Format {
+        font: f.font,
+        western_font: f.western_font,
+        cs_font: f.cs_font,
+        size: f.size,
+        cs_size: f.cs_size,
+        color: f.color,
+        theme: f.theme,
+        bold: f.bold,
+        italic: f.italic,
+        underline: f.underline,
+        strike: f.strike,
+        bold_set: f.bold_set,
+        cs_bold: f.cs_bold,
+        cs_italic: f.cs_italic,
+        rtl: f.rtl,
+        letter_spacing: f.letter_spacing,
+        ..paragraph.clone()
+    }
+}
+
+/// The format of text typed at `offset` of a paragraph.
+pub fn typed_format(para: &Paragraph, offset: usize) -> Format {
+    let (left, right) = split_runs_at(para, offset);
+    let beside = [left.last(), right.first()];
+    inherited(beside, (&left, &right), &para.format)
+}
+
 /// The format typed text takes from its neighbours, the first that lends one,
-/// or else the paragraph's own.
-fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) -> Format {
+/// or else from the nearest text of the paragraph.
+fn inherited<const N: usize>(
+    neighbours: [Option<&Run>; N],
+    around: (&[Run], &[Run]),
+    paragraph: &Format,
+) -> Format {
     let mut f = neighbours
         .into_iter()
         .flatten()
         .map(|r| &r.format)
         .find(|f| lends_format(f))
-        .unwrap_or(paragraph)
-        .clone();
+        .cloned()
+        .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
+    f.stands_in = false;
     f.change_author = Some(author());
     f
 }
