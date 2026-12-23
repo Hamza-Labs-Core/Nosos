@@ -6,6 +6,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
+    MissingFile, RecentFiles,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
@@ -303,7 +304,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
         else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
-        else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
+        else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("language",""); }
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
         else if name == "window-minimize" { root.chrome("minimize"); }
         else if name == "window-maximize" { root.chrome("maximize"); }
@@ -328,8 +329,15 @@ export component DocumentEditor inherits Rectangle {
     }
     // Opens the command palette (Ctrl+K).
     public function open-palette() {
-        if root.dialog != "" || !root.flush-composition() { return; }
+        if root.dialog != "" || RecentFiles.missing != "" || !root.flush-composition() { return; }
         titlebar.open-palette();
+    }
+    // The letter on the same key of a Latin keyboard, for the shortcuts, when
+    // the keyboard writes Arabic.
+    pure function letter(key: string) -> string {
+        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f"
+            : key == "ه" ? "i" : key == "ى" ? "n" : key == "خ" ? "o" : key == "س" ? "s" : key == "ع" ? "u"
+            : key == "ر" ? "v" : key == "ء" ? "x" : key == "غ" ? "y" : key == "ئ" ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
@@ -392,6 +400,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
         { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
         { id: 54, ar: "حول نصوص", en: "About Nosos" },
+        { id: 55, ar: "مستند جديد", en: "New document", keys: "Ctrl+N" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -450,11 +459,13 @@ export component DocumentEditor inherits Rectangle {
         { id: "fit", value: "" },
         { id: "link", value: "" },
         { id: "about", value: "" },
+        { id: "new", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
         y: 0px;
         width: root.width;
+        window-height: root.height;
         app: 1;
         document: root.state.name;
         saved: root.state.stored;
@@ -464,7 +475,7 @@ export component DocumentEditor inherits Rectangle {
         can-rename: false;
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
-        commands: root.dialog == "" ? root.commands : [];
+        commands: root.dialog == "" && RecentFiles.missing == "" ? root.commands : [];
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;
@@ -479,6 +490,7 @@ export component DocumentEditor inherits Rectangle {
         save => { root.dispatch("save",""); }
         toggle-theme => { root.dispatch("theme",""); }
         toggle-language => { root.dispatch("language",""); }
+        menu-closed => { root.focus-editor(); }
     }
     banner-scope := FocusScope {
         y: 40px;
@@ -817,18 +829,20 @@ export component DocumentEditor inherits Rectangle {
                                 else if e.text == Key.F12 { root.dispatch("save-as",""); }
                                 else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
                                 else if ctrl {
-                                    if e.text == "z" || e.text == "Z" { root.dispatch(shift ? "redo" : "undo",""); }
-                                    else if e.text == "y" || e.text == "Y" { root.dispatch("redo",""); }
-                                    else if e.text == "s" || e.text == "S" { root.dispatch(shift ? "save-as" : "save",""); }
-                                    else if e.text == "b" || e.text == "B" { root.dispatch("bold",""); }
-                                    else if e.text == "i" || e.text == "I" { root.dispatch("italic",""); }
-                                    else if e.text == "u" || e.text == "U" { root.dispatch("underline",""); }
-                                    else if e.text == "a" || e.text == "A" { root.dispatch("all",""); }
-                                    else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
-                                    else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
-                                    else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
-                                    else if e.text == "o" || e.text == "O" { root.dispatch("open",""); }
-                                    else if e.text == "f" || e.text == "F" { root.dispatch("find",""); }
+                                    let key = root.letter(e.text);
+                                    if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
+                                    else if key == "y" { root.dispatch("redo",""); }
+                                    else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
+                                    else if key == "b" { root.dispatch("bold",""); }
+                                    else if key == "i" { root.dispatch("italic",""); }
+                                    else if key == "u" { root.dispatch("underline",""); }
+                                    else if key == "a" { root.dispatch("all",""); }
+                                    else if key == "c" { root.dispatch("copy",""); }
+                                    else if key == "x" { root.dispatch("cut",""); }
+                                    else if key == "v" { root.dispatch("paste",""); }
+                                    else if key == "o" { root.dispatch("open",""); }
+                                    else if key == "n" { root.dispatch("new",""); }
+                                    else if key == "f" { root.dispatch("find",""); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -1200,5 +1214,9 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
             }
         }
+    }
+    if RecentFiles.missing != "": MissingFile {
+        y: 40px; width: root.width; height: root.height - 40px;
+        answered => { root.focus-editor(); }
     }
 }

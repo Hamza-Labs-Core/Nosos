@@ -7,7 +7,7 @@ edition="2021"
 rust-version="1.95"
 
 [dependencies]
-maktab-kit={workspace=true,features=["console"]}
+maktab-kit={workspace=true,features=["console","files","update"]}
 nosos-slint.workspace=true
 # `accessibility` hands the labels of the view to screen readers (AccessKit).
 # `unstable-winit-030` lets the title bar move and resize the frameless window

@@ -458,7 +458,8 @@ fn ribbon_preserves_quick_commands() {
                 "Previous match",
                 "Fit width",
                 "Open the link at the cursor…",
-                "About Nosos"
+                "About Nosos",
+                "New document"
             ]
         );
     }

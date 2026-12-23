@@ -16,7 +16,7 @@ nosos-render.workspace=true
 slint={workspace=true,features=["renderer-software"]}
 # The Maktab chrome shared by every suite app: title bar, tokens, window
 # behaviour, suite switcher, command field, Snap Layouts and signed self-update.
-maktab-kit={workspace=true,features=["winit","update","save"]}
+maktab-kit={workspace=true,features=["winit","update","save","files"]}
 tracing={version="0.1",default-features=false,features=["std"]}
 arboard={version="3",default-features=false}
 url="2.5"

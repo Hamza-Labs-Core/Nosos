@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on an Arabic keyboard layout too: press the same keys.
 
 ## Write and move
 
@@ -36,10 +36,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+N</kbd> | New document |
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
-| <kbd>Enter</kbd> | Confirm the path in **Save as**, **Export** or **Open a document** |
+| <kbd>Enter</kbd> | Confirm the path in a box that asks for one |
 | <kbd>Alt+F4</kbd> | Close |
 
 ## Find

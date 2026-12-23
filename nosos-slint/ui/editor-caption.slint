@@ -2,7 +2,8 @@
 // Editor caption adapted from Maktab-Kit 65342b5. Keep the shared command,
 // accessibility, suite and native window protocols while the kit is frozen.
 import { Tokens, KitText, Suite, SuiteApp, PaletteItem, IconPaths, Glyph, Tooltip,
-    TooltipState, IconButton, AppIcons, NavIcons, Icon, PageView, PageSample, } from "@maktab-kit/kit.slint";
+    TooltipState, IconButton, AppIcons, EditIcons, NavIcons, Icon, PageView, PageSample,
+    FileCommand, FileMenu, RecentFiles, } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
 component PaperMenu inherits Rectangle {
@@ -192,6 +193,8 @@ export component TitleBar inherits Rectangle {
     /// Snap Layouts handler on Windows, where the system owns that button.
     in property <bool> maximize-hovered;
     in property <bool> maximize-pressed;
+    /// The height of the window, which the File menu stays inside.
+    in property <length> window-height: 640px;
 
     /// The maximize button's rectangle in window coordinates (logical px),
     /// for the native Snap Layouts hit test.
@@ -209,6 +212,8 @@ export component TitleBar inherits Rectangle {
     callback toggle-language();
     /// Run the app command with this id.
     callback command(int);
+    /// The File menu closed without running anything.
+    callback menu-closed();
     /// The user picked this suite app; launch it or open the suite website.
     callback launch(int);
     /// Return the commands that match the query (see `maktab_kit::commands`).
@@ -216,17 +221,27 @@ export component TitleBar inherits Rectangle {
 
     private property <string> query;
     private property <int> chosen;
-    private property <[PaletteItem]> results: PageView.available
+    private property <[PaletteItem]> found: PageView.available
         ? PageView.commands(root.filter(root.commands, root.query), root.query, PageView.active > 0)
         : root.filter(root.commands, root.query);
+    private property <[PaletteItem]> results: RecentFiles.files.length > 0 && root.commands.length > 0
+        ? RecentFiles.commands(root.found, root.query, RecentFiles.first-command) : root.found;
+    // A window this wide has room for one more button.
+    private property <bool> show-new: root.show-save && root.width >= 1360px;
     private property <bool> show-field: root.width >= 900px;
     private property <length> center-width: root.show-field ? clamp(min(root.width * 0.34, root.width - (root.width < 1360px ? 742px : 972px)), 158px, 540px) : 0px;
     private property <length> zone-width: (root.width - 20px - root.center-width - (root.show-field ? 24px : 12px)) / 2;
     private property <SuiteApp> me: Suite.apps[root.app];
     private property <bool> editing;
 
+    /// A command as a row of the File menu.
+    pure function entry(id: int) -> FileCommand {
+        return { id: id, ar: root.commands[id].ar, en: root.commands[id].en, keys: root.commands[id].keys, enabled: true };
+    }
+
     /// Open the command palette with an empty query (the field and Ctrl+K).
     public function open-palette() {
+        RecentFiles.refresh();
         root.query = "";
         root.chosen = 0;
         palette.show();
@@ -293,23 +308,23 @@ export component TitleBar inherits Rectangle {
         }
         Rectangle { width: 1px; height: 16px; background: Tokens.border-card; }
         if root.show-save: Button {
-            enabled: root.commands.length > 48;
+            enabled: root.commands.length > 55;
             width: 28px; label: Tokens.rtl ? "ملف" : "File";
             trigger => { file-menu.show(); }
             Icon { icon: NososIcons.menu; width: 16px; height: 16px; color: Tokens.ink-body; }
-            file-menu := PopupWindow {
-                x: Tokens.rtl ? 28px - self.width : 0px; y: 30px; width: 198px; height: 152px;
-                Rectangle { background: Tokens.panel; border-color: Tokens.border-card; border-width: 1px; }
-                VerticalLayout {
-                    padding: 4px;
-                    for id in [48,0,45,1]: Button {
-                        height: 36px; width: 190px;
-                        label: Tokens.rtl ? root.commands[id].ar : root.commands[id].en;
-                        trigger => { file-menu.close(); root.command(id); }
-                        Text { text: parent.label; color: Tokens.ink; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
-                    }
-                }
+            file-menu := FileMenu {
+                y: 30px;
+                most-height: min(560px, root.window-height - 52px);
+                commands: [root.entry(55), root.entry(48), root.entry(0), root.entry(45), root.entry(1)];
+                command(id) => { root.command(id); }
+                closed => { root.menu-closed(); }
             }
+        }
+        if root.show-new: IconButton {
+            enabled: root.commands.length > 55;
+            icon: EditIcons.new;
+            text: Tokens.rtl ? "مستند جديد" : "New document";
+            clicked => { root.command(55); }
         }
         if root.show-save: IconButton {
             icon: AppIcons.save;
@@ -319,7 +334,7 @@ export component TitleBar inherits Rectangle {
         title := Rectangle {
             visible: root.document != "" || root.editing;
             width: self.visible ? min(title-text.preferred-width + 12px,
-                max(40px, start.width - switcher.width - (root.show-save ? 104px : 30px) - badge.width)) : 0px;
+                max(40px, start.width - switcher.width - (root.show-new ? 140px : root.show-save ? 104px : 30px) - badge.width)) : 0px;
             height: 24px;
             border-radius: 4px;
             border-width: 1px;
@@ -708,7 +723,7 @@ export component TitleBar inherits Rectangle {
     function run(id: int) {
         palette.close();
         if PageView.available && id >= 9100 && id <= 9104 { PageView.choose(id - 9100); }
-        else { root.command(id); }
+        else if !RecentFiles.run(id) { root.command(id); }
     }
 
 }
