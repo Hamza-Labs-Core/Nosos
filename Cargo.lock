@@ -2972,6 +2972,7 @@ dependencies = [
  "maktab-kit",
  "nosos-core",
  "nosos-render",
+ "nosos-spell",
  "nosos-text",
  "png",
  "slint",

@@ -213,6 +213,10 @@ fn write_run_props(f: &Format, out: &mut String) {
     if f.strike {
         inner.push_str("<w:strike/>");
     }
+    let proof = f.proofing.as_deref();
+    if proof.is_some_and(|p| p.off) {
+        inner.push_str("<w:noProof/>");
+    }
     if f.hidden {
         inner.push_str("<w:vanish/>");
     }
@@ -241,10 +245,18 @@ fn write_run_props(f: &Format, out: &mut String) {
     if f.rtl {
         inner.push_str("<w:rtl/>");
     }
-    if let Some(lang) = f.language {
-        inner.push_str("<w:lang w:bidi=\"");
-        escape_xml_attr(lang, &mut inner);
-        inner.push_str("\"/>");
+    let latin = proof.and_then(|p| p.latin.as_deref());
+    let complex = proof.and_then(|p| p.complex.as_deref()).or(f.language);
+    if latin.or(complex).is_some() {
+        inner.push_str("<w:lang");
+        for (name, lang) in [("val", latin), ("bidi", complex)] {
+            if let Some(lang) = lang {
+                inner.push_str(&format!(" w:{name}=\""));
+                escape_xml_attr(lang, &mut inner);
+                inner.push('"');
+            }
+        }
+        inner.push_str("/>");
     }
     if !inner.is_empty() {
         out.push_str("<w:rPr>");

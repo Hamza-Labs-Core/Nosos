@@ -53,57 +53,50 @@ fn is_address(piece: &str) -> bool {
         || inside('.') && !piece.split('.').skip(1).any(|p| p.starts_with(char::is_uppercase))
 }
 
-/// A word in two scripts is two words: `الPDF`. An apostrophe at the end is a
-/// quotation mark.
+/// A word in two scripts is two words, as `الPDF` is, and so are words with a
+/// dot or a colon between them. An apostrophe at the end is a quotation mark.
 fn split(start: usize, word: &str) -> Vec<Word<'_>> {
-    let arabic = |c: char| ('\u{600}'..='\u{6ff}').contains(&c) || is_mark(c);
     let mut out = vec![];
-    let mut from = 0;
-    let mut last: Option<bool> = None;
     let mut push = |range: Range<usize>| {
         let text = &word[range.clone()];
-        let trimmed = text.trim_matches(['\'', '\u{2019}', ':', '.', '\u{640}']);
-        if !trimmed.is_empty() {
-            let at = start + range.start + (trimmed.as_ptr() as usize - text.as_ptr() as usize);
+        let left = text.trim_start_matches(['\'', '\u{2019}', '\u{640}']);
+        let at = start + range.end - left.len();
+        let text = left.trim_end_matches(['\'', '\u{2019}', '\u{640}']);
+        if !text.is_empty() {
             out.push(Word {
-                range: at..at + trimmed.len(),
-                text: trimmed,
+                range: at..at + text.len(),
+                text,
             })
         }
     };
-    if word.contains(|c: char| c.is_numeric()) {
-        return out_of(start, word);
+    // A number, or a name such as `A4`, stays whole and is left out later.
+    if word.contains(char::is_numeric) {
+        push(0..word.len());
+        return out;
     }
+    let mut from = 0;
+    let mut last = None;
     for (i, c) in word.char_indices() {
-        if !c.is_alphabetic() || is_mark(c) {
-            continue;
-        }
-        let now = arabic(c);
-        if last.is_some_and(|last| last != now) {
+        if matches!(c, '.' | ':') {
             push(from..i);
-            from = i;
+            from = i + 1;
+            last = None;
+        } else if c.is_alphabetic() && !is_mark(c) {
+            let arabic = ('\u{600}'..='\u{6ff}').contains(&c);
+            if last.is_some_and(|last| last != arabic) {
+                push(from..i);
+                from = i;
+            }
+            last = Some(arabic);
         }
-        last = Some(now);
     }
     push(from..word.len());
     out
 }
-fn out_of(start: usize, word: &str) -> Vec<Word<'_>> {
-    vec![Word {
-        range: start..start + word.len(),
-        text: word,
-    }]
-}
 
 fn is_checked(word: &str) -> bool {
-    let mut letters = word.chars().filter(|c| c.is_alphabetic() && !is_mark(*c));
-    let mut count = 0;
-    let capitals = letters.all(|c| {
-        count += 1;
-        c.is_uppercase()
-    });
-    let more = word.chars().filter(|c| c.is_alphabetic() && !is_mark(*c));
-    !capitals && more.count().max(count) > 1 && !word.chars().any(char::is_numeric)
+    let letters = || word.chars().filter(|c| c.is_alphabetic() && !is_mark(*c));
+    letters().count() > 1 && !letters().all(char::is_uppercase) && !word.contains(char::is_numeric)
 }
 
 #[cfg(test)]

@@ -10,6 +10,21 @@ mod words;
 pub use dictionary::Dictionary;
 pub use words::{words, Word};
 
+/// Where the word lists are from, and their licences. To show with the program.
+pub const NOTICES: &str = concat!(
+    include_str!("../words/README.md"),
+    "\n\n",
+    include_str!("../words/en-US-LICENSE.txt"),
+    "\n\n",
+    include_str!("../words/en-GB-LICENSE.txt"),
+    "\n\n",
+    include_str!("../words/ar-AUTHORS.txt"),
+    "\n\n",
+    include_str!("../words/ar-COPYING.txt"),
+    "\n\n",
+    include_str!("../words/ar-MPL-1.1.txt"),
+);
+
 use flate2::read::GzDecoder;
 use std::{io::Read, sync::OnceLock};
 

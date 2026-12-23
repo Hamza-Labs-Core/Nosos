@@ -1711,10 +1711,31 @@ impl<'a> Saver<'a> {
                 ops.push(Op::val(tag, &half.to_string()))
             }
         }
-        if have.language != want.language {
-            if let Some(language) = want.language {
-                ops.push(Op::Attrs("lang", vec![("bidi", language.into())], vec![]))
+        let mut languages = vec![];
+        if have.proofing != want.proofing {
+            let had = have.proofing.as_deref().cloned().unwrap_or_default();
+            let proof = want.proofing.as_deref().cloned().unwrap_or_default();
+            if had.off != proof.off {
+                ops.push(Op::toggle("noProof", proof.off))
             }
+            for (name, old, new) in [
+                ("val", had.latin, proof.latin),
+                ("bidi", had.complex, proof.complex),
+            ] {
+                if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
+                    let mut value = String::new();
+                    escape_xml_attr(&new, &mut value);
+                    languages.push((name, value))
+                }
+            }
+        }
+        if have.language != want.language && !languages.iter().any(|(name, _)| *name == "bidi") {
+            if let Some(language) = want.language {
+                languages.push(("bidi", language.into()))
+            }
+        }
+        if !languages.is_empty() {
+            ops.push(Op::Attrs("lang", languages, vec![]))
         }
         self.properties(run.and_then(|r| find(r, "rPr")), "rPr", &RPR, ops)
     }

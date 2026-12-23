@@ -417,7 +417,9 @@ fn ribbon_preserves_quick_commands() {
                 "Page numbers: Arabic or Western digits",
                 "Different first page header",
                 "Different even page headers",
-                "Page setup…"
+                "Page setup…",
+                "Check spelling",
+                "Turn the lines under misspelled words on or off"
             ]
         );
     }

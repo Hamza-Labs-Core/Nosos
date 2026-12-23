@@ -13,6 +13,7 @@ These things do not work in this version of Nosos.
 
 - **Replace in headers, footers, notes and comments.** The search finds text there. Replace leaves it as it is.
 - **Tracked changes in a file you save as a new Word file.** Nosos cannot write them. Accept or reject them in the original document first.
+- **Spelling in other languages, and grammar.** Nosos checks the spelling of Arabic and English only. It marks the page on screen, not the headers and notes around it.
 - **Cropping a picture, or moving it by dragging.** Cut and paste moves it.
 
 ## Tables and objects

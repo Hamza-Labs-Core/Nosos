@@ -11,6 +11,7 @@ nosos-core.workspace=true
 nosos-text.workspace=true
 unicode-segmentation="1"
 nosos-render.workspace=true
+nosos-spell.workspace=true
 # The kit enables the native window behaviour, which needs a renderer: the
 # app's own, the software one.
 slint={workspace=true,features=["renderer-software"]}

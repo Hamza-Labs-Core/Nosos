@@ -35,6 +35,17 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Bulleted list** and **Numbered list** turn a list on or off.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 
+## Check spelling
+
+Nosos checks Arabic and English as you type, on this computer and without the internet. A wavy red line marks a word that may be wrong.
+
+- Right-click the word, or put the caret in it and press <kbd>Shift+F10</kbd>. Choose the word you meant.
+- **Ignore in this document** leaves the word alone until you close the document.
+- **Add to my dictionary** keeps the word for all documents. To take it out, right-click it and choose **Remove from my dictionary**.
+- Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next.
+- Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
+- To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
+
 ## Insert a table or a page break
 
 - Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.

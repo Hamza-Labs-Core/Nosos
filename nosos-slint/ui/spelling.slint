@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MPL-2.0
+// Spelling: the line under a word, and the card with words to choose from.
+import { Tokens, Glyph, IconShape, AppIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+
+// A wavy line, in points of the page.
+export struct SpellMark { x: float, y: float, w: float, wave: string }
+
+// The word the card is about, and where it is on the page.
+export struct SpellingState {
+    shown: bool,
+    word: string,
+    words: [string],
+    // It is in the user's own dictionary.
+    own: bool,
+    x: float, y: float, w: float, h: float,
+}
+
+export component SpellCard inherits Rectangle {
+    in property <SpellingState> spelling;
+    in property <bool> enabled;
+    callback run(string, string);
+    private property <bool> ar: Tokens.rtl;
+    private property <int> count: root.spelling.words.length;
+    // The rows after the words: what to do with the word itself.
+    private property <[{id: string, icon: IconShape, label: string}]> deeds: root.spelling.own ? [
+        {id: "spelling-forget", icon: NososIcons.remove-word, label: root.ar ? "إزالة من قاموسي" : "Remove from my dictionary"}
+    ] : [
+        {id: "spelling-ignore", icon: NososIcons.ignore, label: root.ar ? "تجاهل في هذا المستند" : "Ignore in this document"},
+        {id: "spelling-add", icon: NososIcons.add-word, label: root.ar ? "إضافة إلى قاموسي" : "Add to my dictionary"}
+    ];
+    private property <int> row;
+    private property <length> words-height: root.spelling.own ? 0px : max(1, root.count) * 30px + 7px;
+    private property <string> told: root.spelling.own ?
+        (root.ar ? "«" + root.spelling.word + "» في قاموسك" : "“" + root.spelling.word + "” is in your dictionary") :
+        (root.ar ? "راجع إملاء «" + root.spelling.word + "»" : "Check the spelling of “" + root.spelling.word + "”");
+
+    public function start() { root.row = 0; keys.focus(); }
+    function use(i: int) {
+        if i < root.count { root.run("spelling-use", i + ""); }
+        else { root.run(root.deeds[i - root.count].id, ""); }
+    }
+
+    width: 252px; height: 36px + root.words-height + root.deeds.length * 30px + 5px;
+    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    TouchArea {}
+    keys := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        accessible-role: list; accessible-label: root.told;
+        key-pressed(e) => {
+            let all = root.count + root.deeds.length;
+            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.row = mod(root.row + 1, all); return accept; }
+            if e.text == Key.UpArrow || e.text == Key.Backtab { root.row = mod(root.row + all - 1, all); return accept; }
+            if e.text == Key.Return || e.text == " " { root.use(root.row); return accept; }
+            if e.text == Key.F7 { root.run("spelling-next", ""); return accept; }
+            if e.text == Key.Escape { root.run("spelling-close", ""); return accept; }
+            return reject;
+        }
+        Text {
+            x: 12px; y: 7px; width: parent.width - 24px; height: 24px; text: root.told; overflow: elide;
+            color: Tokens.ink-body; font-size: 12px; vertical-alignment: center;
+            horizontal-alignment: root.ar ? right : left; accessible-role: none;
+        }
+        if root.count == 0 && !root.spelling.own: Text {
+            x: 12px; y: 35px; width: parent.width - 24px; height: 30px; overflow: elide;
+            text: root.ar ? "لا توجد اقتراحات" : "No suggestions";
+            color: Tokens.ink-body; font-size: 12.5px; vertical-alignment: center;
+            horizontal-alignment: root.ar ? right : left;
+        }
+        if !root.spelling.own: Rectangle {
+            x: 1px; y: 35px + root.words-height - 4px; width: parent.width - 2px; height: 1px; background: Tokens.border-card;
+        }
+        for i in root.count + root.deeds.length: Rectangle {
+            private property <bool> word: i < root.count;
+            private property <bool> chosen: root.row == i;
+            private property <string> label: self.word ? root.spelling.words[i] : root.deeds[i - root.count].label;
+            x: 5px; y: 35px + (self.word ? i * 30px : root.words-height + (i - root.count) * 30px);
+            width: parent.width - 10px; height: 29px; border-radius: 5px;
+            background: self.chosen ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
+            accessible-role: list-item; accessible-label: self.label;
+            accessible-item-index: i; accessible-item-selectable: true; accessible-item-selected: self.chosen;
+            accessible-action-default => { root.use(i); }
+            if !self.word: Glyph {
+                x: root.ar ? parent.width - 26px : 8px; y: 5.5px; width: 18px; height: 18px;
+                viewbox-width: 20; viewbox-height: 20; stroke-width: 1.5px;
+                commands: root.deeds[i - root.count].icon.path; stroke: parent.chosen ? Tokens.accent-ink : Tokens.ink;
+            }
+            Text {
+                private property <length> side: parent.word ? 8px : 34px;
+                x: root.ar ? 8px : self.side; width: parent.width - self.side - 8px; height: parent.height;
+                text: parent.label; overflow: elide; font-size: 12.5px; font-weight: parent.word ? 600 : 400;
+                color: parent.chosen ? Tokens.accent-ink : Tokens.ink;
+                horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+            }
+            touch := TouchArea { enabled: root.enabled; clicked => { root.use(i); } }
+        }
+    }
+}

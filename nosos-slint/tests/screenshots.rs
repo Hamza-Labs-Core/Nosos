@@ -324,8 +324,9 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         let pages = nosos_core::layout(session.document()).unwrap();
         assert_eq!(pages.len(), 1, "{name}");
         let ui = EditorWindow::new().unwrap();
-        let _controller = EditorController::new(session, Some(name.into()))
+        let controller = EditorController::new(session, Some(name.into()))
             .unwrap()
+            .with_spelling(false)
             .attach(&ui);
         let view = ui.global::<nosos_slint::PageView>();
         view.on_remember(|_| {});
@@ -444,6 +445,38 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("undo".into(), "".into());
             }
         }
+        // Words that may be wrong, and what may have been meant.
+        ui.invoke_dispatch("block".into(), "2".into());
+        ui.invoke_dispatch("end".into(), "".into());
+        for letter in if lang == "ar" {
+            " اجتمعت اللجنه في المدرصة أمس."
+        } else {
+            " The comittee will recieve teh report."
+        }
+        .chars()
+        {
+            ui.invoke_dispatch("text".into(), letter.to_string().into());
+        }
+        nosos_slint::nosos_spell::Language::Arabic.load();
+        nosos_slint::nosos_spell::Language::English.load();
+        controller.borrow_mut().check_spelling(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("block".into(), "2".into());
+            ui.invoke_dispatch("spelling-next".into(), "".into());
+            assert!(ui.get_spelling().shown, "{}", ui.get_notice());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-spelling-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("spelling-close".into(), "".into());
+        }
+        controller.borrow_mut().check_spelling(false);
+        ui.invoke_dispatch("undo".into(), "".into());
         // The footer open on the page with its number, and the page setup.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {
@@ -586,6 +619,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
     let ui = EditorWindow::new().unwrap();
     let ctrl = EditorController::new(EditSession::from_document(doc), None)
         .unwrap()
+        .with_spelling(false)
         .attach(&ui);
     let view = ui.global::<nosos_slint::PageView>();
     view.on_remember(|_| {});
@@ -683,6 +717,7 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
         let ui = EditorWindow::new().unwrap();
         let _controller = EditorController::new(session, Some(name.into()))
             .unwrap()
+            .with_spelling(false)
             .attach(&ui);
         let view = ui.global::<nosos_slint::PageView>();
         view.on_remember(|_| {});

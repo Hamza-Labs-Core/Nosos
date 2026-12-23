@@ -19,6 +19,31 @@ fn beside(a: char, b: char) -> bool {
     })
 }
 
+/// Letters that sound alike and are written for each other.
+const SOUNDS: [&str; 14] = [
+    "سصث",
+    "تط",
+    "دض",
+    "ضظ",
+    "ذزظ",
+    "كق",
+    "حه",
+    "أاإآء",
+    "ىي",
+    "ةه",
+    "ck",
+    "sc",
+    "sz",
+    "iy",
+];
+/// The letters of Arabic, the most used first. The list has them in the order
+/// of the keyboard.
+const ARABIC: &str = "ايلنمورتبةدعسفهكقأحجشطصخىذإئضغثزءؤظآ";
+
+fn sound(a: char, b: char) -> bool {
+    SOUNDS.iter().any(|set| set.contains(a) && set.contains(b))
+}
+
 /// What was found so far.
 struct Found<'a> {
     list: &'a Dictionary,
@@ -72,7 +97,7 @@ fn distance(a: &[char], b: &[char], most: usize) -> usize {
         }
         before = std::mem::replace(&mut last, row);
     }
-    last[b.len()]
+    last[b.len()].min(most + 1)
 }
 
 impl Dictionary {
@@ -175,7 +200,9 @@ impl Dictionary {
     fn letters_off(&self, word: &str, found: &mut Found) {
         let chars: Vec<char> = word.chars().collect();
         let mut tries: Vec<(usize, usize, char, bool)> = vec![];
-        for (rank, letter) in self.letters.iter().enumerate() {
+        let mut letters = self.letters.clone();
+        letters.sort_by_key(|c| ARABIC.chars().position(|a| a == *c));
+        for (rank, letter) in letters.iter().enumerate() {
             for i in 0..=chars.len() {
                 // A letter left out where it stands twice is the likeliest.
                 let twice = i > 0 && chars[i - 1] == *letter;
@@ -184,7 +211,12 @@ impl Dictionary {
                     let key = if beside(chars[i], *letter) { 0 } else { 14 };
                     // The first letter is seldom wrong.
                     let first = if i == 0 { 20 } else { 0 };
-                    tries.push((rank + key + first, i, *letter, false))
+                    let rank = if sound(chars[i], *letter) {
+                        3
+                    } else {
+                        rank + key + first
+                    };
+                    tries.push((rank, i, *letter, false))
                 }
             }
         }

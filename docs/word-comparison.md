@@ -147,7 +147,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Spelling as you type | Nothing | Arabic and English together in one document, with suggestions and a dictionary of one's own | High | L | R |
+| Spelling as you type | Arabic and English together in one document, offline, with suggestions, Ignore and a dictionary of one's own. Each text in the language the file gives it | Other languages, lines in headers that are not open, choosing the language of a text | Medium | M | T `each_text_is_checked_in_its_own_language`, `a_word_is_put_right_by_keyboard` |
 | Automatic correction, word count | A word count in the status bar | The count of a selection; a short list of corrections | Medium | S | R |
 
 ## Printing and PDF

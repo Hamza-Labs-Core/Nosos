@@ -2938,6 +2938,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change_author == b.change_author
         && a.hidden == b.hidden
         && a.language == b.language
+        && a.proofing == b.proofing
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control

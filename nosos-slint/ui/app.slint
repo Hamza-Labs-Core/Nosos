@@ -2,16 +2,18 @@
 // The window of Nosos: the editor. Its chrome (title bar, tokens, window
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
-import { AboutSlint } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
 import { LinkRow } from "link-dialog.slint";
+import { NososIcons } from "icons.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
-export { LinkRow, PictureState, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+import { SpellMark, SpellingState } from "spelling.slint";
+export { SpellMark, SpellingState, LinkRow, PictureState, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -82,10 +84,15 @@ export component EditorWindow inherits Window {
     in property <bool> link-exists <=> view.link-exists;
     in property <PictureState> picture <=> view.picture;
     in property <MarginState> margin <=> view.margin;
+    in property <[SpellMark]> spelling-marks <=> view.spelling-marks;
+    in property <SpellingState> spelling <=> view.spelling;
     in-out property <PageForm> page-form <=> view.page-form;
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.
     in property <string> version;
+    // Where the word lists of the spelling are from, and their licences.
+    in property <string> word-list-notices;
+    private property <bool> notices-shown;
     callback hit <=> view.hit;
     callback input-edited <=> view.input-edited;
     callback select-offsets <=> view.select-offsets;
@@ -95,7 +102,7 @@ export component EditorWindow inherits Window {
     public function flush-composition() -> bool { return view.flush-composition(); }
     pure callback thumbnail <=> view.thumbnail;
     public function dispatch(name: string, value: string) { view.dispatch(name, value); }
-    public function open-about() { about-popup.show(); }
+    public function open-about() { root.notices-shown = false; about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
     forward-focus: view;
     // The kit opens the command list on Ctrl+K. In a word processor that is for
@@ -143,7 +150,24 @@ export component EditorWindow inherits Window {
             border-width: 1px;
             border-color: Tokens.border-strong;
             border-radius: 10px;
-            VerticalLayout {
+            if root.notices-shown: VerticalLayout {
+                padding: 12px; spacing: 8px;
+                notices := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, notice-text.preferred-height);
+                    notice-text := Text {
+                        x: 0px; y: 0px; width: notices.visible-width - 8px; height: self.preferred-height;
+                        text: root.word-list-notices; wrap: word-wrap; font-size: 11.5px; color: Tokens.ink-body;
+                        horizontal-alignment: left; vertical-alignment: top;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    IconLabelButton { icon: AppIcons.close; label: view.ui-rtl ? "رجوع" : "Back"; clicked => { root.notices-shown = false; } }
+                }
+            }
+            if !root.notices-shown: VerticalLayout {
                 padding: 16px; spacing: 8px;
                 Text { text: "نصوص · Nosos"; font-size: 16px; font-weight: 600; horizontal-alignment: center; color: Tokens.ink; }
                 Text {
@@ -156,7 +180,8 @@ export component EditorWindow inherits Window {
                 }
                 AboutSlint {}
                 HorizontalLayout {
-                    alignment: center;
+                    alignment: center; spacing: 8px;
+                    IconLabelButton { icon: NososIcons.spelling; label: view.ui-rtl ? "رخص قوائم الكلمات" : "Word list licences"; clicked => { root.notices-shown = true; } }
                     IconButton { icon: AppIcons.close; text: view.ui-rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); view.focus-editor(); } }
                 }
             }
