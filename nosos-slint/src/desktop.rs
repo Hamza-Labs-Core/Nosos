@@ -9,6 +9,8 @@ const LIMIT: u64 = (64 << 20) + 1;
 
 /// The content of a document, as far as the reader takes it.
 pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    // Its name can be missing after a save that was cut short.
+    maktab_kit::store::restore_missing(path);
     let mut bytes = vec![];
     File::open(path)?.take(LIMIT).read_to_end(&mut bytes)?;
     Ok(bytes)
