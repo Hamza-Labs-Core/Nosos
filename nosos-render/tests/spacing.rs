@@ -402,6 +402,11 @@ fn arabic_lines_are_as_high_as_in_word() {
         43.8, 96.2, 131.8, 147.2, 175.5, 196.7, 225.6, 247.2, 260.6, 274.4, 288.4, 302.4, 317.2,
         355.9, 400.5, 421.7,
     ];
+    if let Some(path) = std::env::var_os("NOSOS_LINES_IMAGE") {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let drawn = nosos_render::render_checked(&pages[0], 2., &stop).unwrap();
+        drawn.pixmap.save_png(path).unwrap();
+    }
     assert_eq!(pages.len(), 1);
     let ours = baselines(&pages[0]);
     assert!(
