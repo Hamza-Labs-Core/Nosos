@@ -385,6 +385,12 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         }
                     }
                 }
+                for (i, key) in ["beforeAutospacing", "afterAutospacing"].iter().enumerate() {
+                    let v = attr(prop, key);
+                    if !v.is_empty() {
+                        f.auto_spacing[i] = on(v)
+                    }
+                }
             }
             "widowControl" => f.widow_control = Some(on(v)),
             "contextualSpacing" => f.contextual_spacing = on(v),
@@ -491,6 +497,12 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             }
                             .into()
                         }
+                        "margin-top" | "margin-bottom" if tag(prop) == "paragraph-properties" => {
+                            if let Some(v) = length(v) {
+                                let side = usize::from(a.name() == "margin-bottom");
+                                f.spacing[side] = Some(v.clamp(0., 1000.))
+                            }
+                        }
                         "keep-with-next" => f.keep = v == "always",
                         "break-before" => f.page_break = v == "page",
                         "break-after" => f.break_after = v == "page",
@@ -525,9 +537,31 @@ struct CellStyle<'a> {
     parts: Vec<Node<'a>>,
 }
 /// The borders of a table or a cell, in the order of [`SIDES`]: nothing said,
-/// no border, or its colour.
-type Sides = [Option<Option<Color>>; 6];
+/// no border, or its line.
+type Sides = [Option<Option<Border>>; 6];
 const SIDES: [&str; 6] = ["top", "right", "bottom", "left", "insideH", "insideV"];
+/// A border of ODF, such as `0.5pt solid #000000`. The width of a double one
+/// is that of both lines and the space between them.
+fn open_border(text: &str) -> Option<Border> {
+    let color = text.split_whitespace().find_map(color)?;
+    let has = |name: &str| text.split_whitespace().any(|w| w == name);
+    let (style, lines) = if has("double") {
+        (BorderStyle::Double, 3.)
+    } else if has("dotted") {
+        (BorderStyle::Dotted, 1.)
+    } else if has("dashed") {
+        (BorderStyle::Dashed, 1.)
+    } else {
+        (BorderStyle::Single, 1.)
+    };
+    let width = text.split_whitespace().find_map(length).unwrap_or(0.5);
+    Some(Border {
+        color,
+        width: (width / lines).clamp(0.25, 12.),
+        space: 0.,
+        style,
+    })
+}
 /// Read all the borders of one element at once.
 fn sides(borders: Option<Node<'_>>, theme: &Theme) -> Sides {
     let mut out = [None; 6];
@@ -542,7 +576,7 @@ fn sides(borders: Option<Node<'_>>, theme: &Theme) -> Sides {
                 None => continue,
             },
         };
-        slot.get_or_insert_with(|| theme.rule(n));
+        slot.get_or_insert_with(|| theme.border(n));
     }
     std::array::from_fn(|i| out[i].or(read[i]))
 }
@@ -1855,7 +1889,7 @@ impl<'a> Reader<'a> {
             .filter(|g| tag(*g) == "gridCol")
             .map(|g| num(attr(g, "w")).unwrap_or(0.) / 20.)
             .collect();
-        let mut inside: Vec<Vec<[Option<Color>; 2]>> = vec![];
+        let mut inside: Vec<Vec<[Option<Border>; 2]>> = vec![];
         // Whether each side comes from the cell itself, or from its part of
         // the table: such a border goes before one of the whole table.
         let mut own: Vec<Vec<[bool; 4]>> = vec![];
@@ -1989,8 +2023,8 @@ impl<'a> Reader<'a> {
                     table: n.range().start,
                     parts: text,
                 });
-                let odf = attr(pr, "border").split_whitespace().find_map(color);
-                cell.border = odf;
+                let odf = open_border(attr(pr, "border"));
+                cell.border = odf.map(|b| b.color);
                 // Of the cell itself, or of its parts of the table. A side in
                 // the middle of a part has that part's inside border.
                 let direct = sides(child(pr, "tcBorders"), &theme);
@@ -2475,6 +2509,33 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             })
             .and_then(|name| parts.get(&name));
         reader.theme = Arc::new(read_theme(part.map(|p| &**p), settings, spare));
+        let compat = settings.and_then(|s| child(s, "compat"));
+        let old = compat.and_then(|c| child(c, "doNotUseHTMLParagraphAutoSpacing"));
+        if old.is_some_and(|v| on(attr(v, "val"))) {
+            reader.doc.gap = Gap::Both
+        }
+        let mode = compat
+            .into_iter()
+            .flat_map(|c| c.children())
+            .find(|c| tag(*c) == "compatSetting" && attr(*c, "name") == "compatibilityMode");
+        reader.doc.space_after_break =
+            mode.is_none_or(|m| attr(m, "val").parse::<u32>().is_ok_and(|v| v < 15));
+    } else {
+        // Writers of ODF say so when only the larger of the two counts.
+        let larger = parts.get("settings.xml").is_some_and(|data| {
+            let mut allowance = spare;
+            let Ok((bytes, _)) = package::bounded_xml(data, &mut allowance) else {
+                return false;
+            };
+            xml(&bytes).is_ok_and(|tree| {
+                tree.descendants()
+                    .filter(|n| attr(*n, "name") == "AddParaTableSpacing")
+                    .any(|n| n.text() == Some("false"))
+            })
+        });
+        if !larger {
+            reader.doc.gap = Gap::Both
+        }
     }
     for tree in extras.iter().chain(std::iter::once(&main)) {
         for n in tree.descendants().filter(|n| n.is_element()) {

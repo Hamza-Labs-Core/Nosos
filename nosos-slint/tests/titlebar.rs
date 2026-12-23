@@ -136,14 +136,7 @@ fn window_buttons(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool)
 
 /// The app button opens the switcher; a pick goes to the launch callback.
 fn switcher(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
-    click(
-        window,
-        &format!(
-            "{} · {}",
-            if rtl { "نصوص" } else { "Nosos" },
-            t.get_switch_apps()
-        ),
-    );
+    click(window, &t.get_switch_apps());
     assert!(
         find(window, &t.get_switcher_title()).is_some(),
         "switcher open, rtl={rtl}"
@@ -198,7 +191,7 @@ fn every_editor_title_bar_control_answers_the_pointer() {
         .is_some());
 
         // Quick save asks where, as Ctrl+S does for a new document.
-        click(window, &t.get_save_hint());
+        click(window, &t.get_save());
         assert_eq!(ui.get_dialog(), "save", "quick save, rtl={rtl}");
         ui.invoke_dispatch("cancel".into(), "".into());
 

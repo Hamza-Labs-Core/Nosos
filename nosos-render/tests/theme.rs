@@ -259,8 +259,9 @@ fn a_table_style_shades_its_header_and_bands() {
         panic!()
     };
     let orange = Some([237, 125, 49]);
-    assert_eq!((rows[0][0].sides[2], rows[1][0].sides[0]), (orange, orange));
-    assert_eq!(rows[1][0].sides[2], Some([68, 114, 196]));
+    let color = |row: usize, side: usize| rows[row][0].sides[side].map(|b| b.color);
+    assert_eq!((color(0, 2), color(1, 0)), (orange, orange));
+    assert_eq!(color(1, 2), Some([68, 114, 196]));
 }
 
 fn range(a: (usize, usize), b: (usize, usize)) -> DocRange {
