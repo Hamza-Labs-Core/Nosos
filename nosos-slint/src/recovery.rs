@@ -152,14 +152,15 @@ impl Recovery {
         }
     }
 
-    /// Keep a copy of the document as it is now, unless the last one is of the
-    /// same revision. The work is done on a worker.
+    /// A copy with no header or footer open.
+    #[cfg(test)]
     pub fn copy(&mut self, edit: &EditSession, path: Option<&Path>, stamp: Option<FileStamp>) {
         self.copy_with(edit, 0, path, stamp)
     }
 
-    /// The same, for a document put together with a part that is open. `part`
-    /// tells the states of that part from each other.
+    /// Keep a copy of the document as it is now, unless the last one is of the
+    /// same state. The work is done on a worker. `part` tells the states of an
+    /// open header or footer from each other; it is 0 when none is open.
     pub fn copy_with(
         &mut self,
         edit: &EditSession,

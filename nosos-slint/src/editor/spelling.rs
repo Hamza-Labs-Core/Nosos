@@ -419,7 +419,7 @@ impl EditorController {
                 && self.viewed.is_none()
                 && (start.block, self.cursor.cell) == card.at
                 && start.block == end.block
-                && start.offset..end.offset == card.range
+                && (start.offset..end.offset) == card.range
         })
     }
 
