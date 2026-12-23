@@ -33,7 +33,9 @@ fn document(paragraphs: &[&str]) -> Document {
     doc
 }
 fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
-    i_slint_backend_testing::init_no_event_loop();
+    // Once for each test, which may show more than one window.
+    thread_local!(static READY: () = i_slint_backend_testing::init_no_event_loop());
+    READY.with(|_| ());
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
     let controller = EditorController::new(edit, None).unwrap().attach(&ui);
