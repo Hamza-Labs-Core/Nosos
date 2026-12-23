@@ -503,14 +503,23 @@ fn random_edits_preserve_exact_spacing_leaders_and_adjacent_paragraph_properties
     // 10 pt line, 6 pt of space (the larger of 4 after and 6 before) and 1 pt
     // of rule.
     assert_eq!(pages[0].lines[1].bounds.y, 64.);
-    // The rule between two paragraphs is there at the top of a page too.
-    assert!(pages
-        .iter()
-        .any(|p| p.text.starts_with("A41\t") && p.lines[0].bounds.y == 41.));
-    // Below a forced break Word keeps what is left of the space above, 2 pt.
-    assert!(pages
-        .iter()
-        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 43.));
+    // At the top of a page a paragraph with borders has its 1 pt of rule, also
+    // when it goes on with the box of the one before. The space above is left
+    // out there, but below a forced break Word keeps what the 4 pt after the
+    // paragraph before it leave of the 6.
+    let number = |page: &nosos_core::Page| -> usize {
+        page.text[1..].split('\t').next().unwrap().parse().unwrap()
+    };
+    for page in &pages[1..] {
+        let i = number(page);
+        let rule = if i % 4 == 3 { 0. } else { 1. };
+        let space = if i % 31 == 30 { 2. } else { 0. };
+        assert_eq!(page.lines[0].bounds.y, 40. + space + rule, "A{i}");
+    }
+    let starts = |test: fn(usize) -> bool| pages[1..].iter().any(|p| test(number(p)));
+    assert!(starts(|i| i % 31 == 30));
+    assert!(starts(|i| i % 31 != 30 && i % 4 == 3));
+    assert!(starts(|i| i % 31 != 30 && matches!(i % 4, 1 | 2)));
     assert!(pages[0]
         .items
         .iter()
@@ -529,8 +538,10 @@ fn editing_between_matching_paragraph_borders_preserves_the_join_rules() {
     let mut engine = DocumentLayout::new(session.document(), true).unwrap();
     engine.ensure_all(session.document()).unwrap();
     // The middle paragraph of a group straddling a natural page boundary.
-    let block = engine.page_lines(4)[0].block;
-    assert_eq!(block, 41);
+    let block = (1..engine.pages().len())
+        .map(|page| engine.page_lines(page)[0].block)
+        .find(|block| matches!(block % 4, 1 | 2) && block % 31 != 30)
+        .unwrap();
     let middle = block - block % 4 + 1;
     session
         .insert_text(DocPos::new(middle, 0), "new words ", None, false)
