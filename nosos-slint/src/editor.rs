@@ -1208,7 +1208,7 @@ impl EditorController {
                         return;
                     }
                     // The document is printed, not the header that is open.
-                    if editor.margins.open.is_some() {
+                    if editor.in_margin() {
                         let closed = editor.close_margin();
                         editor.sync(&ui, closed.err());
                         if closed.is_err() {
