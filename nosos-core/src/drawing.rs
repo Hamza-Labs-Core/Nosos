@@ -139,6 +139,15 @@ pub(crate) fn plain(drawing: Node<'_, '_>) -> bool {
         })
 }
 
+/// Whether only a part of the image is shown.
+pub(crate) fn cropped(drawing: Node<'_, '_>) -> bool {
+    drawing
+        .descendants()
+        .filter(|n| n.tag_name().name() == "srcRect")
+        .flat_map(|n| n.attributes())
+        .any(|a| !matches!(a.value().trim(), "" | "0" | "0%"))
+}
+
 /// Where a picture that text wraps beside stands: at which side, and how far
 /// below the top of its paragraph.
 pub(crate) fn side(drawing: Node<'_, '_>) -> Option<(Side, f32)> {
@@ -294,7 +303,7 @@ mod tests {
 
     fn edited(now: impl FnOnce(&mut Picture), relationship: Option<&str>) -> String {
         let tree = roxmltree::Document::parse(DRAWING).unwrap();
-        assert!(plain(tree.root_element()));
+        assert!(plain(tree.root_element()) && cropped(tree.root_element()));
         let was = Picture {
             width: 10.,
             height: 20.,

@@ -434,13 +434,17 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "يجري تجهيز الصورة، وستظهر بعد لحظات.",
             "Preparing the picture. It will appear in a moment.",
         ),
+        pictures::CROP_GONE => (
+            "كانت الصورة السابقة مقتصة. تظهر الصورة الجديدة كاملة.",
+            "The old picture was cropped. The new one is shown whole.",
+        ),
         pictures::NONE_CHOSEN => (
             "انقر صورة في المستند أولًا.",
             "Click a picture in the document first.",
         ),
         pictures::BAD_WIDTH => (
             "اكتب العرض بالسنتيمتر، مثل 8.5.",
-            "Type the width in centimetres, such as 8.5.",
+            "Type the width in centimeters, such as 8.5.",
         ),
         nosos_core::edit::NOT_LINKABLE => (
             "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
@@ -1062,7 +1066,9 @@ impl EditorController {
                 }
                 let pick = c.borrow().picture_picker(&cmd);
                 if let Some(pick) = pick.filter(|_| !c.borrow().is_update_installing(&ui)) {
+                    picker.set(true);
                     picked = pick(ui.get_ui_rtl());
+                    picker.set(false);
                     if picked.is_none() {
                         return;
                     }

@@ -305,6 +305,8 @@ pub enum Side {
     Left,
     Right,
 }
+/// The longest side of a picture, in points: that of the largest page.
+pub(crate) const LONGEST_SIDE: f32 = 1584.;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
     /// Floating drawing origin in page points. Excluded from text flow. For a
@@ -320,6 +322,9 @@ pub struct Picture {
     pub side: Option<Side>,
     /// Its source holds more than one plain picture, so it stays as it is.
     pub locked: bool,
+    /// The file shows a part of it only. The crop goes when another picture
+    /// takes its place.
+    pub cropped: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Run {
