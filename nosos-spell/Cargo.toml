@@ -8,4 +8,5 @@ rust-version="1.95"
 
 [dependencies]
 flate2={version="1",default-features=false,features=["zlib-rs"]}
+icu_normalizer={version="2",default-features=false,features=["compiled_data"]}
 unicode-segmentation="1"

@@ -95,7 +95,7 @@ export component EditorWindow inherits Window {
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.
     in property <string> version;
-    // Where the word lists of the spelling are from, and their licences.
+    // Where the word lists of the spelling are from, and their licenses.
     in property <string> word-list-notices;
     private property <bool> notices-shown;
     callback hit <=> view.hit;
@@ -186,7 +186,7 @@ export component EditorWindow inherits Window {
                 AboutSlint {}
                 HorizontalLayout {
                     alignment: center; spacing: 8px;
-                    IconLabelButton { icon: NososIcons.spelling; label: view.ui-rtl ? "رخص قوائم الكلمات" : "Word list licences"; clicked => { root.notices-shown = true; } }
+                    IconLabelButton { icon: NososIcons.spelling; label: view.ui-rtl ? "رخص قوائم الكلمات" : "Word list licenses"; clicked => { root.notices-shown = true; } }
                     IconButton { icon: AppIcons.close; text: view.ui-rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); view.focus-editor(); } }
                 }
             }

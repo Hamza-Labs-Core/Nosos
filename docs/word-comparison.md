@@ -97,7 +97,7 @@ or more.
 |---|---|---|---|---|---|
 | See pictures | In the line and floating, for PNG, JPEG, GIF and BMP | EMF, WMF and SVG | Medium | L | T `inline_png`, `wide_image_keeps_aspect_ratio` |
 | Insert, replace, delete a picture | From a file, by drop and by paste | Pictures in table cells | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
-| Resize, move, wrap text | Handles on the page and a width in centimetres; in the line, or left or right with text beside it; a description for screen readers | Moving by drag, cropping, other ways to wrap | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
+| Resize, move, wrap text | Handles on the page and a width in centimeters; in the line, or left or right with text beside it; a description for screen readers | Moving by drag, cropping, other ways to wrap | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
 | Text boxes, shapes | The words in a text box are kept; the shape is not drawn | Drawing simple shapes | Medium | L | T `text_box_content_kept` |
 | Charts, SmartArt, equations | An equation is shown as plain text, the others not at all | Drawing the picture the file holds of each | Medium | L | R |
 

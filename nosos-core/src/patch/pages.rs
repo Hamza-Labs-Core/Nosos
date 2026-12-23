@@ -107,7 +107,7 @@ const BEFORE_EVEN: [&str; 47] = [
 
 /// The package a header of `doc` is read from: its own, or the one a new
 /// document is written into.
-pub(crate) fn package(doc: &Document) -> Result<Arc<[u8]>> {
+fn package(doc: &Document) -> Result<Arc<[u8]>> {
     match &doc.origin {
         Some(origin) => Ok(origin.0.clone()),
         None => Ok(crate::write::write_docx(&Document {
@@ -119,11 +119,15 @@ pub(crate) fn package(doc: &Document) -> Result<Arc<[u8]>> {
     }
 }
 
+/// The parts of that package.
+pub(crate) fn parts(doc: &Document) -> Result<Parts> {
+    unpack(&package(doc)?)
+}
+
 /// Read a header or footer as a document.
-pub(crate) fn read(package: &[u8], base: &Base) -> Result<Document> {
-    let parts = unpack(package)?;
-    let (sub, _) = enclose(package, &parts, base)?;
-    let (mut doc, _) = parse_traced(&sub)?;
+pub(crate) fn read(parts: &Parts, base: &Base) -> Result<Document> {
+    let (main, _) = enclosed(parts, base)?;
+    let (mut doc, _) = parse_traced(&reachable(parts, main)?)?;
     if doc.incomplete() {
         return Err("cannot edit truncated document");
     }
@@ -135,6 +139,55 @@ pub(crate) fn read(package: &[u8], base: &Base) -> Result<Document> {
         doc.blocks.push(Block::Paragraph(Box::default()))
     }
     Ok(doc)
+}
+
+/// A package with these parts in the place of their own, and only what they
+/// lead to: the text of the document, its pictures and its other headers are
+/// not needed to read one.
+fn reachable(parts: &Parts, mut own: BTreeMap<String, Vec<u8>>) -> Result<Vec<u8>> {
+    use zip::{write::SimpleFileOptions, CompressionMethod};
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut left: Vec<String> = own.keys().cloned().collect();
+    left.extend([TYPES.to_owned(), "_rels/.rels".to_owned()]);
+    let mut seen: HashSet<String> = HashSet::new();
+    while let Some(name) = left.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let data: Arc<[u8]> = match own.remove(&name) {
+            Some(data) => data.into(),
+            None => match parts.get(&name) {
+                Some(data) => data.clone(),
+                None => continue,
+            },
+        };
+        zip.start_file(&*name, stored)
+            .map_err(|_| "failed to start zip entry")?;
+        zip.write_all(&data)
+            .map_err(|_| "failed to write zip entry")?;
+        if name == "_rels/.rels" || !name.ends_with(".rels") {
+            left.push(part_rels(&name));
+            continue;
+        }
+        let folder = name.split_once("_rels/").map_or("", |(folder, _)| folder);
+        for n in xml(&data)?
+            .descendants()
+            .filter(|n| name_is(*n, "Relationship"))
+            .filter(|n| !attribute(*n, "TargetMode").eq_ignore_ascii_case("External"))
+        {
+            let target = attribute(n, "Target");
+            left.push(match target.strip_prefix('/') {
+                Some(target) => target.to_owned(),
+                None => format!("{folder}{target}"),
+            })
+        }
+    }
+    let done = zip.finish().map_err(|_| "failed to finish zip archive")?;
+    Ok(done.into_inner())
+}
+fn name_is(n: Node<'_>, tag: &str) -> bool {
+    n.tag_name().name() == tag
 }
 
 fn main_path(parts: &Parts) -> Result<String> {
@@ -224,6 +277,21 @@ fn page_field(instruction: &str) -> bool {
 /// The package with a header in the place of the body. Also gives the path of
 /// the main part.
 fn enclose(package: &[u8], parts: &Parts, base: &Base) -> Result<(Vec<u8>, String)> {
+    let (changed, path) = enclosed(parts, base)?;
+    Ok((repack(package, changed, false)?, path))
+}
+/// The namespace the text of a document is written in.
+fn namespace_of(parts: &Parts, path: &str) -> Result<String> {
+    let Some(data) = parts.get(path) else {
+        return Ok(W_NS.to_owned());
+    };
+    let tree = xml(data)?;
+    let namespace = tree.root_element().tag_name().namespace();
+    Ok(namespace.unwrap_or(W_NS).to_owned())
+}
+/// The main part, and its relationships, with a header in the place of the
+/// body.
+fn enclosed(parts: &Parts, base: &Base) -> Result<(BTreeMap<String, Vec<u8>>, String)> {
     let path = main_path(parts)?;
     let (raw, rels) = match base {
         Base::Part(part) => {
@@ -244,8 +312,9 @@ fn enclose(package: &[u8], parts: &Parts, base: &Base) -> Result<(Vec<u8>, Strin
         Base::Blank { rtl } => {
             let bidi = if *rtl { "<w:bidi/>" } else { "" };
             // As close together as Word's own headers.
+            let namespace = namespace_of(parts, &path)?;
             let raw = format!(
-                "<w:hdr xmlns:w=\"{W_NS}\"><w:p><w:pPr>{bidi}\
+                "<w:hdr xmlns:w=\"{namespace}\"><w:p><w:pPr>{bidi}\
                  <w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
                  </w:pPr></w:p></w:hdr>"
             );
@@ -297,7 +366,7 @@ fn enclose(package: &[u8], parts: &Parts, base: &Base) -> Result<(Vec<u8>, Strin
             append(rels.as_bytes(), &borrowed)?.into_bytes(),
         ),
     ]);
-    Ok((repack(package, changed, false)?, path))
+    Ok((changed, path))
 }
 
 /// Write a header or footer into the package under the name `target`.
@@ -353,6 +422,11 @@ fn store(
     let rels = result.get(&main_rels).ok_or("missing document")?;
     let rels = std::str::from_utf8(rels).map_err(|_| "XML encoding")?;
     let (mut gone, mut own, mut shared) = (vec![], 0, String::new());
+    let mut taken: HashSet<String> = HashSet::new();
+    if let Some(data) = parts.get(&main_rels) {
+        let tree = xml(data)?;
+        taken.extend(tree.descendants().map(|n| attribute(n, "Id").to_owned()))
+    }
     for n in xml(rels.as_bytes())?
         .descendants()
         .filter(|n| name(*n) == "Relationship")
@@ -362,9 +436,14 @@ fn store(
             gone.push((n.range(), String::new()))
         } else if kind.ends_with("/styles") || kind.ends_with("/numbering") {
             gone.push((n.range(), String::new()));
+            let id = (1..)
+                .map(|n| format!("rIdNososShared{n}"))
+                .find(|id| !taken.contains(id))
+                .ok_or(UNSAFE)?;
+            taken.insert(id.clone());
             let _ = write!(
                 shared,
-                "<{{}}Relationship Id=\"rIdNososShared{own}\" Type=\"{kind}\" Target=\"{}\"/>",
+                "<{{}}Relationship Id=\"{id}\" Type=\"{kind}\" Target=\"{}\"/>",
                 attribute(n, "Target")
             );
         } else {
@@ -435,7 +514,7 @@ fn section_xml(
     have: &Section,
     want: &Section,
     set: &[(usize, Option<String>)],
-    relationships: (&str, bool),
+    relationships: (&str, Option<&str>),
 ) -> String {
     let p = prefix;
     let rank = |tag: &str| {
@@ -473,14 +552,10 @@ fn section_xml(
             content.insert(place, (at, xml))
         }
     };
-    let (r, declared) = relationships;
+    let (r, undeclared) = relationships;
     for (slot, id) in set {
         if let Some(id) = id {
-            let declare = if declared {
-                String::new()
-            } else {
-                format!(" xmlns:{r}=\"{}\"", TRANSITIONAL)
-            };
+            let declare = undeclared.map_or(String::new(), |uri| format!(" xmlns:{r}=\"{uri}\""));
             let kind = ["default", "first", "even"][slot % 3];
             put(
                 slot_tag(*slot),
@@ -532,6 +607,12 @@ fn section_xml(
         let side = &mut sides[if mirrored { 1 } else { 3 }];
         gutter = gutter.min(*side);
         *side -= gutter;
+        // A negative margin is exact: a tall header does not push the text.
+        for (i, key) in [(0, "top"), (2, "bottom")] {
+            if old.is_some_and(|m| attribute(m, key).trim_start().starts_with('-')) {
+                sides[i] = -sides[i]
+            }
+        }
         put(
             "pgMar",
             Some(format!(
@@ -631,6 +712,186 @@ fn shown(doc: &Document) -> BTreeMap<&str, String> {
         .collect()
 }
 
+/// The edit that ends a section with this paragraph.
+fn section_end(
+    raw: &str,
+    prefix: &str,
+    p: Node<'_>,
+    xml: &str,
+) -> Result<(Range<usize>, String)> {
+    let own = &raw[p.range()];
+    Ok(match find(p, "pPr") {
+        Some(props) => {
+            let own = &raw[props.range()];
+            if !own.contains("</") && !props.has_children() {
+                (
+                    props.range(),
+                    format!("{}{xml}{}", start_tag(own), end_tag(own)),
+                )
+            } else {
+                let place = find(props, "pPrChange").map_or_else(
+                    || raw[..props.range().end].rfind("</"),
+                    |n| Some(n.range().start),
+                );
+                let place = place.ok_or(SETUP)?;
+                (place..place, xml.to_owned())
+            }
+        }
+        None if p.has_children() => {
+            let place = p.range().start + element_head(own);
+            (place..place, format!("<{prefix}:pPr>{xml}</{prefix}:pPr>"))
+        }
+        None => (
+            p.range(),
+            format!(
+                "{}<{prefix}:pPr>{xml}</{prefix}:pPr>{}",
+                start_tag(own),
+                end_tag(own)
+            ),
+        ),
+    })
+}
+
+/// Make several paragraphs of one that holds page breaks, so that sections can
+/// end between them. `blocks` are the ones it was read as, the first of them
+/// number `from`.
+fn split(
+    raw: &str,
+    prefix: &str,
+    p: Node<'_>,
+    blocks: &[Block],
+    from: usize,
+    ends: &[(Option<usize>, String)],
+    edits: &mut Vec<(Range<usize>, String)>,
+) -> Result<()> {
+    let breaks: Vec<Node<'_>> = p
+        .descendants()
+        .filter(|n| name(*n) == "br" && attribute(*n, "type") == "page")
+        .filter(|n| n.ancestors().find(|a| name(*a) == "p") == Some(p))
+        .collect();
+    let props = find(p, "pPr");
+    // One that ends a section of the file already keeps that end last, with
+    // what was changed about it.
+    let own_end = props
+        .and_then(|n| find(n, "sectPr"))
+        .map(|n| match edits.iter().position(|(r, _)| *r == n.range()) {
+            Some(i) => edits.remove(i).1,
+            None => raw[n.range()].to_owned(),
+        })
+        .unwrap_or_default();
+    if !own_end.is_empty() && ends.iter().any(|(block, _)| block.is_none()) {
+        return Err(SETUP);
+    }
+    let with = |xml: &str| match props {
+        Some(n) => {
+            let own = &raw[n.range()];
+            let mut out = start_tag(own);
+            let (mut xml, mut before) = (Some(xml), None);
+            for c in n.children().filter(|c| c.is_element()) {
+                match name(c) {
+                    "sectPr" => continue,
+                    "pPrChange" => before = xml.take(),
+                    _ => (),
+                }
+                out.push_str(before.take().unwrap_or_default());
+                out.push_str(&raw[c.range()])
+            }
+            out.push_str(xml.unwrap_or_default());
+            out + &end_tag(own)
+        }
+        None if xml.is_empty() => String::new(),
+        None => format!("<{prefix}:pPr>{xml}</{prefix}:pPr>"),
+    };
+    // What the first part has, and where the others begin.
+    let first = with(&ends[0].1);
+    match props {
+        Some(n) => edits.push((n.range(), first)),
+        None => {
+            let at = p.range().start + element_head(&raw[p.range()]);
+            edits.push((at..at, first))
+        }
+    }
+    for (i, (block, _)) in ends.iter().enumerate() {
+        let Some(block) = block else { continue };
+        let last = block.checked_sub(from).ok_or(SETUP)?;
+        let is_break = |b: Option<&Block>| matches!(b, Some(Block::Break));
+        let before = blocks
+            .iter()
+            .take(last + 1)
+            .filter(|b| is_break(Some(b)))
+            .count();
+        let (node, at) = if is_break(blocks.get(last + 1)) {
+            let node = breaks.get(before).ok_or(SETUP)?;
+            (node, node.range().start)
+        } else {
+            let node = breaks
+                .get(before.checked_sub(1).ok_or(SETUP)?)
+                .ok_or(SETUP)?;
+            (node, node.range().end)
+        };
+        let mut close = String::new();
+        let mut open = String::new();
+        for a in node
+            .ancestors()
+            .skip(1)
+            .take_while(|a| *a != p)
+            .filter(|a| a.is_element())
+        {
+            let own = &raw[a.range()];
+            let run = name(a) == "r";
+            if !run && !reopens(name(a)) {
+                return Err(SETUP);
+            }
+            close.push_str(&end_tag(own));
+            let look = find(a, "rPr").filter(|_| run);
+            let look = look.map_or("", |n| &raw[n.range()]);
+            open.insert_str(0, &format!("{}{look}", start_tag(own)))
+        }
+        let next = with(ends.get(i + 1).map_or(&own_end, |(_, xml)| xml));
+        edits.push((
+            at..at,
+            format!("{close}</{prefix}:p><{prefix}:p>{next}{open}"),
+        ))
+    }
+    Ok(())
+}
+
+/// The document without the sections that were made here and have nothing left
+/// in them, when there are any: the file would show each as an empty page.
+pub(crate) fn without_empty(doc: &Document) -> Option<Document> {
+    let mut sections: Vec<(usize, Section)> = Vec::with_capacity(doc.sections.len());
+    for same in doc.sections.chunk_by(|a, b| a.0 == b.0) {
+        let from_file = same.iter().filter(|(_, s)| !s.added).count();
+        if from_file == same.len() {
+            sections.extend_from_slice(same);
+            continue;
+        }
+        // The first of them has the text before this place.
+        let keep = from_file.max(usize::from(same[0].0 > 0));
+        sections.extend(same.iter().take(keep).cloned().map(|(end, mut s)| {
+            s.added = from_file == 0;
+            (end, s)
+        }))
+    }
+    let mut last = None;
+    while sections
+        .last()
+        .is_some_and(|(end, s)| s.added && *end >= doc.blocks.len())
+    {
+        last = sections.pop().map(|(_, s)| s)
+    }
+    if sections.len() == doc.sections.len() {
+        return None;
+    }
+    let mut out = doc.clone();
+    out.sections = sections;
+    if let Some(mut last) = last {
+        last.added = false;
+        out.section = last
+    }
+    Some(out)
+}
+
 /// Write the page setup, the headers and the footers of `doc` into a package
 /// that has its text.
 pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
@@ -660,10 +921,10 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     let body = find(root, "body").ok_or("missing body")?;
     let (_, prefix) = qualified(&raw[body.range()])?;
     let named = root.lookup_prefix(kinds);
-    if strict && named.is_none() {
-        return Err(UNSAFE);
-    }
-    let r = (named.unwrap_or("r"), named.is_some());
+    let r = match named {
+        Some(prefix) => (prefix, None),
+        None => ("r", Some(kinds)),
+    };
 
     // Which part each relationship leads to.
     let main_rels = part_rels(&path);
@@ -713,6 +974,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         .chain([&read.section])
         .collect();
     let want: Vec<&Section> = sections().collect();
+    let count = want.len();
     let added = want.len().checked_sub(have.len()).ok_or(SETUP)?;
     if nodes.len() != have.len() || (added > 0 && want.iter().filter(|s| s.added).count() != added)
     {
@@ -721,6 +983,9 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
 
     let mut edits: Vec<(Range<usize>, String)> = vec![];
     let mut carried: [Option<String>; 6] = Default::default();
+    // The ends to put in each paragraph: after which of its blocks, if it
+    // goes on after that.
+    let mut ends: BTreeMap<u32, Vec<(Option<usize>, String)>> = BTreeMap::new();
     let mut at = 0;
     for (i, want) in want.iter().enumerate() {
         let fresh = added > 0 && want.added;
@@ -787,7 +1052,10 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             && same_margins(old, want);
         let source = node.map(|n| (n, &raw[n.range()]));
         if !fresh {
-            if !alike {
+            // Apps differ about a last section that has no properties, so in
+            // a file that changes it gets them.
+            let last = i + 1 == count && node.is_none() && (added > 0 || !edits.is_empty());
+            if !alike || last {
                 let xml = section_xml(prefix, source, old, want, &set, r);
                 match node {
                     Some(n) => edits.push((n.range(), xml)),
@@ -823,10 +1091,10 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             .iter()
             .find(|u| u.blocks.contains(&block))
             .ok_or(SETUP)?;
-        if unit.blocks.end != block + 1 {
-            return Err(SETUP);
-        }
         if unit.paragraph == 0 {
+            if unit.blocks.end != block + 1 {
+                return Err(SETUP);
+            }
             let after = unit.range.end;
             edits.push((
                 after..after,
@@ -834,37 +1102,18 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             ));
             continue;
         }
-        let p = paragraph(unit.paragraph).ok_or(SETUP)?;
-        let own = &raw[p.range()];
-        match find(p, "pPr") {
-            Some(props) => {
-                let own = &raw[props.range()];
-                if !own.contains("</") && !props.has_children() {
-                    edits.push((
-                        props.range(),
-                        format!("{}{xml}{}", start_tag(own), end_tag(own)),
-                    ))
-                } else {
-                    let place = find(props, "pPrChange").map_or_else(
-                        || raw[..props.range().end].rfind("</"),
-                        |n| Some(n.range().start),
-                    );
-                    let place = place.ok_or(SETUP)?;
-                    edits.push((place..place, xml))
-                }
+        let inside = (unit.blocks.end != block + 1).then_some(block);
+        ends.entry(unit.paragraph).or_default().push((inside, xml));
+    }
+    for (number, ends) in ends {
+        let p = paragraph(number).ok_or(SETUP)?;
+        match &ends[..] {
+            [(None, xml)] => edits.push(section_end(raw, prefix, p, xml)?),
+            ends => {
+                let unit = trace.units.iter().find(|u| u.paragraph == number);
+                let from = unit.ok_or(SETUP)?.blocks.start;
+                split(raw, prefix, p, &read.blocks[from..], from, ends, &mut edits)?
             }
-            None if p.has_children() => {
-                let place = p.range().start + element_head(own);
-                edits.push((place..place, format!("<{prefix}:pPr>{xml}</{prefix}:pPr>")))
-            }
-            None => edits.push((
-                p.range(),
-                format!(
-                    "{}<{prefix}:pPr>{xml}</{prefix}:pPr>{}",
-                    start_tag(own),
-                    end_tag(own)
-                ),
-            )),
         }
     }
 
@@ -924,17 +1173,18 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     if reopened.incomplete() {
         return Err("serialized docx exceeds reader budgets");
     }
+    let known = links_of(&read);
     let text = if added > 0 {
-        outline(doc, true)
+        outline(doc, true, &known)
     } else {
-        outline(&read, false)
+        outline(&read, false, &known)
     };
     let sections_now = reopened
         .sections
         .iter()
         .map(|(_, s)| s)
         .chain([&reopened.section]);
-    if outline(&reopened, false) != text
+    if outline(&reopened, false, &known) != text
         || reopened.sections.len() != doc.sections.len()
         || sections_now.zip(sections()).any(|(a, b)| !same(a, b))
         || shown(&reopened) != shown(doc)

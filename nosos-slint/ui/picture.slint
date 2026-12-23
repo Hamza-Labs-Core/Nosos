@@ -13,7 +13,7 @@ export struct PictureState {
     // "inline", "left" or "right".
     side: string,
     description: string,
-    // In centimetres.
+    // In centimeters.
     width: string,
     // Where it is on the page, in points.
     x: float, y: float, w: float, h: float,
@@ -113,8 +113,8 @@ export component PictureBar inherits Rectangle {
                 x: root.ar ? 26px : 8px; width: 32px; enabled: root.enabled;
                 text: root.picture.width; font-size: 12.5px; color: Tokens.ink; single-line: true;
                 vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
-                accessible-role: text-input; accessible-label: root.ar ? "عرض الصورة بالسنتيمتر" : "Picture width in centimetres";
-                accepted => { root.run("picture-centimetres", self.text); self.text = root.picture.width; }
+                accessible-role: text-input; accessible-label: root.ar ? "عرض الصورة بالسنتيمتر" : "Picture width in centimeters";
+                accepted => { root.run("picture-centimeters", self.text); self.text = root.picture.width; }
                 key-pressed(e) => {
                     if e.text == Key.Escape { self.text = root.picture.width; root.run("refresh", ""); return accept; }
                     return reject;

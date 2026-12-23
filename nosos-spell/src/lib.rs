@@ -2,15 +2,15 @@
 //! Spell checking, offline, for Arabic and English.
 //!
 //! The word lists are in the format of Hunspell and are in the program, packed.
-//! `words/README.md` says where they are from and what their licences are.
+//! `words/README.md` says where they are from and what their licenses are.
 mod dictionary;
 mod suggest;
 mod words;
 
 pub use dictionary::Dictionary;
-pub use words::{words, Word};
+pub use words::{letters, words, Word};
 
-/// Where the word lists are from, and their licences. To show with the program.
+/// Where the word lists are from, and their licenses. To show with the program.
 pub const NOTICES: &str = concat!(
     include_str!("../words/README.md"),
     "\n\n",
@@ -82,6 +82,7 @@ impl Language {
 
     /// Whether the word is spelled right.
     pub fn knows(self, word: &str) -> bool {
+        let word = &*letters(word);
         match self {
             Self::Arabic => arabic().knows(word),
             Self::American => american().knows(word),
@@ -95,6 +96,7 @@ impl Language {
 
     /// Words that may have been meant, the likeliest first.
     pub fn suggest(self, word: &str, most: usize) -> Vec<String> {
+        let word = &*letters(word);
         match self {
             Self::Arabic => arabic().suggest(word, most),
             Self::American | Self::English => american().suggest(word, most),

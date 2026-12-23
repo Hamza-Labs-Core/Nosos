@@ -475,7 +475,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             assert!(ui.get_picture().shown, "{}", ui.get_notice());
             let side = if lang == "ar" { "left" } else { "right" };
             ui.invoke_dispatch(format!("picture-{side}").into(), "".into());
-            ui.invoke_dispatch("picture-centimetres".into(), "4.5".into());
+            ui.invoke_dispatch("picture-centimeters".into(), "4.5".into());
             CLOCK.set(CLOCK.get() + Duration::from_millis(400));
             save(
                 surface,
@@ -514,7 +514,16 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             view.set_choice(if dark { 1 } else { -1 });
             ui.invoke_dispatch("block".into(), "2".into());
             ui.invoke_dispatch("spelling-next".into(), "".into());
+            // The words come from another thread.
+            for _ in 0..2_000 {
+                if !ui.get_spelling().waiting {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                ui.invoke_command("spelling-words".into(), "".into());
+            }
             assert!(ui.get_spelling().shown, "{}", ui.get_notice());
+            assert!(!ui.get_spelling().waiting);
             CLOCK.set(CLOCK.get() + Duration::from_millis(400));
             save(
                 surface,

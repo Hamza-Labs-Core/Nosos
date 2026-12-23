@@ -3,7 +3,7 @@
 //! read again.
 use nosos_core::{
     edit::{
-        digits, DocPos, DocRange, EditSession, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM,
+        digits, DocPos, DocRange, EditSession, PageSetup, ParaFormatPatch, StoryAt, EVEN, EVERY, FIRST, NO_ROOM,
     },
     parse, story_layout, Block, DocumentLayout, PageField,
 };
@@ -495,4 +495,235 @@ fn a_new_header_runs_the_way_the_text_does() {
     });
     let header = part(&save(&edit), &name);
     assert!(header.contains("<w:bidi/>"), "{header}");
+}
+
+/// The report with some parts replaced.
+fn with_parts(parts: &[(&str, String)]) -> Vec<u8> {
+    let bytes = report();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let name = file.name().to_owned();
+        let mut data = String::new();
+        file.read_to_string(&mut data).unwrap();
+        if let Some((_, new)) = parts.iter().find(|(part, _)| *part == name) {
+            data = new.clone()
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(data.as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+fn story(tag: &str, inner: &str) -> String {
+    format!(r#"<w:{tag} xmlns:w="{W}" xmlns:r="{R}">{inner}</w:{tag}>"#)
+}
+
+/// B1. A Word page number in an inline content control.
+#[test]
+fn a_page_number_in_a_content_control_does_not_block_saving() {
+    let footer = r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="5"/><w:docPartObj><w:docPartGallery w:val="Page Numbers (Bottom of Page)"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let bytes = with_parts(&[("word/footer1.xml", story("ftr", footer))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    // `change` opens it as page 3; the file has 7.
+    let name = change(&mut edit, at(0, false, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 0), "Draft ", None, false)
+            .unwrap();
+    });
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let read = EditSession::open(&saved.unwrap()).unwrap();
+    assert!(text(&read, &name).starts_with("Draft Page "));
+}
+
+/// B2. A header table with a cell-level content control, as in Word's galleries.
+#[test]
+fn a_header_table_with_a_cell_in_a_content_control_can_be_edited() {
+    let header = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Company</w:t></w:r></w:p></w:tc><w:sdt><w:sdtPr><w:alias w:val="Title"/><w:text/></w:sdtPr><w:sdtContent><w:tc><w:p><w:r><w:t>Annual title</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt></w:tr></w:tbl><w:p><w:r><w:t>Below</w:t></w:r></w:p>"#;
+    let bytes = with_parts(&[("word/header1.xml", story("hdr", header))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(1, 0), "Text ", None, false)
+            .unwrap();
+    });
+    assert!(
+        text(&edit, &name).contains("Annual title"),
+        "still shown after the edit"
+    );
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    assert!(part(&saved.unwrap(), &name).contains("Annual title"));
+}
+
+/// B3a. "From here on" in text that follows a page break in its own paragraph.
+#[test]
+fn a_section_can_start_after_a_page_break_in_a_paragraph() {
+    let body = r#"<w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r><w:r><w:t>Chapter 2</w:t></w:r></w:p><w:sectPr/></w:body>"#;
+    let bytes = with_parts(&[("word/document.xml", story("document", body))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    // Blocks: "One", the break, "Chapter 2".
+    assert_eq!(edit.paragraph_text(2).unwrap(), "Chapter 2");
+    let wide = PageSetup::of(edit.section(0)).turned();
+    edit.set_page_setup_from(2, wide).unwrap();
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let read = parse(&saved.unwrap()).unwrap();
+    assert_eq!(read.sections.len(), 1);
+    assert!(read.section.width > read.section.height);
+}
+
+/// B3b. A new section whose only paragraph is deleted again.
+#[test]
+fn a_new_section_that_was_emptied_does_not_block_saving() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    assert_eq!(edit.start_section(3), Ok(2));
+    let end = |edit: &EditSession, b| DocPos::new(b, edit.paragraph_text(b).unwrap().len());
+    let range = DocRange::new(end(&edit, 1), end(&edit, 2));
+    edit.delete_range(range).unwrap();
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+}
+
+/// A tracked page number, and "page of pages" in one control.
+#[test]
+fn page_numbers_in_other_wrappers_do_not_block_saving() {
+    let field = |code: &str, now: u8| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{now}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+    };
+    let both = field("PAGE", 7)
+        + r#"<w:r><w:t xml:space="preserve"> of </w:t></w:r>"#
+        + &field("NUMPAGES", 9);
+    let dated = r#"w:id="8" w:author="A" w:date="2026-01-01T00:00:00Z""#;
+    for inner in [
+        format!("<w:sdt><w:sdtPr/><w:sdtContent>{both}</w:sdtContent></w:sdt>"),
+        format!("<w:ins {dated}>{both}</w:ins>"),
+    ] {
+        let footer = format!(
+            r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>{inner}</w:p>"#
+        );
+        let bytes = with_parts(&[("word/footer1.xml", story("ftr", &footer))]);
+        let mut edit = EditSession::open(&bytes).unwrap();
+        let name = change(&mut edit, at(0, false, EVERY), |own| {
+            own.insert_text(DocPos::new(0, 0), "Draft ", None, false)
+                .unwrap();
+        });
+        let saved = nosos_core::write::write_docx(edit.document());
+        assert!(saved.is_ok(), "{:?} {inner}", saved.err());
+        let saved = saved.unwrap();
+        let written = part(&saved, &name);
+        assert!(written.contains("Draft ") && written.contains(" NUMPAGES "), "{written}");
+    }
+}
+
+/// A paragraph with two page breaks is cut where a section ends inside it.
+#[test]
+fn a_section_can_end_inside_a_paragraph_with_page_breaks() {
+    let body = r#"<w:body><w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/></w:rPr><w:t>One</w:t><w:br w:type="page"/><w:t>Two</w:t><w:br w:type="page"/><w:t>Three</w:t></w:r></w:p><w:sectPr/></w:body>"#;
+    let bytes = with_parts(&[("word/document.xml", story("document", body))]);
+    let whole = EditSession::open(&bytes).unwrap();
+    // One, a break, Two, a break, Three.
+    assert_eq!(whole.block_count(), 5);
+    for block in 1..5 {
+        let mut edit = whole.clone();
+        let text = edit.full_text().replace('\n', "");
+        edit.start_section(block).unwrap();
+        let saved = nosos_core::write::write_docx(edit.document());
+        assert!(saved.is_ok(), "{block}: {:?}", saved.err());
+        let read = EditSession::open(&saved.unwrap()).unwrap();
+        assert_eq!(read.document().sections.len(), 1, "{block}");
+        assert_eq!(read.full_text().replace('\n', ""), text, "{block}");
+    }
+}
+
+#[test]
+fn a_file_without_last_section_properties_takes_page_setup() {
+    let first = r#"<w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="rId3"/></w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>"#;
+    let body = format!("<w:body>{first}<w:p><w:r><w:t>Two</w:t></w:r></w:p></w:body>");
+    let bytes = with_parts(&[("word/document.xml", story("document", &body))]);
+    for sections in [0..=0, 1..=1, 0..=1] {
+        let mut edit = EditSession::open(&bytes).unwrap();
+        assert!(edit.linked(at(1, true, EVERY)));
+        let turned = PageSetup::of(edit.section(1)).turned();
+        edit.set_page_setup(sections.clone(), turned).unwrap();
+        let saved = nosos_core::write::write_docx(edit.document());
+        assert!(saved.is_ok(), "{sections:?}: {:?}", saved.err());
+        let read = EditSession::open(&saved.unwrap()).unwrap();
+        for i in 0..2 {
+            let s = read.section(i);
+            assert_eq!(s.width > s.height, sections.contains(&i), "{i} {sections:?}");
+        }
+    }
+}
+
+#[test]
+fn an_exact_margin_stays_exact() {
+    let body = r#"<w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="-1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body>"#;
+    let bytes = with_parts(&[("word/document.xml", story("document", body))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let mut setup = PageSetup::of(edit.section(0));
+    setup.margins[3] = 36.;
+    edit.set_page_setup(0..=0, setup).unwrap();
+    let main = part(&save(&edit), "word/document.xml");
+    assert!(main.contains(r#"w:top="-1440""#) && main.contains(r#"w:left="720""#), "{main}");
+}
+
+/// A file in the strict form of the format, with no headers.
+#[test]
+fn a_strict_file_gets_a_header_in_its_own_namespaces() {
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    const KINDS: &str = "http://purl.oclc.org/ooxml/officeDocument/relationships";
+    let body = format!(
+        r#"<w:document xmlns:w="{STRICT}"><w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>"#
+    );
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#;
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{KINDS}/officeDocument" Target="word/document.xml"/></Relationships>"#
+    );
+    let bytes = zip(&[
+        ("[Content_Types].xml", types.into()),
+        ("_rels/.rels", rels),
+        ("word/document.xml", body),
+    ]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 0), "New", None, false)
+            .unwrap();
+    });
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let saved = saved.unwrap();
+    let header = part(&saved, &name);
+    assert!(header.contains(STRICT) && !header.contains(W), "{header}");
+    let main = part(&saved, "word/document.xml");
+    assert!(main.contains(KINDS) && !main.contains(R), "{main}");
+}
+
+/// Two headers that each need the lists of the document.
+#[test]
+fn relationships_shared_by_headers_have_ids_of_their_own() {
+    let body = r#"<w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/></w:sectPr></w:body>"#;
+    let bytes = with_parts(&[("word/document.xml", story("document", body))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    for header in [true, false] {
+        change(&mut edit, at(0, header, EVERY), |own| {
+            let mut list = ParaFormatPatch::default();
+            list.list = Some("bullet".into());
+            own.apply_paragraph_format(0, 0, &list).unwrap();
+        });
+    }
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let rels = part(&saved.unwrap(), "word/_rels/document.xml.rels");
+    let mut ids: Vec<&str> = rels
+        .split(" Id=\"")
+        .skip(1)
+        .filter_map(|r| r.split('"').next())
+        .collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count, "{rels}");
 }

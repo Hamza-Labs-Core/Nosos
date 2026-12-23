@@ -990,6 +990,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
+    if let Some(settled) = crate::patch::pages::without_empty(doc) {
+        return write_docx(&settled);
+    }
     if let Some(origin) = &doc.origin {
         return crate::patch::save(doc, origin);
     }

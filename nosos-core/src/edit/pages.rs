@@ -201,6 +201,8 @@ impl EditSession {
         let mut now = Pages::of(&self.doc);
         let mut seen = std::collections::BTreeSet::new();
         let mut counts = [0; 2];
+        // Unpacking a large file for each of its headers would take long.
+        let parts = OnceCell::new();
         for section in 0..=self.doc.sections.len() {
             for (header, which) in [true, false]
                 .into_iter()
@@ -230,7 +232,7 @@ impl EditSession {
                 };
                 // The body has changed by now: a header that can't be changed
                 // is left as it is, and counted.
-                let Ok((name, story)) = self.open_story(at, 1, 1) else {
+                let Ok((name, story)) = self.open_story_from(&parts, at, 1, 1) else {
                     counts[0] += there;
                     continue;
                 };
@@ -277,10 +279,16 @@ impl EditSession {
     /// step. The block starts a page. Gives the index of its section.
     pub fn set_page_setup_from(&mut self, block: usize, setup: PageSetup) -> Result<usize> {
         self.ensure_editable()?;
+        let index = self.section_of(block);
+        Pages::of(&self.doc).set_up(index..=usize::MAX, setup)?;
+        let (block, joined) = self.take_break_before(block)?;
         let mut now = Pages::of(&self.doc);
         let index = self.split_section(&mut now, block);
         now.set_up(index..=usize::MAX, setup)?;
         self.change_pages(now);
+        if joined {
+            self.join_steps()
+        }
         Ok(index)
     }
 
@@ -289,12 +297,34 @@ impl EditSession {
     /// there, which may have done so already.
     pub fn start_section(&mut self, block: usize) -> Result<usize> {
         self.ensure_editable()?;
+        let (block, joined) = self.take_break_before(block)?;
         let mut now = Pages::of(&self.doc);
         let index = self.split_section(&mut now, block);
         if now.count() > self.doc.sections.len() + 1 {
-            self.change_pages(now)
+            self.change_pages(now);
+            if joined {
+                self.join_steps()
+            }
         }
         Ok(index)
+    }
+    /// A section starts a page, so a page break right before it goes: the two
+    /// would leave an empty page. Gives where the block is then, and whether
+    /// there was a break.
+    fn take_break_before(&mut self, block: usize) -> Result<(usize, bool)> {
+        if self.doc.sections.iter().any(|(end, _)| *end == block) {
+            return Ok((block, false));
+        }
+        let there = |i: usize| self.doc.blocks.get(i);
+        let before = block.checked_sub(1).and_then(there);
+        if !matches!(
+            (before, there(block)),
+            (Some(Block::Break), Some(Block::Paragraph(_)))
+        ) {
+            return Ok((block, false));
+        }
+        self.merge_with_previous(block)?;
+        Ok((block - 1, true))
     }
     fn split_section(&self, now: &mut Pages, block: usize) -> usize {
         let index = self.section_of(block);
@@ -362,9 +392,8 @@ impl EditSession {
                         Some(old) => pages::Base::Part(old.as_str().into()),
                         None => pages::Base::Blank { rtl },
                     };
-                    let package = pages::package(&self.doc)?;
                     Arc::new(Story {
-                        doc: pages::read(&package, &base)?,
+                        doc: pages::read(&pages::parts(&self.doc)?, &base)?,
                         base,
                     })
                 }
@@ -403,6 +432,20 @@ impl EditSession {
         page: usize,
         pages: usize,
     ) -> Result<(String, Arc<Story>)> {
+        self.open_story_from(&OnceCell::new(), at, page, pages)
+    }
+    /// The same, with the parts of the file kept for the next one.
+    fn open_story_from(
+        &self,
+        parts: &OnceCell<Result<package::Parts>>,
+        at: StoryAt,
+        page: usize,
+        pages: usize,
+    ) -> Result<(String, Arc<Story>)> {
+        let read = |base: &pages::Base| {
+            let parts = parts.get_or_init(|| pages::parts(&self.doc));
+            pages::read(parts.as_ref().map_err(|e| *e)?, base)
+        };
         self.ensure_editable()?;
         let section = self.section(at.section);
         let old = part(section, at.header, at.which);
@@ -411,7 +454,7 @@ impl EditSession {
                 Some(story) => (old.clone(), (**story).clone()),
                 None => {
                     let base = pages::Base::Part(old.as_str().into());
-                    let doc = pages::read(&pages::package(&self.doc)?, &base)?;
+                    let doc = read(&base)?;
                     (old.clone(), Story { doc, base })
                 }
             },
@@ -419,7 +462,7 @@ impl EditSession {
                 let base = pages::Base::Blank {
                     rtl: section.rtl == Some(true) || self.starts_rtl(at.section),
                 };
-                let doc = pages::read(&pages::package(&self.doc)?, &base)?;
+                let doc = read(&base)?;
                 (self.new_part(at.header)?, Story { doc, base })
             }
         };
@@ -519,7 +562,7 @@ impl EditSession {
         if inside != 0 && inside == control(right.first()) {
             return Err("position is not inside a paragraph");
         }
-        let mut format = inherited([left.last(), right.first()], &para.format);
+        let mut format = inherited([left.last(), right.first()], (&left, &right), &para.format);
         format = links::unlinked(format, &para.format);
         format.object = pictures::next_object(&self.doc);
         format.run = 0;

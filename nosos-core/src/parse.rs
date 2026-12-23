@@ -1391,7 +1391,7 @@ impl<'a> Reader<'a> {
                         w.unwrap_or(72.).clamp(1., 100_000.),
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
-                    let factor = (1024. / w.max(h)).min(1.);
+                    let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
                     let locked = !(self.word
                         && self.main
                         && factor == 1.
@@ -1420,6 +1420,7 @@ impl<'a> Reader<'a> {
                         side: side.map(|(side, _)| side),
                         alt: alt.into(),
                         locked,
+                        cropped: crate::drawing::cropped(n),
                         source: target,
                         data,
                         width: w * factor,
@@ -1665,6 +1666,11 @@ impl<'a> Reader<'a> {
                 });
             }
         }
+        self.inherit(&mut section);
+        section
+    }
+    /// A section that names no header has that of the one before it.
+    fn inherit(&self, section: &mut Section) {
         if let Some((_, prior)) = self.doc.sections.last() {
             for i in 0..3 {
                 if section.headers[i].is_none() {
@@ -1675,7 +1681,6 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        section
     }
     fn metadata_section(&mut self, n: Node<'_>) {
         self.doc.section.rtl = child(n, "bidi").map(|v| on(attr(v, "val")));
@@ -2002,11 +2007,10 @@ impl<'a> Reader<'a> {
             let mut covered = 0;
             let mut inner = vec![];
             let mut owned = vec![];
-            let cell_count = tr.children().filter(|x| tag(*x) == "tc").count();
-            for c in tr
-                .children()
-                .filter(|x| matches!(tag(*x), "tc" | "table-cell" | "covered-table-cell"))
-            {
+            let mut cells = vec![];
+            cells_of(tr, &mut cells);
+            let cell_count = cells.iter().filter(|x| tag(**x) == "tc").count();
+            for c in cells {
                 if tag(c) == "covered-table-cell" && covered > 0 {
                     covered -= 1;
                     continue;
@@ -2275,6 +2279,16 @@ pub(crate) fn link_target(target: Option<&Arc<str>>, anchor: &str) -> Option<Arc
         Some(target) if anchor.is_empty() || target.contains('#') => Some(target.clone()),
         None if anchor.is_empty() => None,
         target => Some(format!("{}#{anchor}", target.map_or("", |t| t)).into()),
+    }
+}
+/// The cells of a table row, also those inside a content control.
+fn cells_of<'a>(row: Node<'a>, out: &mut Vec<Node<'a>>) {
+    for n in row.children() {
+        match tag(n) {
+            "tc" | "table-cell" | "covered-table-cell" => out.push(n),
+            "sdt" | "sdtContent" | "customXml" => cells_of(n, out),
+            _ => (),
+        }
     }
 }
 pub(crate) fn directory(path: &str) -> String {
@@ -2674,10 +2688,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         if let Some(last) = child(body, "sectPr") {
             reader.doc.section = reader.section(last)
         } else {
-            reader.doc.section = Section {
+            let mut last = Section {
                 even: reader.doc.section.even,
                 ..Default::default()
-            }
+            };
+            reader.inherit(&mut last);
+            reader.doc.section = last
         }
     }
     let refs: std::collections::HashSet<_> = reader

@@ -44,6 +44,8 @@ pub(crate) fn set_author(folder: &Path, name: &str) -> Result<String> {
 
 /// The file of the words the user added to the dictionary, one on each line.
 const WORDS: &str = "words.txt";
+/// The file a window holds while it changes them.
+const WORDS_LOCK: &str = "words.lock";
 /// The file that is there when spelling is not checked.
 const SPELLING_OFF: &str = "spelling-off.txt";
 /// The most words kept, and the longest file that is read.
@@ -72,6 +74,9 @@ pub fn words(folder: &Path) -> HashSet<String> {
 /// Add a word to the user's dictionary, or take it out. Gives all of its words.
 pub(crate) fn keep_word(folder: &Path, word: &str, keep: bool) -> Result<HashSet<String>> {
     let path = folder.join(WORDS);
+    fs::create_dir_all(folder).map_err(|_| WORDS_NOT_KEPT)?;
+    // Another window may add a word at this moment: one after the other.
+    let _turn = turn(&folder.join(WORDS_LOCK)).ok_or(WORDS_NOT_KEPT)?;
     // A file that is there but cannot be read is not written over.
     if fs::metadata(&path).is_ok_and(|m| m.len() > LONGEST_WORDS)
         || fs::read_to_string(&path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
@@ -91,9 +96,27 @@ pub(crate) fn keep_word(folder: &Path, word: &str, keep: bool) -> Result<HashSet
     lines.sort_unstable();
     let mut text = lines.join("\n");
     text.push('\n');
-    fs::create_dir_all(folder).map_err(|_| WORDS_NOT_KEPT)?;
     write_bytes_atomic(text.as_bytes(), &path, None, true).map_err(|_| WORDS_NOT_KEPT)?;
     Ok(all)
+}
+
+/// Hold the file at `path` until the result is dropped. Gives nothing when
+/// another window does not let go of it: a word takes no time to write.
+fn turn(path: &Path) -> Option<fs::File> {
+    let mut options = fs::File::options();
+    let options = options.write(true).create(true).truncate(false);
+    let file = options.open(path).ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Err(fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 2 => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            Err(fs::TryLockError::WouldBlock) => return None,
+            // Some file systems have no locks.
+            Ok(()) | Err(fs::TryLockError::Error(_)) => return Some(file),
+        }
+    }
 }
 
 /// Whether the user turned the checking of spelling off.

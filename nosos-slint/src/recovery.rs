@@ -8,11 +8,13 @@
 //! on its copy, which the system lets go of however the window ends.
 use nosos_core::{
     edit::EditSession,
+    plain::{plain_copy, Lost},
     store::{sweep_folder, temporary_writer, FileStamp},
     write::{write_bytes_atomic, write_docx},
 };
 use std::{
     fs::{self, File, TryLockError},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -20,6 +22,9 @@ use std::{
     },
     time::SystemTime,
 };
+
+/// Starts the note of a copy that is a new file.
+const PLAIN: &str = "plain";
 
 /// Why no recovery copy could be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,19 +190,31 @@ impl Recovery {
             self.failed.clone(),
         );
         let doc = edit.document().clone();
-        let note = format!(
-            "{}\n{}\n",
-            stamp.map_or_else(String::new, FileStamp::to_text),
-            path.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
-        );
+        let stamp = stamp.map_or_else(String::new, FileStamp::to_text);
+        let path = path.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         #[cfg(test)]
         let pause_after_idle = self.pause_after_idle.take();
         let work = move || {
             let current = || rounds.load(Ordering::Acquire) == round;
-            let failure = match write_docx(&doc) {
+            // A copy never depends on the file taking the changes: when it does
+            // not, what is on screen is written as a new file, and the note
+            // has what that one lacks in the place of the stamp.
+            let written = catch_unwind(AssertUnwindSafe(|| write_docx(&doc)))
+                .unwrap_or(Err("the document cannot be written"));
+            let written = written.map(|bytes| (bytes, stamp)).or_else(|reason| {
+                let copy = plain_copy(&doc).map_err(|_| reason)?;
+                let mut mark = PLAIN.to_owned();
+                for lost in copy.lost {
+                    mark.push(' ');
+                    mark.push_str(lost.name())
+                }
+                Ok((copy.bytes, mark))
+            });
+            let failure = match written {
                 Err(reason) => Some(Failure::Document(reason)),
                 Ok(_) if !current() => None,
-                Ok(bytes) => {
+                Ok((bytes, mark)) => {
+                    let note = format!("{mark}\n{path}\n");
                     let written =
                         write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
                             .and_then(|()| {
@@ -287,6 +304,8 @@ pub struct Recovered {
     pub path: Option<PathBuf>,
     /// What that file held.
     pub(crate) stamp: Option<FileStamp>,
+    /// What the copy lacks, when the file could not take the changes.
+    pub(crate) lost: Option<Vec<Lost>>,
     pub when: SystemTime,
 }
 impl Recovered {
@@ -367,6 +386,9 @@ pub fn recovered(folder: &Path) -> Vec<Recovered> {
         out.push(Recovered {
             path: (!name.is_empty()).then(|| PathBuf::from(name)),
             stamp: FileStamp::from_text(stamp),
+            lost: stamp
+                .strip_prefix(PLAIN)
+                .map(|names| names.split(' ').filter_map(Lost::from_name).collect()),
             when: entry
                 .metadata()
                 .and_then(|m| m.modified())
@@ -490,6 +512,35 @@ mod tests {
         window.clear();
         drop(window);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The safety net: the file refuses the changes, and the text comes back.
+    #[test]
+    fn work_the_file_refuses_is_recovered_too() {
+        let folder = folder("refused");
+        let bytes = write_docx(typed("first words").document()).unwrap();
+        let mut doc = EditSession::open(&bytes).unwrap().document().clone();
+        // An end of a section that the file does not know of.
+        doc.sections = vec![(1, Default::default())];
+        let mut edit = EditSession::from_document(doc);
+        edit.insert_text(Default::default(), "عمل جديد ", None, false)
+            .unwrap();
+        assert!(write_docx(edit.document()).is_err());
+        let mut window = Recovery::start(&folder).unwrap();
+        let path = Path::new("/documents/report.docx");
+        window.copy(&edit, Some(path), Some(FileStamp::of(&bytes)));
+        window.wait();
+        assert_eq!(window.failed(), None);
+        drop(window);
+        let found = after_close(&folder, 1).remove(0);
+        assert_eq!(found.path.as_deref(), Some(path));
+        // It is not that file: a save asks for a name.
+        assert_eq!(found.stamp, None);
+        assert_eq!(found.lost, Some(vec![Lost::Styles]));
+        let copy = EditSession::open(&found.read().unwrap()).unwrap();
+        assert_eq!(copy.full_text(), "عمل جديد first words");
+        found.discard();
         fs::remove_dir_all(folder).unwrap();
     }
 

@@ -3,6 +3,7 @@
 use maktab_kit::store::Refused;
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
@@ -200,6 +201,10 @@ pub struct EditorController {
     copy_folder: Option<PathBuf>,
     /// Why the last save was refused, or what it left beside the file.
     save_refused: Option<Refused>,
+    /// Why the document could not be written into its own file.
+    unwritten: Option<&'static str>,
+    /// The copy that is offered then, or that was restored.
+    copy: Option<PlainCopy>,
     /// The version an interrupted save left beside the file.
     interrupted: Option<maktab_kit::store::Recovered>,
     /// The document is signed, and the user was told what an edit does.
@@ -286,6 +291,11 @@ pub(crate) const INSTALL_DIR_SAVE_ERROR: &str = "cannot save inside install dire
 
 /// No recovery copy can be kept. The notice says why.
 const NO_COPY: &str = "no recovery copy";
+/// The file cannot take the changes, so a copy is offered.
+const COPY_OFFERED: &str = "a copy can be saved";
+const COPY_SAVED: &str = "a copy was saved";
+/// What was restored is a new file, as the old one could not take the changes.
+const COPY_RESTORED: &str = "a copy was restored";
 /// The document is signed: an edit removes the signature.
 const SIGNED: &str = "the document is signed";
 /// The first edit of a signed document is not made until the user knows.
@@ -317,6 +327,27 @@ const NO_LINK: &str = "no link at the caret";
 const LINK_REFUSED: &str = "the link is not a web or mail address";
 /// Part of the page in view could not be rasterized within budget.
 const PARTIAL_RENDER: &str = "partial render";
+
+/// What a copy lacks, in words.
+fn lost_name(lost: Lost, arabic: bool) -> Option<&'static str> {
+    let (ar, en) = match lost {
+        Lost::Headers => ("الترويسات والتذييلات", "headers and footers"),
+        Lost::Notes => (
+            "مواضع الحواشي والتعليقات (نصها في آخر النسخة)",
+            "the places of notes and comments (their text is at the end)",
+        ),
+        Lost::Changes => ("سجل التغييرات المتعقّبة", "the record of tracked changes"),
+        Lost::Drawings => (
+            "بعض الرسوم والصور أو مواضعها",
+            "some drawings and pictures, or their places",
+        ),
+        Lost::Macros => ("وحدات الماكرو", "macros"),
+        Lost::Styles => ("أنماط الملف وحقول النماذج", "the file's styles and form fields"),
+        Lost::Formatting => ("التنسيق والجداول", "formatting and tables"),
+        _ => return None,
+    };
+    Some(if arabic { ar } else { en })
+}
 
 fn untitled(arabic: bool) -> &'static str {
     if arabic {
@@ -358,6 +389,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا توجد كلمات أخرى تحتاج إلى مراجعة إملائية.",
             "There are no more words to check for spelling.",
         ),
+        spelling::NO_MISTAKES_IN_MARGIN => (
+            "انتهت مراجعة الترويسة أو التذييل المفتوح فقط. أغلقه لمراجعة نص المستند.",
+            "Only this header or footer was checked, and it has no more words to check. Close it to check the text of the document.",
+        ),
+        spelling::SEARCHING => (
+            "يجري البحث عن الكلمة التالية…",
+            "Looking for the next word…",
+        ),
         spelling::FIXED_WORD => (
             "لا يمكن تعديل هذه الكلمة هنا.",
             "This word can't be changed here.",
@@ -393,6 +432,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         NOT_READ => (
             "تعذّرت قراءة جزء من هذا المستند، لذلك فُتح للقراءة فقط حفاظًا على ملفك.",
             "Part of this document couldn't be read, so it is open read-only to protect your file.",
+        ),
+        COPY_SAVED => (
+            "حُفظت النسخة. ما زالت تغييراتك في هذه النافذة غير محفوظة في ملف المستند نفسه.",
+            "The copy is saved. In this window your changes are still not saved in the document's own file.",
         ),
         NOT_LAID_OUT => (
             "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
@@ -454,13 +497,17 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "يجري تجهيز الصورة، وستظهر بعد لحظات.",
             "Preparing the picture. It will appear in a moment.",
         ),
+        pictures::CROP_GONE => (
+            "كانت الصورة السابقة مقتصة. تظهر الصورة الجديدة كاملة.",
+            "The old picture was cropped. The new one is shown whole.",
+        ),
         pictures::NONE_CHOSEN => (
             "انقر صورة في المستند أولًا.",
             "Click a picture in the document first.",
         ),
         pictures::BAD_WIDTH => (
             "اكتب العرض بالسنتيمتر، مثل 8.5.",
-            "Type the width in centimetres, such as 8.5.",
+            "Type the width in centimeters, such as 8.5.",
         ),
         pages::NO_BREAK_HERE => (
             "لا يوضع فاصل صفحة في الترويسة أو التذييل.",
@@ -476,7 +523,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         ),
         pages::BAD_LENGTH => (
             "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
-            "Type the lengths in centimetres, such as 2.5.",
+            "Type the lengths in centimeters, such as 2.5.",
         ),
         nosos_core::edit::NO_ROOM => (
             "لا تترك هذه الهوامش مكانًا للنص، أو أن حجم الورق غير مناسب. جرّب قيمًا أخرى.",
@@ -491,8 +538,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
-            "This match can't be edited here. To change a header or footer, double-click it, or use Replace all.",
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
+            "This match can't be edited here, such as text in a note or a comment, or text deleted in review. To change a header or footer, double-click it, or use Replace all.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -646,6 +693,8 @@ impl EditorController {
             copy_failure: None,
             copy_folder: None,
             save_refused: None,
+            unwritten: None,
+            copy: None,
             interrupted: None,
             signature_told: false,
             signature_removed: false,
@@ -1009,9 +1058,17 @@ impl EditorController {
             .source
             .as_deref()
             .and_then(|path| Protection::of(path, found.stamp.is_none()));
+        let lost = found.lost.clone();
         self.recovery = Some(found.adopt());
         self.offers.clear();
         self.introduce();
+        if let Some(lost) = lost {
+            self.copy = Some(PlainCopy {
+                bytes: vec![],
+                lost,
+            });
+            self.hint = Some(COPY_RESTORED);
+        }
         self.go(p0, l0, 0, None, false)
     }
 
@@ -1118,7 +1175,9 @@ impl EditorController {
                 }
                 let pick = c.borrow().picture_picker(&cmd);
                 if let Some(pick) = pick.filter(|_| !c.borrow().is_update_installing(&ui)) {
+                    picker.set(true);
                     picked = pick(ui.get_ui_rtl());
+                    picker.set(false);
                     if picked.is_none() {
                         return;
                     }
@@ -1136,6 +1195,12 @@ impl EditorController {
                 // A word list was read. The rest of the window is as it was.
                 if cmd == "spelling-ready" {
                     editor.mark_spelling(&ui);
+                    return;
+                }
+                // The words to choose from came.
+                if cmd == "spelling-words" {
+                    editor.take_answers();
+                    ui.set_spelling(editor.spelling_state());
                     return;
                 }
                 // Do not re-publish the editing state: that would scroll the
@@ -1172,7 +1237,7 @@ impl EditorController {
                 }
                 let apart = editor
                     .page_command(&ui, &cmd, &arg)
-                    .or_else(|| editor.spelling_command(&cmd, &arg));
+                    .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
                 let error = match apart {
                     Some(result) => result.err(),
                     None => editor
@@ -2321,11 +2386,9 @@ impl EditorController {
             let cell = &rows[r][c];
             let p = self.paragraph()?;
             if cell.paragraphs.len() != 1
-                || p.runs.iter().any(|run| {
-                    run.picture.is_some()
-                        || run.format.link.is_some()
-                        || run.format.generated_marker
-                })
+                || p.runs
+                    .iter()
+                    .any(|run| run.picture.is_some() || run.format.generated_marker)
             {
                 return Err("rich table cells cannot be replaced as plain text");
             }
@@ -2578,7 +2641,7 @@ impl EditorController {
                         "save as .docx"
                     });
                 }
-                let bytes = write_docx(self.edit.document())?;
+                let bytes = self.written()?;
                 write_bytes_atomic(&bytes, path, source, false)?;
                 self.unsigned(&bytes);
                 self.saved = Some(path.to_owned());
@@ -2595,6 +2658,81 @@ impl EditorController {
         };
         let text = export_text(self.edit.document(), kind)?;
         write_bytes_atomic(text.as_bytes(), path, source, false)
+    }
+
+    /// The document as its file is to be.
+    fn written(&mut self) -> Result<Vec<u8>> {
+        self.unwritten = None;
+        write_docx(self.edit.document()).inspect_err(|reason| self.unwritten = Some(reason))
+    }
+
+    /// A save was refused. When that is because the file cannot take the
+    /// changes, offer to save what is on screen as a new file.
+    fn offer_copy(&mut self, ui: &EditorWindow, error: &'static str) -> &'static str {
+        // An update waits for the answer to its own question.
+        if self.unwritten.is_none() || ui.get_asking_update() {
+            return error;
+        }
+        let Ok(copy) = plain_copy(self.edit.document()) else {
+            return error;
+        };
+        if self.ask_for_name(ui, "save-copy").is_err() {
+            return error;
+        }
+        let path = PathBuf::from(ui.get_destination().as_str()).with_extension("docx");
+        ui.set_destination(path.to_string_lossy().as_ref().into());
+        self.closing = false;
+        self.copy = Some(copy);
+        COPY_OFFERED
+    }
+
+    /// Write the offered copy. The document stays as it is, not saved.
+    fn save_copy(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        if !has_extension(path, &["docx"]) {
+            return Err("save as .docx");
+        }
+        if self.is_in_managed_install_dir(path) {
+            return Err(INSTALL_DIR_SAVE_ERROR);
+        }
+        let copy = self.copy.as_ref().ok_or("no destination")?;
+        write_bytes_atomic(&copy.bytes, path, self.source.as_deref(), false)?;
+        ui.set_dialog("".into());
+        ui.invoke_focus_editor();
+        self.hint = Some(COPY_SAVED);
+        Ok(())
+    }
+
+    /// What to tell of a copy: why it is offered, and what it lacks.
+    fn about_copy(&self, offered: bool, arabic: bool) -> String {
+        let lost = self.copy.as_ref().map_or(&[][..], |copy| &copy.lost);
+        let names: Vec<&str> = lost.iter().filter_map(|l| lost_name(*l, arabic)).collect();
+        let mut out = String::new();
+        if offered {
+            let reason = self.unwritten.unwrap_or_default();
+            let own = explained(reason, arabic).unwrap_or(if arabic {
+                "لا يستطيع ملف المستند حفظ تغييراتك."
+            } else {
+                "The file of this document can't take your changes."
+            });
+            out.push_str(own);
+            out.push_str(if arabic {
+                "\nأو احفظ نسخة في ملف جديد فيها النص كله"
+            } else {
+                "\nOr save a copy as a new file. It has all of your text"
+            });
+        } else {
+            out.push_str(if arabic {
+                "استُعيد النص كله في ملف جديد"
+            } else {
+                "All of your text was restored, as a new file"
+            });
+        }
+        if !names.is_empty() {
+            out.push_str(if arabic { "، دون: " } else { ", without: " });
+            out.push_str(&names.join(if arabic { "، " } else { ", " }));
+        }
+        out.push('.');
+        out
     }
 
     /// The kind of file this document can be saved as.
@@ -2639,13 +2777,16 @@ impl EditorController {
                 return Err(INSTALL_DIR_SAVE_ERROR);
             }
         }
-        let (Some(stamp), Some(path)) = (self.stamp, self.place()) else {
+        let (Some(stamp), true) = (self.stamp, self.place().is_some()) else {
             return self.ask_for_name(ui, "save");
         };
         if !self.edit.is_dirty() {
             return Ok(());
         }
-        let bytes = write_docx(self.edit.document())?;
+        let bytes = self.written()?;
+        let Some(path) = self.place() else {
+            return Err("no destination");
+        };
         let Err(refused) = saving::save(path, &bytes, stamp, ui.get_ui_rtl()) else {
             self.in_place(&bytes);
             return Ok(());
@@ -2757,12 +2898,12 @@ impl EditorController {
             }
             "save" => {
                 self.closing = false;
-                self.save_in_place(ui)?
+                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?
             }
             "save-close" => {
                 // For an update the window stays until every window is ready.
                 self.closing = !ui.get_asking_update();
-                self.save_in_place(ui)?;
+                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?;
                 if self.edit.is_dirty() {
                     // It asks for a name now.
                 } else if ui.get_asking_update() {
@@ -2963,12 +3104,14 @@ impl EditorController {
                 ui.set_dialog("".into());
                 ui.invoke_focus_editor();
             }
+            "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
             "write" => {
                 let path = Path::new(arg);
                 if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm"]) {
                     return Err("save as .docx");
                 }
-                self.save(path)?;
+                self.unwritten = None;
+                self.save(path).map_err(|e| self.offer_copy(ui, e))?;
                 ui.set_dialog("".into());
                 if self.closing && !self.edit.is_dirty() {
                     ui.hide().map_err(|_| "could not close editor")?;
@@ -3052,6 +3195,10 @@ impl EditorController {
             INCOMPLETE_LAYOUT => {
                 let kind = self.layout.truncation(self.edit.document());
                 told = super::truncation_notice(kind, self.layout.pages().len(), ar);
+                told.as_str()
+            }
+            COPY_OFFERED | COPY_RESTORED => {
+                told = self.about_copy(message == COPY_OFFERED, ar);
                 told.as_str()
             }
             TOLD => {

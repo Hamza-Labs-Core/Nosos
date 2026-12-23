@@ -237,7 +237,7 @@ fn the_pages_are_set_up_in_a_dialog() {
     ui.set_page_form(form.clone());
     send(&ui, "page-setup-save", "");
     assert_eq!(ui.get_dialog(), "page-setup");
-    assert!(ui.get_notice().contains("centimetres"));
+    assert!(ui.get_notice().contains("centimeters"));
     form.top = "28".into();
     ui.set_page_form(form.clone());
     send(&ui, "page-setup-save", "");

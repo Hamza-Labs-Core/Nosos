@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The words of a text that are worth checking.
-use std::ops::Range;
+use icu_normalizer::ComposingNormalizerBorrowed;
+use std::{borrow::Cow, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A word, and where it is.
@@ -13,6 +14,35 @@ pub struct Word<'a> {
 /// Marks that belong to the word before them, such as Arabic vowels.
 fn is_mark(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36f}' | '\u{610}'..='\u{61a}' | '\u{64b}'..='\u{65f}' | '\u{670}' | '\u{6d6}'..='\u{6ed}' | '\u{640}')
+}
+
+/// Characters nobody sees: they say where a word may break, how its letters
+/// join and which way it runs.
+fn is_silent(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A word by its letters: without the characters nobody sees, and with letters
+/// that were written in pieces or in the shapes of old files as they are typed.
+pub fn letters(word: &str) -> Cow<'_, str> {
+    let shaped = |c| matches!(c, '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}');
+    let piece = |c| matches!(c, '\u{300}'..='\u{36f}' | '\u{653}'..='\u{655}');
+    let mut out = Cow::Borrowed(word);
+    if word.contains(is_silent) {
+        out = word.chars().filter(|c| !is_silent(*c)).collect::<String>().into()
+    }
+    if out.contains(shaped) {
+        out = ComposingNormalizerBorrowed::new_nfkc()
+            .normalize(&out)
+            .into_owned()
+            .into()
+    } else if out.contains(piece) {
+        out = ComposingNormalizerBorrowed::new_nfc()
+            .normalize(&out)
+            .into_owned()
+            .into()
+    }
+    out
 }
 
 /// The words of a text. Left out, as in Word: web and mail addresses, paths,
@@ -59,9 +89,10 @@ fn split(start: usize, word: &str) -> Vec<Word<'_>> {
     let mut out = vec![];
     let mut push = |range: Range<usize>| {
         let text = &word[range.clone()];
-        let left = text.trim_start_matches(['\'', '\u{2019}', '\u{640}']);
+        let edge = |c| matches!(c, '\'' | '\u{2019}' | '\u{640}') || is_silent(c);
+        let left = text.trim_start_matches(edge);
         let at = start + range.end - left.len();
-        let text = left.trim_end_matches(['\'', '\u{2019}', '\u{640}']);
+        let text = left.trim_end_matches(edge);
         if !text.is_empty() {
             out.push(Word {
                 range: at..at + text.len(),
@@ -82,7 +113,7 @@ fn split(start: usize, word: &str) -> Vec<Word<'_>> {
             from = i + 1;
             last = None;
         } else if c.is_alphabetic() && !is_mark(c) {
-            let arabic = ('\u{600}'..='\u{6ff}').contains(&c);
+            let arabic = matches!(c, '\u{600}'..='\u{6ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}');
             if last.is_some_and(|last| last != arabic) {
                 push(from..i);
                 from = i;
@@ -102,6 +133,23 @@ fn is_checked(word: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_its_letters() {
+        for (written, word) in [
+            ("كتاب", "كتاب"),
+            ("كتا\u{200c}ب\u{200f}", "كتاب"),
+            ("co\u{ad}operate", "cooperate"),
+            // The shapes of letters, as in text from an old PDF file.
+            ("\u{fedb}\u{fe98}\u{fe8e}\u{fe8f}", "كتاب"),
+            ("\u{fefb}", "لا"),
+            // An alef and a hamza above it, and a letter and its accent.
+            ("ا\u{654}حمد", "أحمد"),
+            ("cafe\u{301}", "café"),
+        ] {
+            assert_eq!(letters(written), word)
+        }
+    }
 
     fn found(text: &str) -> Vec<&str> {
         let words: Vec<Word> = words(text).collect();
@@ -124,6 +172,11 @@ mod tests {
         assert_eq!(
             found("the dogs' well-known"),
             ["the", "dogs", "well", "known"]
+        );
+        // What nobody sees is no part of a word at its ends.
+        assert_eq!(
+            found("\u{200f}كتاب\u{200f} co\u{ad}operate\u{200e}"),
+            ["كتاب", "co\u{ad}operate"]
         );
         assert_eq!(found("قالَ: «الكتابُ» 12 والـPDF"), ["قالَ", "الكتابُ", "وال"]);
     }

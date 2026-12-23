@@ -20,7 +20,7 @@ export struct MarginState {
     edge: float,
 }
 
-// The page setup as it is typed, in centimetres.
+// The page setup as it is typed, in centimeters.
 export struct PageForm {
     width: string, height: string,
     top: string, bottom: string, left: string, right: string,
@@ -132,7 +132,7 @@ component Label inherits Text {
     vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
 }
 
-// A length in centimetres, under its name.
+// A length in centimeters, under its name.
 component Length inherits Rectangle {
     in-out property <string> value <=> input.text;
     in property <string> label;
@@ -151,7 +151,7 @@ component Length inherits Rectangle {
             color: Tokens.ink; font-size: 12.5px; single-line: true; vertical-alignment: center;
             horizontal-alignment: Tokens.rtl ? right : left;
             accessible-role: text-input;
-            accessible-label: root.label + (Tokens.rtl ? "، بالسنتيمتر" : ", in centimetres");
+            accessible-label: root.label + (Tokens.rtl ? "، بالسنتيمتر" : ", in centimeters");
             edited => { root.edited(); }
             accepted => { root.accepted(); }
             key-pressed(e) => {

@@ -20,7 +20,7 @@ pub(super) const NONE_OPEN: &str = "no header or footer is open";
 /// What was typed is no length.
 pub(super) const BAD_LENGTH: &str = "not a length for a page";
 
-/// Points in a centimetre.
+/// Points in a centimeter.
 const CM: f32 = 72. / 2.54;
 /// The kinds of paper to choose from, in points, upright.
 const PAPERS: [[f32; 2]; 5] = [
@@ -107,14 +107,14 @@ fn arabic_fields<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Option<
         .map(|r| r.text.chars().any(|c| matches!(c, '٠'..='٩' | '۰'..='۹')))
 }
 
-/// A length in centimetres, without needless zeros.
+/// A length in centimeters, without needless zeros.
 fn shown(points: f32) -> String {
     let text = format!("{:.2}", points / CM);
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
 fn length(typed: &str) -> Result<f32> {
-    pictures::centimetres(typed)
+    pictures::centimeters(typed)
         .map(|v| v * CM)
         .ok_or(BAD_LENGTH)
 }
@@ -515,7 +515,16 @@ impl EditorController {
         let block = self.cursor.range.focus.block;
         let last = self.edit.document().sections.len();
         self.transact(|e| match form.scope {
-            2 => e.edit.set_page_setup_from(block, setup).map(|_| ()),
+            2 => {
+                let index = e.edit.set_page_setup_from(block, setup)?;
+                // A page break before it is gone, and the text moved up.
+                let ends = &e.edit.document().sections;
+                let start = index.checked_sub(1).map_or(0, |i| ends[i].0);
+                if start + 1 == block && e.cursor.cell.is_none() {
+                    e.cursor = Cursor::at(DocPos::new(start, e.cursor.range.focus.offset))
+                }
+                Ok(())
+            }
             1 => e.edit.set_page_setup(index..=index, setup),
             _ => e.edit.set_page_setup(0..=last, setup),
         })?;

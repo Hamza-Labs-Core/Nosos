@@ -13,6 +13,8 @@ export struct SpellingState {
     words: [string],
     // It is in the user's own dictionary.
     own: bool,
+    // The words are being looked for.
+    waiting: bool,
     x: float, y: float, w: float, h: float,
 }
 
@@ -29,14 +31,22 @@ export component SpellCard inherits Rectangle {
         {id: "spelling-ignore", icon: NososIcons.ignore, label: root.ar ? "تجاهل في هذا المستند" : "Ignore in this document"},
         {id: "spelling-add", icon: NososIcons.add-word, label: root.ar ? "إضافة إلى قاموسي" : "Add to my dictionary"}
     ];
-    private property <int> pick;
+    // The row the keys are on: from 0 for the words, and from -1 down for the
+    // deeds, so that it stays on its row when the words come. -100 is none yet:
+    // then it is the first row, once the words are there.
+    private property <int> pick: -100;
+    private property <int> all: root.count + root.deeds.length;
+    private property <int> now: root.pick == -100 ? (root.spelling.waiting ? -1 : 0) :
+        root.pick < 0 ? root.count - 1 - root.pick : root.pick;
+    function to(i: int) { root.pick = i < root.count ? i : root.count - 1 - i; }
     private property <length> words-height: root.spelling.own ? 0px : max(1, root.count) * 30px + 7px;
     private property <string> told: root.spelling.own ?
         (root.ar ? "«" + root.spelling.word + "» في قاموسك" : "“" + root.spelling.word + "” is in your dictionary") :
         (root.ar ? "راجع إملاء «" + root.spelling.word + "»" : "Check the spelling of “" + root.spelling.word + "”");
 
-    public function start() { root.pick = 0; keys.focus(); }
+    public function start() { root.pick = -100; keys.focus(); }
     function use(i: int) {
+        if i < 0 { return; }
         if i < root.count { root.run("spelling-use", i + ""); }
         else { root.run(root.deeds[i - root.count].id, ""); }
     }
@@ -49,10 +59,9 @@ export component SpellCard inherits Rectangle {
         enabled: root.enabled; focus-on-click: false;
         accessible-role: list; accessible-label: root.told;
         key-pressed(e) => {
-            let all = root.count + root.deeds.length;
-            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.pick = mod(root.pick + 1, all); return accept; }
-            if e.text == Key.UpArrow || e.text == Key.Backtab { root.pick = mod(root.pick + all - 1, all); return accept; }
-            if e.text == Key.Return || e.text == " " { root.use(root.pick); return accept; }
+            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.to(mod(root.now + 1, root.all)); return accept; }
+            if e.text == Key.UpArrow || e.text == Key.Backtab { root.to(root.now < 0 ? root.all - 1 : mod(root.now + root.all - 1, root.all)); return accept; }
+            if e.text == Key.Return || e.text == " " { root.use(root.now); return accept; }
             if e.text == Key.F7 { root.run("spelling-next", ""); return accept; }
             if e.text == Key.Escape { root.run("spelling-close", ""); return accept; }
             return reject;
@@ -64,7 +73,8 @@ export component SpellCard inherits Rectangle {
         }
         if root.count == 0 && !root.spelling.own: Text {
             x: 12px; y: 35px; width: parent.width - 24px; height: 30px; overflow: elide;
-            text: root.ar ? "لا توجد اقتراحات" : "No suggestions";
+            text: root.spelling.waiting ? (root.ar ? "يجري البحث عن اقتراحات…" : "Looking for suggestions…") :
+                root.ar ? "لا توجد اقتراحات" : "No suggestions";
             color: Tokens.ink-body; font-size: 12.5px; vertical-alignment: center;
             horizontal-alignment: root.ar ? right : left;
         }
@@ -73,7 +83,7 @@ export component SpellCard inherits Rectangle {
         }
         for i in root.count + root.deeds.length: Rectangle {
             private property <bool> word: i < root.count;
-            private property <bool> chosen: root.pick == i;
+            private property <bool> chosen: root.now == i;
             private property <string> label: self.word ? root.spelling.words[i] : root.deeds[i - root.count].label;
             x: 5px; y: 35px + (self.word ? i * 30px : root.words-height + (i - root.count) * 30px);
             width: parent.width - 10px; height: 29px; border-radius: 5px;

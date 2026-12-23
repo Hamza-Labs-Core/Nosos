@@ -10,14 +10,27 @@ use nosos_core::{
     edit::{ParagraphAt, TextMatch},
     Change,
 };
-use nosos_spell::{words, Language, Tags};
-use std::collections::HashSet;
+use nosos_spell::{letters, words, Language, Tags};
+use std::{
+    collections::HashSet,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 /// Nothing more to put right.
 pub(super) const NO_MISTAKES: &str = "no misspelled words";
 /// The word cannot be changed where it is.
 pub(super) const FIXED_WORD: &str = "this word cannot be changed";
 
+/// The same, in a header or footer: the text of the document was not checked.
+pub(super) const NO_MISTAKES_IN_MARGIN: &str = "no misspelled words in the header or footer";
+/// A long document is being looked through.
+pub(super) const SEARCHING: &str = "the spelling is being checked";
+
+/// How long the window may wait for the next word.
+const AT_ONCE: Duration = Duration::from_millis(20);
+/// Words a search gives, as some may be on no page.
+const CHOICES: usize = 50;
 /// Words to choose from.
 const MOST: usize = 5;
 /// Lines under words on one page. More of them say nothing.
@@ -33,11 +46,86 @@ struct Card {
     word: String,
     /// Words that may have been meant.
     words: Vec<String>,
+    /// They are being looked for, by the question with this number.
+    waits: Option<u64>,
     /// It is in the user's own dictionary.
     own: bool,
     /// The next word follows when this one is done.
     walk: bool,
     revision: u64,
+}
+
+/// A word that may be wrong, and where it is.
+type Mistake = (ParagraphAt, Range<usize>, String, Language);
+enum Answer {
+    Words(Vec<String>),
+    Found(Vec<Mistake>),
+}
+
+/// The search for the next word that may be wrong, from a place on and then
+/// from the beginning.
+struct Search {
+    here: ParagraphAt,
+    offset: usize,
+    /// Words that are right for the user.
+    leave: [HashSet<String>; 2],
+}
+impl Search {
+    /// The first `most` words that may be wrong, or fewer when `stop` says so
+    /// before a word is looked up.
+    fn run(
+        &self,
+        doc: &Document,
+        most: usize,
+        mut stop: impl FnMut(Language) -> bool,
+    ) -> Vec<Mistake> {
+        let mut all: Vec<ParagraphAt> = vec![];
+        for (i, block) in doc.blocks.iter().enumerate() {
+            match block {
+                Block::Paragraph(_) => all.push((i, None)),
+                Block::Table(rows) => {
+                    for (r, row) in rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            all.extend((0..cell.paragraphs.len()).map(|p| (i, Some((r, c, p)))))
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let first = all.iter().position(|at| *at == self.here).unwrap_or(0);
+        let after = all[(first + 1).min(all.len())..].iter();
+        let rest = after.chain(&all[..first]).map(|at| (*at, 0..usize::MAX));
+        let start = [(self.here, self.offset..usize::MAX)];
+        let end = [(self.here, 0..self.offset)];
+        let mut known: HashMap<(Language, String), bool> = HashMap::new();
+        let mut out = vec![];
+        for (at, within) in start.into_iter().chain(rest).chain(end) {
+            let Some(para) = paragraph_at(doc, at) else {
+                continue;
+            };
+            for (range, word, language) in checked(para, within.clone()) {
+                if !within.contains(&range.start) || self.leave.iter().any(|own| has(own, &word)) {
+                    continue;
+                }
+                if stop(language) {
+                    return out;
+                }
+                if known.len() >= KEPT {
+                    known.clear()
+                }
+                let right = known.entry((language, word.clone()));
+                if *right.or_insert_with(|| language.knows(&word)) {
+                    continue;
+                }
+                out.push((at, range, word, language));
+                if out.len() >= most {
+                    return out;
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Default)]
@@ -51,13 +139,19 @@ pub(super) struct Spelling {
     /// Word lists that are being read.
     loading: Vec<Language>,
     card: Option<Card>,
+    /// What other threads found, by the number of the question.
+    answers: Arc<Mutex<Vec<(u64, Answer)>>>,
+    asked: u64,
+    /// The search under way, with the revision and the caret it is for.
+    search: Option<(u64, u64, DocRange)>,
     /// The caret is behind letters that were just typed: the word may go on.
     pub typing: bool,
 }
 
 /// A word as the user's dictionary keeps it: vowel marks make no difference.
 fn plain(word: &str) -> String {
-    word.chars()
+    letters(word)
+        .chars()
         .filter(|c| !matches!(c, '\u{64b}'..='\u{652}' | '\u{670}' | '\u{640}'))
         .map(|c| if c == '\u{2019}' { '\'' } else { c })
         .collect()
@@ -279,56 +373,122 @@ impl EditorController {
         marks
     }
 
-    /// The next word that may be wrong, from the caret on and then from the
-    /// beginning.
-    fn next_mistake(&self) -> Option<(ParagraphAt, Range<usize>, String, Language)> {
-        let doc = self.edit.document();
-        let here = (self.cursor.range.focus.block, self.cursor.cell);
-        let offset = self.cursor.range.ordered().1.offset;
-        let mut all: Vec<ParagraphAt> = vec![];
-        for (i, block) in doc.blocks.iter().enumerate() {
-            match block {
-                Block::Paragraph(_) => all.push((i, None)),
-                Block::Table(rows) => {
-                    for (r, row) in rows.iter().enumerate() {
-                        for (c, cell) in row.iter().enumerate() {
-                            all.extend((0..cell.paragraphs.len()).map(|p| (i, Some((r, c, p)))))
-                        }
+    /// Look for the next word that may be wrong, and open the card on it. A
+    /// long document is looked through on a thread of its own.
+    fn walk(&mut self, ui: &EditorWindow) -> Result<()> {
+        self.spelling.card = None;
+        let own = self.spelling.own.clone().unwrap_or_default();
+        let search = Search {
+            here: (self.cursor.range.focus.block, self.cursor.cell),
+            offset: self.cursor.range.ordered().1.offset,
+            leave: [own, self.spelling.ignored.clone()],
+        };
+        let until = Instant::now() + AT_ONCE;
+        let mut late = false;
+        let found = search.run(self.edit.document(), CHOICES, |language| {
+            late |= !language.is_loaded() || Instant::now() > until;
+            late
+        });
+        if !late {
+            return self.found(ui, found);
+        }
+        let doc = self.edit.document().clone();
+        self.spelling.search = self
+            .ask(ui, "spelling-found", move || {
+                Answer::Found(search.run(&doc, CHOICES, |_| false))
+            })
+            .map(|id| (id, self.edit.revision(), self.cursor.range));
+        self.hint = Some(SEARCHING);
+        Ok(())
+    }
+
+    /// Show the first of these words that is on a page.
+    fn found(&mut self, ui: &EditorWindow, found: Vec<Mistake>) -> Result<()> {
+        let shown = |(at, range, ..): &Mistake| {
+            let line = self.layout.find_line_for_cursor(at.0, at.1, range.start);
+            line.is_some()
+        };
+        if let Some(mistake) = found.into_iter().find(shown) {
+            return self.open_card(ui, mistake, true);
+        }
+        self.hint = Some(if self.in_margin() {
+            NO_MISTAKES_IN_MARGIN
+        } else {
+            NO_MISTAKES
+        });
+        let end = self.cursor.range.ordered().1;
+        self.caret_at(end);
+        Ok(())
+    }
+
+    /// Do this on a thread of its own. The window is told with `command` when
+    /// there is an answer, which has the number given here.
+    fn ask(
+        &mut self,
+        ui: &EditorWindow,
+        command: &'static str,
+        work: impl FnOnce() -> Answer + Send + 'static,
+    ) -> Option<u64> {
+        self.spelling.asked += 1;
+        let id = self.spelling.asked;
+        let answers = Arc::downgrade(&self.spelling.answers);
+        let ui = ui.as_weak();
+        let work = move || {
+            let answer = work();
+            // The window may be closed meanwhile.
+            let Some(answers) = answers.upgrade() else {
+                return;
+            };
+            if let Ok(mut answers) = answers.lock() {
+                answers.push((id, answer))
+            }
+            let _ = ui.upgrade_in_event_loop(move |ui| {
+                if command == "spelling-found" {
+                    // The card takes the keyboard.
+                    ui.invoke_dispatch(command.into(), "".into())
+                } else {
+                    ui.invoke_command(command.into(), "".into())
+                }
+            });
+        };
+        let thread = std::thread::Builder::new().name("spelling".into());
+        thread.spawn(work).ok().map(|_| id)
+    }
+
+    /// Take what other threads found. Gives the words of a search that is
+    /// still wanted: nothing was typed and the caret is where it was.
+    pub(super) fn take_answers(&mut self) -> Option<Vec<Mistake>> {
+        let answers = match self.spelling.answers.lock() {
+            Ok(mut answers) => std::mem::take(&mut *answers),
+            Err(_) => return None,
+        };
+        let mut found = None;
+        for (id, answer) in answers {
+            match answer {
+                Answer::Words(words) => {
+                    let card = self.spelling.card.as_mut();
+                    if let Some(card) = card.filter(|card| card.waits == Some(id)) {
+                        card.words = words;
+                        card.waits = None
                     }
                 }
-                _ => {}
+                Answer::Found(words) => {
+                    let now = (id, self.edit.revision(), self.cursor.range);
+                    let search = self.spelling.search.take_if(|search| search.0 == id);
+                    if search == Some(now) {
+                        found = Some(words)
+                    }
+                }
             }
         }
-        let first = all.iter().position(|at| *at == here).unwrap_or(0);
-        let mistake = |at: ParagraphAt, within: Range<usize>| {
-            let para = paragraph_at(doc, at)?;
-            checked(para, within.clone())
-                .into_iter()
-                .filter(|(range, ..)| within.start <= range.start && range.start < within.end)
-                .find(|(range, word, language)| {
-                    !self.is_right(word, *language)
-                        && self
-                            .layout
-                            .find_line_for_cursor(at.0, at.1, range.start)
-                            .is_some()
-                })
-                .map(|(range, word, language)| (at, range, word, language))
-        };
-        mistake(here, offset..usize::MAX)
-            .or_else(|| {
-                let after = all[(first + 1).min(all.len())..].iter();
-                let before = all[..first].iter();
-                after
-                    .chain(before)
-                    .find_map(|at| mistake(*at, 0..usize::MAX))
-            })
-            .or_else(|| mistake(here, 0..offset))
+        found
     }
 
     /// Select the word and show what may have been meant.
     fn open_card(
         &mut self,
-        (at, range, word, language): (ParagraphAt, Range<usize>, String, Language),
+        ui: &EditorWindow,
+        (at, range, word, language): Mistake,
         walk: bool,
     ) -> Result<()> {
         let (page, line) = self
@@ -349,16 +509,21 @@ impl EditorController {
             start: range.start,
             end: range.end,
         };
-        let words = if own || !self.edit.can_replace(&place) {
-            vec![]
+        // Looking through the whole list takes a moment.
+        let waits = if own || !self.edit.can_replace(&place) {
+            None
         } else {
-            language.suggest(&word, MOST)
+            let word = word.clone();
+            self.ask(ui, "spelling-words", move || {
+                Answer::Words(language.suggest(&word, MOST))
+            })
         };
         self.spelling.card = Some(Card {
             at,
             range,
             word,
-            words,
+            words: vec![],
+            waits,
             own,
             walk,
             revision: self.edit.revision(),
@@ -366,21 +531,8 @@ impl EditorController {
         Ok(())
     }
 
-    fn walk(&mut self) -> Result<()> {
-        self.spelling.card = None;
-        match self.next_mistake() {
-            Some(found) => self.open_card(found, true),
-            None => {
-                self.hint = Some(NO_MISTAKES);
-                let end = self.cursor.range.ordered().1;
-                self.caret_at(end);
-                Ok(())
-            }
-        }
-    }
-
     /// The word at the caret, if there is something to say about it.
-    fn word_here(&self) -> Option<(ParagraphAt, Range<usize>, String, Language)> {
+    fn word_here(&self) -> Option<Mistake> {
         let pos = self.cursor.range.focus;
         let at = (pos.block, self.cursor.cell);
         let para = paragraph_at(self.edit.document(), at)?;
@@ -389,7 +541,9 @@ impl EditorController {
             .filter(|(range, ..)| range.start <= pos.offset && pos.offset <= range.end)
             .find(|(_, word, language)| {
                 let own = self.spelling.own.as_ref();
-                own.is_some_and(|own| has(own, word)) || !self.is_right(word, *language)
+                own.is_some_and(|own| has(own, word))
+                    // One that is not read yet has nothing to say.
+                    || language.is_loaded() && !self.is_right(word, *language)
             })
             .map(|(range, word, language)| (at, range, word, language))
     }
@@ -448,6 +602,7 @@ impl EditorController {
             word: card.word.as_str().into(),
             words: model(card.words.iter().map(|w| w.as_str().into()).collect()),
             own: card.own,
+            waiting: card.waits.is_some(),
             x: bounds.x + span.start,
             y: bounds.y,
             w: span.end - span.start,
@@ -471,7 +626,27 @@ impl EditorController {
     }
 
     /// The commands about spelling. Gives nothing for the others.
-    pub(super) fn spelling_command(&mut self, cmd: &str, arg: &str) -> Option<Result<()>> {
+    pub(super) fn spelling_command(
+        &mut self,
+        ui: &EditorWindow,
+        cmd: &str,
+        arg: &str,
+    ) -> Option<Result<()>> {
+        if cmd == "spelling-found" {
+            let found = self.take_answers();
+            if self.spelling.search.is_none() && self.hint == Some(SEARCHING) {
+                self.hint = None
+            }
+            let Some(found) = found else {
+                return Some(Ok(()));
+            };
+            // Another question is open by now.
+            return Some(if ui.get_dialog().is_empty() {
+                self.found(ui, found)
+            } else {
+                Ok(())
+            });
+        }
         self.spelling.typing = matches!(cmd, "text" | "commit" | "backspace" | "delete");
         if !cmd.starts_with("spelling") {
             return None;
@@ -492,7 +667,7 @@ impl EditorController {
             "spelling-next" => match self.view_only {
                 Some(reason) => Err(reason),
                 None if self.restricted => Err(RESTRICTED),
-                None => self.walk(),
+                None => self.walk(ui),
             },
             "spelling-at" | "spelling-here" => {
                 if self.view_only.is_some() || self.restricted {
@@ -511,7 +686,7 @@ impl EditorController {
                     }
                 }
                 match self.word_here() {
-                    Some(found) => self.open_card(found, false),
+                    Some(found) => self.open_card(ui, found, false),
                     None => {
                         // Nothing to say: what was selected stays selected.
                         self.cursor = before;
@@ -523,7 +698,7 @@ impl EditorController {
                 let walk = word.is_some_and(|(_, walk)| walk);
                 let done = self.transact(|e| e.use_word(arg));
                 if done.is_ok() && walk {
-                    self.walk()
+                    self.walk(ui)
                 } else {
                     done
                 }
@@ -543,7 +718,7 @@ impl EditorController {
                 let end = self.cursor.range.ordered().1;
                 self.caret_at(end);
                 if done.is_ok() && walk {
-                    self.walk()
+                    self.walk(ui)
                 } else {
                     done
                 }
@@ -627,6 +802,21 @@ mod tests {
             ui.window().dispatch_event(event)
         }
     }
+    /// Wait for what is looked for on another thread. These tests have no event
+    /// loop that would tell of it.
+    fn settle(ui: &EditorWindow) {
+        for _ in 0..4_000 {
+            if ui.get_notice() == "Looking for the next word…" {
+                ui.invoke_dispatch("spelling-found".into(), "".into())
+            } else if ui.get_spelling().waiting {
+                ui.invoke_command("spelling-words".into(), "".into())
+            } else {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no answer")
+    }
     fn text(editor: &Editor, block: usize) -> String {
         editor.borrow().edit.paragraph_text(block).unwrap()
     }
@@ -682,6 +872,12 @@ mod tests {
         );
         assert_eq!(lines(&ui), 2);
         key(&ui, Key::F7);
+        // The card is there at once, and nothing is chosen until it has words.
+        if ui.get_spelling().waiting {
+            key(&ui, Key::Return);
+            assert!(ui.get_spelling().shown);
+        }
+        settle(&ui);
         let card = ui.get_spelling();
         assert!(card.shown && !card.own, "{}", ui.get_notice());
         assert_eq!(card.word, "recieve");
@@ -689,6 +885,7 @@ mod tests {
         key(&ui, Key::Return);
         assert_eq!(text(&editor, 0), "We receive it. Fine words.");
         // The next one follows.
+        settle(&ui);
         let card = ui.get_spelling();
         assert!(card.shown);
         assert_eq!(card.word, "المدرصة");
@@ -697,6 +894,7 @@ mod tests {
             key(&ui, Key::DownArrow);
         }
         key(&ui, Key::Return);
+        settle(&ui);
         assert_eq!(text(&editor, 1), "الكتاب في المدرسة");
         assert!(!ui.get_spelling().shown);
         assert_eq!(
@@ -715,6 +913,7 @@ mod tests {
         ui.invoke_command("spelling-here".into(), "".into());
         assert!(!ui.get_spelling().shown);
         key(&ui, Key::F7);
+        settle(&ui);
         assert!(ui.get_spelling().shown);
         key(&ui, Key::Escape);
         assert!(!ui.get_spelling().shown);
@@ -729,12 +928,15 @@ mod tests {
         let (ui, editor) = show(blocks(), &folder);
         assert_eq!(lines(&ui), 3);
         ui.invoke_dispatch("spelling-next".into(), "".into());
+        settle(&ui);
         ui.invoke_dispatch("spelling-add".into(), "".into());
+        settle(&ui);
         assert_eq!(ui.get_notice(), "");
         assert_eq!(lines(&ui), 1);
         // It went on to the next word.
         assert_eq!(ui.get_spelling().word, "Fooble");
         ui.invoke_dispatch("spelling-ignore".into(), "".into());
+        settle(&ui);
         assert_eq!(lines(&ui), 0);
         assert!(!editor.borrow().edit.is_dirty());
 
@@ -771,6 +973,77 @@ mod tests {
         // Typing goes on in the text, and the card goes.
         ui.invoke_dispatch("text".into(), "x".into());
         assert!(!ui.get_spelling().shown);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// F7 looks through the header when one is open, and says that it was not
+    /// the document.
+    #[test]
+    fn an_open_header_is_checked_alone() {
+        let folder = folder("margin");
+        let (ui, _editor) = show(vec![plain_text("Teh text.")], &folder);
+        ui.invoke_dispatch("header".into(), "".into());
+        assert!(ui.get_margin().shown, "{}", ui.get_notice());
+        for letter in "Fine words".chars() {
+            ui.invoke_dispatch("text".into(), letter.to_string().into());
+        }
+        ui.invoke_dispatch("spelling-next".into(), "".into());
+        settle(&ui);
+        assert!(!ui.get_spelling().shown);
+        let notice = ui.get_notice();
+        assert!(notice.contains("Only this header"), "{notice}");
+        ui.invoke_dispatch("margin-close".into(), "".into());
+        ui.invoke_dispatch("spelling-next".into(), "".into());
+        settle(&ui);
+        assert_eq!(ui.get_spelling().word, "Teh");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_long_document_is_searched_like_a_short_one() {
+        let doc = |texts: &[&str]| Document {
+            blocks: texts.iter().map(|t| plain_text(t)).collect(),
+            ..Default::default()
+        };
+        Language::Arabic.load();
+        Language::English.load();
+        let doc = doc(&["Teh first", "a recieve and a recieve", "المدرصة"]);
+        let search = |here, offset, own: &str| Search {
+            here: (here, None),
+            offset,
+            leave: [HashSet::from([own.to_owned()]), HashSet::new()],
+        };
+        let words = |search: Search, most| -> Vec<(usize, String)> {
+            let found = search.run(&doc, most, |_| false);
+            found.into_iter().map(|(at, _, w, _)| (at.0, w)).collect()
+        };
+        let own = |list: &[(usize, &str)]| -> Vec<(usize, String)> {
+            list.iter().map(|(i, w)| (*i, w.to_string())).collect()
+        };
+        assert_eq!(
+            words(search(1, 9, ""), 50),
+            own(&[(1, "recieve"), (2, "المدرصة"), (0, "Teh"), (1, "recieve")])
+        );
+        assert_eq!(words(search(0, 0, "teh"), 1), own(&[(1, "recieve")]));
+        assert!(search(0, 0, "").run(&doc, 50, |_| true).is_empty());
+    }
+
+    /// Two windows that add words at the same moment.
+    #[test]
+    fn no_word_is_lost_between_windows() {
+        let folder = folder("together");
+        std::thread::scope(|scope| {
+            for window in 0..4 {
+                let folder = &folder;
+                scope.spawn(move || {
+                    for i in 0..10 {
+                        let word = format!("word{window}x{i}");
+                        crate::settings::keep_word(folder, &word, true).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(crate::settings::words(&folder).len(), 40);
         let _ = std::fs::remove_dir_all(folder);
     }
 

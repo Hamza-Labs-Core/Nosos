@@ -30,11 +30,11 @@ impl Outcome {
             };
             const KEPT: ArabicForms<'static> = ArabicForms {
                 zero: "",
-                one: " بقيت نتيجة واحدة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق.",
-                two: " بقيت نتيجتان لا يمكن تعديلهما هنا، كنص في حاشية أو تعليق.",
-                few: " بقيت {n} نتائج لا يمكن تعديلها هنا، كنص في حاشية أو تعليق.",
-                many: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق.",
-                other: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق.",
+                one: " بقيت نتيجة واحدة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                two: " بقيت نتيجتان لا يمكن تعديلهما هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                few: " بقيت {n} نتائج لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                many: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                other: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
             };
             return DONE.format(done as u64) + &KEPT.format(kept as u64);
         }
@@ -45,8 +45,8 @@ impl Outcome {
         };
         let kept = match kept {
             0 => String::new(),
-            1 => " 1 match can't be edited here, such as text in a note or a comment.".to_owned(),
-            n => format!(" {n} matches can't be edited here, such as text in a note or a comment."),
+            1 => " 1 match can't be edited here, such as text in a note or a comment, or text deleted in review.".to_owned(),
+            n => format!(" {n} matches can't be edited here, such as text in a note or a comment, or text deleted in review."),
         };
         done + &kept
     }
