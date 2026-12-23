@@ -390,7 +390,7 @@ impl EditorController {
             late
         });
         if !late {
-            return self.found(ui, found);
+            return self.searched(ui, found);
         }
         let doc = self.edit.document().clone();
         self.spelling.search = self
@@ -403,7 +403,7 @@ impl EditorController {
     }
 
     /// Show the first of these words that is on a page.
-    fn found(&mut self, ui: &EditorWindow, found: Vec<Mistake>) -> Result<()> {
+    fn searched(&mut self, ui: &EditorWindow, found: Vec<Mistake>) -> Result<()> {
         let shown = |(at, range, ..): &Mistake| {
             let line = self.layout.find_line_for_cursor(at.0, at.1, range.start);
             line.is_some()
@@ -642,7 +642,7 @@ impl EditorController {
             };
             // Another question is open by now.
             return Some(if ui.get_dialog().is_empty() {
-                self.found(ui, found)
+                self.searched(ui, found)
             } else {
                 Ok(())
             });
