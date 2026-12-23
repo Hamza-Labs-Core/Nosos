@@ -10,9 +10,11 @@ use tiny_skia::Pixmap;
 /// the longest time goes first.
 const KEPT: usize = 64 << 20;
 
+type Kept = Vec<(Weak<[u8]>, Arc<Pixmap>)>;
+
 /// The last one used is at the end. A picture that is in no document any
 /// more is dropped at the next look.
-static BITMAPS: Mutex<Vec<(Weak<[u8]>, Arc<Pixmap>)>> = Mutex::new(vec![]);
+static BITMAPS: Mutex<Kept> = Mutex::new(vec![]);
 
 fn size(map: &Pixmap) -> usize {
     map.data().len()
@@ -21,7 +23,7 @@ fn size(map: &Pixmap) -> usize {
 /// The picture, decoded now or before. It is charged the same either way, so
 /// that a page is drawn the same the second time.
 pub(crate) fn bitmap(data: &Arc<[u8]>, remaining: &mut u64) -> Result<Arc<Pixmap>> {
-    let find = |kept: &mut Vec<(Weak<[u8]>, Arc<Pixmap>)>| {
+    let find = |kept: &mut Kept| {
         kept.retain(|(key, _)| key.strong_count() > 0);
         let at = kept
             .iter()
