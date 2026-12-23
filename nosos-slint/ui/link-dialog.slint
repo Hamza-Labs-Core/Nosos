@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // The dialog that adds a link, or changes or removes one.
 import { ScrollView } from "std-widgets.slint";
-import { Tokens, IconButton, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
 // A heading (level 1 and up) or a bookmark (level 0) a link can lead to.
@@ -168,14 +168,14 @@ export component LinkDialog inherits Rectangle {
         label: root.exists ? (root.ar ? "حفظ" : "Save") : (root.ar ? "إضافة" : "Add");
         clicked => { root.save(); }
     }
-    cancel-button := IconButton {
+    cancel-button := IconLabelButton {
         size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-        enabled: root.open; icon: AppIcons.close; text: root.ar ? "إلغاء" : "Cancel";
+        enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
         clicked => { root.cancel(); }
     }
-    if root.exists: IconButton {
+    if root.exists: IconLabelButton {
         size: 32px; x: cancel-button.x - 8px - self.width; y: parent.height - 49px;
-        enabled: root.open; icon: NososIcons.unlink; text: root.ar ? "إزالة الرابط" : "Remove link";
+        enabled: root.open; icon: NososIcons.unlink; label: root.ar ? "إزالة الرابط" : "Remove link";
         clicked => { root.remove(); }
     }
 }
