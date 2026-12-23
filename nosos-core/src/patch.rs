@@ -1675,7 +1675,8 @@ impl<'a> Saver<'a> {
             .iter()
             .zip(&matched)
             .map(|(t, m)| match (m, t.token) {
-                (Some(m), _) => Some(item_of[*m]),
+                // The end of a paragraph is in none.
+                (Some(m), _) => Some(item_of[*m]).filter(|i| *i < items.len()),
                 (None, Token::Char(_, run)) if t.format.stands_in => state.runs.get(&run).copied(),
                 _ => None,
             })
