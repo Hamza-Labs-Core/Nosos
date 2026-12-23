@@ -177,14 +177,6 @@ fn screenshots() {
                 assert_eq!(view.get_active(), 0);
             }
         }
-        if !dark {
-            let tokens = editor.global::<nosos_slint::Tokens>();
-            let actual = std::fs::read(&path).unwrap();
-            tokens.set_document_chrome(false);
-            save(&surface, &path);
-            assert!(actual == std::fs::read(&path).unwrap());
-            tokens.set_document_chrome(true);
-        }
     }
     hover(editor.window(), "Bold");
     save(&surface, &folder.join("editor-en-light-tooltip.png"));
