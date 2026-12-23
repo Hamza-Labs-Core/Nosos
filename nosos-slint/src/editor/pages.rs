@@ -619,9 +619,9 @@ impl EditorController {
             _ => {
                 let document = || has_extension(Path::new(arg), &["docx", "docm", "odt"]);
                 let leaves = match cmd {
-                    "save" | "save-close" | "save-as" | "export" | "open" | "open-picked"
-                    | "find-next" | "find-previous" | "replace" | "replace-all" | "page"
-                    | "block" | "restore" | "forget" | "author" => true,
+                    "save" | "save-close" | "save-as" | "export" | "open" | "find-next"
+                    | "find-previous" | "replace" | "replace-all" | "page" | "block"
+                    | "restore" | "forget" | "author" => true,
                     "write" => !ui.get_dialog().starts_with("picture"),
                     "drop" => document(),
                     "undo" => !self.edit.can_undo(),

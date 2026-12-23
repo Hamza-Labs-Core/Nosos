@@ -1834,7 +1834,8 @@ pub fn save_docx_atomic(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn same_file_identity(a: &Path, b: &Path) -> bool {
+/// Whether both paths lead to the same file.
+pub fn same_file_identity(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }

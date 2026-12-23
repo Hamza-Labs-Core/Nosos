@@ -204,6 +204,7 @@ fn screenshots() {
     away(editor.window());
     editor.hide().unwrap();
     buttons(&surface, folder);
+    menus(&surface, folder);
     reports(&surface, folder);
     samples(&surface, folder);
     matches(&surface, folder);
@@ -246,6 +247,74 @@ fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
         }
         ui.hide().unwrap();
     }
+}
+
+/// The File menu with recent files, the same files in the command field, and
+/// the question about one that is gone.
+fn menus(surface: &MinimalSoftwareWindow, folder: &Path) {
+    let data = std::env::temp_dir().join(format!("nosos-menus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let store = maktab_kit::recent::Store::at(&data);
+    for path in [
+        "/home/sara/المراسلات/رسالة شكر.odt",
+        "/home/sara/Projects/Team/Meeting notes.docx",
+        "/home/sara/المشاريع/التقارير/تقرير المبيعات الربع الثالث.docx",
+        "/home/sara/Projects/Finance/Budget proposal.docx",
+        "/home/sara/المشاريع/التخطيط/خطة العمل 2027.docx",
+    ] {
+        store.opened(Path::new(path)).unwrap();
+    }
+    let plan = store.read().files[0].path.clone();
+    store.pin(&plan, true).unwrap();
+    for (lang, rtl) in [("ar", true), ("en", false)] {
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            let ui = EditorWindow::new().unwrap();
+            ui.set_ui_rtl(rtl);
+            ui.set_dark(dark);
+            let _controller = EditorController::new(EditSession::new_blank(rtl), None)
+                .unwrap()
+                .with_recent(&data)
+                .attach(&ui);
+            let view = ui.global::<nosos_slint::PageView>();
+            view.on_remember(|_| {});
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            let shot = |name: &str| folder.join(format!("menu-{name}-{lang}-{theme}.png"));
+            let (x, y) = find(ui.window(), if rtl { "ملف" } else { "File" }).unwrap();
+            let position = LogicalPosition::new(x, y);
+            let button = slint::platform::PointerEventButton::Left;
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                ui.window().dispatch_event(event);
+            }
+            save(surface, &shot("file"));
+            let text = slint::platform::Key::Escape;
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+            away(ui.window());
+            ui.invoke_open_palette();
+            for letter in if rtl { "تقرير" } else { "docx" }.chars() {
+                let text = slint::SharedString::from(letter);
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text });
+            }
+            save(surface, &shot("search"));
+            maktab_kit::window::close_popups(ui.window());
+            ui.global::<nosos_slint::RecentFiles>()
+                .set_missing("Meeting notes.docx".into());
+            save(surface, &shot("missing"));
+            ui.hide().unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&data).unwrap();
 }
 
 /// A sample report with a header, a footnote on its introduction and a comment

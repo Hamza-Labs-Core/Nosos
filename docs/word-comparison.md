@@ -24,9 +24,9 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | Open a file to edit it | Every way of opening a file shows it in the editor | Nothing | High | S | T `every_start_opens_the_editor` |
-| Open another file, or a new one, from the editor | Open, with Ctrl+O | New, with Ctrl+N | High | M | R |
-| Pick a file in the system's window | Open has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | R |
-| Recent files | Nothing | A list beside Open, with pinning | Medium | S | R |
+| Open another file, or a new one, from the editor | New, with Ctrl+N, and Open, with Ctrl+O | Nothing | High | M | T `a_document_opens_in_an_untouched_window_and_beside_one_in_use` |
+| Pick a file in the system's window | Open, Save as, Export and pictures have it on the three systems. The path is typed only on a Linux desktop without one | Nothing | High | M | T `a_document_is_saved_where_the_system_window_says`, `a_picture_is_chosen_in_the_system_window` |
+| Recent files | The last 10 in the File menu and the command field, with pinning | The list of Windows on the taskbar button and of macOS in the Dock | Medium | S | T `recent_files_are_the_ones_opened_and_saved_in_any_window` |
 | Open DOCX and ODT | Both, with limits on size that stop a hostile file | `.doc` and `.rtf` | Low | L | T `english`, `arabic`, `odf_list_table_image`, `zip_limits` |
 | Open a file that holds charts or shapes | The editor shows the rest and says so | Drawing them | High | M | R |
 | Open a file with a floating picture | Opened and drawn, with the text beside one at the left or right | Moving it, and the other ways to wrap | Medium | M | T `beside` tests |
@@ -38,7 +38,7 @@ or more.
 | Ctrl+S | Opens Save As every time | Saving over the open file | High | M | T `safe_save_and_export` |
 | Save a file that has pictures, headers, footers, notes, comments or tracked changes | Refused, so that nothing is lost | Saving it with those parts kept | High | L | T `tracked_changes_even_without_text_cannot_be_flattened_on_save`; the other parts R |
 | Keep the file's styles, theme, fonts and settings | Kept. Only the paragraphs that were edited are written, and theme fonts and colours stay named by the theme unless they were changed | Nothing | High | L | T `a_save_keeps_theme_names_unless_the_property_was_changed`, `text_joined_to_another_paragraph_keeps_its_theme_names` |
-| Save As | A typed path. An existing file is never replaced | The system's own window | High | M | T `safe_save_and_export` |
+| Save As | The system's own window, which asks before a file is replaced | Nothing | High | M | T `safe_save_and_export`, `a_document_is_saved_where_the_system_window_says` |
 | Get work back after a crash | Nothing | Recovery copies | High | M | R |
 | Save when closing | The question offers Discard and Cancel only | Save as the first answer | High | S | R |
 | Know that something else changed the file | Cannot arise, because the file is never saved over | A check at each save | High | S | R |
