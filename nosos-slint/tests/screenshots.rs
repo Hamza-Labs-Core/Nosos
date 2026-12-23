@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Screenshots of the editor and the viewer, drawn by the app's own software
+//! Screenshots of the editor, drawn by the app's own software
 //! renderer without opening a window:
 //!
 //! `NOSOS_SHOTS=<folder> cargo test -p nosos-slint --test screenshots -- --ignored`
@@ -7,7 +7,7 @@
 //! Arabic and English, dark and light, and a tooltip on a ribbon button.
 use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
 use nosos_core::edit::EditSession;
-use nosos_slint::{EditorController, EditorWindow, ViewerWindow};
+use nosos_slint::{EditorController, EditorWindow};
 use slint::{
     platform::{
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -196,38 +196,6 @@ fn screenshots() {
     editor.hide().unwrap();
     reports(&surface, folder);
     samples(&surface, folder);
-
-    let viewer = ViewerWindow::new().unwrap();
-    viewer.set_dark(true);
-    let embedded = viewer.global::<nosos_slint::PageView>();
-    embedded.invoke_choose(2);
-    assert!(!embedded.get_available());
-    assert_eq!(embedded.get_active(), 0);
-    nosos_slint::attach_chrome(&viewer);
-    embedded.set_choice(-1);
-    viewer.set_doc_title("تقرير.docx".into());
-    viewer.set_pages(2);
-    viewer.set_paper_width(595.);
-    viewer.set_paper_height(842.);
-    viewer.on_raster(|_, _, _, _| {
-        let mut page = slint::SharedPixelBuffer::<Rgb8Pixel>::new(8, 8);
-        page.make_mut_slice().fill(Rgb8Pixel::new(255, 255, 255));
-        slint::Image::from_rgb8(page)
-    });
-    viewer.show().unwrap();
-    for (name, rtl, dark) in [
-        ("ar-dark", true, true),
-        ("ar-light", true, false),
-        ("en-dark", false, true),
-        ("en-light", false, false),
-    ] {
-        viewer.set_rtl(rtl);
-        viewer.set_dark(dark);
-        save(&surface, &folder.join(format!("viewer-{name}.png")));
-    }
-    hover(viewer.window(), "Zoom in");
-    save(&surface, &folder.join("viewer-en-light-tooltip.png"));
-    viewer.hide().unwrap();
 }
 
 // The JPEG is an original, generated illustration for this fictional report.

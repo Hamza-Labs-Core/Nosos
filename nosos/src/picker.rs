@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The file picker of the system, for the Open action of the welcome state.
+//! The file picker of the system, for the Open command.
 use std::path::PathBuf;
 
 /// Whether [`pick`] has a picker to show here. Without one the user types

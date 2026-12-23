@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
-version="0.1.15"
+version="0.1.16"
 edition="2021"
 rust-version="1.95"
 
@@ -19,15 +19,12 @@ slint={workspace=true,features=["renderer-software"]}
 maktab-kit={workspace=true,features=["winit","update"]}
 tracing={version="0.1",default-features=false,features=["std"]}
 arboard={version="3",default-features=false}
+url="2.5"
 
 unicode-casefold="0.2"
 
 [build-dependencies]
 slint-build="=1.19.1"
-
-[features]
-# Makes the worker probe public for the tests of the workspace. Not for hosts.
-test-probe=[]
 
 [dev-dependencies]
 # Send real Slint composition events through the headless backend.

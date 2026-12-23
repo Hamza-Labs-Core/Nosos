@@ -308,16 +308,16 @@ export component TitleBar inherits Rectangle {
         }
         Rectangle { width: 1px; height: 16px; background: Tokens.border-card; }
         if root.show-save: Button {
-            enabled: root.commands.length > 1;
+            enabled: root.commands.length > 48;
             width: 42px; label: Tokens.rtl ? "ملف" : "File";
             trigger => { file-menu.show(); }
             Text { text: parent.label; color: Tokens.ink; font-size: 14px; horizontal-alignment: center; vertical-alignment: center; }
             file-menu := PopupWindow {
-                y: 30px; width: 198px; height: 116px;
+                y: 30px; width: 198px; height: 152px;
                 Rectangle { background: Tokens.panel; border-color: Tokens.border-card; border-width: 1px; }
                 VerticalLayout {
                     padding: 4px;
-                    for id in [0,45,1]: Button {
+                    for id in [48,0,45,1]: Button {
                         height: 36px; width: 190px;
                         label: Tokens.rtl ? root.commands[id].ar : root.commands[id].en;
                         trigger => { file-menu.close(); root.command(id); }

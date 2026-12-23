@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Signed in-app self-update controller for Nosos, built on `maktab_kit::update`.
 //!
-//! Connects both `ViewerWindow` and `EditorWindow` to:
+//! Connects `EditorWindow` to:
 //! - Manual "Check for updates" from the command palette and banner retry button
 //! - Quiet background scheduled checks respecting `maktab_kit::update::schedule`
 //! - Safe install handoff that blocks when the active editor document has unsaved edits
 
-use crate::{EditorWindow, UpdatePhase, ViewerWindow};
+use crate::{EditorWindow, UpdatePhase};
 use maktab_kit::update::{
     awake, clock, decode_hex, random_sample, recover_interrupted_install, verifying_key_from_bytes,
     AuthenticodePolicy, Gate, Lang, Recheck, StagedUpdate, StatusState, TransferCause,
@@ -16,7 +16,7 @@ pub use maktab_kit::update::{
     path_is_inside_dir, scan_install_dir_safety, InstallDirSafety, MAX_INSTALL_SCAN_DEPTH,
     MAX_INSTALL_SCAN_ENTRIES,
 };
-use slint::{CloseRequestResponse, ComponentHandle};
+use slint::ComponentHandle;
 use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
@@ -332,7 +332,7 @@ fn format_manual_reopen_after_update(lang: Lang) -> String {
     }
 }
 
-/// Pure UI projection applied to `UpdateBanner` on `ViewerWindow` / `EditorWindow`.
+/// Pure UI projection applied to `UpdateBanner` on `EditorWindow`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BannerView {
     pub phase: UpdatePhase,
@@ -1062,42 +1062,6 @@ trait UpdateHost: ComponentHandle + 'static {
     fn on_retry_update_action(&self, f: impl FnMut() + 'static);
     fn on_install_update_action(&self, f: impl FnMut() + 'static);
     fn on_dismiss_update_action(&self, f: impl FnMut() + 'static);
-}
-
-impl UpdateHost for ViewerWindow {
-    fn is_rtl(&self) -> bool {
-        self.get_rtl()
-    }
-    fn is_dirty(&self) -> bool {
-        false
-    }
-    fn is_composing(&self) -> bool {
-        false
-    }
-    fn flush_before_update(&self) -> bool {
-        true
-    }
-    fn set_installing(&self, installing: bool) {
-        self.set_update_installing(installing);
-    }
-    fn apply_update_banner(&self, view: &BannerView) {
-        self.set_update_phase(view.phase);
-        self.set_update_message(view.message.as_str().into());
-        self.set_update_version(view.version.as_str().into());
-        self.set_update_busy(view.busy);
-    }
-    fn on_check_updates_action(&self, f: impl FnMut() + 'static) {
-        self.on_check_updates(f);
-    }
-    fn on_retry_update_action(&self, f: impl FnMut() + 'static) {
-        self.on_retry_update(f);
-    }
-    fn on_install_update_action(&self, f: impl FnMut() + 'static) {
-        self.on_install_update(f);
-    }
-    fn on_dismiss_update_action(&self, f: impl FnMut() + 'static) {
-        self.on_dismiss_update(f);
-    }
 }
 
 impl UpdateHost for EditorWindow {
@@ -1931,120 +1895,6 @@ fn attach_host<W: UpdateHost>(
         open_document_path,
         Arc::new(ProductionUpdateBackend::new()),
     ))
-}
-
-type OpenDocSlot = Arc<Mutex<Option<PathBuf>>>;
-
-thread_local! {
-    static VIEWER_DOC_PATHS: RefCell<Vec<(usize, OpenDocSlot)>> =
-        const { RefCell::new(Vec::new()) };
-}
-
-fn viewer_window_key(ui: &ViewerWindow) -> usize {
-    std::ptr::from_ref(ui.window()) as usize
-}
-
-fn register_viewer_doc_path(ui: &ViewerWindow, slot: OpenDocSlot) {
-    let key = viewer_window_key(ui);
-    VIEWER_DOC_PATHS.with(|table| {
-        let mut entries = table.borrow_mut();
-        entries.retain(|(k, _)| *k != key);
-        entries.push((key, slot));
-    });
-}
-
-fn unregister_viewer_doc_path(key: usize, slot: &OpenDocSlot) {
-    VIEWER_DOC_PATHS.with(|table| {
-        table
-            .borrow_mut()
-            .retain(|(k, s)| *k != key || !Arc::ptr_eq(s, slot));
-    });
-}
-
-/// Updates the open document path tracked by an attached [`ViewerWindow`]
-/// updater runtime (for example, when a document is opened from the welcome
-/// state).
-pub fn set_viewer_document_path(ui: &ViewerWindow, document_path: Option<PathBuf>) {
-    let key = viewer_window_key(ui);
-    let slot = VIEWER_DOC_PATHS.with(|table| {
-        table
-            .borrow()
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, s)| s.clone())
-    });
-    if let Some(slot) = slot {
-        if let Ok(mut guard) = slot.lock() {
-            *guard = document_path;
-        }
-    }
-}
-
-struct ViewerDocPathGuard {
-    key: usize,
-    slot: Arc<Mutex<Option<PathBuf>>>,
-}
-
-impl Drop for ViewerDocPathGuard {
-    fn drop(&mut self) {
-        unregister_viewer_doc_path(self.key, &self.slot);
-    }
-}
-
-fn install_viewer_close_guard(
-    ui: &ViewerWindow,
-    installing_flag: Arc<AtomicBool>,
-    open_document_path: Arc<Mutex<Option<PathBuf>>>,
-    handle: UpdateHandle,
-) {
-    let weak = ui.as_weak();
-    let key = viewer_window_key(ui);
-    register_viewer_doc_path(ui, open_document_path.clone());
-    let doc_guard = ViewerDocPathGuard {
-        key,
-        slot: open_document_path,
-    };
-    ui.window().on_close_requested(move || {
-        if installing_flag.load(Ordering::SeqCst)
-            || weak.upgrade().is_some_and(|ui| ui.get_update_installing())
-        {
-            tracing::debug!("blocked viewer close while update installation is in progress");
-            return CloseRequestResponse::KeepWindowShown;
-        }
-        unregister_viewer_doc_path(doc_guard.key, &doc_guard.slot);
-        handle.shutdown();
-        CloseRequestResponse::HideWindow
-    });
-}
-
-/// Attaches the signed in-app updater to a [`ViewerWindow`].
-pub(crate) fn attach_viewer(ui: &ViewerWindow, document_path: Option<PathBuf>) {
-    let installing_flag = Arc::new(AtomicBool::new(false));
-    let open_document_path = Arc::new(Mutex::new(document_path));
-    if let Some(handle) = attach_host(ui, installing_flag.clone(), open_document_path.clone()) {
-        install_viewer_close_guard(ui, installing_flag, open_document_path, handle);
-    }
-}
-
-/// Attaches a custom [`UpdateBackend`] to a [`ViewerWindow`] for integration testing.
-pub fn attach_viewer_with_backend(
-    ui: &ViewerWindow,
-    config: UpdateConfig,
-    installed: bool,
-    document_path: Option<PathBuf>,
-    backend: Arc<dyn UpdateBackend>,
-) {
-    let installing_flag = Arc::new(AtomicBool::new(false));
-    let open_document_path = Arc::new(Mutex::new(document_path));
-    let handle = attach_host_with_backend(
-        ui,
-        config,
-        installed,
-        installing_flag.clone(),
-        open_document_path.clone(),
-        backend,
-    );
-    install_viewer_close_guard(ui, installing_flag, open_document_path, handle);
 }
 
 /// Attaches the signed in-app updater to an [`EditorWindow`] and returns a

@@ -4,27 +4,31 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod picker;
 use maktab_kit::console;
-use nosos_slint::nosos_core::{
-    self,
-    edit::EditSession,
-    write::{export_text_with_options, save_docx_atomic, write_bytes_atomic, ExportFormat},
+use nosos_slint::{
+    desktop,
+    nosos_core::{
+        self,
+        edit::EditSession,
+        write::{export_text_with_options, save_docx_atomic, write_bytes_atomic, ExportFormat},
+    },
+    Desktop, EditorController, EditorWindow,
 };
 use slint::ComponentHandle;
 use std::{
+    cell::RefCell,
     ffi::OsString,
-    fs::File,
-    io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
+    rc::Rc,
 };
 /// The name of the app, for the title of a message box.
 const APP: &str = "Nosos · نصوص";
-const USAGE: &str = "usage: nosos [--lang=ar|en] [document.docx|document.odt]
-       nosos edit [--lang=ar|en] [--attachment] [file]
+const USAGE: &str = "usage: nosos [--lang=ar|en] [--attachment] [document.docx|document.odt]
        nosos new [--rtl|--ltr] [--force] <out.docx>
        nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]
 
-With no document, the viewer opens on its welcome state.";
+With no document, a blank one opens. --attachment says that the file is a copy
+that does not last: it is not saved over.";
 /// Whether a language tag such as `ar_EG.UTF-8` or `en-GB` is Arabic. `None`
 /// when the tag names no language.
 fn arabic(tag: &str) -> Option<bool> {
@@ -99,14 +103,6 @@ mod frame {
         });
     }
 }
-fn read_bounded(path: &Path) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let mut bytes = vec![];
-    File::open(path)?
-        .take((32 << 20) + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 const INSTALL_DIR_CLI_REFUSAL: &str = "refusing to write inside the Nosos installation folder because updates replace it; choose another folder";
 
 fn reject_install_dir_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -190,7 +186,7 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ref out) = output {
         reject_install_dir_output(out)?;
     }
-    let bytes = read_bounded(&input)?;
+    let bytes = desktop::read(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
     let exported =
         export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
@@ -212,82 +208,6 @@ fn parse_export_format(val: &str) -> Result<ExportFormat, Box<dyn std::error::Er
     }
 }
 
-/// The document at this path, laid out for the viewer.
-fn load(path: &Path) -> Result<nosos_slint::Session, String> {
-    let bytes = read_bounded(path).map_err(|error| error.to_string())?;
-    paginate(bytes)
-}
-
-/// Parses and lays out a document off the thread of the interface.
-fn paginate(bytes: Vec<u8>) -> Result<nosos_slint::Session, String> {
-    std::thread::spawn(move || nosos_slint::Session::open(&bytes))
-        .join()
-        .map_err(|_| "document worker failed".to_owned())?
-        .map_err(|error| error.to_owned())
-}
-
-/// The name of the file, for the title bar.
-fn title(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-/// The path typed in the welcome state, without the quotes that "Copy as
-/// path" puts around it. `None` when nothing was typed.
-fn typed(text: &str) -> Option<PathBuf> {
-    let path = text.trim().trim_matches('"').trim();
-    (!path.is_empty()).then(|| PathBuf::from(path))
-}
-
-/// The viewer with no document: the welcome state. Its Open action shows
-/// the document the user types or picks in the same window.
-fn welcome() -> Result<nosos_slint::ViewerWindow, slint::PlatformError> {
-    let win = nosos_slint::welcome()?;
-    win.set_can_browse(picker::AVAILABLE);
-    opens(&win, picker::pick, load);
-    Ok(win)
-}
-
-/// Connects the Open action of the welcome state. `pick` asks the user for
-/// a document when no path was typed, in Arabic or English; `load` reads
-/// and lays out the document, on a worker.
-fn opens(
-    win: &nosos_slint::ViewerWindow,
-    pick: impl Fn(bool) -> Option<PathBuf> + 'static,
-    load: impl Fn(&Path) -> Result<nosos_slint::Session, String> + Send + Sync + 'static,
-) {
-    let load = std::sync::Arc::new(load);
-    let weak = win.as_weak();
-    win.on_open_file(move |text| {
-        let Some(win) = weak.upgrade() else { return };
-        if win.get_opening() {
-            return;
-        }
-        let Some(path) = typed(&text).or_else(|| pick(win.get_rtl())) else {
-            return;
-        };
-        // Reading and laying out a long document takes a while: a worker
-        // does it, and the window stays alive, saying that it is opening.
-        win.set_error_text("".into());
-        win.set_opening(true);
-        let (weak, load) = (win.as_weak(), load.clone());
-        std::thread::spawn(move || {
-            let loaded = load(&path);
-            let _ = weak.upgrade_in_event_loop(move |win| {
-                win.set_opening(false);
-                match loaded {
-                    Ok(session) => {
-                        win.set_doc_title(title(&path).into());
-                        nosos_slint::show_with_path(&win, session, path);
-                    }
-                    Err(error) => win.set_error_text(error.into()),
-                }
-            });
-        });
-    });
-}
-
 /// What the arguments ask for, when it is not a command of the terminal.
 #[derive(Debug, PartialEq)]
 enum Start {
@@ -295,22 +215,17 @@ enum Start {
     Edit(Option<PathBuf>),
     /// The editor, on a copy that is not saved over, such as a mail attachment.
     EditCopy(PathBuf),
-    /// The viewer, on this document.
-    View(PathBuf),
-    /// The viewer with no document: the welcome state.
-    Welcome,
 }
 
 /// Reads the arguments of a start of the window: what to open, and the
-/// language asked for with `--lang`.
+/// language asked for with `--lang`. `edit` and `--edit`, which used to ask
+/// for the editor, are still accepted and change nothing.
 fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
-    let mut edit = false;
     let mut copy = false;
     let mut path = None;
     let mut language = None;
     for arg in args {
         if arg == "--edit" || (arg == "edit" && path.is_none()) {
-            edit = true;
             continue;
         }
         if arg == "--attachment" {
@@ -323,11 +238,9 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
             None => return Err("expected one input document"),
         }
     }
-    let start = match (edit, path) {
-        (true, Some(path)) if copy => Start::EditCopy(path),
-        (true, path) => Start::Edit(path),
-        (false, Some(path)) => Start::View(path),
-        (false, None) => Start::Welcome,
+    let start = match path {
+        Some(path) if copy => Start::EditCopy(path),
+        path => Start::Edit(path),
     };
     Ok((start, language))
 }
@@ -368,35 +281,58 @@ fn main() -> ExitCode {
     }
 }
 
-/// The editor, on the file at `path` or on a blank document. `copy` says that
-/// the file is one that does not last, and is not to be saved over.
-fn edit(
-    path: Option<PathBuf>,
-    copy: bool,
+/// The window of the app, with the editor in it.
+struct Opened {
+    window: EditorWindow,
+    // It is held for as long as the window is open: it keeps the timer.
+    controller: Rc<RefCell<EditorController>>,
+}
+
+/// Opens the window on what the start asks for. A file that is there but
+/// cannot be shown gives a blank document and a notice that says why.
+/// Unsaved work found in the folder `recovery` is offered first.
+fn open(
+    start: Start,
     rtl: bool,
     recovery: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Opened, Box<dyn std::error::Error>> {
+    let (path, copy) = match start {
+        Start::Edit(path) => (path, false),
+        Start::EditCopy(path) => (Some(path), true),
+    };
+    let mut controller = match path {
+        Some(path) => {
+            let bytes = desktop::read(&path)?;
+            EditSession::open(&bytes)
+                .and_then(|edit| EditorController::for_file(edit, path.clone(), &bytes, copy))
+                .or_else(|error| EditorController::refused(rtl, &path, error))?
+        }
+        None => EditorController::new(EditSession::new_blank(rtl), None)?,
+    }
+    .with_desktop(Desktop {
+        pick: picker::AVAILABLE.then_some(picker::pick),
+        ..Desktop::default()
+    });
+    if let Some(folder) = recovery {
+        controller = controller.with_recovery(folder);
+    }
+    let window = EditorWindow::new()?;
+    window.set_ui_rtl(rtl);
+    let controller = controller.attach(&window);
+    Ok(Opened { window, controller })
+}
+
+fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    let (start, language) = start(args)?;
     // Tracked changes made here are recorded under the name the user chose,
     // and under Word's "Author" until they choose one: the name they log in
     // with is never written into their files without being asked.
     if let Some(folder) = nosos_slint::settings_folder() {
         nosos_core::edit::set_author(&nosos_slint::author(&folder))
     }
-    let mut controller = match path {
-        Some(path) => {
-            let bytes = read_bounded(&path)?;
-            let session = EditSession::open(&bytes)?;
-            nosos_slint::EditorController::for_file(session, path, &bytes, copy)?
-        }
-        None => nosos_slint::EditorController::new(EditSession::new_blank(rtl), None)?,
-    };
-    if let Some(folder) = recovery {
-        controller = controller.with_recovery(folder);
-    }
-    let window = nosos_slint::EditorWindow::new()?;
-    window.set_ui_rtl(rtl);
-    // It is held for as long as the window is open: it keeps the timer.
-    let controller = controller.attach(&window);
+    let recovery = nosos_slint::recovery_folder();
+    let rtl = interface_is_arabic(language.as_deref());
+    let Opened { window, controller } = open(start, rtl, recovery.as_deref())?;
     frame::shadow(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
@@ -407,162 +343,97 @@ fn edit(
     Ok(())
 }
 
-fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    let (start, language) = start(args)?;
-    let rtl = interface_is_arabic(language.as_deref());
-    let recovery = nosos_slint::recovery_folder();
-    // Work left by a crash is offered first, before another document is open.
-    let left = |folder: &PathBuf| !nosos_slint::recovered(folder).is_empty();
-    let win = match start {
-        Start::Edit(path) => return edit(path, false, rtl, recovery.as_deref()),
-        Start::EditCopy(path) => return edit(Some(path), true, rtl, recovery.as_deref()),
-        Start::Welcome if recovery.as_ref().is_some_and(left) => {
-            return edit(None, false, rtl, recovery.as_deref())
-        }
-        Start::View(path) => {
-            let bytes = read_bounded(&path)?;
-            let win = match paginate(bytes) {
-                Ok(session) => nosos_slint::window_with_path(session, Some(path.clone()))?,
-                Err(e) => {
-                    let w = nosos_slint::ViewerWindow::new()?;
-                    nosos_slint::attach_chrome_with_path(&w, Some(path.clone()));
-                    w.set_error_text(e.into());
-                    w
-                }
-            };
-            win.set_doc_title(title(&path).into());
-            win
-        }
-        Start::Welcome => welcome()?,
-    };
-    win.set_rtl(rtl);
-    frame::shadow(&win);
-    win.on_link(|url| println!("Link selected: {url:?}"));
-    // The window outlives the terminal the app was started from.
-    console::detach();
-    win.run()?;
-    Ok(())
-}
-
 #[test]
-fn no_document_starts_the_welcome_state() {
+fn every_start_opens_the_editor() {
     let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-    assert_eq!(start(os(&[])), Ok((Start::Welcome, None)));
+    let edit = |path: &str| Start::Edit(Some(path.into()));
+    // The shortcut, and a file that is opened.
+    assert_eq!(start(os(&[])), Ok((Start::Edit(None), None)));
     assert_eq!(
         start(os(&["--lang=ar"])),
-        Ok((Start::Welcome, Some("ar".into())))
+        Ok((Start::Edit(None), Some("ar".into())))
     );
-    assert_eq!(
-        start(os(&["a.docx"])),
-        Ok((Start::View("a.docx".into()), None))
-    );
+    assert_eq!(start(os(&["a.docx"])), Ok((edit("a.docx"), None)));
+    // What asked for the editor before still does.
     assert_eq!(start(os(&["edit"])), Ok((Start::Edit(None), None)));
-    assert_eq!(
-        start(os(&["--edit", "a.docx"])),
-        Ok((Start::Edit(Some("a.docx".into())), None))
-    );
-    assert_eq!(
-        start(os(&["edit", "--attachment", "a.docx"])),
-        Ok((Start::EditCopy("a.docx".into()), None))
-    );
+    assert_eq!(start(os(&["--edit", "a.docx"])), Ok((edit("a.docx"), None)));
+    // An attachment is a copy, with or without `edit`.
+    for args in [
+        &["edit", "--attachment", "a.docx"][..],
+        &["--attachment", "a.docx"],
+        &["a.docx", "--attachment"],
+    ] {
+        assert_eq!(
+            start(os(args)),
+            Ok((Start::EditCopy("a.docx".into()), None))
+        );
+    }
     assert!(start(os(&["a.docx", "b.docx"])).is_err());
 }
 
-/// The Open action hands the document to a worker and returns: the window
-/// stays alive while a long document is read. Until the worker is done the
-/// action is refused, and the document reaches the window on its own thread.
+/// Starts the app the way the shortcut and an opened file do, up to the
+/// window, and closes it.
 #[test]
-fn the_open_action_does_not_wait_for_the_document() {
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
+    use slint::platform::WindowEvent;
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let recovery = dir.join("recovery");
+    let documents = dir.join("documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let path = documents.join("report.docx");
+    run_cli_new(&[path.as_os_str().to_os_string()]).unwrap();
+    let odd = documents.join("odd.docx");
+    std::fs::write(&odd, b"not a document").unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let start_with = |args: &[&std::ffi::OsStr]| {
+        let args = args.iter().map(|a| a.to_os_string()).collect();
+        open(start(args).unwrap().0, false, Some(&recovery)).unwrap()
     };
-    use std::time::{Duration, Instant};
-
-    i_slint_backend_testing::init_integration_test_with_system_time();
-    // Runs what is queued on the event loop, and returns.
-    let pump = || {
-        slint::quit_event_loop().unwrap();
-        slint::run_event_loop().unwrap();
-    };
-    let win = nosos_slint::welcome().unwrap();
-    win.show().unwrap();
-    // The loader waits here until the test lets it go.
-    let (release, gate) = mpsc::channel::<()>();
-    let gate = Mutex::new(gate);
-    let loads = Arc::new(AtomicUsize::new(0));
-    let (counted, picks) = (loads.clone(), Arc::new(AtomicUsize::new(0)));
-    let picked = picks.clone();
-    opens(
-        &win,
-        move |_| {
-            picked.fetch_add(1, Ordering::SeqCst);
-            None
-        },
-        move |path| {
-            counted.fetch_add(1, Ordering::SeqCst);
-            let _ = gate.lock().unwrap().recv();
-            if path.ends_with("broken.docx") {
-                return Err("not a document".to_owned());
-            }
-            nosos_slint::Session::from_edit_session(&EditSession::new_blank(false))
-                .map_err(str::to_owned)
-        },
-    );
-    let wait = |win: &nosos_slint::ViewerWindow| {
-        let started = Instant::now();
-        while win.get_opening() {
-            assert!(
-                started.elapsed() < Duration::from_secs(60),
-                "the document never reached the window"
-            );
-            pump();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    let close = |app: Opened| {
+        app.window
+            .window()
+            .dispatch_event(WindowEvent::CloseRequested);
+        assert_eq!(app.window.get_dialog(), "", "closing asked something");
+        assert!(!app.window.window().is_visible());
+        app.controller.borrow_mut().closed();
     };
 
-    // The action returns while the loader still waits: nothing was blocked.
-    win.invoke_open_file("broken.docx".into());
-    assert!(win.get_opening());
-    assert!(win.get_welcome());
-    // A second request is refused while the first is being read.
-    win.invoke_open_file("other.docx".into());
-    release.send(()).unwrap();
-    wait(&win);
-    // The failure is shown, and the welcome state stays for another try.
-    assert_eq!(win.get_error_text(), "not a document");
-    assert!(win.get_welcome());
+    let app = start_with(&[]);
+    app.window.show().unwrap();
+    let state = app.window.get_state();
+    assert_eq!((state.name.as_str(), state.pages), ("Untitled", 1));
+    assert!(!state.dirty && !state.read_only);
+    assert_eq!(app.window.get_notice(), "");
+    close(app);
 
-    win.invoke_open_file("  \"report.docx\" ".into());
-    assert!(win.get_opening());
-    assert_eq!(win.get_error_text(), "");
-    win.invoke_open_file("other.docx".into());
-    release.send(()).unwrap();
-    wait(&win);
-    assert!(!win.get_welcome());
-    assert_eq!(win.get_doc_title(), "report.docx");
-    assert!(win.get_pages() >= 1);
-
-    // A loader started by a refused request would be counted by now.
-    for _ in 0..20 {
-        pump();
-        std::thread::sleep(Duration::from_millis(5));
+    for args in [
+        &[path.as_os_str()][..],
+        &["edit".as_ref(), path.as_os_str()],
+    ] {
+        let app = start_with(args);
+        app.window.show().unwrap();
+        let state = app.window.get_state();
+        assert_eq!(state.name, "report.docx");
+        assert!(state.stored && !state.dirty && !state.read_only);
+        close(app);
     }
-    assert_eq!(loads.load(Ordering::SeqCst), 2);
-    // A path was typed each time: the picker was never asked.
-    assert_eq!(picks.load(Ordering::SeqCst), 0);
-    win.hide().unwrap();
-}
 
-#[test]
-fn a_typed_path_loses_its_quotes() {
-    assert_eq!(typed(""), None);
-    assert_eq!(typed("  \"\" "), None);
-    assert_eq!(typed(" report.docx "), Some("report.docx".into()));
-    assert_eq!(
-        typed("\"C:\\My files\\report.docx\""),
-        Some("C:\\My files\\report.docx".into())
-    );
+    // A file that is no document: the editor says so, and it stays as it was.
+    let app = start_with(&[odd.as_os_str()]);
+    app.window.show().unwrap();
+    assert_eq!(app.window.get_state().name, "Untitled");
+    assert!(app.window.get_notice().contains("odd.docx"));
+    close(app);
+
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), time);
+    assert_eq!(std::fs::read(&odd).unwrap(), b"not a document");
+    assert_eq!(std::fs::read_dir(&documents).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&recovery).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
