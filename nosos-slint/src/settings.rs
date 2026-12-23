@@ -9,6 +9,9 @@ use std::{
 
 /// The file the author name is kept in.
 const AUTHOR: &str = "author.txt";
+/// The file the choice of the page is kept in: the number of the shade, less
+/// than zero while the page is white.
+const PAGE: &str = "page-view";
 /// The longest author name kept, in characters.
 const LONGEST: usize = 255;
 /// The author name could not be kept.
@@ -17,6 +20,68 @@ pub(crate) const AUTHOR_NOT_KEPT: &str = "the author name cannot be kept";
 /// The folder the app keeps the user's choices in, for this user only.
 pub fn settings_folder() -> Option<PathBuf> {
     Some(crate::recovery_folder()?.parent()?.to_owned())
+}
+
+fn read_page_view(file: &Path) -> Option<i32> {
+    let choice: i32 = fs::read_to_string(file).ok()?.trim().parse().ok()?;
+    maktab_kit::paper::theme(choice.checked_abs()?).map(|_| choice)
+}
+
+/// The page the user chose. `None` when they never did.
+pub(crate) fn page_view(folder: &Path) -> Option<i32> {
+    read_page_view(&folder.join(PAGE))
+}
+
+pub(crate) fn set_page_view(folder: &Path, choice: i32) -> Result<()> {
+    const NOT_KEPT: &str = "the page view cannot be kept";
+    fs::create_dir_all(folder).map_err(|_| NOT_KEPT)?;
+    write_bytes_atomic(
+        choice.to_string().as_bytes(),
+        &folder.join(PAGE),
+        None,
+        true,
+    )
+    .map_err(|_| NOT_KEPT)
+}
+
+/// Up to 0.1.29 the choice of the page was kept in the folder for settings of
+/// the system, outside that of the app. Bring it into `folder`, once.
+pub fn move_page_view(folder: &Path) {
+    let var = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let old = if cfg!(windows) {
+        var("APPDATA")
+    } else {
+        var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
+    };
+    if let Some(old) = old {
+        move_page_view_from(&old, folder);
+    }
+}
+
+fn move_page_view_from(settings: &Path, folder: &Path) {
+    let suite = settings.join("Maktab");
+    let app = suite.join("Nosos");
+    let file = app.join(PAGE);
+    if !file.is_file() {
+        return;
+    }
+    // What was chosen since counts.
+    if page_view(folder).is_none() {
+        if let Some(choice) = read_page_view(&file) {
+            if set_page_view(folder, choice).is_err() {
+                return;
+            }
+        }
+    }
+    let _ = fs::remove_file(&file);
+    // Each goes only when nothing else is in it.
+    if fs::remove_dir(&app).is_ok() {
+        let _ = fs::remove_dir(&suite);
+    }
 }
 
 /// The name tracked changes made here are recorded under, as the user
@@ -132,5 +197,51 @@ pub(crate) fn set_spelling_off(folder: &Path, off: bool) -> Result<()> {
         fs::remove_file(path).map_err(|_| SPELLING_NOT_KEPT)
     } else {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_view_moves_into_the_folder_of_the_app_once() {
+        let root = std::env::temp_dir().join(format!("nosos-page-view-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (old, new) = (root.join("Roaming"), root.join("Local").join("Nosos"));
+        let suite = old.join("Maktab");
+        let file = suite.join("Nosos").join("page-view");
+        let keep = |choice: &str| {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, choice).unwrap();
+        };
+        // Nothing was chosen: nothing is made.
+        move_page_view_from(&old, &new);
+        assert_eq!(page_view(&new), None);
+        assert!(!new.exists());
+        // White stays white, and nothing is left behind.
+        keep("-2");
+        move_page_view_from(&old, &new);
+        assert_eq!(page_view(&new), Some(-2));
+        assert!(!suite.exists() && old.exists());
+        // An older version wrote again. The choice made here counts, and what
+        // other apps keep there stays.
+        keep("1");
+        fs::create_dir_all(suite.join("Shared")).unwrap();
+        set_page_view(&new, 3).unwrap();
+        move_page_view_from(&old, &new);
+        assert_eq!(page_view(&new), Some(3));
+        assert!(!file.exists() && suite.join("Shared").exists());
+        // What is no choice is none.
+        for text in ["", "9", "-9", "white", "-2147483648"] {
+            fs::write(new.join(PAGE), text).unwrap();
+            assert_eq!(page_view(&new), None, "{text}");
+        }
+        // Where nothing can be written the old one stays.
+        keep("2");
+        fs::write(root.join("blocked"), "").unwrap();
+        move_page_view_from(&old, &root.join("blocked"));
+        assert!(file.exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 }

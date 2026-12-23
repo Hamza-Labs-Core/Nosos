@@ -633,7 +633,9 @@ fn shifted_shortcuts_work_on_an_arabic_keyboard() {
     assert_ne!(editor.borrow().session().full_text(), typed);
     shifted("~");
     assert_eq!(editor.borrow().session().full_text(), typed);
-    // The white page and the dark one, with the 9.
+    // The white page and the dark one, with the 9. The kit asks the system
+    // which key types ")", and the keyboard here may be an English one.
+    ui.global::<PageView>().on_is_nine(|text, _| text == ")");
     let page = || ui.global::<PageView>().get_active();
     let before = page();
     shifted(")");
