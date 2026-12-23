@@ -1055,7 +1055,7 @@ impl EditorController {
                 }
                 let apart = editor
                     .page_command(&ui, &cmd, &arg)
-                    .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
+                    .or_else(|| editor.spelling_command(&cmd, &arg));
                 let error = match apart {
                     Some(result) => result.err(),
                     None => editor

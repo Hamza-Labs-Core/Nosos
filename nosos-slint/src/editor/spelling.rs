@@ -471,12 +471,7 @@ impl EditorController {
     }
 
     /// The commands about spelling. Gives nothing for the others.
-    pub(super) fn spelling_command(
-        &mut self,
-        ui: &EditorWindow,
-        cmd: &str,
-        arg: &str,
-    ) -> Option<Result<()>> {
+    pub(super) fn spelling_command(&mut self, cmd: &str, arg: &str) -> Option<Result<()>> {
         self.spelling.typing = matches!(cmd, "text" | "commit" | "backspace" | "delete");
         if !cmd.starts_with("spelling") {
             return None;
