@@ -100,11 +100,11 @@ fn editor() -> EditorWindow {
 }
 
 const EDITOR_EN: &[&str] = &[
-    "Undo (Ctrl+Z)",
-    "Redo (Ctrl+Y)",
-    "Bold (Ctrl+B)",
-    "Italic (Ctrl+I)",
-    "Underline (Ctrl+U)",
+    "Undo",
+    "Redo",
+    "Bold",
+    "Italic",
+    "Underline",
     "Strikethrough",
     "Align start",
     "Center",
@@ -115,7 +115,7 @@ const EDITOR_EN: &[&str] = &[
     "Bulleted list",
     "Numbered list",
     "Insert table",
-    "Page break (Ctrl+Enter)",
+    "Page break",
     "Export",
     "Outline",
     "Pages",
@@ -126,11 +126,11 @@ const EDITOR_EN: &[&str] = &[
 ];
 
 const EDITOR_AR: &[&str] = &[
-    "تراجع (Ctrl+Z)",
-    "إعادة (Ctrl+Y)",
-    "غامق (Ctrl+B)",
-    "مائل (Ctrl+I)",
-    "تسطير (Ctrl+U)",
+    "تراجع",
+    "إعادة",
+    "غامق",
+    "مائل",
+    "تسطير",
     "يتوسطه خط",
     "محاذاة إلى البداية",
     "توسيط",
@@ -141,7 +141,7 @@ const EDITOR_AR: &[&str] = &[
     "قائمة نقطية",
     "قائمة مرقمة",
     "إدراج جدول",
-    "فاصل صفحة (Ctrl+Enter)",
+    "فاصل صفحة",
     "تصدير",
     "المخطط",
     "الصفحات",
@@ -160,7 +160,7 @@ fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
             button(ui.window(), label);
         }
     }
-    // The dialogs: Cancel is an icon, the main action keeps its label.
+    // The buttons of a dialog keep their words.
     ui.invoke_dispatch("export".into(), "".into());
     button(ui.window(), "Cancel");
     button(ui.window(), "Export");
@@ -173,6 +173,62 @@ fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
     ui.hide().unwrap();
 }
 
+/// The words drawn on the button.
+fn words(window: &slint::Window, label: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    button(window, label).visit_descendants(|item| {
+        if let Some(text) = item.downcast::<i_slint_core::items::ComplexText>() {
+            words.push(text.as_pin_ref().text().to_string());
+        }
+        if let Some(text) = item.downcast::<i_slint_core::items::SimpleText>() {
+            words.push(text.as_pin_ref().text().to_string());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    words.retain(|text| !text.is_empty());
+    words
+}
+
+#[test]
+fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
+    let ui = editor();
+    ui.set_more_open(true);
+    ui.set_dark(true);
+    // Something to undo: a disabled button takes no focus.
+    ui.invoke_dispatch("text".into(), "a".into());
+    for rtl in [false, true] {
+        ui.set_ui_rtl(rtl);
+        for (en, ar) in [
+            ("File", "ملف"),
+            ("Save", "حفظ"),
+            ("White page", "صفحة بيضاء"),
+            ("Page view", "عرض الصفحة"),
+            ("More", "المزيد"),
+            ("Export", "تصدير"),
+            ("Undo", "تراجع"),
+            ("Bold", "غامق"),
+            ("Save as", "حفظ باسم"),
+            ("Open a document", "فتح مستند"),
+            ("Find in document", "بحث في المستند"),
+        ] {
+            let label = if rtl { ar } else { en };
+            assert_eq!(
+                words(ui.window(), label),
+                Vec::<String>::new(),
+                "{label} is an icon"
+            );
+            focus(ui.window(), label);
+            assert_eq!(tip(&ui).as_deref(), Some(label));
+        }
+        // The choosers show their value, and their name as the tooltip.
+        let label = if rtl { "حجم الخط" } else { "Font size" };
+        assert!(!words(ui.window(), label).is_empty(), "{label}");
+        focus(ui.window(), label);
+        assert_eq!(tip(&ui).as_deref(), Some(label));
+    }
+    ui.hide().unwrap();
+}
+
 #[test]
 fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
     let ui = editor();
@@ -180,23 +236,23 @@ fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
     ui.set_ui_rtl(false);
     let delay = ui.global::<TooltipState>().get_delay() as u64;
 
-    hover(&ui, "Bold (Ctrl+B)");
+    hover(&ui, "Bold");
     wait(delay / 2);
     assert_eq!(tip(&ui), None, "no tooltip before the delay");
     wait(delay);
-    assert_eq!(tip(&ui).as_deref(), Some("Bold (Ctrl+B)"));
+    assert_eq!(tip(&ui).as_deref(), Some("Bold"));
     // On to the next button: one bubble, now for that button.
-    hover(&ui, "Italic (Ctrl+I)");
+    hover(&ui, "Italic");
     wait(delay + 50);
-    assert_eq!(tip(&ui).as_deref(), Some("Italic (Ctrl+I)"));
+    assert_eq!(tip(&ui).as_deref(), Some("Italic"));
     ui.window().dispatch_event(WindowEvent::PointerExited);
     wait(delay * 2);
     assert_eq!(tip(&ui), None, "the tooltip leaves with the pointer");
 
     // A disabled button still explains itself.
-    hover(&ui, "Redo (Ctrl+Y)");
+    hover(&ui, "Redo");
     wait(delay + 50);
-    assert_eq!(tip(&ui).as_deref(), Some("Redo (Ctrl+Y)"));
+    assert_eq!(tip(&ui).as_deref(), Some("Redo"));
     ui.window().dispatch_event(WindowEvent::PointerExited);
     wait(delay);
 
@@ -211,8 +267,8 @@ fn editor_tooltips_show_on_hover_after_the_delay_and_on_focus() {
 
     // In Arabic, the same in Arabic.
     ui.set_ui_rtl(true);
-    focus(ui.window(), "فاصل صفحة (Ctrl+Enter)");
-    assert_eq!(tip(&ui).as_deref(), Some("فاصل صفحة (Ctrl+Enter)"));
+    focus(ui.window(), "فاصل صفحة");
+    assert_eq!(tip(&ui).as_deref(), Some("فاصل صفحة"));
     ui.hide().unwrap();
 }
 
@@ -245,18 +301,18 @@ fn directional_icons_mirror_in_arabic_only() {
     let ui = editor();
     ui.set_more_open(true);
     ui.set_ui_rtl(false);
-    let undo = drawn(ui.window(), "Undo (Ctrl+Z)");
+    let undo = drawn(ui.window(), "Undo");
     let list = drawn(ui.window(), "Bulleted list");
-    let bold = drawn(ui.window(), "Bold (Ctrl+B)");
+    let bold = drawn(ui.window(), "Bold");
     ui.set_ui_rtl(true);
-    assert_ne!(drawn(ui.window(), "تراجع (Ctrl+Z)"), undo);
+    assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
-    assert_eq!(drawn(ui.window(), "غامق (Ctrl+B)"), bold);
+    assert_eq!(drawn(ui.window(), "غامق"), bold);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
-    let redo = drawn(ui.window(), "Redo (Ctrl+Y)");
+    let redo = drawn(ui.window(), "Redo");
     ui.set_ui_rtl(true);
-    assert_eq!(drawn(ui.window(), "تراجع (Ctrl+Z)"), redo);
+    assert_eq!(drawn(ui.window(), "تراجع"), redo);
     ui.hide().unwrap();
 }
 

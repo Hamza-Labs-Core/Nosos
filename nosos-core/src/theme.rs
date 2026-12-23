@@ -217,10 +217,6 @@ impl Theme {
     fn line(&self, n: Node<'_>) -> Option<Color> {
         self.pick(n, "color", ["themeColor", "themeTint", "themeShade"])
     }
-    /// The colour of a table border, or `None` for no border.
-    pub(crate) fn rule(&self, n: Node<'_>) -> Option<Color> {
-        (!matches!(attr(n, "val"), "nil" | "none")).then(|| self.line(n).unwrap_or([0; 3]))
-    }
     /// The colour of `w:shd`. A pattern is drawn as the even mix of its two
     /// colours that it looks like from reading distance.
     pub(crate) fn shading(&self, n: Node<'_>) -> Option<Color> {
@@ -250,8 +246,12 @@ impl Theme {
             (f32::from(under[i]) + (f32::from(over[i]) - f32::from(under[i])) * part).round() as u8
         }))
     }
-    /// One side of `w:pBdr`, or `None` for no line there.
+    /// One side of the border of a paragraph, a table or a cell, or `None` for
+    /// no line there.
     pub(crate) fn border(&self, n: Node<'_>) -> Option<Border> {
+        if matches!(attr(n, "val"), "nil" | "none") {
+            return None;
+        }
         let size = |k: &str| {
             attr(n, k)
                 .parse::<f32>()
@@ -259,7 +259,7 @@ impl Theme {
                 .filter(|v| v.is_finite() && *v >= 0.)
         };
         Some(Border {
-            color: self.rule(n)?,
+            color: self.line(n).unwrap_or([0; 3]),
             width: (size("sz").unwrap_or(4.) / 8.).clamp(0.25, 12.),
             space: size("space").unwrap_or(0.).min(31.),
             style: match attr(n, "val") {

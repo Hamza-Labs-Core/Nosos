@@ -315,7 +315,7 @@ export component DocumentViewer inherits Rectangle {
                 padding-right: 10px;
                 alignment: stretch;
                 if root.rtl: IconButton { icon: AppIcons.info; text: "حول نصوص"; clicked => { root.about(); } }
-                if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if root.rtl: IconButton { icon: EditIcons.copy; text: "نسخ"; clicked => { root.copy(); } }
                 if root.rtl: IconButton { icon: AppIcons.zoom-out; text: "تصغير العرض"; clicked => { root.zoom-out(); } }
                 if root.rtl: IconButton { icon: NososIcons.fit-width; text: "ملاءمة العرض"; clicked => { root.zoom = 0; } }
                 if root.rtl: IconButton { icon: AppIcons.zoom-in; text: "تكبير العرض"; clicked => { root.zoom-in(); } }
@@ -332,7 +332,7 @@ export component DocumentViewer inherits Rectangle {
                 if !root.rtl: IconButton { icon: AppIcons.zoom-in; text: "Zoom in"; clicked => { root.zoom-in(); } }
                 if !root.rtl: IconButton { icon: NososIcons.fit-width; text: "Fit width"; clicked => { root.zoom = 0; } }
                 if !root.rtl: IconButton { icon: AppIcons.zoom-out; text: "Zoom out"; clicked => { root.zoom-out(); } }
-                if !root.rtl: IconButton { icon: EditIcons.copy; text: "Copy"; shortcut: "Ctrl+C"; clicked => { root.copy(); } }
+                if !root.rtl: IconButton { icon: EditIcons.copy; text: "Copy"; clicked => { root.copy(); } }
                 if !root.rtl: IconButton { icon: AppIcons.info; text: "About Nosos"; clicked => { root.about(); } }
             }
         }
@@ -542,7 +542,6 @@ export component DocumentViewer inherits Rectangle {
                         IconLabelButton {
                             icon: NososIcons.open;
                             label: root.rtl ? "فتح مستند…" : "Open a document…";
-                            shortcut: "Ctrl+O";
                             primary: true;
                             size: 32px;
                             enabled: !root.opening;
