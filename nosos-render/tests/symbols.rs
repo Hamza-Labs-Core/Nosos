@@ -203,6 +203,66 @@ fn an_edit_beside_a_sign_keeps_it_as_it_is_in_the_file() {
 }
 
 #[test]
+fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
+    let fonts =
+        |font: &str| format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr>"#);
+    let signs = fonts("Wingdings");
+    let styles = |default: &str| {
+        format!(
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{default}<w:style w:type="character" w:styleId="C">{signs}</w:style><w:style w:type="paragraph" w:styleId="P">{signs}</w:style></w:styles>"#
+        )
+    };
+    let arial = format!(
+        "<w:docDefaults><w:rPrDefault>{}</w:rPrDefault></w:docDefaults>",
+        fonts("Arial")
+    );
+    let run = |look: &str| format!("<w:r>{look}{}</w:r>", sym("Wingdings", "F0FC"));
+    for (body, font) in [
+        // The font of the run, of its style and of the paragraph's.
+        (run(&signs), "Arial"),
+        (run(r#"<w:rPr><w:rStyle w:val="C"/></w:rPr>"#), "Arial"),
+        (
+            format!(r#"<w:pPr><w:pStyle w:val="P"/></w:pPr>{}"#, run("")),
+            "Times New Roman",
+        ),
+    ] {
+        for default in ["", &arial] {
+            let source = package(&[
+                (
+                    "word/document.xml",
+                    format!(
+                        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>{body}</w:p></w:body></w:document>"#
+                    ),
+                ),
+                ("word/styles.xml", styles(default)),
+            ]);
+            let mut edit = EditSession::open(&source).unwrap();
+            assert_eq!(edit.paragraph_text(0).unwrap(), "✔");
+            edit.insert_text(DocPos::new(0, '✔'.len_utf8()), "J©", None, false)
+                .unwrap();
+            let saved = write_docx(edit.document()).unwrap();
+            let written = xml(&saved);
+            assert_eq!(written.matches(&sym("Wingdings", "F0FC")).count(), 1);
+            let font = if default.is_empty() {
+                "Times New Roman"
+            } else {
+                font
+            };
+            assert!(
+                written.contains(&format!(r#"w:ascii="{font}""#)),
+                "{written}"
+            );
+            for doc in [edit.document(), &parse(&saved).unwrap()] {
+                let glyphs = all(&layout(doc).unwrap().remove(0));
+                for (g, c) in glyphs.iter().zip(['✔', 'J', '©']) {
+                    assert!(glyph(g, c), "{c}: {written}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hyphens_that_are_typed_are_written_as_word_does() {
     for source in [None, Some(docx("<w:p><w:r><w:t>ab</w:t></w:r></w:p>"))] {
         let mut edit = match &source {

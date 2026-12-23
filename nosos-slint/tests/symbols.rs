@@ -2,7 +2,11 @@
 //! The window of symbols and Alt+X: a character is found by its name or code in
 //! both languages, inserted by keyboard, and among the recent ones after that.
 use nosos_slint::{
-    nosos_core::{edit::EditSession, write::write_docx},
+    nosos_core::{
+        edit::{fonts, DocPos, DocRange, EditSession, RunFormatPatch},
+        write::write_docx,
+        Block, SymbolFont,
+    },
     EditorController, EditorWindow, SymbolTile,
 };
 use slint::{
@@ -226,6 +230,42 @@ fn alt_x_turns_a_code_into_its_character_and_back() {
         "{}",
         ui.get_notice()
     );
+    ui.hide().unwrap();
+}
+
+#[test]
+fn a_symbol_in_text_of_a_symbol_font_is_the_one_that_was_chosen() {
+    let _turn = turn();
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "JJ00B1", None, false)
+        .unwrap();
+    let signs = RunFormatPatch {
+        font: Some("Wingdings".into()),
+        ..Default::default()
+    };
+    edit.apply_run_format(DocRange::new(DocPos::new(0, 0), DocPos::new(0, 6)), &signs)
+        .unwrap();
+    let (ui, editor) = show(edit);
+    send(&ui, "end", "");
+    // By its code, from the window, and in place of what is selected.
+    with_alt(&ui, "x");
+    send(&ui, "symbol-insert", "00A9");
+    ui.invoke_select_offsets(0, 1);
+    send(&ui, "symbol-insert", "00E9");
+    assert_eq!(text(&editor), "éJ±©");
+    let bytes = write_docx(editor.borrow().session().document()).unwrap();
+    for edit in [
+        editor.borrow().session(),
+        &EditSession::open(&bytes).unwrap(),
+    ] {
+        let Block::Paragraph(p) = &edit.document().blocks[0] else {
+            panic!()
+        };
+        for run in &p.runs {
+            let signs = SymbolFont::named(fonts(&run.format)[0]).is_some();
+            assert_eq!(signs, run.text == "J", "{}", run.text);
+        }
+    }
     ui.hide().unwrap();
 }
 

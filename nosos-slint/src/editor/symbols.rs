@@ -3,6 +3,7 @@
 //! Alt+X, which makes a character of its code and the other way round.
 use super::*;
 use crate::SymbolTile;
+use nosos_core::edit;
 use nosos_text::Font;
 use std::sync::LazyLock;
 
@@ -199,7 +200,7 @@ impl EditorController {
                 let code = u32::from_str_radix(arg, 16).ok();
                 let sign = code.and_then(char::from_u32).filter(|c| is_text(*c));
                 let sign = sign.ok_or(NO_CODE)?;
-                self.replace_input(self.cursor.range, &sign.to_string(), false)?;
+                self.put_readable(self.cursor.range, &sign.to_string())?;
                 ui.set_dialog("".into());
                 self.symbols.recent.retain(|s| *s != sign);
                 self.symbols.recent.insert(0, sign);
@@ -293,7 +294,21 @@ impl EditorController {
             anchor: DocPos::new(start.block, from + at),
             focus: end,
         };
-        self.replace_input(range, &with, false)
+        self.put_readable(range, &with)
+    }
+
+    /// Put in a character that is meant as it is: in text set in Wingdings or
+    /// the like, it would be another sign.
+    fn put_readable(&mut self, range: DocRange, value: &str) -> Result<()> {
+        let mut look = self.run()?;
+        let around = self.paragraph()?.format.clone();
+        if !edit::readable_fonts(&mut look, edit::fonts(&around)) {
+            return self.replace_input(range, value, false);
+        }
+        let typing = self.typing.replace(look);
+        let done = self.replace_input(range, value, false);
+        self.typing = typing;
+        done
     }
 }
 

@@ -17,7 +17,7 @@ use crate::{
         is_safe_link, is_zero_list_id, script_name, shading_xml, table_xml, MAX_SAFE_RATIO,
         MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
-    Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section,
+    Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, SymbolFont,
 };
 pub(crate) mod pages;
 use std::{
@@ -1866,15 +1866,35 @@ impl<'a> Saver<'a> {
         }
         let mut fonts = vec![];
         let mut gone = vec![];
+        // Without a font of its own, text that is no longer in a font of signs
+        // needs a name to leave it: what Word uses where nothing is said.
+        let real: Arc<str> = "Times New Roman".into();
+        let named = |have: &str, want: &Arc<str>| {
+            if want.is_empty() && SymbolFont::named(have).is_some() {
+                real.clone()
+            } else {
+                want.clone()
+            }
+        };
         for (script, (changed, font, key, theme)) in [
-            (set!(font), &want.font, "ascii", "asciiTheme"),
+            (
+                set!(font),
+                named(&have.font, &want.font),
+                "ascii",
+                "asciiTheme",
+            ),
             (
                 set!(western_font),
-                &want.western_font,
+                named(&have.western_font, &want.western_font),
                 "hAnsi",
                 "hAnsiTheme",
             ),
-            (set!(cs_font), &want.cs_font, "cs", "cstheme"),
+            (
+                set!(cs_font),
+                named(&have.cs_font, &want.cs_font),
+                "cs",
+                "cstheme",
+            ),
         ]
         .into_iter()
         .enumerate()
@@ -1883,7 +1903,7 @@ impl<'a> Saver<'a> {
                 continue;
             }
             // A font the text still has from the theme keeps its name there.
-            match want.theme.as_ref().and_then(|t| t.font(script, font)) {
+            match want.theme.as_ref().and_then(|t| t.font(script, &font)) {
                 Some(name) => {
                     fonts.push((theme, name.to_owned()));
                     gone.push(key)

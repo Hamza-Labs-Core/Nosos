@@ -2,7 +2,7 @@
 //! Reversible rich-text document editing session (`EditSession`), addressing, and undo/redo journal.
 use crate::{
     Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Script,
-    Section,
+    Section, SymbolFont,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -2876,9 +2876,43 @@ fn lends_format(f: &Format) -> bool {
     f.object == 0 && f.note.is_none() && f.change != Some(crate::Change::Deletion)
 }
 
+/// Put the fonts of the text around in place of fonts of signs, such as
+/// Wingdings: in those, letters are not to be read. Whether there were any.
+pub fn readable_fonts(f: &mut Format, around: [&Arc<str>; 3]) -> bool {
+    let mut any = false;
+    for (font, real) in [&mut f.font, &mut f.western_font, &mut f.cs_font]
+        .into_iter()
+        .zip(around)
+    {
+        if SymbolFont::named(font).is_some() {
+            any = true;
+            *font = if SymbolFont::named(real).is_some() {
+                "".into()
+            } else {
+                real.clone()
+            }
+        }
+    }
+    any
+}
+
+/// The fonts of a format, in the order [`readable_fonts`] takes them.
+pub fn fonts(f: &Format) -> [&Arc<str>; 3] {
+    [&f.font, &f.western_font, &f.cs_font]
+}
+
+/// Text beside the mark of a list is not in the font of a bullet.
+fn unmarked(f: &mut Format, paragraph: &Format) {
+    if f.generated_marker {
+        readable_fonts(f, fonts(paragraph));
+        f.generated_marker = false
+    }
+}
+
 /// The format of typed text given a format to use. What marks the text as
 /// something other than typed text goes: a list marker, an object, a deletion.
 fn authored(mut f: Format, paragraph: &Format) -> Format {
+    unmarked(&mut f, paragraph);
     if !lends_format(&f) {
         let (bold, italic, underline) = (f.bold, f.italic, f.underline);
         let deleted = f.change == Some(crate::Change::Deletion);
@@ -2902,7 +2936,6 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             ..plain
         };
     }
-    f.generated_marker = false;
     f.stands_in = false;
     f.change_author = Some(author());
     f
@@ -2970,7 +3003,7 @@ fn inherited<const N: usize>(
         .find(|f| lends_format(f))
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
-    f.generated_marker = false;
+    unmarked(&mut f, paragraph);
     f.stands_in = false;
     f.change_author = Some(author());
     f

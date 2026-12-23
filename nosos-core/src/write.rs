@@ -2173,6 +2173,32 @@ mod tests {
     }
 
     #[test]
+    fn text_typed_after_a_bullet_is_not_in_its_font() {
+        for font in ["Symbol", "Wingdings"] {
+            let numbering = format!(
+                "<w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/>\
+                 <w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0B7}\"/>\
+                 <w:rPr><w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/></w:rPr></w:lvl>\
+                 </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>"
+            );
+            let mut s = open(&numbering, &item("1", 0, ""));
+            let end = s.paragraph_text(0).unwrap().len();
+            let at = crate::edit::DocPos::new(0, end);
+            s.insert_text(at, "Joy", None, false).unwrap();
+            let saved = write_docx(s.document()).unwrap();
+            for s in [s, EditSession::open(&saved).unwrap()] {
+                let crate::Block::Paragraph(p) = &s.document().blocks[0] else {
+                    panic!()
+                };
+                let typed = p.runs.iter().find(|r| r.text == "Joy").unwrap();
+                for name in crate::edit::fonts(&typed.format) {
+                    assert_eq!(crate::SymbolFont::named(name), None, "{font}: {name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_level_without_a_number_saves_without_one() {
         let numbering = String::from("<w:abstractNum w:abstractNumId=\"1\">")
             + &lvl(0, "decimal", "%1.", "")

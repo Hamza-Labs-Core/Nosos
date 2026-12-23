@@ -757,6 +757,8 @@ struct Reader<'a> {
     work: usize,
     /// The number of the last `w:r` read.
     run: u32,
+    /// The fonts of the text around that run.
+    fonts: [Arc<str>; 3],
     /// The number of the last object met.
     object: u32,
     /// The number of the last form field met.
@@ -1133,6 +1135,7 @@ impl<'a> Reader<'a> {
                     // text children it has.
                     self.run += 1;
                     f.run = self.run;
+                    self.fonts = crate::edit::fonts(base).map(Arc::clone);
                     if let Some(r) = child(n, "rPr") {
                         let style = value(r, "rStyle");
                         if !self.misnamed(style, "character") {
@@ -1204,12 +1207,8 @@ impl<'a> Reader<'a> {
                 "sym" => {
                     text.push(symbol(attr(n, "font"), attr(n, "char")));
                     // It is what it looks like. A font of signs would make
-                    // another sign of it.
-                    for font in [&mut f.font, &mut f.western_font, &mut f.cs_font] {
-                        if SymbolFont::named(font).is_some() {
-                            *font = "".into()
-                        }
-                    }
+                    // another sign of it, and of the text typed beside it.
+                    crate::edit::readable_fonts(&mut f, self.fonts.each_ref());
                 }
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
                 "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
