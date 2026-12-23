@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Single-language compact info bar notices for viewer and editor windows.
+//! Single-language compact info bar notices for the editor and for hosts of the viewer component.
 use nosos_core::{edit::EditSession, TruncationKind, UndrawnKind};
 use nosos_slint::{
     document_notice, truncated_notice, truncation_notice, undrawn_notice, EditorController,
@@ -34,7 +34,7 @@ fn has_latin_word(s: &str) -> bool {
 }
 
 #[test]
-fn viewer_separates_undrawn_objects_and_three_truncation_cases_in_one_language() {
+fn a_session_separates_undrawn_objects_and_three_truncation_cases_in_one_language() {
     i_slint_backend_testing::init_no_event_loop();
 
     // 1. Single undrawn chart: counted accurately in EN and AR, NOT a display limit.
@@ -52,13 +52,6 @@ fn viewer_separates_undrawn_objects_and_three_truncation_cases_in_one_language()
     assert!(!has_arabic(&en), "{en}");
     assert!(ar.contains("مخطط واحد"), "{ar}");
     assert!(!has_latin_word(&ar), "{ar}");
-
-    let win = nosos_slint::window(session).unwrap();
-    assert!(!win.get_document_truncated());
-    win.set_rtl(false);
-    assert_eq!(win.get_document_notice().as_str(), en);
-    win.set_rtl(true);
-    assert_eq!(win.get_document_notice().as_str(), ar);
 
     // 2. Local omission (oversized paragraph skipped while the rest of the page is shown):
     // must NOT claim the whole document is too large or only pages 1..N are shown, and must NOT block saving.

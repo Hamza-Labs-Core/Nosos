@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Every control of the Maktab title bar, in the editor and the viewer,
+//! Every control of the Maktab title bar, in the editor,
 //! clicked with pointer events sent to the window (never the system cursor),
 //! in Arabic and English.
 use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
 use nosos_core::edit::EditSession;
-use nosos_slint::{EditorController, EditorWindow, KitText, ViewerWindow};
+use nosos_slint::{EditorController, EditorWindow, KitText};
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
     CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString,
@@ -270,64 +270,6 @@ fn every_editor_title_bar_control_answers_the_pointer() {
         );
         key(window, Key::Return);
         assert_eq!(take(&log), ["launch6"], "palette suite command, rtl={rtl}");
-
-        switcher(window, &t, &log, rtl);
-        empty_bar(window, &t, &log, rtl);
-    }
-}
-
-#[test]
-fn every_viewer_title_bar_control_answers_the_pointer() {
-    i_slint_backend_testing::init_no_event_loop();
-    let ui = ViewerWindow::new().unwrap();
-    nosos_slint::attach_chrome(&ui);
-    let log = Log::default();
-    record!(ui, log);
-    let found = Log::default();
-    let words = found.clone();
-    ui.on_find(move |query, back| {
-        words.borrow_mut().push(format!("{query}:{back}"));
-        -1
-    });
-    ui.set_doc_title("تقرير.docx".into());
-    ui.show().unwrap();
-    ui.window().set_size(LogicalSize::new(WIDTH, HEIGHT));
-    let window = ui.window();
-    for rtl in [true, false] {
-        ui.set_rtl(rtl);
-        take(&log);
-        let t = ui.global::<KitText>();
-
-        window_buttons(window, &t, &log, rtl);
-        assert!(find(window, &format!("{}: تقرير.docx", t.get_document_title())).is_some());
-
-        // The viewer neither saves nor switches language.
-        assert!(find(window, &t.get_save_hint()).is_none());
-        assert!(find(window, &t.get_language_hint()).is_none());
-
-        let dark = ui.get_dark();
-        click(window, &t.get_theme_hint());
-        assert_eq!(ui.get_dark(), !dark, "theme pill, rtl={rtl}");
-        click(window, &t.get_theme_hint());
-
-        // The palette's first row finds the words typed in the document.
-        click(window, &t.get_command_field_label());
-        type_text(window, "abc");
-        key(window, Key::Return);
-        assert_eq!(take(&found), ["abc:false"], "find, rtl={rtl}");
-        ctrl_k(window);
-        type_text(
-            window,
-            if rtl {
-                "النتيجة السابقة"
-            } else {
-                "previous match"
-            },
-        );
-        // The search for the words typed comes first, as it always did.
-        key(window, Key::DownArrow);
-        key(window, Key::Return);
-        assert_eq!(take(&found), ["abc:true"], "previous match, rtl={rtl}");
 
         switcher(window, &t, &log, rtl);
         empty_bar(window, &t, &log, rtl);

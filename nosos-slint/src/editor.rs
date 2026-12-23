@@ -423,8 +423,8 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
 fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
     // job caps the raster at 15 million pixels and 8000 pixels per side.
     // If the extra detail exhausts a drawing budget, retry at the original zoom.
-    let base = super::job(0, page, scale, false).scale;
-    let target = super::job(0, page, scale * dpr, false).scale.max(base);
+    let base = super::job(0, page, scale).scale;
+    let target = super::job(0, page, scale * dpr).scale.max(base);
     let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
     let rendered = if target > base {
         draw(target).ok().filter(|frame| !frame.partial)
@@ -945,11 +945,10 @@ impl EditorController {
             }
         });
         let c = shared.clone();
-        let viewer = ui.as_weak();
+        let weak = ui.as_weak();
         ui.on_thumbnail(move |i, dark, _| {
             let mode = if dark {
-                viewer
-                    .upgrade()
+                weak.upgrade()
                     .map_or(0, |ui| ui.global::<crate::PageView>().get_active())
             } else {
                 0
@@ -958,7 +957,7 @@ impl EditorController {
                 .ok()
                 .and_then(|e| {
                     let page = e.pages.get(i as usize)?;
-                    let dpr = viewer.upgrade()?.window().scale_factor();
+                    let dpr = weak.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
                 })
