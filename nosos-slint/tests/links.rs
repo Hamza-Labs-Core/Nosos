@@ -317,3 +317,49 @@ fn bookmarks_tables_and_tracked_text_of_a_word_file() {
         "the text is the same"
     );
 }
+
+/// `package`, with one more relationship: rId900, an external hyperlink.
+fn package_with_link(body: &str, target: &str) -> Vec<u8> {
+    let source = package(body);
+    let mut source = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..source.len() {
+        let mut part = source.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut data = vec![];
+        part.read_to_end(&mut data).unwrap();
+        if name == "word/_rels/document.xml.rels" {
+            data = String::from_utf8(data)
+                .unwrap()
+                .replace(
+                    "</Relationships>",
+                    &format!(
+                        r#"<Relationship Id="rId900" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{target}" TargetMode="External"/></Relationships>"#
+                    ),
+                )
+                .into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn new_words_for_a_link_to_a_file_keep_the_link() {
+    let source = package_with_link(
+        r#"<w:p><w:hyperlink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId900"><w:r><w:t>cat</w:t></w:r></w:hyperlink></w:p>"#,
+        "file:///C:/work/budget.xlsx",
+    );
+    let (ui, editor) = show(EditSession::open(&source).unwrap());
+    ui.invoke_select_offsets(1, 1);
+    send(&ui, "link-edit");
+    assert_eq!(ui.get_link_address(), "file:///C:/work/budget.xlsx");
+    ui.set_link_text("lion".into());
+    send(&ui, "link-save");
+    assert_eq!(ui.get_dialog(), "");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    let xml = part(&saved, "word/document.xml");
+    assert!(xml.contains("rId900"), "{xml}");
+}
