@@ -1064,8 +1064,11 @@ impl EditorController {
                     .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
                     .err();
                 editor.sync(&ui, error);
-                let asks = matches!(cmd.as_str(), "save" | "save-as" | "save-close")
-                    && ui.get_dialog() == "save";
+                let asks = match cmd.as_str() {
+                    "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
+                    "export" => ui.get_dialog() == "export",
+                    _ => false,
+                };
                 if asks && editor.desktop.pick {
                     drop(editor);
                     Self::pick_place(&c, &ui);
@@ -2476,6 +2479,12 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
+        self.write_to(path, false)
+    }
+
+    /// Save or export to `path`. A text export takes the place of a file that
+    /// is there only with `replace`, a document never does here.
+    fn write_to(&mut self, path: &Path, replace: bool) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 path = %path.display(),
@@ -2510,7 +2519,7 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        write_bytes_atomic(text.as_bytes(), path, source, false)
+        write_bytes_atomic(text.as_bytes(), path, source, replace)
     }
 
     /// The document was written to the file at `path`, as `bytes`. From here on
@@ -2522,18 +2531,32 @@ impl EditorController {
         self.in_place(bytes);
     }
 
-    /// Asks where to save with the system's own window, instead of the dialog
+    /// Asks where to save or export with the system's own window, instead of the dialog
     /// that asks for a path. The window suggests what the dialog would.
     fn pick_place(shared: &Rc<RefCell<Self>>, ui: &EditorWindow) {
         let arabic = ui.get_ui_rtl();
         let say = |ar: &str, en: &str| if arabic { ar } else { en }.to_owned();
         let suggested = PathBuf::from(ui.get_destination().as_str());
+        let dialog = ui.get_dialog();
         ui.set_dialog("".into());
-        let kind = say("مستند Word", "Word document");
-        let extension = shared.borrow().extension().to_owned();
+        let extension = shared.borrow().extension();
+        let mut kinds = vec![(say("مستند Word", "Word document"), extension)];
+        let title = if dialog == "export" {
+            kinds.extend([
+                ("Markdown".to_owned(), "md"),
+                (say("صفحة ويب", "Web page"), "html"),
+                (say("نص عادي", "Plain text"), "txt"),
+            ]);
+            say("تصدير", "Export")
+        } else {
+            say("حفظ باسم", "Save as")
+        };
         let ask = Save {
-            title: say("حفظ باسم", "Save as"),
-            kinds: vec![(kind, vec![extension])],
+            title,
+            kinds: kinds
+                .into_iter()
+                .map(|(name, ending)| (name, vec![ending.to_owned()]))
+                .collect(),
             folder: suggested.parent().map(Path::to_owned),
             name: suggested
                 .file_name()
@@ -2551,8 +2574,9 @@ impl EditorController {
                 Answer::Files(paths) => {
                     let Some(path) = paths.first() else { return };
                     let saved = editor.transact(|e| e.save_chosen(&ui, path));
+                    let closing = std::mem::take(&mut editor.closing);
                     editor.sync(&ui, saved.err());
-                    if editor.closing && !editor.edit.is_dirty() {
+                    if closing && !editor.edit.is_dirty() {
                         drop(editor);
                         let _ = ui.hide();
                         return;
@@ -2560,7 +2584,7 @@ impl EditorController {
                 }
                 Answer::Cancelled => editor.closing = false,
                 // The user types the path instead.
-                Answer::Unavailable => ui.set_dialog("save".into()),
+                Answer::Unavailable => ui.set_dialog(dialog),
             }
             drop(editor);
             ui.invoke_focus_editor();
@@ -2570,6 +2594,9 @@ impl EditorController {
     /// Save to the place the user chose in the system's window. It has asked
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        if !has_extension(path, &["docx", "docm"]) {
+            return self.write_to(path, true);
+        }
         let own = self
             .place()
             .is_some_and(|own| same_file_identity(own, path));
@@ -2939,7 +2966,10 @@ impl EditorController {
                 self.closing = false;
                 self.ask_for_name(ui, "save")?
             }
-            "export" => self.ask_for_name(ui, "export")?,
+            "export" => {
+                self.closing = false;
+                self.ask_for_name(ui, "export")?
+            }
             "author" => {
                 let folder = self.settings.as_deref();
                 let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;

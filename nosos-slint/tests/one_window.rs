@@ -498,6 +498,57 @@ fn a_document_is_saved_where_the_system_window_says() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[test]
+fn the_system_window_asks_where_to_export() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let answer = |answer: Answer| {
+        files::stand_in_save(move |save| {
+            let endings: Vec<_> = save.kinds.iter().flat_map(|kind| &kind.1).collect();
+            assert_eq!(endings, ["docx", "md", "html", "txt"]);
+            answer.clone()
+        });
+    };
+    let to = |name: &str| Answer::Files(vec![dir.join(name)]);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let (ui, _editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    send(&ui, "text", "one");
+    answer(Answer::Cancelled);
+    send(&ui, "export", "");
+    assert_eq!((ui.get_dialog(), ui.get_notice()), Default::default());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // The ending says the format. The work itself is still to be saved.
+    for name in ["copy.txt", "copy.md", "copy.html"] {
+        answer(to(name));
+        send(&ui, "export", "");
+        assert!(read(name).contains("one"), "{name}: {}", ui.get_notice());
+        assert!(ui.get_state().dirty);
+        assert_eq!(ui.get_state().name, "Untitled");
+    }
+    // The system asked before this one is replaced.
+    send(&ui, "text", " two");
+    answer(to("copy.txt"));
+    send(&ui, "export", "");
+    assert!(read("copy.txt").contains("one two"));
+    // As a document it is the file being edited from then on.
+    answer(to("copy"));
+    send(&ui, "export", "");
+    assert_eq!(ui.get_state().name, "copy.docx", "{}", ui.get_notice());
+    assert!(!ui.get_state().dirty && ui.window().is_visible());
+    // A computer without such a window: the user types the path, and a file
+    // that is there stays.
+    send(&ui, "text", " three");
+    answer(Answer::Unavailable);
+    send(&ui, "export", "");
+    assert_eq!(ui.get_dialog(), "export");
+    send(&ui, "write", &dir.join("copy.txt").to_string_lossy());
+    assert_eq!(ui.get_dialog(), "export");
+    assert!(!read("copy.txt").contains("three"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn hold_control(ui: &EditorWindow, key: &str) {
     let control = SharedString::from(Key::Control);
     for event in [
