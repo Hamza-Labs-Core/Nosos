@@ -159,7 +159,7 @@ impl FontRegistry {
         Font::resolve(name, requested_bold, italic)
     }
 }
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Metrics {
     pub ascent: f32,
     pub descent: f32,

@@ -47,11 +47,11 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ),
     ("raster limit", ErrorKind::Limit),
     (
-        "serialized XML part exceeds reader 8 MiB limit",
+        "serialized XML part exceeds reader 24 MiB limit",
         ErrorKind::Limit,
     ),
     (
-        "serialized document.xml exceeds reader 8 MiB part limit",
+        "serialized document.xml exceeds reader 24 MiB part limit",
         ErrorKind::Limit,
     ),
     (

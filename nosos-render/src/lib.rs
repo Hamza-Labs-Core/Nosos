@@ -268,8 +268,9 @@ pub fn render_display(
         height: page.height,
         budget: Budget {
             shapes: pixels * 8 + 2_000_000,
-            // Layout allows four page areas of pictures on a page.
-            bitmaps: pixels * 4 + pixels / 8 + 4096,
+            // Layout allows four page areas of pictures on a page, and as many
+            // again to the paragraph or row that opens it.
+            bitmaps: pixels * 8 + pixels / 4 + 4096,
             // Layout allows 32,000 glyphs on a page, at 256 each before
             // their area, so a page it produced fits at a thumbnail scale.
             glyphs: pixels * 16 + 12_000_000,

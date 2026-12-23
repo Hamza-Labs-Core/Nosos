@@ -706,7 +706,7 @@ fn preserve_section() {
     let data = pack(&[(
         "word/document.xml",
         &word_sect(
-            &"<w:p/>".repeat(350000),
+            &"<w:p/>".repeat(950000),
             "<w:bidi/><w:pgSz w:w='10000' w:h='13000'/>",
         ),
     )]);

@@ -2,10 +2,10 @@
 //! The editor owns the journal. Slint receives only a view of the current revision.
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
-    layout_for_editing,
     store::{self, replace_file, FileStamp},
     write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
-    Block, BodyLine, Format, Page, Paragraph, Result, TextLine,
+    Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
+    MAX_PAGES,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
@@ -139,8 +139,8 @@ fn documents() -> Option<PathBuf> {
 struct Cursor {
     range: DocRange,
     cell: Option<(usize, usize, usize)>,
-    // Preserve the visual edge of an ambiguous bidi or line-wrap boundary.
-    visual: Option<(usize, f32)>,
+    // Preserve the visual edge of an ambiguous bidi or line-wrap boundary: (page, line_idx, x).
+    visual: Option<(usize, usize, f32)>,
 }
 
 impl Cursor {
@@ -159,8 +159,9 @@ pub struct EditorController {
     edit: EditSession,
     source: Option<PathBuf>,
     saved: Option<PathBuf>,
-    pages: Vec<Page>,
-    lines: Vec<BodyLine>,
+    layout: DocumentLayout,
+    outline_dirty: bool,
+    outline_blocks: Vec<usize>,
     cursor: Cursor,
     typing: Option<Format>,
     history: HashMap<u64, Cursor>,
@@ -312,6 +313,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
             "Some objects couldn't be shown here. They stay in the file when you save.",
         ),
+        "Edit exceeds layout limits. The document is unchanged." => (
+            "لم يُطبّق التعديل لأن المستند سيصبح أطول من ١٠٬٠٠٠ صفحة أو أعقد من أن يُعرض بالكامل. جرّب تقسيمه إلى ملفات أصغر.",
+            "This edit would take the document past 10,000 pages or make it too complex to display in full. Try splitting it into smaller files.",
+        ),
+        m if nosos_core::error_kind(m) == nosos_core::ErrorKind::Limit && m.starts_with("serialized") => (
+            "تعذّر حفظ المستند بهذا الحجم. بقي الملف الأصلي كما هو. جرّب تقسيم المستند إلى ملفات أصغر.",
+            "This document is too large to save safely. The original file is unchanged. Try splitting the document into smaller files.",
+        ),
         INCOMPLETE_LAYOUT => (
             "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
             "This document couldn't be laid out in full. Your file hasn't been changed.",
@@ -440,13 +449,21 @@ fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)>
     Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
 }
 
-fn layout_stopped(pages: &[Page]) -> bool {
-    pages.iter().any(|p| {
-        matches!(
-            p.truncation,
-            nosos_core::TruncationKind::LayoutStopped | nosos_core::TruncationKind::IncompleteRead
-        )
-    })
+fn doc_exceeds_page_limit(doc: &Document) -> bool {
+    let explicit_breaks = doc
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, Block::Break))
+        .count();
+    explicit_breaks >= MAX_PAGES
+}
+
+fn init_layout(doc: &Document) -> Result<DocumentLayout> {
+    let mut layout = DocumentLayout::new(doc, true)?;
+    // Publish an exact page count and look at the entire file before enabling
+    // edits. One that is too long stops early, and is shown read-only.
+    layout.ensure_all(doc)?;
+    Ok(layout)
 }
 
 impl EditorController {
@@ -454,12 +471,13 @@ impl EditorController {
     /// of it is shown read-only, and the notice says why.
     pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
         super::document_fonts()?;
-        let (pages, lines) = layout_for_editing(edit.document())?;
+        let layout = init_layout(edit.document())?;
+        let first = layout.first_line();
         let view_only = if edit.ensure_editable().is_err() {
             Some(NOT_READ)
-        } else if layout_stopped(&pages) {
+        } else if layout.layout_stopped() {
             Some(NOT_LAID_OUT)
-        } else if lines.is_empty() {
+        } else if first.is_none() {
             Some(NO_TEXT)
         } else {
             None
@@ -469,8 +487,9 @@ impl EditorController {
             edit,
             source,
             saved: None,
-            pages,
-            lines,
+            layout,
+            outline_dirty: true,
+            outline_blocks: Vec::new(),
             cursor: Cursor::default(),
             typing: None,
             history: HashMap::new(),
@@ -504,8 +523,8 @@ impl EditorController {
             link: None,
             desktop: Desktop::default(),
         };
-        if !editor.lines.is_empty() {
-            editor.go(0, 0, None, false)?;
+        if let Some((page, line)) = first {
+            editor.go(page, line, 0, None, false)?;
         }
         editor.introduce();
         Ok(editor)
@@ -716,15 +735,16 @@ impl EditorController {
         let bytes = self.offers[0].read().ok_or(ERROR)?;
         let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
         edit.ensure_editable().map_err(|_| ERROR)?;
-        let (pages, lines) = layout_for_editing(edit.document())?;
-        if layout_stopped(&pages) || lines.is_empty() {
+        let layout = init_layout(edit.document()).map_err(|_| ERROR)?;
+        if layout.layout_stopped() {
             return Err(ERROR);
         }
+        let (p0, l0) = layout.first_line().ok_or(ERROR)?;
         edit.mark_unsaved();
         let found = self.offers.remove(0);
         self.edit = edit;
-        self.pages = pages;
-        self.lines = lines;
+        self.layout = layout;
+        self.outline_dirty = true;
         self.cursor = Cursor::default();
         self.typing = None;
         self.history.clear();
@@ -745,7 +765,7 @@ impl EditorController {
         self.offers.clear();
         self.introduce();
         self.sync_open_document_path();
-        self.go(0, 0, None, false)
+        self.go(p0, l0, 0, None, false)
     }
 
     pub fn session(&self) -> &EditSession {
@@ -850,9 +870,14 @@ impl EditorController {
                         if key != old {
                             let cached = editor.preview.take().filter(|(k, _)| *k == key);
                             let next = cached.map(|(_, image)| image).or_else(|| {
-                                render(editor.pages.get(old.1)?, old.2 as f32 * 0.0124, key.4, mode)
-                                    .ok()
-                                    .map(|v| v.0)
+                                render(
+                                    editor.layout.page(old.1)?,
+                                    old.2 as f32 * 0.0124,
+                                    key.4,
+                                    mode,
+                                )
+                                .ok()
+                                .map(|v| v.0)
                             });
                             if let Some(image) = next {
                                 // Only retain a second palette at the same DPI, up to 16 MiB.
@@ -956,7 +981,7 @@ impl EditorController {
             c.try_borrow()
                 .ok()
                 .and_then(|e| {
-                    let page = e.pages.get(i as usize)?;
+                    let page = e.layout.page(i as usize)?;
                     let dpr = weak.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
@@ -999,17 +1024,24 @@ impl EditorController {
         shared
     }
 
-    // The session uses copy-on-write snapshots. Keep the previous revision and
-    // both stacks alive until the candidate has a complete, addressable layout.
+    fn cursor_page_hint(&self) -> usize {
+        self.current().map_or(0, |(p, _)| p)
+    }
+
+    // Mutate in place with O(touched blocks) rollback so typing on a 1,000-page
+    // document never clones the whole document or re-lays untouched pages.
     fn transact(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
         if self.update_installing.load(Ordering::SeqCst) {
             return Err("update installation in progress");
         }
-        let previous = self.edit.clone();
+        let prev_rev = self.edit.revision();
         let before = self.cursor;
         let typing = self.typing.clone();
+        let before_page = self.cursor_page_hint();
+        let mut layout_touched = false;
+        self.edit.begin_transaction();
         let result = apply(self).and_then(|()| {
-            if self.edit.revision() == previous.revision() {
+            if self.edit.revision() == prev_rev {
                 return Ok(());
             }
             if let Some(reason) = self.view_only {
@@ -1024,12 +1056,40 @@ impl EditorController {
                 self.signature_told = true;
                 return Err(SIGN_FIRST);
             }
-            let (pages, lines) = layout_for_editing(self.edit.document())?;
-            if layout_stopped(&pages) || !lines.iter().any(|s| self.cursor.matches(s)) {
+            if doc_exceeds_page_limit(self.edit.document()) {
                 return Err("Edit exceeds layout limits. The document is unchanged.");
             }
-            self.pages = pages;
-            self.lines = lines;
+            let change = self.edit.last_change();
+            layout_touched = true;
+            let keep_page = before_page;
+            self.layout
+                .apply_edit(self.edit.document(), change, keep_page)?;
+            self.layout.ensure_all(self.edit.document())?;
+            if self.layout.layout_stopped()
+                || !self
+                    .layout
+                    .any_line_matching(self.cursor.range.focus.block, self.cursor.cell)
+            {
+                return Err("Edit exceeds layout limits. The document is unchanged.");
+            }
+            if let Some(ch) = change {
+                let touched_old_outline = self
+                    .outline_blocks
+                    .iter()
+                    .any(|&b| b >= ch.start_block && b < ch.start_block + ch.old_len);
+                if touched_old_outline
+                    || ch.old_len != ch.new_len
+                    || ch.start_block == 0
+                    || self.edit.document().blocks
+                        [ch.start_block..(ch.start_block + ch.new_len).min(self.edit.block_count())]
+                        .iter()
+                        .any(|b| matches!(b, Block::Paragraph(p) if p.format.heading > 0))
+                {
+                    self.outline_dirty = true;
+                }
+            } else {
+                self.outline_dirty = true;
+            }
             self.viewed = None;
             // Restore visual affinity only when returning to the exact layout
             // that recorded it. New edits may have reflowed the paragraph.
@@ -1037,7 +1097,7 @@ impl EditorController {
                 .history
                 .get(&self.edit.revision())
                 .and_then(|c| c.visual);
-            self.history.insert(previous.revision(), before);
+            self.history.insert(prev_rev, before);
             self.history = self
                 .edit
                 .checkpoint_revisions()
@@ -1045,10 +1105,15 @@ impl EditorController {
                 .collect();
             Ok(())
         });
-        if result.is_err() {
-            self.edit = previous;
+        if result.is_ok() {
+            self.edit.commit_transaction();
+        } else {
+            self.edit.rollback_transaction();
             self.cursor = before;
             self.typing = typing;
+            if layout_touched {
+                self.layout = init_layout(self.edit.document())?;
+            }
         }
         // What an edit ran into matters less than why there is no editing.
         result.map_err(|error| match self.view_only {
@@ -1125,14 +1190,18 @@ impl EditorController {
     /// The page on screen.
     fn shown(&self) -> usize {
         self.viewed
-            .or_else(|| self.current().map(|i| self.lines[i].page))
+            .or_else(|| self.current().map(|(page, _)| page))
             .unwrap_or(0)
     }
 
     /// Ask before the link at this point of the page is opened, if there is
     /// one.
     fn link_at(&mut self, ui: &EditorWindow, x: f32, y: f32) -> Result<()> {
-        let link = self.pages[self.shown()].link(x, y).map(str::to_owned);
+        let link = self
+            .layout
+            .page(self.shown())
+            .and_then(|page| page.link(x, y))
+            .map(str::to_owned);
         link.map_or(Ok(()), |url| self.ask_link(ui, url))
     }
 
@@ -1153,9 +1222,8 @@ impl EditorController {
             ui.set_find_status("".into());
             return Ok(());
         }
-        let laid: HashSet<_> = self
-            .lines
-            .iter()
+        let laid: HashSet<_> = (0..self.layout.pages().len())
+            .flat_map(|page| self.layout.page_lines(page))
             .map(|s| (s.block, s.cell.map(|(r, c, p, _)| (r, c, p))))
             .collect();
         let mut hits: Vec<(Place, usize)> = vec![];
@@ -1231,23 +1299,30 @@ impl EditorController {
     }
 
     fn line(&self, src: &BodyLine) -> &TextLine {
-        &self.pages[src.page].lines[src.line]
+        &self.layout.pages()[src.page].lines[src.line]
     }
 
-    fn current(&self) -> Option<usize> {
+    fn body_line(&self, loc: (usize, usize)) -> Option<BodyLine> {
+        self.layout.page_lines(loc.0).get(loc.1).copied()
+    }
+
+    fn current(&self) -> Option<(usize, usize)> {
         let pos = self.cursor.range.focus;
-        if let Some((i, _)) = self.cursor.visual {
-            return Some(i);
+        if let Some((p, li, _)) = self.cursor.visual {
+            if let Some(src) = self.body_line((p, li)) {
+                if self.cursor.matches(&src) {
+                    return Some((p, li));
+                }
+            }
         }
-        self.lines
-            .iter()
-            .rposition(|s| self.cursor.matches(s) && self.line(s).line.range.start <= pos.offset)
+        self.layout
+            .find_line_for_cursor(pos.block, self.cursor.cell, pos.offset)
     }
 
     fn caret_x(&self, row: &TextLine) -> f32 {
         self.cursor
             .visual
-            .map(|(_, x)| x)
+            .map(|(_, _, x)| x)
             .or_else(|| {
                 row.line
                     .carets
@@ -1278,10 +1353,16 @@ impl EditorController {
         }
     }
 
-    fn go(&mut self, i: usize, offset: usize, x: Option<f32>, extend: bool) -> Result<()> {
+    fn go(
+        &mut self,
+        page: usize,
+        li: usize,
+        offset: usize,
+        x: Option<f32>,
+        extend: bool,
+    ) -> Result<()> {
         let src = self
-            .lines
-            .get(i)
+            .body_line((page, li))
             .ok_or("no editable text at this location")?;
         // Imported list labels are synthesized runs. Keep typed text outside them.
         let requested = offset;
@@ -1304,7 +1385,7 @@ impl EditorController {
                 pos,
             ),
             cell,
-            visual: x.filter(|_| requested == offset).map(|x| (i, x)),
+            visual: x.filter(|_| requested == offset).map(|x| (page, li, x)),
         };
         self.viewed = None;
         self.typing = None;
@@ -1313,11 +1394,11 @@ impl EditorController {
     }
 
     fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
-        if self.lines.iter().all(|s| s.page != self.shown()) {
+        let page = self.shown();
+        if self.layout.page_lines(page).is_empty() {
             // A page with nothing to put the caret in, such as a picture.
             return Ok(());
         }
-        let page = self.shown();
         let distance = |s: &BodyLine| {
             let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
             let dy = (b.y - y).max(y - b.y - b.h).max(0.);
@@ -1328,16 +1409,17 @@ impl EditorController {
             };
             dx.hypot(dy)
         };
-        let (i, src) = self
-            .lines
+        let (li, src) = self
+            .layout
+            .page_lines(page)
             .iter()
             .enumerate()
-            .filter(|(_, s)| s.page == page)
             .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
             .ok_or("empty page")?;
-        let row = self.line(src);
+        let src = *src;
+        let row = self.line(&src);
         let c = row.line.hit(x - row.bounds.x);
-        self.go(i, c.byte, Some(c.x), extend)
+        self.go(page, li, c.byte, Some(c.x), extend)
     }
 
     fn paragraph(&self) -> Result<&Paragraph> {
@@ -1390,10 +1472,24 @@ impl EditorController {
     }
 
     fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
-        let i = self.current().ok_or("no editable line")?;
-        let row = self.line(&self.lines[i]);
+        let (page, li) = self.current().ok_or("no editable line")?;
+        let cur_src = self.body_line((page, li)).ok_or("no editable line")?;
+        let (cur_bounds, cur_rtl, cur_x, visual_step_hit) = {
+            let row = self.line(&cur_src);
+            let x = self.caret_x(row);
+            let step = if matches!(cmd, "left" | "right") {
+                let right = cmd == "right";
+                row.line
+                    .carets
+                    .iter()
+                    .find(|c| c.byte == self.cursor.range.focus.offset && c.x == x)
+                    .and_then(|c| row.line.visual_step(*c, right))
+            } else {
+                None
+            };
+            (row.bounds, row.line.rtl, x, step)
+        };
         let pos = self.cursor.range.focus;
-        let x = self.caret_x(row);
         let forward = match cmd {
             "home" | "end" | "word-left" | "word-right" => {
                 let text = self.text()?;
@@ -1410,20 +1506,13 @@ impl EditorController {
                         .find(|(j, _)| *j > pos.offset)
                         .map_or(text.len(), |v| v.0),
                 };
-                return self.go(i, offset, None, extend);
+                return self.go(page, li, offset, None, extend);
             }
             "left" | "right" => {
-                let right = cmd == "right";
-                if let Some(next) = row
-                    .line
-                    .carets
-                    .iter()
-                    .find(|c| c.byte == pos.offset && c.x == x)
-                    .and_then(|c| row.line.visual_step(*c, right))
-                {
-                    return self.go(i, next.byte, Some(next.x), extend);
+                if let Some(next) = visual_step_hit {
+                    return self.go(page, li, next.byte, Some(next.x), extend);
                 }
-                right != row.line.rtl
+                (cmd == "right") != cur_rtl
             }
             _ => cmd == "down" || cmd == "next",
         };
@@ -1431,24 +1520,32 @@ impl EditorController {
             // Rows are drawn one visual line at a time across all columns.
             // Tab visits each logical cell once, including multi-paragraph cells.
             let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
-            let here = key(&self.lines[i]);
-            let candidates = self.lines.iter().enumerate().map(|(j, s)| (key(s), j));
+            let here = key(&cur_src);
+            // One cell may span many pages. Search the entire table in logical order.
+            let candidates = (0..self.layout.pages().len()).flat_map(|p| {
+                self.layout
+                    .page_lines(p)
+                    .iter()
+                    .enumerate()
+                    .map(move |(idx, s)| (key(s), (p, idx)))
+            });
             if forward {
                 candidates.filter(|(k, _)| *k > here).min()
             } else {
                 candidates.filter(|(k, _)| *k < here).max()
             }
-            .map(|(_, j)| j)
+            .map(|(_, loc)| loc)
         } else if forward {
-            (i + 1 < self.lines.len()).then_some(i + 1)
+            self.layout.next_line(page, li)
         } else {
-            i.checked_sub(1)
+            self.layout.prev_line(page, li)
         };
-        if let Some(j) = target {
-            let next = self.line(&self.lines[j]);
-            let same_paragraph = self.lines[j].block == self.lines[i].block
-                && self.lines[j].cell.map(|(r, c, p, _)| (r, c, p))
-                    == self.lines[i].cell.map(|(r, c, p, _)| (r, c, p));
+        if let Some((tp, tli)) = target {
+            let target_src = self.body_line((tp, tli)).ok_or("no editable line")?;
+            let next = self.line(&target_src);
+            let same_paragraph = target_src.block == cur_src.block
+                && target_src.cell.map(|(r, c, p, _)| (r, c, p))
+                    == cur_src.cell.map(|(r, c, p, _)| (r, c, p));
             if matches!(cmd, "left" | "right") && same_paragraph {
                 // Visual horizontal soft-wrap within the same paragraph always enters the
                 // adjacent line on the opposite visual edge (right enters left, left enters
@@ -1459,7 +1556,7 @@ impl EditorController {
                 } else {
                     f32::NEG_INFINITY
                 });
-                return self.go(j, edge.byte, Some(edge.x), extend);
+                return self.go(tp, tli, edge.byte, Some(edge.x), extend);
             }
             if matches!(cmd, "left" | "right" | "next" | "previous") {
                 // Crossing into another paragraph or table cell enters its logical boundary
@@ -1484,10 +1581,10 @@ impl EditorController {
                         .find(|c| c.byte == end)
                         .map_or(0., |c| c.x)
                 };
-                return self.go(j, end, Some(x), extend);
+                return self.go(tp, tli, end, Some(x), extend);
             }
-            let caret = next.line.hit(row.bounds.x + x - next.bounds.x);
-            self.go(j, caret.byte, Some(caret.x), extend)?;
+            let caret = next.line.hit(cur_bounds.x + cur_x - next.bounds.x);
+            self.go(tp, tli, caret.byte, Some(caret.x), extend)?;
         }
         Ok(())
     }
@@ -2209,9 +2306,16 @@ impl EditorController {
                 let (first, last) = if self.cursor.cell.is_some() {
                     (pos.block, pos.block)
                 } else {
-                    let mut body = self.lines.iter().filter(|s| s.cell.is_none());
-                    let first = body.next().ok_or("select a cell")?.block;
-                    (first, body.next_back().map_or(first, |s| s.block))
+                    let blocks = &self.edit.document().blocks;
+                    let first = blocks
+                        .iter()
+                        .position(|b| matches!(b, Block::Paragraph(_)))
+                        .ok_or("select a cell")?;
+                    let last = blocks
+                        .iter()
+                        .rposition(|b| matches!(b, Block::Paragraph(_)))
+                        .unwrap_or(first);
+                    (first, last)
                 };
                 let len = if self.cursor.cell.is_some() {
                     self.text()?.len()
@@ -2268,25 +2372,28 @@ impl EditorController {
             }
             "page"
                 if arg.parse::<usize>().is_ok_and(|page| {
-                    page < self.pages.len() && self.lines.iter().all(|s| s.page != page)
+                    self.layout.page(page).is_some() && self.layout.page_lines(page).is_empty()
                 }) =>
             {
                 self.viewed = arg.parse().ok();
             }
             "block" | "page" => {
                 let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
-                let i = self
-                    .lines
-                    .iter()
-                    .position(|s| {
-                        if cmd == "block" {
-                            s.block == target
-                        } else {
-                            s.page == target
-                        }
-                    })
+                let (tp, tli) = if cmd == "block" {
+                    self.layout
+                        .find_first_line_of_block(target)
+                        .ok_or("no editable text on page")?
+                } else {
+                    if self.layout.page_lines(target).is_empty() {
+                        return Err("no editable text on page");
+                    }
+                    (target, 0)
+                };
+                let src = self
+                    .body_line((tp, tli))
                     .ok_or("no editable text on page")?;
-                self.go(i, self.line(&self.lines[i]).line.range.start, None, false)?;
+                let start_off = self.line(&src).line.range.start;
+                self.go(tp, tli, start_off, None, false)?;
             }
             "home" | "end" | "up" | "down" | "left" | "right" | "word-left" | "word-right"
             | "next" | "previous" => self.move_cursor(cmd, arg == "extend")?,
@@ -2374,13 +2481,15 @@ impl EditorController {
                 self.cursor.range.focus.offset as i32,
             );
         }
-        let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
-            Some(INCOMPLETE_LAYOUT)
-        } else if self.partial {
-            Some(PARTIAL_RENDER)
-        } else {
-            None
-        };
+        let trunc_kind = self.layout.truncation(self.edit.document());
+        let warning =
+            if trunc_kind != nosos_core::TruncationKind::None || self.layout.pages().is_empty() {
+                Some(INCOMPLETE_LAYOUT)
+            } else if self.partial {
+                Some(PARTIAL_RENDER)
+            } else {
+                None
+            };
         let message = error
             .or(self.view_only)
             .or(warning)
@@ -2402,18 +2511,8 @@ impl EditorController {
                 told.as_str()
             }
             INCOMPLETE_LAYOUT => {
-                let kind = if self.edit.document().truncated {
-                    nosos_core::TruncationKind::IncompleteRead
-                } else if self
-                    .pages
-                    .iter()
-                    .any(|p| p.truncation == nosos_core::TruncationKind::LayoutStopped)
-                {
-                    nosos_core::TruncationKind::LayoutStopped
-                } else {
-                    nosos_core::TruncationKind::LocalOmission
-                };
-                told = super::truncation_notice(kind, self.pages.len(), ar);
+                let kind = self.layout.truncation(self.edit.document());
+                told = super::truncation_notice(kind, self.layout.pages().len(), ar);
                 told.as_str()
             }
             store::STRANDED_ERROR => {
@@ -2468,12 +2567,12 @@ impl EditorController {
     }
 
     fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {
-        let index = self.current();
-        if index.is_none() && !self.lines.is_empty() {
+        let current = self.current();
+        if current.is_none() && self.layout.first_line().is_some() {
             return Err("no editable line");
         }
         let shown = self.shown();
-        let page = &self.pages[shown];
+        let page = self.layout.page(shown).ok_or("page index")?;
         let key = (
             self.edit.revision(),
             shown,
@@ -2486,42 +2585,47 @@ impl EditorController {
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
-                let mut outline = Vec::new();
-                for (i, b) in self.edit.document().blocks.iter().enumerate() {
-                    if let Block::Paragraph(p) = b {
-                        if p.format.heading > 0 || outline.is_empty() {
-                            let title: String = p
-                                .runs
-                                .iter()
-                                .flat_map(|r| r.text.chars())
-                                .take(80)
-                                .collect();
-                            outline.push(OutlineItem {
-                                block: i as i32,
-                                title: title.into(),
-                                level: p.format.heading.into(),
-                            });
+                if self.outline_dirty {
+                    let mut outline = Vec::new();
+                    self.outline_blocks.clear();
+                    for (i, b) in self.edit.document().blocks.iter().enumerate() {
+                        if let Block::Paragraph(p) = b {
+                            if p.format.heading > 0 || outline.is_empty() {
+                                let title: String = p
+                                    .runs
+                                    .iter()
+                                    .flat_map(|r| r.text.chars())
+                                    .take(80)
+                                    .collect();
+                                self.outline_blocks.push(i);
+                                outline.push(OutlineItem {
+                                    block: i as i32,
+                                    title: title.into(),
+                                    level: p.format.heading.into(),
+                                });
+                            }
                         }
                     }
+                    ui.set_outline(model(outline));
+                    self.outline_dirty = false;
                 }
-                ui.set_outline(model(outline));
-                state.words = self.edit.full_text().split_whitespace().count() as i32;
+                state.words = self.edit.word_count() as i32;
                 state.version = state.version.wrapping_add(1);
             }
             self.frame = Some(key);
         }
-        state.pages = self.pages.len() as i32;
+        state.pages = self.layout.pages().len() as i32;
         state.page = shown as i32;
         state.zoom = self.zoom;
         state.w = page.width;
         state.h = page.height;
-        let Some(index) = index.filter(|_| self.viewed.is_none()) else {
+        let Some(current) = current.filter(|_| self.viewed.is_none()) else {
             // There is no caret on this page.
             (state.x, state.y, state.caret_height) = (0., 0., 0.);
             ui.set_marks(model(vec![]));
             return Ok(());
         };
-        let src = self.lines[index];
+        let src = self.body_line(current).ok_or("no editable line")?;
         let row = self.line(&src);
         let para = &self.paragraph()?.format;
         let run = self.run()?;
@@ -2559,15 +2663,43 @@ impl EditorController {
         state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
         let (a, b) = self.cursor.range.ordered();
         let mut marks = Vec::new();
-        let mut number = 0;
-        for s in &self.lines {
+        let page_lines = self.layout.page_lines(src.page);
+        let blocks = &self.edit.document().blocks;
+        // Compute decimal list counter before the first body block on this page only if needed.
+        let mut number = 0usize;
+        if let Some(first_body) = page_lines.iter().find(|s| s.cell.is_none()) {
+            let needs_decimal = page_lines.iter().any(|s| {
+                s.cell.is_none()
+                    && matches!(
+                        blocks.get(s.block),
+                        Some(Block::Paragraph(p)) if p.format.list.as_ref() == "decimal"
+                    )
+            });
+            if needs_decimal {
+                let mut k = if self.line(first_body).line.range.start > 0 {
+                    first_body.block + 1
+                } else {
+                    first_body.block
+                };
+                while k > 0 {
+                    k -= 1;
+                    if let Some(Block::Paragraph(p)) = blocks.get(k) {
+                        if p.format.list.as_ref() == "decimal" {
+                            number += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        for s in page_lines {
             let l = self.line(s);
             if s.cell.is_none() && l.line.range.start == 0 {
-                if let Block::Paragraph(p) = &self.edit.document().blocks[s.block] {
+                if let Block::Paragraph(p) = &blocks[s.block] {
                     let list = p.format.list.as_ref();
                     number = if list == "decimal" { number + 1 } else { 0 };
-                    if s.page == src.page
-                        && matches!(list, "decimal" | "bullet")
+                    if matches!(list, "decimal" | "bullet")
                         && !p.runs.iter().any(|r| r.format.generated_marker)
                     {
                         let x = if l.line.rtl {
@@ -2589,8 +2721,7 @@ impl EditorController {
                     }
                 }
             }
-            if s.page != src.page
-                || s.block < a.block
+            if s.block < a.block
                 || s.block > b.block
                 || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
             {
@@ -2630,7 +2761,7 @@ mod tests {
         doc.section.width = 2400.;
         doc.section.height = 2400.;
         let editor = EditorController::new(EditSession::from_document(doc), None).unwrap();
-        let page = &editor.pages[0];
+        let page = &editor.layout.pages()[0];
         assert_eq!((page.width, page.height), (2400., 2400.));
         let zoom = 250. * 0.0124;
         let (base, partial) = render(page, zoom, 1., 0).unwrap();
@@ -2777,24 +2908,26 @@ mod tests {
         s.insert_text(DocPos::default(), &"wrap ".repeat(90), None, false)
             .unwrap();
         let mut e = EditorController::new(s, None).unwrap();
-        let boundary = e.line(&e.lines[1]).line.range.start;
-        assert_eq!(boundary, e.line(&e.lines[0]).line.range.end);
-        e.go(1, boundary, None, false).unwrap();
+        let l0 = e.layout.page_lines(0)[0];
+        let l1 = e.layout.page_lines(0)[1];
+        let boundary = e.line(&l1).line.range.start;
+        assert_eq!(boundary, e.line(&l0).line.range.end);
+        e.go(0, 1, boundary, None, false).unwrap();
         e.move_cursor("left", false).unwrap();
-        assert_eq!(e.current(), Some(0));
+        assert_eq!(e.current(), Some((0, 0)));
         assert_eq!(e.cursor.range.focus.offset, boundary);
         e.move_cursor("left", true).unwrap();
         assert!(e.cursor.range.focus.offset < boundary);
         e.move_cursor("right", false).unwrap();
         e.move_cursor("right", false).unwrap();
-        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.current(), Some((0, 1)));
         assert_eq!(e.cursor.range.focus.offset, boundary);
         e.move_cursor("down", false).unwrap();
-        assert_eq!(e.current(), Some(2));
+        assert_eq!(e.current(), Some((0, 2)));
         e.move_cursor("up", false).unwrap();
-        assert_eq!(e.current(), Some(1));
+        assert_eq!(e.current(), Some((0, 1)));
         e.move_cursor("up", false).unwrap();
-        assert_eq!(e.current(), Some(0));
+        assert_eq!(e.current(), Some((0, 0)));
     }
 
     #[test]
@@ -2806,7 +2939,7 @@ mod tests {
                 s.set_cell_text(1, 0, c, &"wrap ".repeat(50)).unwrap();
             }
             let mut e = EditorController::new(s, None).unwrap();
-            assert!(e.lines.len() > 6);
+            assert!(e.layout.all_lines().len() > 6);
             e.move_cursor("next", false).unwrap();
             assert_eq!(e.cursor.cell, Some((0, 0, 0)));
             for (dir, cells) in [
@@ -2829,22 +2962,23 @@ mod tests {
             .unwrap();
         let mut e = EditorController::new(s, None).unwrap();
         assert!(
-            e.lines.len() >= 3,
+            e.layout.page_lines(0).len() >= 3,
             "expected wrapped Arabic run across >= 3 lines"
         );
         // Walk from the visual left edge of line 0 to its visual right edge.
-        let line0_right = e.line(&e.lines[0]).line.hit(f32::INFINITY);
-        e.go(0, line0_right.byte, Some(line0_right.x), false)
+        let l0 = e.layout.page_lines(0)[0];
+        let line0_right = e.line(&l0).line.hit(f32::INFINITY);
+        e.go(0, 0, line0_right.byte, Some(line0_right.x), false)
             .unwrap();
         // One Right crosses from line 0 onto line 1's visual LEFT edge.
         e.move_cursor("right", false).unwrap();
-        assert_eq!(e.current(), Some(1));
-        assert_eq!(e.cursor.visual.map(|(_, x)| x), Some(0.0));
+        assert_eq!(e.current(), Some((0, 1)));
+        assert_eq!(e.cursor.visual.map(|(_, _, x)| x), Some(0.0));
         // Another Right must step within line 1, never skip line 1 to line 2.
         e.move_cursor("right", false).unwrap();
         assert_eq!(
             e.current(),
-            Some(1),
+            Some((0, 1)),
             "second Right must remain on line 1 instead of skipping it"
         );
     }
@@ -2980,7 +3114,7 @@ mod tests {
         .unwrap();
         s.insert_text(p2, "سلام", None, false).unwrap();
         let mut e2 = EditorController::new(s, None).unwrap();
-        e2.go(0, 1, None, false).unwrap();
+        e2.go(0, 0, 1, None, false).unwrap();
         e2.move_cursor("right", true).unwrap();
         assert_eq!(e2.cursor.range.focus, DocPos::new(1, 0));
 
@@ -3100,7 +3234,7 @@ mod tests {
             ],
         }));
         let mut e7 = EditorController::new(EditSession::from_document(doc7), None).unwrap();
-        e7.go(0, 1, None, false).unwrap();
+        e7.go(0, 0, 1, None, false).unwrap();
         e7.typing = Some(Format {
             italic: true,
             ..Default::default()
@@ -3204,7 +3338,7 @@ mod tests {
         assert!(p11_new.runs[0].format.italic && p11_new.runs[0].format.link.is_none());
 
         let mut e10 = EditorController::new(EditSession::from_document(doc10), None).unwrap();
-        e10.go(0, 1, None, false).unwrap();
+        e10.go(0, 0, 1, None, false).unwrap();
         e10.transact(|e| e.format("italic", "")).unwrap();
         assert!(
             e10.typing

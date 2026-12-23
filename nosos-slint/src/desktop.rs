@@ -5,7 +5,7 @@ use std::{fs::File, io::Read, path::Path, process::Command};
 
 /// The most a document may hold, and one byte more: the reader refuses it
 /// as too large.
-const LIMIT: u64 = (32 << 20) + 1;
+const LIMIT: u64 = (64 << 20) + 1;
 
 /// The content of a document, as far as the reader takes it.
 pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {

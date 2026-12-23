@@ -497,6 +497,10 @@ struct Reader<'a> {
     control: u32,
     /// The main part is being read, not a header, a note or a comment.
     main: bool,
+    /// Record `Trace` entries for lossless patching on save (skipped on plain `parse()`).
+    record_trace: bool,
+    /// The number of main-body paragraphs read so far (1-based `Format::source`).
+    paragraph_count: u32,
     /// An object was left out of the view.
     undrawn: bool,
     /// Active VML shapetypes in the current XML part.
@@ -849,7 +853,7 @@ impl<'a> Reader<'a> {
                         self.style(value(r, "rStyle"), &mut f, true)?;
                         properties(r, &mut f)
                     }
-                    if self.main {
+                    if self.main && self.record_trace {
                         self.trace.runs.push(f.clone())
                     }
                 }
@@ -1182,7 +1186,7 @@ impl<'a> Reader<'a> {
                 f.color = Some([0, 115, 78]);
                 f.underline = true;
             }
-            if self.main {
+            if self.main && self.record_trace {
                 self.trace.leaves.push(TextLeaf {
                     at: n.range().start,
                     text: text.clone(),
@@ -1524,8 +1528,11 @@ impl<'a> Reader<'a> {
             }
         }
         if self.main {
-            f.source = self.trace.paragraphs.len() as u32 + 1;
-            self.trace.paragraphs.push((n.range(), f.clone()));
+            self.paragraph_count += 1;
+            f.source = self.paragraph_count;
+            if self.record_trace {
+                self.trace.paragraphs.push((n.range(), f.clone()));
+            }
         }
         let mut p = Paragraph {
             format: f.clone(),
@@ -1842,14 +1849,18 @@ impl<'a> Reader<'a> {
                     if !p.runs.is_empty() || self.doc.blocks.len() == before {
                         self.doc.blocks.push(Block::Paragraph(Box::new(p)))
                     }
-                    self.trace.units.push(TraceUnit {
-                        range: x.range(),
-                        paragraph: number,
-                        blocks: before..self.doc.blocks.len(),
-                    });
+                    if self.record_trace {
+                        self.trace.units.push(TraceUnit {
+                            range: x.range(),
+                            paragraph: number,
+                            blocks: before..self.doc.blocks.len(),
+                        });
+                    }
                     if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
                         let section = self.section(sec);
-                        self.trace.sections.push(number);
+                        if self.record_trace {
+                            self.trace.sections.push(number);
+                        }
                         self.doc.sections.push((self.doc.blocks.len(), section));
                     }
                 }
@@ -1857,11 +1868,13 @@ impl<'a> Reader<'a> {
                     let t = self.table(x)?;
                     let at = self.doc.blocks.len();
                     self.doc.blocks.push(t);
-                    self.trace.units.push(TraceUnit {
-                        range: x.range(),
-                        paragraph: 0,
-                        blocks: at..at + 1,
-                    })
+                    if self.record_trace {
+                        self.trace.units.push(TraceUnit {
+                            range: x.range(),
+                            paragraph: 0,
+                            blocks: at..at + 1,
+                        })
+                    }
                 }
                 "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "customXml"
                 | "ins" | "del" | "moveFrom" | "moveTo" => self.body(x)?,
@@ -2081,7 +2094,7 @@ pub(crate) fn main_part(parts: &Parts) -> Result<Option<String>> {
     Ok(target)
 }
 pub fn parse(bytes: &[u8]) -> Result<Document> {
-    let (mut doc, _) = parse_traced(bytes)?;
+    let (mut doc, _) = parse_inner(bytes, false)?;
     if doc.directed_runs {
         doc.origin = Some(Origin(bytes.into()))
     }
@@ -2089,6 +2102,9 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
 }
 /// The document with where its text came from.
 pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
+    parse_inner(bytes, true)
+}
+fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     let parts = unpack(bytes)?;
     let target = main_part(&parts)?;
     let path = target.unwrap_or_else(|| {
@@ -2119,6 +2135,7 @@ pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
         word,
         directory: directory(path),
         parts: parts.clone(),
+        record_trace,
         ..Default::default()
     };
     reader.doc.truncated = truncated;
