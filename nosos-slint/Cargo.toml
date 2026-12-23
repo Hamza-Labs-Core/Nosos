@@ -29,7 +29,7 @@ slint-build="=1.19.1"
 [dev-dependencies]
 # Send real Slint composition events through the headless backend.
 i-slint-core={version="=1.19.1",default-features=false}
-i-slint-backend-testing="=1.19.1"
+i-slint-backend-testing={version="=1.19.1",features=["renderer-software"]}
 zip={version="9.9",default-features=false}
 # Screenshots drawn by the software renderer (tests/screenshots.rs).
 png="0.18"

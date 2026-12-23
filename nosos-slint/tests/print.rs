@@ -242,3 +242,62 @@ fn ctrl_p_prints_and_saves() {
     });
     assert!(!state.get_open());
 }
+
+/// The print window at twice the size, in both languages and appearances.
+/// Alone in its process, for the renderer.
+#[test]
+#[ignore = "writes PNG files; set NOSOS_PRINT_OUT"]
+fn print_window_captures() {
+    use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
+    let folder = PathBuf::from(std::env::var_os("NOSOS_PRINT_OUT").unwrap());
+    std::fs::create_dir_all(&folder).unwrap();
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let desktop = || Desktop {
+        printers: || Arc::new(Notes),
+        ..Default::default()
+    };
+    for arabic in [false, true] {
+        let (name, bytes) = SAMPLES[usize::from(!arabic)];
+        let ui = EditorWindow::new().unwrap();
+        let _controller = EditorController::new(
+            EditSession::open(bytes).unwrap(),
+            Some(PathBuf::from(name).with_extension("docx")),
+        )
+        .unwrap()
+        .with_desktop(desktop())
+        .attach(&ui);
+        ui.set_ui_rtl(arabic);
+        ui.show().unwrap();
+        let window = ui.window();
+        let size = slint::PhysicalSize::new(2720, 1680);
+        window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+        window.set_size(size);
+        window.dispatch_event(WindowEvent::Resized {
+            size: size.to_logical(2.),
+        });
+        ui.invoke_focus_editor();
+        ctrl_p(&ui);
+        let state = ui.global::<PrintState>();
+        for (look, dark) in [("dark", true), ("light", false)] {
+            ui.set_dark(dark);
+            wait(&ui, |s| {
+                !s.get_busy() && s.get_can_print() && s.get_preview().size().width > 0
+            });
+            let shot = ui.window().take_snapshot().unwrap();
+            assert_eq!((shot.width(), shot.height()), (2720, 1680));
+            let name = format!("window-{}-{look}@2x.png", if arabic { "ar" } else { "en" });
+            let file = folder.join(name);
+            let file = std::io::BufWriter::new(std::fs::File::create(file).unwrap());
+            let mut png = png::Encoder::new(file, shot.width(), shot.height());
+            png.set_color(png::ColorType::Rgba);
+            let mut png = png.write_header().unwrap();
+            png.write_image_data(shot.as_bytes()).unwrap();
+        }
+        ui.hide().unwrap();
+    }
+}
