@@ -359,7 +359,7 @@ fn table_without_borders_has_no_lines() {
     let n = p[0]
         .items
         .iter()
-        .filter(|i| matches!(i, Item::Line(..)))
+        .filter(|i| matches!(i, Item::Line(..) | Item::Path { .. }))
         .count();
     assert_eq!(n, 0, "{n} border lines drawn for a borderless table");
 }
@@ -1025,10 +1025,20 @@ fn table_notes_on_reference_page() {
 fn merged_bottom_border() {
     let pages=rendered(doc("<w:tbl><w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/><w:tcBorders><w:bottom w:val='single' w:color='FF0000'/></w:tcBorders></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"));
     assert!(
-        pages[0]
-            .items
-            .iter()
-            .any(|i| matches!(i,Item::Line(a,b,[255,0,0]) if a[1]==b[1]&&a[1]>110.)),
+        pages[0].items.iter().any(|i| {
+            let Item::Path {
+                commands,
+                stroke: Some(line),
+                ..
+            } = i
+            else {
+                return false;
+            };
+            let [PathCommand::MoveTo(a), PathCommand::LineTo(b)] = commands[..] else {
+                return false;
+            };
+            line.color == [255, 0, 0] && a[1] == b[1] && a[1] > 110.
+        }),
         "merged bottom border lost"
     );
 }
