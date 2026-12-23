@@ -151,6 +151,11 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> finding;
     in-out property <string> find-text;
     in-out property <string> find-status;
+    // The row to replace what is found, and how words are matched.
+    in-out property <bool> replacing;
+    in-out property <string> replace-text;
+    in-out property <bool> find-exact;
+    in-out property <bool> find-whole;
     private property <bool> thumbs;
     private property <bool> blink: true;
     private property <bool> composing: keys.preedit-text != "";
@@ -290,6 +295,12 @@ export component DocumentEditor inherits Rectangle {
             find-field.select-all();
             return;
         }
+        else if name == "replace-open" {
+            root.finding = true;
+            root.replacing = true;
+            if root.find-text == "" { find-field.focus(); } else { replace-field.focus(); replace-field.select-all(); }
+            return;
+        }
         else if name == "find-next" || name == "find-previous" { root.command(name, root.find-text); }
         else if name == "find-close" { root.finding = false; }
         else if name == "fit" {
@@ -365,6 +376,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
         { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
         { id: 54, ar: "حول نصوص", en: "About Nosos" },
+        { id: 55, ar: "استبدال…", en: "Replace…", keys: "Ctrl+H" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -423,6 +435,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "fit", value: "" },
         { id: "link", value: "" },
         { id: "about", value: "" },
+        { id: "replace-open", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -795,6 +808,7 @@ export component DocumentEditor inherits Rectangle {
                                     else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
                                     else if e.text == "o" || e.text == "O" { root.dispatch("open",""); }
                                     else if e.text == "f" || e.text == "F" { root.dispatch("find",""); }
+                                    else if e.text == "h" || e.text == "H" { root.dispatch("replace-open",""); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -868,7 +882,8 @@ export component DocumentEditor inherits Rectangle {
                 // The search of the document, over the top of the page.
                 find-bar := Rectangle {
                     visible: root.finding;
-                    width: 370px; height: 42px;
+                    width: clamp(stage.width - 24px, 398px, 520px); height: root.replacing ? 78px : 42px;
+                    private property <length> field: self.width - 258px;
                     x: root.ar ? 12px : parent.width - self.width - 12px;
                     y: root.notice != "" && root.dialog == "" ? 42px : 8px;
                     background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
@@ -876,9 +891,26 @@ export component DocumentEditor inherits Rectangle {
                     pure function place(offset: length, span: length) -> length {
                         return root.ar ? self.width - offset - span : offset;
                     }
+                    // Steps and toggles leave the focus in the field.
+                    function run(command: string) {
+                        if !root.update-installing && root.flush-composition() { root.command(command, root.find-text); }
+                    }
+                    function keys-of(e: KeyEvent) -> EventResult {
+                        if e.text == Key.Escape { root.dispatch("find-close",""); return accept; }
+                        if e.text == Key.F3 { self.run(e.modifiers.shift ? "find-previous" : "find-next"); return accept; }
+                        if e.modifiers.control && (e.text == "h" || e.text == "H") { root.dispatch("replace-open",""); return accept; }
+                        if e.modifiers.control && (e.text == "f" || e.text == "F") { root.dispatch("find",""); return accept; }
+                        return reject;
+                    }
                     TouchArea {}
+                    IconButton {
+                        x: find-bar.place(6px,self.width); y: 7px;
+                        icon: root.replacing ? NavIcons.collapse : NavIcons.expand;
+                        text: root.replacing ? (root.ar ? "إخفاء الاستبدال" : "Hide replace") : (root.ar ? "إظهار الاستبدال" : "Show replace");
+                        clicked => { root.replacing = !root.replacing; }
+                    }
                     Rectangle {
-                        x: find-bar.place(6px,self.width); y: 6px; width: 192px; height: 30px;
+                        x: find-bar.place(38px,self.width); y: 6px; width: find-bar.field; height: 30px;
                         background: root.p.subtle; border-radius: 6px; border-width: 1px;
                         border-color: find-field.has-focus ? Tokens.accent : root.p.inner;
                         if root.find-text == "": Text {
@@ -896,23 +928,70 @@ export component DocumentEditor inherits Rectangle {
                             edited => { root.find-status = ""; }
                             accepted => { root.command("find-next",self.text); }
                             key-pressed(e) => {
-                                if e.text == Key.Escape { root.dispatch("find-close",""); return accept; }
-                                if (e.text == Key.Return || e.text == Key.F3) && e.modifiers.shift { root.command("find-previous",self.text); return accept; }
-                                if e.text == Key.F3 { root.command("find-next",self.text); return accept; }
-                                return reject;
+                                if e.text == Key.Return && e.modifiers.shift { find-bar.run("find-previous"); return accept; }
+                                return find-bar.keys-of(e);
                             }
                         }
                     }
                     Text {
-                        x: find-bar.place(202px,self.width); width: 60px; text: root.find-status;
+                        x: find-bar.place(40px + find-bar.field,self.width); y: 6px; width: 48px; height: 30px; text: root.find-status;
                         color: root.p.muted; font-size: 11.5px; horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    for tool[i] in [
+                        {on:root.find-exact,icon:NososIcons.exact},
+                        {on:root.find-whole,icon:NososIcons.whole-word}
+                    ]: IconButton {
+                        x: find-bar.place(find-bar.width - 168px + i * 32px,self.width); y: 7px;
+                        icon: tool.icon;
+                        accessible-checkable: true;
+                        checked: tool.on;
+                        text: root.ar ? ["مطابقة تامة","كلمات كاملة"][i] : ["Exact match","Whole words"][i];
+                        clicked => {
+                            if i == 0 { root.find-exact = !root.find-exact; } else { root.find-whole = !root.find-whole; }
+                            root.find-status = "";
+                        }
+                    }
+                    if root.replacing: Rectangle {
+                        x: find-bar.place(38px,self.width); y: 42px; width: find-bar.field; height: 30px;
+                        background: root.p.subtle; border-radius: 6px; border-width: 1px;
+                        border-color: replace-field.has-focus ? Tokens.accent : root.p.inner;
+                    }
+                    if root.replacing && root.replace-text == "": Text {
+                        x: find-bar.place(46px,self.width); y: 42px; width: find-bar.field - 16px; height: 30px;
+                        text: root.ar ? "استبدال بـ" : "Replace with";
+                        color: root.p.muted; font-size: 12.5px; vertical-alignment: center;
+                        horizontal-alignment: root.ar ? right : left; accessible-role: none;
+                    }
+                    replace-field := TextInput {
+                        visible: root.replacing;
+                        x: find-bar.place(46px,self.width); y: 42px; width: find-bar.field - 16px; height: 30px;
+                        text <=> root.replace-text;
+                        enabled: root.finding && root.replacing && !root.update-installing;
+                        color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
+                        horizontal-alignment: root.ar ? right : left;
+                        accessible-role: text-input;
+                        accessible-label: root.ar ? "استبدال بـ" : "Replace with";
+                        accepted => { find-bar.run("replace"); }
+                        key-pressed(e) => { return find-bar.keys-of(e); }
+                    }
+                    if root.replacing: IconButton {
+                        x: find-bar.place(find-bar.width - 168px,self.width); y: 43px;
+                        enabled: !root.update-installing && root.find-text != "";
+                        icon: NososIcons.replace; text: root.ar ? "استبدال" : "Replace";
+                        clicked => { find-bar.run("replace"); }
+                    }
+                    if root.replacing: IconButton {
+                        x: find-bar.place(find-bar.width - 136px,self.width); y: 43px;
+                        enabled: !root.update-installing && root.find-text != "";
+                        icon: NososIcons.replace-all; text: root.ar ? "استبدال الكل" : "Replace all";
+                        clicked => { find-bar.run("replace-all"); }
                     }
                     for tool[i] in [
                         {id:"find-previous",icon:EditIcons.move-up,keys:"Shift+F3"},
                         {id:"find-next",icon:EditIcons.move-down,keys:"F3"},
                         {id:"find-close",icon:AppIcons.close,keys:"Esc"}
                     ]: IconButton {
-                        x: find-bar.place(264px + i * 33px,self.width); y: 6px;
+                        x: find-bar.place(find-bar.width - 102px + i * 32px,self.width); y: 7px;
                         enabled: !root.update-installing;
                         icon: tool.icon; shortcut: tool.keys;
                         text: root.ar ? ["النتيجة السابقة","النتيجة التالية","إغلاق البحث"][i] : ["Previous match","Next match","Close the search"][i];

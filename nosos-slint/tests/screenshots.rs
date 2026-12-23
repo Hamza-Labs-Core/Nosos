@@ -362,6 +362,36 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 );
             }
         }
+        ui.set_replacing(true);
+        ui.set_replace_text(
+            if lang == "ar" {
+                "المقاهي"
+            } else {
+                "Sunday"
+            }
+            .into(),
+        );
+        ui.set_find_whole(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            for step in ["one", "all"] {
+                let command = if step == "one" {
+                    "find-next"
+                } else {
+                    "replace-all"
+                };
+                ui.invoke_command(command.into(), word.into());
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-replace-{step}-{lang}-{theme}.png")),
+                );
+            }
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();

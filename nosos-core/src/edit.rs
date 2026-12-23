@@ -4,6 +4,9 @@ use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Sectio
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod replace;
+pub use replace::{ParagraphAt, TextMatch};
+
 /// Floating pictures used to keep a document out of the editor. They no longer
 /// do, and nothing returns this. It stays for hosts that still name it.
 pub const FLOATING_PICTURE_ERROR: &str =
@@ -251,9 +254,22 @@ enum UndoPayload {
         old_word_count: usize,
         markers: Vec<MarkerDelta>,
     },
+    /// Some paragraphs, wherever they are, without a change in their number.
+    Paragraphs {
+        old: Vec<(ParagraphAt, Paragraph)>,
+        old_text_bytes: usize,
+        old_word_count: usize,
+    },
 }
 
 impl UndoPayload {
+    fn markers(&self) -> Option<&[MarkerDelta]> {
+        match self {
+            UndoPayload::Blocks { markers, .. } => Some(markers),
+            UndoPayload::Paragraphs { .. } => None,
+        }
+    }
+
     fn approx_bytes(&self) -> usize {
         match self {
             UndoPayload::Blocks {
@@ -276,6 +292,13 @@ impl UndoPayload {
                 }
                 total
             }
+            // At most what the document itself holds. Counted as no more than
+            // half of the history, so that this step can always be undone.
+            UndoPayload::Paragraphs { old, .. } => old
+                .iter()
+                .map(|(_, p)| approx_para_bytes(p))
+                .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
+                .min(MAX_HISTORY_BYTES / 2),
         }
     }
 }
@@ -2460,6 +2483,7 @@ fn approx_block_bytes(b: &Block) -> usize {
 
 fn change_from_payload(payload: &UndoPayload) -> EditChange {
     match payload {
+        UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
             old_blocks,
@@ -2497,6 +2521,20 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, EditChange) {
     match payload {
+        UndoPayload::Paragraphs {
+            mut old,
+            old_text_bytes,
+            old_word_count,
+        } => {
+            replace::swap_paragraphs(doc, &mut old);
+            let change = replace::paragraphs_change(&old);
+            let inverse = UndoPayload::Paragraphs {
+                old,
+                old_text_bytes: std::mem::replace(text_bytes, old_text_bytes),
+                old_word_count: std::mem::replace(word_count, old_word_count),
+            };
+            (inverse, change)
+        }
         UndoPayload::Blocks {
             start,
             old_blocks,
@@ -2551,10 +2589,7 @@ fn apply_undo_payload(
             let mut change_start = start;
             let mut change_old_len = new_len;
             let mut change_new_len = restored_len;
-            let UndoPayload::Blocks {
-                markers: ref inv_m, ..
-            } = inverse;
-            if !inv_m.is_empty() {
+            if let Some(inv_m) = inverse.markers().filter(|m| !m.is_empty()) {
                 let min_m = inv_m.iter().map(|(b, _, _)| *b).min().unwrap_or(start);
                 let max_m = inv_m.iter().map(|(b, _, _)| *b).max().unwrap_or(start);
                 let end_new = (start + restored_len).max(max_m + 1);

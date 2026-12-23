@@ -27,6 +27,9 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod replace;
+use super::matching::Query;
+
 /// How often unsaved work is copied for recovery, when it changed.
 const COPY_EVERY: Duration = Duration::from_secs(10);
 
@@ -209,6 +212,8 @@ pub struct EditorController {
     viewed: Option<(usize, Range<usize>)>,
     /// The matches of the last search, for the next step through them.
     found: Option<Found>,
+    /// What the last step over all matches did.
+    outcome: replace::Outcome,
     /// The page as drawn on the other paper, for switching back at once.
     preview: Option<(Frame, Image)>,
     /// The name of a file that could not be opened, and why.
@@ -232,7 +237,7 @@ type Spot = (usize, u8, Place);
 /// with its end.
 struct Found {
     revision: u64,
-    words: String,
+    query: Query,
     hits: Vec<(Spot, usize)>,
 }
 
@@ -377,6 +382,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
+        ),
+        replace::KEPT => (
+            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق.",
+            "This match can't be edited here, such as text in a header, a note or a comment.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -544,6 +553,7 @@ impl EditorController {
             view_only,
             viewed: None,
             found: None,
+            outcome: Default::default(),
             preview: None,
             refused: None,
             link: None,
@@ -929,6 +939,14 @@ impl EditorController {
                         None => e.command(&ui, cmd.as_str(), arg.as_str()),
                     })
                     .err();
+                // The next match is looked for once the page is laid out anew.
+                let error = error.or_else(|| {
+                    if cmd != "replace" {
+                        return None;
+                    }
+                    let words = ui.get_find_text();
+                    editor.transact(|e| e.find(&ui, &words, false)).err()
+                });
                 editor.sync(&ui, error);
             }
         });
@@ -1275,36 +1293,36 @@ impl EditorController {
     /// body is selected. One in a header, a footer or a note is only marked on
     /// its page: the caret cannot go there and stays where it was.
     fn find(&mut self, ui: &EditorWindow, words: &str, back: bool) -> Result<()> {
-        let needle = super::normalize(words).0;
-        if needle.is_empty() {
+        let Some(query) = self.query(ui, words) else {
             ui.set_find_status("".into());
             return Ok(());
-        }
-        let revision = self.edit.revision();
-        let found = match self.found.take() {
-            Some(found) if found.revision == revision && found.words == needle => found,
-            _ => Found {
-                revision,
-                hits: self.search(&needle),
-                words: needle,
-            },
         };
+        let found = self.found(&query);
         self.step(ui, &found.hits, back);
         self.found = Some(found);
         Ok(())
     }
 
-    /// Every place these normalized words are at, in reading order.
-    fn search(&self, needle: &str) -> Vec<(Spot, usize)> {
-        let matches = |text: &str| {
-            let (text, map) = super::normalize(text);
-            let mut found: Vec<Range<usize>> = text
-                .match_indices(needle)
-                .map(|(i, _)| map[i].0..map[i + needle.len() - 1].1)
-                .collect();
-            found.dedup();
-            found
-        };
+    fn query(&self, ui: &EditorWindow, words: &str) -> Option<Query> {
+        Query::new(words, ui.get_find_exact(), ui.get_find_whole())
+    }
+
+    /// The matches in the document as it is now.
+    fn found(&mut self, query: &Query) -> Found {
+        let revision = self.edit.revision();
+        match self.found.take() {
+            Some(found) if found.revision == revision && found.query == *query => found,
+            _ => Found {
+                revision,
+                hits: self.search(query),
+                query: query.clone(),
+            },
+        }
+    }
+
+    /// Every place the words are at, in reading order.
+    fn search(&self, query: &Query) -> Vec<(Spot, usize)> {
+        let matches = |text: &str| query.ranges(text);
         // The pages each paragraph is on, with the offset it reaches them at.
         let mut laid = HashMap::<_, Vec<(usize, usize)>>::new();
         let mut hits: Vec<(Spot, usize)> = vec![];
@@ -2501,6 +2519,8 @@ impl EditorController {
                 self.open(ui, Path::new(path))?;
             }
             "find-next" | "find-previous" => self.find(ui, arg, cmd == "find-previous")?,
+            "replace" => self.replace_one(ui)?,
+            "replace-all" => self.replace_all(ui)?,
             "link" => {
                 let link = self.run()?.link.ok_or(NO_LINK)?;
                 self.ask_link(ui, link.to_string())?;
@@ -2660,6 +2680,10 @@ impl EditorController {
             }
             store::STRANDED_ERROR => {
                 told = self.stranded_text(ar);
+                told.as_str()
+            }
+            replace::REPLACED => {
+                told = self.outcome.told(ar);
                 told.as_str()
             }
             REFUSED => {
