@@ -262,10 +262,10 @@ export component DocumentEditor inherits Rectangle {
     // Page Down goes to the next row of pages.
     private property <int> page-step: max(1, root.canvas.columns);
     // Above the first page.
-    private property <length> top: root.canvas.h * 1px + 24px <= scroll.height ? min(36px, (scroll.height - root.canvas.h * 1px) / 2) : 36px;
+    private property <length> above: root.canvas.h * 1px + 24px <= scroll.height ? min(36px, (scroll.height - root.canvas.h * 1px) / 2) : 36px;
     // Where the canvas is when the page of the caret begins at its top.
     pure function page-start() -> length {
-        return root.canvas.y == 0 ? 0px : 12px - root.top - root.canvas.y * 1px;
+        return root.canvas.y == 0 ? 0px : 12px - root.above - root.canvas.y * 1px;
     }
     function scroll-to(y: length) { scroll.content-y = clamp(y, scroll.height - scroll.content-height, 0px); }
     function scroll-by(y: length) { root.scroll-to(scroll.content-y + y); }
@@ -274,11 +274,11 @@ export component DocumentEditor inherits Rectangle {
         root.scroll-by(e.delta-y);
         scroll.content-x = clamp(scroll.content-x + e.delta-x, scroll.width - scroll.content-width, 0px);
     }
-    public function scroll-canvas(y: float) { root.scroll-to(-(root.top + y * 1px)); }
+    public function scroll-canvas(y: float) { root.scroll-to(-(root.above + y * 1px)); }
     function tell-view() {
-        root.scrolled((-scroll.content-y - root.top) / 1px, scroll.width / 1px, scroll.height / 1px);
+        root.scrolled((-scroll.content-y - root.above) / 1px, scroll.width / 1px, scroll.height / 1px);
     }
-    changed top => { root.tell-view(); }
+    changed above => { root.tell-view(); }
     // Scroll as little as needed to have the caret in the window. A caret far
     // away comes with the start of its page.
     function reveal() {
@@ -955,14 +955,14 @@ export component DocumentEditor inherits Rectangle {
                     x: 0px; y: 0px; width: stage.width; height: stage.height;
                     interactive: false;
                     content-width: max(self.width, root.canvas.w * 1px + (self.width < 850px ? 24px : 72px));
-                    content-height: max(self.height, root.canvas.h * 1px + 2 * root.top);
+                    content-height: max(self.height, root.canvas.h * 1px + 2 * root.above);
                     changed content-y => { root.tell-view(); }
                     changed width => { root.tell-view(); }
                     changed height => { root.tell-view(); }
                     // Text was deleted, or the pages got smaller.
                     changed content-height => { if root.resuming == 0 { root.scroll-by(0px); } }
                     for tile in root.tiles: Paper {
-                        x: scroll.content-width / 2 + tile.x * 1px; y: root.top + tile.y * 1px;
+                        x: scroll.content-width / 2 + tile.x * 1px; y: root.above + tile.y * 1px;
                         width: tile.w * 1px; height: tile.h * 1px;
                         background: root.page-color;
                         accessible-role: image;
@@ -978,18 +978,18 @@ export component DocumentEditor inherits Rectangle {
                         if root.margin.shown: Rectangle { background: root.page-color.with-alpha(0.55); }
                     }
                     for mark in root.tile-spelling: Wave {
-                        left: scroll.content-width / 2 + mark.x * 1px; top: root.top + mark.y * 1px;
+                        left: scroll.content-width / 2 + mark.x * 1px; top: root.above + mark.y * 1px;
                         wide: mark.w * root.scale * 1px; scale: root.scale;
                         commands: mark.wave; dark-paper: root.paper-mode > 0;
                     }
                     for mark in root.tile-marks: Mark {
-                        left: scroll.content-width / 2 + mark.x * 1px; top: root.top + mark.y * 1px;
+                        left: scroll.content-width / 2 + mark.x * 1px; top: root.above + mark.y * 1px;
                         wide: mark.w * 1px; high: mark.h * 1px;
                         label: mark.label; match: root.finding; scale: root.scale;
                         ink: root.page-ink; selection: root.page-selection;
                     }
                     sheet := Paper {
-                        x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.top + root.canvas.y * 1px;
+                        x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.above + root.canvas.y * 1px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
                         background: root.page-color;
@@ -1145,7 +1145,7 @@ export component DocumentEditor inherits Rectangle {
                         private property <length> at-x;
                         private property <length> at-y;
                         pure function spot(x: length, y: length) -> PageSpot {
-                            return root.page-at((x - scroll.content-width / 2) / 1px, (y - root.top) / 1px);
+                            return root.page-at((x - scroll.content-width / 2) / 1px, (y - root.above) / 1px);
                         }
                         function select() {
                             let to = self.spot(self.at-x - scroll.content-x, self.at-y - scroll.content-y);
