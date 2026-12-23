@@ -407,7 +407,11 @@ impl EditorController {
         let open = nosos_core::edit::paragraphs(self.edit.document());
         let open = arabic_fields(open.iter()).filter(|_| self.in_margin());
         open.or(self.margins.arabic)
-            .or_else(|| arabic_fields(self.body().document().running.values().flatten()))
+            .or_else(|| {
+                let headers = self.body().document().running.values();
+                let used = headers.filter_map(|h| arabic_fields(h.iter()));
+                used.reduce(|a, b| a && b)
+            })
             .unwrap_or(false)
     }
 
