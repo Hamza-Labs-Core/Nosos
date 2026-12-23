@@ -6,9 +6,12 @@ const FONT_ID_MASK: u8 = 0x3f;
 const WEIGHT_OVERRIDE: u8 = 0x80;
 const WEIGHT_BOLD: u8 = 0x40;
 const MAX_COLLECTION_FACES: u32 = 64;
+/// The Chinese fonts of Windows have up to 36 MiB.
+const MAX_FONT_BYTES: usize = 40 << 20;
+const MAX_REGISTERED_BYTES: usize = 128 << 20;
 
 fn validate_font_data(data: &[u8], index: u32) -> Result<(), Error> {
-    if data.is_empty() || data.len() > 16 << 20 {
+    if data.is_empty() || data.len() > MAX_FONT_BYTES {
         return Err(Error::Font);
     }
     if data.starts_with(b"ttcf") {
@@ -78,7 +81,7 @@ impl FontRegistry {
             return Ok(Font(FIRST_EXTRA + i as u8));
         }
         if reg.len() >= EXTRA.len()
-            || reg.iter().map(|v| v.3).sum::<usize>() + data.len() > 64 << 20
+            || reg.iter().map(|v| v.3).sum::<usize>() + data.len() > MAX_REGISTERED_BYTES
         {
             return Err(Error::Limit);
         }
@@ -340,6 +343,15 @@ fn same_face() {
         db.resolve("Carlito", 410, false),
         db.resolve("Carlito", 420, false)
     )
+}
+
+#[test]
+fn takes_a_font_as_large_as_those_of_windows() {
+    let mut data = std::fs::read("fonts/Carlito-Regular.ttf").unwrap();
+    data.resize(20 << 20, 0);
+    assert_eq!(validate_font_data(&data, 0), Ok(()));
+    data.resize(MAX_FONT_BYTES + 1, 0);
+    assert_eq!(validate_font_data(&data, 0), Err(Error::Font));
 }
 
 #[test]
