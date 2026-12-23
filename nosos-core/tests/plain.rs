@@ -6,7 +6,7 @@ use nosos_core::{
     parse,
     plain::{plain_copy, Lost},
     write::write_docx,
-    Block, Document, PageField, Section,
+    Block, Document, PageField,
 };
 
 /// A document from a file, with something in it the file cannot take.
@@ -15,7 +15,7 @@ fn refused(edit: &EditSession) -> Document {
     let mut doc = parse(&bytes).unwrap();
     let end = doc.blocks.len();
     // An end of a section that the file does not know of.
-    doc.sections.push((end, Section::default()));
+    doc.sections.push((end, doc.section.clone()));
     assert!(write_docx(&doc).is_err());
     doc
 }

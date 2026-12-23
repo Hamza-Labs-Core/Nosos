@@ -175,6 +175,28 @@ fn clean(p: &mut Paragraph, names: &mut HashMap<u32, Vec<Arc<str>>>, lost: &mut 
     })
 }
 
+/// A page number is written as a field when it is an object of its own, in one
+/// run. `count` is how many there are.
+fn whole_fields(p: &mut Paragraph, count: &mut u32) {
+    let mut runs: Vec<Run> = Vec::with_capacity(p.runs.len());
+    for mut run in std::mem::take(&mut p.runs) {
+        if run.format.field.is_some() {
+            let last = runs.last_mut();
+            if let Some(last) = last.filter(|last| {
+                run.format.field_continuation && last.format.field == run.format.field
+            }) {
+                last.text.push_str(&run.text);
+                continue;
+            }
+            *count += 1;
+            run.format.object = *count;
+            run.format.field_continuation = false
+        }
+        runs.push(run)
+    }
+    p.runs = runs
+}
+
 /// The document as one that was never in a file, without its headers.
 fn alone(doc: &Document) -> (Document, Vec<Lost>) {
     let mut lost = vec![];
@@ -284,8 +306,10 @@ fn with_headers(doc: &Document) -> (Document, Vec<Lost>) {
         }
     }
     for (name, mut text, rtl) in stories {
+        let mut fields = 0;
         for p in &mut text {
-            clean(p, &mut HashMap::new(), &mut lost)
+            clean(p, &mut HashMap::new(), &mut lost);
+            whole_fields(p, &mut fields)
         }
         let story = Story {
             base: Base::Blank { rtl },
