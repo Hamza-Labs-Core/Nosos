@@ -11,6 +11,7 @@ import {
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
+import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { Field } from "field.slint";
 
 export struct EditorState {
@@ -189,6 +190,9 @@ export component DocumentEditor inherits Rectangle {
     in property <bool> link-exists <=> link-dialog.exists;
     // The picture that is chosen.
     in property <PictureState> picture;
+    // The header or footer that is open, and the page setup in its dialog.
+    in property <MarginState> margin;
+    in-out property <PageForm> page-form <=> page-dialog.form;
     // The point of the page a link was asked for at, in points.
     callback link-at(float,float);
     callback about();
@@ -357,13 +361,15 @@ export component DocumentEditor inherits Rectangle {
             root.command("zoom-to", floor((stage.width - (stage.width < 850px ? 26px : 74px)) / 1px / max(1, root.state.w) / 0.0124) + "");
         }
         else { root.command(name,value); }
-        root.focus-dialog();
+        // A field of the page setup that was refused keeps the keyboard.
+        if root.dialog != "page-setup" || name == "page-setup" { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
+        else if root.dialog == "page-setup" { page-dialog.start(); }
     }
     // Opens the command palette (Alt+Q).
     public function open-palette() {
@@ -452,6 +458,14 @@ export component DocumentEditor inherits Rectangle {
         { id: 62, ar: "الصورة: وصفها…", en: "Picture: description…" },
         { id: 63, ar: "الصورة: استبدالها…", en: "Picture: replace…" },
         { id: 64, ar: "مستند جديد", en: "New document", keys: "Ctrl+N" },
+        { id: 65, ar: "الترويسة", en: "Header" },
+        { id: 66, ar: "التذييل", en: "Footer" },
+        { id: 67, ar: "إدراج رقم الصفحة", en: "Insert the page number" },
+        { id: 68, ar: "إدراج عدد الصفحات", en: "Insert the number of pages" },
+        { id: 69, ar: "أرقام الصفحات: عربية أو غربية", en: "Page numbers: Arabic or Western digits" },
+        { id: 70, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
+        { id: 71, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
+        { id: 72, ar: "إعداد الصفحة…", en: "Page setup…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -520,6 +534,14 @@ export component DocumentEditor inherits Rectangle {
         { id: "picture-describe", value: "" },
         { id: "picture-replace", value: "" },
         { id: "new", value: "" },
+        { id: "header", value: "" },
+        { id: "footer", value: "" },
+        { id: "page-number", value: "" },
+        { id: "page-count", value: "" },
+        { id: "page-digits", value: "" },
+        { id: "margin-first", value: "" },
+        { id: "margin-even", value: "" },
+        { id: "page-setup", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -722,7 +744,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 IconButton {
                     x: root.at(382px,self.width); y: 8px;
-                    enabled: !root.update-installing;
+                    enabled: !root.update-installing && !root.margin.shown;
                     icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
@@ -738,9 +760,20 @@ export component DocumentEditor inherits Rectangle {
                     icon: InsertIcons.image; text: root.ar ? "إدراج صورة" : "Insert picture";
                     clicked => { root.dispatch("picture",""); }
                 }
+                for tool[i] in [
+                    {id:"header",icon:NososIcons.header},
+                    {id:"page-number",icon:NososIcons.page-number},
+                    {id:"page-setup",icon:NososIcons.page-setup}
+                ]: IconButton {
+                    x: root.at(494px + i * 34px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: tool.icon;
+                    text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
+                    clicked => { root.dispatch(tool.id,""); }
+                }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
-                    x: root.at(494px,self.width); y: 8px;
+                    x: root.at(606px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
@@ -751,7 +784,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
                 ]: IconButton {
-                    x: root.at(538px + i * 34px,self.width); y: 8px;
+                    x: root.at(650px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
@@ -848,7 +881,8 @@ export component DocumentEditor inherits Rectangle {
                             read-only: root.update-installing;
                             enabled: !root.update-installing;
                             accessible-role: text-input;
-                            accessible-label: root.ar ? "نص المستند" : "Document text";
+                            accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
+                                root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                             accessible-value: self.text;
                             accessible-action-set-selection-offsets(anchor, caret) => {
                                 if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
@@ -873,6 +907,10 @@ export component DocumentEditor inherits Rectangle {
                                 }
                                 if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
                                     root.dispatch("picture-leave","");
+                                    return accept;
+                                }
+                                if e.text == Key.Escape && self.preedit-text == "" && root.margin.shown {
+                                    root.dispatch("margin-close","");
                                     return accept;
                                 }
                                 if e.text == Key.Escape && self.preedit-text != "" {
@@ -933,6 +971,9 @@ export component DocumentEditor inherits Rectangle {
                             width: root.shown(root.paper.width, parent.width - 2px);
                             height: root.shown(root.paper.height, parent.height - 2px);
                             image-fit: fill; source: root.paper;
+                            if root.margin.shown: MarginShade {
+                                margin: root.margin; scale: root.scale; page: root.page-color;
+                            }
                             for mark in root.marks: Rectangle {
                                 // A match has an outline, to stand out on highlighted text
                                 // too. It goes around the letters, not over them.
@@ -974,6 +1015,11 @@ export component DocumentEditor inherits Rectangle {
                                         if e.modifiers.control { root.link-at(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale); }
                                     }
                                 }
+                                double-clicked => {
+                                    if !root.update-installing && root.flush-composition() {
+                                        root.dispatch("margin-at", self.mouse-x / 1px / root.scale + " " + self.mouse-y / 1px / root.scale);
+                                    }
+                                }
                                 moved => {
                                     if !root.update-installing && self.pressed && root.flush-composition() { root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,true); }
                                 }
@@ -993,8 +1039,15 @@ export component DocumentEditor inherits Rectangle {
                     }
                 }
                 if root.notice != "" && root.dialog == "": Rectangle {
-                    height: 34px; y: 0px; background: root.p.blue-bg;
-                    Text { text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    height: max(34px, told.preferred-height + 14px); y: 0px; background: root.p.blue-bg;
+                    told := Text { width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.margin.shown && !root.picture.shown && root.dialog == "": MarginBar {
+                    x: (parent.width - self.width) / 2;
+                    // Out of the way of what is being written.
+                    y: root.margin.header || root.notice != "" ? parent.height - self.height - 14px : 14px;
+                    margin: root.margin; enabled: !root.update-installing;
+                    run(name) => { root.dispatch(name, ""); }
                 }
                 if root.picture.shown && root.dialog == "": PictureBar {
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
@@ -1274,13 +1327,13 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : 252px;
+            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : root.dialog == "save-copy" ? 330px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
@@ -1298,6 +1351,7 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "picture" ? (root.ar ? "إدراج صورة" : "Insert a picture") :
                     root.dialog == "picture-replace" ? (root.ar ? "استبدال الصورة" : "Replace the picture") :
                     root.dialog == "picture-describe" ? (root.ar ? "وصف الصورة" : "Describe the picture") :
+                    root.dialog == "save-copy" ? (root.ar ? "هل تريد حفظ نسخة من عملك؟" : "Save a copy of your work?") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
@@ -1344,7 +1398,7 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : 52px;
+                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
@@ -1356,7 +1410,8 @@ export component DocumentEditor inherits Rectangle {
                 icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
                 label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
                     self.inserts ? (root.dialog == "picture" ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "استبدال" : "Replace")) :
-                    root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
+                    root.dialog == "export" ? (root.ar ? "تصدير" : "Export") :
+                    root.dialog == "save-copy" ? (root.ar ? "حفظ نسخة" : "Save a copy") : (root.ar ? "حفظ" : "Save");
                 clicked => {
                     root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }
@@ -1382,9 +1437,24 @@ export component DocumentEditor inherits Rectangle {
         link-dialog := LinkDialog {
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             open: root.dialog == "link-edit" && !root.update-installing;
+            in-margin: root.margin.shown;
             notice: root.notice;
             save => { root.dispatch("link-save",""); }
             remove => { root.dispatch("link-remove",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "page-setup"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        page-dialog := PageDialog {
+            x: (parent.width - self.width)/2; y: max(8px, (parent.height - self.height)/2);
+            open: root.dialog == "page-setup" && !root.update-installing;
+            notice: root.notice;
+            paper(row) => { root.command("page-paper", row + ""); }
+            turn(wide) => { root.command("page-turn", wide ? "wide" : "tall"); }
+            save => { root.dispatch("page-setup-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

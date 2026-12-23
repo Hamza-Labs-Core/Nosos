@@ -978,8 +978,45 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
+    if let Some(settled) = crate::patch::pages::without_empty(doc) {
+        return write_docx(&settled);
+    }
     if let Some(origin) = &doc.origin {
         return crate::patch::save(doc, origin);
+    }
+    // Headers and what a new file does not say of its pages are added to one
+    // that has the rest.
+    let own = |s: &crate::Section| {
+        s.first
+            || s.even
+            || s.headers.iter().chain(&s.footers).any(Option::is_some)
+            || (s.header_distance, s.footer_distance) != (36., 36.)
+    };
+    if doc
+        .running
+        .keys()
+        .all(|part| doc.stories.contains_key(part))
+        && doc
+            .sections
+            .iter()
+            .map(|(_, s)| s)
+            .chain([&doc.section])
+            .any(own)
+    {
+        let mut text = doc.clone();
+        text.running.clear();
+        text.stories.clear();
+        for s in text
+            .sections
+            .iter_mut()
+            .map(|(_, s)| s)
+            .chain([&mut text.section])
+        {
+            (s.first, s.even) = (false, false);
+            (s.headers, s.footers) = Default::default();
+            (s.header_distance, s.footer_distance) = (36., 36.)
+        }
+        return crate::patch::pages::finish(write_docx(&text)?, doc);
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();

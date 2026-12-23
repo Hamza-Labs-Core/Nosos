@@ -32,7 +32,7 @@ To search for exactly what you typed, click **Exact match** in the search box. T
 3. Click **Replace**, or press <kbd>Enter</kbd> in that field, to replace the marked match and go to the next one.
 4. Click **Replace all** to replace every match. Nosos tells you how many it replaced. One <kbd>Ctrl+Z</kbd> takes all of it back.
 
-The new text takes the look of the text it replaces. A match in a header, a footer, a note or a comment stays as it is, and Nosos tells you so.
+The new text takes the look of the text it replaces. **Replace all** also changes headers and footers. A match in a note or a comment stays as it is, and Nosos tells you so.
 
 ## Copy a match
 

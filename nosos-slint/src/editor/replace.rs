@@ -30,11 +30,11 @@ impl Outcome {
             };
             const KEPT: ArabicForms<'static> = ArabicForms {
                 zero: "",
-                one: " بقيت نتيجة واحدة لا يمكن تعديلها هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
-                two: " بقيت نتيجتان لا يمكن تعديلهما هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
-                few: " بقيت {n} نتائج لا يمكن تعديلها هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
-                many: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
-                other: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في رأس الصفحة أو حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                one: " بقيت نتيجة واحدة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                two: " بقيت نتيجتان لا يمكن تعديلهما هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                few: " بقيت {n} نتائج لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                many: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
+                other: " بقيت {n} نتيجة لا يمكن تعديلها هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة.",
             };
             return DONE.format(done as u64) + &KEPT.format(kept as u64);
         }
@@ -45,11 +45,8 @@ impl Outcome {
         };
         let kept = match kept {
             0 => String::new(),
-            1 => " 1 match can't be edited here, such as text in a header, a note or a comment, or text deleted in review."
-                .to_owned(),
-            n => format!(
-                " {n} matches can't be edited here, such as text in a header, a note or a comment, or text deleted in review."
-            ),
+            1 => " 1 match can't be edited here, such as text in a note or a comment, or text deleted in review.".to_owned(),
+            n => format!(" {n} matches can't be edited here, such as text in a note or a comment, or text deleted in review."),
         };
         done + &kept
     }
@@ -112,11 +109,55 @@ impl EditorController {
         };
         let found = self.found(&query);
         let matches: Vec<TextMatch> = found.hits.iter().filter_map(Self::in_document).collect();
-        let all = found.hits.len();
         let with = ui.get_replace_text();
-        let done = self
-            .edit
-            .replace_matches(&matches, |old| query.replacement(old, &with))?;
+        let count = |paragraphs: &[Paragraph]| {
+            let texts = paragraphs.iter().map(|p| {
+                let runs = p.runs.iter().map(|r| r.text.as_str());
+                query.ranges(&runs.collect::<String>()).len()
+            });
+            texts.sum::<usize>()
+        };
+        let in_header = |doc: &Document| {
+            let mut all = vec![];
+            for (i, block) in doc.blocks.iter().enumerate() {
+                let mut find = |cell, p: &Paragraph| {
+                    let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+                    all.extend(query.ranges(&text).into_iter().map(|r| TextMatch {
+                        at: (i, cell),
+                        start: r.start,
+                        end: r.end,
+                    }))
+                };
+                match block {
+                    Block::Paragraph(p) => find(None, p),
+                    Block::Table(rows) => {
+                        for (r, row) in rows.iter().enumerate() {
+                            for (c, cell) in row.iter().enumerate() {
+                                for (n, p) in cell.paragraphs.iter().enumerate() {
+                                    find(Some((r, c, n)), p)
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            all
+        };
+        // The notes and comments stay, and so do the headers of an OpenDocument
+        // file.
+        let doc = self.edit.document();
+        let aside = [
+            &doc.footnotes,
+            &doc.endnotes,
+            &doc.comments,
+            &doc.header,
+            &doc.footer,
+        ];
+        let aside: usize = aside.map(|part| count(part)).iter().sum();
+        let (done, [headers, changed]) =
+            self.edit
+                .replace_everywhere(&matches, in_header, |old| query.replacement(old, &with))?;
         // The caret stays beside the letters it was beside.
         let pos = self.cursor.range.focus;
         let here = (pos.block, self.cursor.cell);
@@ -134,8 +175,8 @@ impl EditorController {
         }
         ui.set_find_status("".into());
         self.outcome = Outcome {
-            done: done.len(),
-            kept: all - done.len(),
+            done: done.len() + changed,
+            kept: matches.len() - done.len() + headers - changed + aside,
         };
         self.hint = Some(REPLACED);
         Ok(())

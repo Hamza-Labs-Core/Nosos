@@ -106,7 +106,7 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | See headers and footers | Yes, with first, odd and even pages and one set for each section | None | Low | S | T `header_types_not_merged`, `header_space_even_and_footnote` |
-| Edit them | Nothing | Editing in place, page numbers, the date | High | L | R |
+| Edit them | In place, on the page, with page numbers in 123 or ١٢٣ digits, other ones for the first and even pages, and a set for each section | The date, pictures in them, page numbers in their tables | Medium | M | T `a_header_is_written_on_the_page_and_is_one_step`, `page_numbers_go_in_the_footer_in_the_digits_chosen`, `first_and_even_pages_have_their_own` |
 | See footnotes and endnotes | At the foot of the page and at the end | None | Low | S | T `endnotes`, `table_notes_on_reference_page` |
 | Add and edit notes | Nothing | Both | Medium | M | R |
 
@@ -114,8 +114,8 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Paper size, orientation, margins | Drawn as the file has them. A new document is A4 | Any way to change them | High | M | T `sections` (drawing); the rest R |
-| Page breaks | Ctrl+Enter | Columns and section breaks | Medium | M | T `keyboard_and_shell` |
+| Paper size, orientation, margins | Set for the document, a section or from a paragraph on. A new document is A4 | Gutter and mirrored margins | Low | S | T `sections`, `the_pages_are_set_up_in_a_dialog` |
+| Page breaks | Ctrl+Enter, and a new section with other pages | Columns and other section breaks | Medium | M | T `keyboard_and_shell` |
 | Columns | Laid out as one column | Drawing and setting them | Medium | L | R |
 | See pages one after the other | One page at a time; scrolling stops at its edge | Continuous scrolling | High | L | R |
 
@@ -133,7 +133,7 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | Find | Ctrl+F, in the body, tables, headers, footers, footnotes, endnotes and comments. It ignores Arabic vowel marks and the forms of alef | Selecting a match in a header, footer, note or comment: it is only highlighted | Low | M | T `normalized_search`, `search_marks_headers_footers_notes_and_comments` |
-| Replace | Nothing | Replace and replace all, as one step to undo | High | M | R |
+| Replace | One match or all of them, as one step to undo, in the body, tables, headers and footers. The new text keeps the formatting | Notes and comments | Low | M | T `all_matches_are_one_step_and_the_notice_counts_them`, `replace_all_goes_over_the_headers_in_the_same_step` |
 | Go to a page or a heading | The outline and the page thumbnails | A page number to type | Low | S | R |
 
 ## Links, contents and references

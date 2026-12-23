@@ -107,7 +107,7 @@ fn all_matches_are_one_step_and_the_notice_counts_them() {
     assert!(text(&editor).starts_with("dog Dog DOG cats\n"));
     assert_eq!(
         ui.get_notice(),
-        "3 matches were replaced. 1 match can't be edited here, such as text in a header, a note or a comment, or text deleted in review."
+        "3 matches were replaced. 1 match can't be edited here, such as text in a note or a comment, or text deleted in review."
     );
     send(&ui, "undo");
     assert!(text(&editor).starts_with("cat Cat CAT cats\n"));

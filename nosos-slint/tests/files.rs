@@ -551,3 +551,45 @@ fn restricted_editing_opens_read_only() {
     ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }
+
+/// The file refuses what was edited. The text is safe all the same: a copy is
+/// offered, and the work stays open.
+#[test]
+fn a_refused_save_offers_a_copy() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("refused");
+    let path = folder.join("report.docx");
+    fs::write(&path, document("text")).unwrap();
+    let mut doc = nosos_core::parse(&fs::read(&path).unwrap()).unwrap();
+    // An end of a section that the file does not know of.
+    doc.sections.push((1, Default::default()));
+    let edit = EditSession::from_document(doc);
+    let editor = EditorController::new(edit, Some(path.clone())).unwrap();
+    let (ui, editor) = show(editor);
+    act(&ui, "text", "A");
+    act(&ui, "save-as", "");
+    let copy = folder.join("copy.docx");
+    act(&ui, "write", copy.to_str().unwrap());
+    // Nothing was written yet: the question says why, and what is missing.
+    assert_eq!(ui.get_dialog(), "save-copy");
+    assert!(!copy.exists());
+    let notice = ui.get_notice().to_string();
+    assert!(notice.contains("could not be saved"), "{notice}");
+    assert!(notice.contains("has all of your text"), "{notice}");
+    assert!(notice.contains("styles"), "{notice}");
+    // The file itself is not replaced, and the name has to be of a Word file.
+    act(&ui, "write", path.to_str().unwrap());
+    assert_eq!(ui.get_dialog(), "save-copy");
+    assert_eq!(text(&fs::read(&path).unwrap()), "text");
+    act(&ui, "write", folder.join("copy.txt").to_str().unwrap());
+    assert_eq!(ui.get_dialog(), "save-copy");
+    act(&ui, "write", copy.to_str().unwrap());
+    assert_eq!(ui.get_dialog(), "");
+    assert!(ui.get_notice().contains("The copy is saved"));
+    assert_eq!(text(&fs::read(&copy).unwrap()), "Atext");
+    // The changes are not in the document's own file, and that shows.
+    assert!(ui.get_state().dirty);
+    assert_eq!(editor.borrow().session().full_text(), "Atext");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}

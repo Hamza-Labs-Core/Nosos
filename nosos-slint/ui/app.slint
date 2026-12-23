@@ -10,7 +10,8 @@ import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slin
 export { DocumentViewer } from "viewer.slint";
 import { LinkRow } from "link-dialog.slint";
 import { PictureState } from "picture.slint";
-export { LinkRow, PictureState, RecentFile, RecentFiles, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+import { MarginState, PageForm } from "pages.slint";
+export { LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -85,6 +86,8 @@ export component EditorWindow inherits Window {
     in-out property <int> link-place <=> view.link-place;
     in property <bool> link-exists <=> view.link-exists;
     in property <PictureState> picture <=> view.picture;
+    in property <MarginState> margin <=> view.margin;
+    in-out property <PageForm> page-form <=> view.page-form;
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.
     in property <string> version;
