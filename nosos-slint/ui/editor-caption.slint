@@ -13,7 +13,7 @@ component PaperMenu inherits Rectangle {
     height: 28px;
     IconButton {
         x: Tokens.rtl ? 32px : 0px;
-        icon: PageView.active > 0 ? NososIcons.white-page : NososIcons.dark-page;
+        icon: PageView.active > 0 ? AppIcons.white-page : AppIcons.dark-page;
         text: PageView.action;
         accessible-checkable: true;
         accessible-checked: PageView.active > 0;
