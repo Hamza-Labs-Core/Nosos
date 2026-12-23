@@ -347,7 +347,11 @@ pub fn render_display(
                 };
                 let mut pos = gap.start.max(0.) + 1.;
                 let end = gap.end.min(canvas.width);
-                while pos + length < end {
+                // One or two isolated marks can read as punctuation between numbers.
+                if pos + 2. * step + length > end {
+                    continue;
+                }
+                while pos + length <= end {
                     canvas.line([pos, at], [pos + length, at], rule, 0.7);
                     pos += step;
                 }

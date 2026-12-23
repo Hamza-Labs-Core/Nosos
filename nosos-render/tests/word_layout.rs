@@ -515,6 +515,87 @@ fn adjacent_tab_fields_remain_distinct() {
 }
 
 #[test]
+fn tight_tab_leaders_leave_a_rendered_space_in_both_directions() {
+    let mut body = String::new();
+    for bidi in ["", "<w:bidi/>"] {
+        for kind in ["right", "center", "decimal"] {
+            for leader in ["dot", "hyphen"] {
+                body.push_str(&format!(
+                    r#"<w:p><w:pPr><w:tabs><w:tab w:val="{kind}" w:pos="1600" w:leader="{leader}"/></w:tabs>{bidi}</w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>556600</w:t><w:tab/><w:t>9876543210.1234567890</w:t></w:r></w:p>"#
+                ));
+            }
+        }
+    }
+    body.push_str(r#"<w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>1 2</w:t></w:r></w:p>"#);
+    let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+    let page = &pages[0];
+    assert_eq!(page.lines.len(), 13);
+    let space = page.lines[12]
+        .line
+        .glyphs
+        .iter()
+        .find(|g| g.byte == 1)
+        .unwrap()
+        .advance;
+    let pix = nosos_render::render_checked(page, 4., &std::sync::atomic::AtomicBool::new(false))
+        .unwrap()
+        .pixmap;
+    for (i, row) in page.lines[..12].iter().enumerate() {
+        let tab = row.line.glyphs.iter().find(|g| g.byte == 6).unwrap();
+        assert!(
+            tab.advance + 0.001 >= space,
+            "row {i}: {} < {space}",
+            tab.advance
+        );
+        let left = (row.bounds.x + tab.x) * 4.;
+        let right = left + tab.advance * 4.;
+        let top = row.bounds.y * 4.;
+        let bottom = top + row.bounds.h * 4.;
+        for x in left.ceil() as u32..right.floor() as u32 {
+            for y in top.ceil() as u32..bottom.floor() as u32 {
+                assert!(
+                    pix.pixel(x, y).unwrap().red() > 240,
+                    "ink in row {i} at {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn leaders_start_at_three_complete_marks() {
+    for (leader, threshold) in [("dot", 8.7), ("hyphen", 11.9)] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="3000" w:leader="{leader}"/></w:tabs></w:pPr><w:r><w:t>1</w:t><w:tab/><w:t>2</w:t></w:r></w:p>"#
+        );
+        let mut pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let page = &mut pages[0];
+        page.items
+            .retain(|item| matches!(item, nosos_core::Item::Leader(..)));
+        assert_eq!(page.items.len(), 1);
+        for (width, expected) in [(threshold - 0.05, 0), (threshold + 0.05, 3)] {
+            if let nosos_core::Item::Leader(gap, _, _, _) = &mut page.items[0] {
+                gap.end = gap.start + width;
+            }
+            let pix =
+                nosos_render::render_checked(page, 2., &std::sync::atomic::AtomicBool::new(false))
+                    .unwrap()
+                    .pixmap;
+            let mut ink = false;
+            let mut marks = 0;
+            for x in 0..pix.width() {
+                let drawn = (0..pix.height()).any(|y| pix.pixel(x, y).unwrap().red() < 240);
+                if drawn && !ink {
+                    marks += 1;
+                }
+                ink = drawn;
+            }
+            assert_eq!(marks, expected, "{leader} at {width}");
+        }
+    }
+}
+
+#[test]
 fn long_dotted_index_keeps_every_entry() {
     let body=(0..3200).map(|i|format!(r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="8400" w:leader="dot"/></w:tabs></w:pPr><w:r><w:t>Entry {i}</w:t><w:tab/><w:t>123</w:t></w:r></w:p>"#)).collect::<String>();
     let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();

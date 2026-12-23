@@ -381,7 +381,7 @@ pub enum TabLeader {
 
 #[derive(Clone, Copy)]
 struct Unit {
-    tab_advance: f32,
+    tab_advance: Option<f32>,
     leader: Option<TabLeader>,
     digit_base: u32,
     start: usize,
@@ -544,8 +544,8 @@ impl Paragraph<'_> {
                 let i = part.partition_point(|v| v.start <= byte).saturating_sub(1);
                 let advance = if byte >= visible_end {
                     0.
-                } else if self.text[byte..].starts_with('\t') {
-                    part[i].tab_advance
+                } else if let Some(gap) = part[i].tab_advance {
+                    gap
                 } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
@@ -1019,7 +1019,7 @@ pub fn layout_with_stops(
             literal.clear()
         }
         units.push(Unit {
-            tab_advance: 0.,
+            tab_advance: None,
             leader: None,
             start,
             end: start + g.len(),
@@ -1150,21 +1150,22 @@ pub fn layout_with_stops(
                 // A stop behind the cursor was skipped above. If the stop
                 // is ahead but its aligned field overlaps the preceding text,
                 // keep a visible separator instead of joining two numbers.
-                let gap = gap.max((u.style.size * 0.25).clamp(2., 6.));
-                units[end].tab_advance = gap;
+                // The first shaping pass measures the tab as a normal space
+                // in its run. Keep that width intact if wrapping retries it.
+                units[end].tab_advance = Some(gap.max(widths[u.start]).max(2.));
                 units[end].leader = stop.and_then(|s| s.leader);
-                widths[u.start] = gap;
             }
+            let advance = units[end].tab_advance.unwrap_or(widths[u.start]);
             if end > start
                 && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
-                && width + widths[u.start] > available + 0.001
+                && width + advance > available + 0.001
             {
                 if best > start {
                     end = best
                 }
                 break;
             }
-            width += widths[u.start];
+            width += advance;
             end += 1;
             let b = breaks[u.end];
             if b == 2 {
