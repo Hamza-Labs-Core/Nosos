@@ -4,7 +4,7 @@
 
 [![Made with Slint](https://slint.dev/logo/MadeWithSlint-logo-light.svg)](https://slint.dev/)
 
-نصوص means “texts”. Nosos is the document tool in an Arabic-native office suite alongside Jadawel, Shara2e7 and Rosoom. The roadmap starts with a desktop attachment viewer for Bareed, continues with Bareed Mobile, then adds editing. The desktop app supports an interactive editor and a separate read-only attachment viewer.
+نصوص means “texts”. Nosos is the document tool in an Arabic-native office suite alongside Jadawel, Shara2e7 and Rosoom. The desktop app is one editor window. The page renderer and a read-only viewer component are also available to other apps, such as Bareed.
 
 ```sh
 cargo run --release --locked -p nosos -- report.docx
@@ -13,13 +13,14 @@ cargo run --release --locked -p nosos -- notes.odt
 
 ## Editing
 
-Run `nosos edit` for a blank document or `nosos edit --lang=ar report.docx` to edit a DOCX or ODT. The equivalent flag is `--edit`. Plain file opens still launch the viewer. The language control mirrors the interface independently of paragraph direction.
+Run `nosos` for a blank document or `nosos --lang=ar report.docx` to open a DOCX or ODT for editing. A double click, Open with and the Start menu do the same. `nosos edit` and `--edit` from earlier versions are still accepted. The language control mirrors the interface independently of paragraph direction.
 
-Started with no document, as from the Start menu, `nosos` opens the viewer on a welcome state with an Open action. On Windows it is a GUI program and opens no console window; from a terminal, the commands still write to it, and an error that keeps the window from opening is shown in a message box when there is no terminal.
+A document that was not read in full, is too long to lay out in full, or holds no text opens read-only in the same window, with a line that says why. A file that cannot be read at all leaves a blank document and a line with the reason. On Windows `nosos` is a GUI program and opens no console window; from a terminal, the commands still write to it, and an error that keeps the window from opening is shown in a message box when there is no terminal.
 
 - Click the paper to move the caret. Drag or hold Shift with the arrow keys to select. Ctrl+B, Ctrl+I and Ctrl+U apply to the selection or to subsequent typing. Ctrl+Z undoes an edit. Ctrl+Y and Ctrl+Shift+Z redo it.
 - Input methods show preedit text at the caret. Escape cancels a composition. Save, Undo and selection changes commit pending text first. Screen readers can read, select and edit the active paragraph.
 - Insert a 2×2 table after the active block. Click or Tab between cells. Enter creates a paragraph after the table. Cell editing is plain text. The editor rejects complex cell replacements.
+- Ctrl+O, or Open in the File menu, opens another document: in this window when it is blank and unchanged, otherwise in a new one. Ctrl+F finds text in the body and tables, F3 and Shift+F3 move between matches. Ctrl+click follows a link after showing its full address; only web and mail addresses can be opened.
 - Use the outline and page thumbnails to jump through the document. The stage displays one page at a time.
 - Ctrl+S saves over the open Word file. The new file is written in full beside the old one and then takes its place, so a failed save leaves the old one whole. Only the paragraphs you edited are written; pictures, headers, footers, notes, comments, tracked changes, styles, themes and everything else in the file stay as they were. An edit that would damage such a part is refused when saving, and the message says which part.
 - Ctrl+Shift+S or F12 opens Save As, which takes a **new** path and never replaces a file. Ctrl+S goes there too for a new document, an ODT, a read-only file, a file that something else changed since it was opened, and a copy that does not last: one in the temporary folder, or opened with `--attachment`.
@@ -36,7 +37,7 @@ Started with no document, as from the Start menu, `nosos` opens the viewer on a 
 | nosos-core | In-memory ZIP and XML readers, editable Rust data structures, pagination, display lists and hit testing |
 | nosos-render | tiny-skia outline rasterization, PNG, JPEG, GIF and BMP decoding, PNG output |
 | nosos-slint | Embeddable Slint 1.19.1 component and Rust session |
-| nosos | Desktop viewer and editor with a winit software renderer |
+| nosos | Desktop editor with a winit software renderer |
 
 The core has no GUI dependency. Call `nosos_core::parse(bytes)`, inspect `Document::external`, then call `nosos_core::layout(&document)`. Pages contain logical text, visual lines and `Item` commands for glyph groups, rectangles, lines, images and links. Coordinates are points. `nosos_render::render_checked(&page, scale, &cancel)` returns a pixmap at pixels per point and says whether part of the page was left out.
 

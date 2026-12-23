@@ -155,7 +155,9 @@ fn rejected_replacement_keeps_document_and_selection() {
         truncated: true,
         ..Default::default()
     };
-    assert!(EditorController::new(EditSession::from_document(doc), None).is_err());
+    // A document that was not read in full is shown, and never edited.
+    let cut = EditorController::new(EditSession::from_document(doc), None).unwrap();
+    assert!(cut.read_only_reason(false).is_some());
 }
 
 #[test]

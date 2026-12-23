@@ -2,12 +2,13 @@
 //! Slint bridge. The embeddable component lives in ui/viewer.slint; the
 //! windows in ui/app.slint wrap it, and the editor, in the Maktab chrome.
 mod chrome;
+pub mod desktop;
 mod editor;
 pub mod plural;
 mod recovery;
 mod settings;
 pub mod update;
-pub use editor::EditorController;
+pub use editor::{Desktop, EditorController};
 use nosos_core::{Page, Rect, Result};
 pub use recovery::{recovered, recovery_folder, Recovered};
 pub use settings::{author, settings_folder};

@@ -187,6 +187,12 @@ export component EditorWindow inherits Window {
     in-out property <string> destination <=> view.destination;
     in property <string> recovered <=> view.recovered;
     callback command <=> view.command;
+    callback link-at <=> view.link-at;
+    in-out property <bool> finding <=> view.finding;
+    in-out property <string> find-text <=> view.find-text;
+    in-out property <string> find-status <=> view.find-status;
+    // The version of the app, for the About box.
+    in property <string> version;
     callback hit <=> view.hit;
     callback input-edited <=> view.input-edited;
     callback select-offsets <=> view.select-offsets;
@@ -196,11 +202,13 @@ export component EditorWindow inherits Window {
     public function flush-composition() -> bool { return view.flush-composition(); }
     pure callback thumbnail <=> view.thumbnail;
     public function dispatch(name: string, value: string) { view.dispatch(name, value); }
+    public function open-about() { about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
     forward-focus: view;
     ChromeKeys {
         open-palette => { view.open-palette(); }
         view := DocumentEditor {
+            about => { root.open-about(); }
             maximized: root.maximized;
             paper-mode: PageView.active;
             page-color: PageView.active > 0 ? PageView.current.page : white;
@@ -219,4 +227,31 @@ export component EditorWindow inherits Window {
     }
     // The window's one tooltip bubble, above everything.
     TooltipLayer { width: 100%; height: 100%; }
+    about-popup := PopupWindow {
+        width: 380px; height: 290px;
+        x: (root.width - self.width)/2; y: (root.height - self.height)/2;
+        Rectangle {
+            background: Tokens.popover;
+            border-width: 1px;
+            border-color: Tokens.border-strong;
+            border-radius: 10px;
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                Text { text: "نصوص · Nosos"; font-size: 16px; font-weight: 600; horizontal-alignment: center; color: Tokens.ink; }
+                Text {
+                    text: (view.ui-rtl ? "الإصدار " : "Version ") + root.version;
+                    font-size: 12.5px; horizontal-alignment: center; color: Tokens.ink-body;
+                }
+                Text {
+                    text: view.ui-rtl ? "برنامج مفتوح المصدر برخصة Mozilla Public License 2.0." : "Open source, under the Mozilla Public License 2.0.";
+                    font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap; color: Tokens.ink-body;
+                }
+                AboutSlint {}
+                HorizontalLayout {
+                    alignment: center;
+                    IconButton { icon: AppIcons.close; text: view.ui-rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); view.focus-editor(); } }
+                }
+            }
+        }
+    }
 }

@@ -413,7 +413,22 @@ fn ribbon_preserves_quick_commands() {
                 "{label}"
             );
         }
-        assert_eq!(after.len(), before.len() + 1);
-        assert_eq!(after.last().unwrap().1, "Check for updates");
+        let added: Vec<_> = after[before.len()..]
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "Check for updates",
+                "Open a document…",
+                "Find in document…",
+                "Next match",
+                "Previous match",
+                "Fit width",
+                "Open the link at the cursor…",
+                "About Nosos"
+            ]
+        );
     }
 }
