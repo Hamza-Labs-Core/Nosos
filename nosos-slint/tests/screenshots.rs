@@ -160,22 +160,6 @@ fn screenshots() {
         let path = folder.join(format!("library-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
-        // Every row and pane open, with the name of a title bar button.
-        editor.set_more_open(true);
-        editor.set_inspector_open(true);
-        for (button, ar, en) in [
-            ("appearance", "المظهر", "Appearance"),
-            ("language", "اللغة", "Language"),
-        ] {
-            hover(editor.window(), if rtl { ar } else { en });
-            save(
-                &surface,
-                &folder.join(format!("buttons-{button}-{name}.png")),
-            );
-            away(editor.window());
-        }
-        editor.set_more_open(false);
-        editor.set_inspector_open(false);
         if dark {
             let state = editor.get_state();
             for id in 1..=3 {
@@ -219,10 +203,48 @@ fn screenshots() {
     save(&surface, &folder.join("editor-ar-light-tooltip.png"));
     away(editor.window());
     editor.hide().unwrap();
+    buttons(&surface, folder);
     reports(&surface, folder);
     samples(&surface, folder);
     matches(&surface, folder);
     updates(&surface, folder);
+}
+
+/// The window as the app starts it, on a new document, with every row and pane
+/// open and the name of a title bar button.
+fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
+    for (lang, rtl) in [("ar", true), ("en", false)] {
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(rtl);
+        let _controller = EditorController::new(EditSession::new_blank(rtl), None)
+            .unwrap()
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        ui.show().unwrap();
+        ui.set_more_open(true);
+        ui.set_inspector_open(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            let state = ui.get_state();
+            assert_eq!((state.rtl, state.align.as_str()), (rtl, "start"));
+            for (button, ar, en) in [
+                ("appearance", "المظهر", "Appearance"),
+                ("language", "اللغة", "Language"),
+            ] {
+                hover(ui.window(), if rtl { ar } else { en });
+                save(
+                    surface,
+                    &folder.join(format!("buttons-{button}-{lang}-{theme}.png")),
+                );
+                away(ui.window());
+            }
+        }
+        ui.hide().unwrap();
+    }
 }
 
 /// A sample report with a header, a footnote on its introduction and a comment
