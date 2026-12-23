@@ -362,9 +362,8 @@ impl EditorController {
     /// or footer, and elsewhere it closes the one that is open.
     fn margin_at(&mut self, arg: &str) -> Result<()> {
         let mut parts = arg.split(' ').map(str::parse::<f32>);
-        let (Some(Ok(x)), Some(Ok(y))) = (parts.next(), parts.next()) else {
-            return Err("invalid location");
-        };
+        let mut part = || parts.next().and_then(std::result::Result::ok);
+        let (x, y) = part().zip(part()).ok_or("invalid location")?;
         let page = self.page_shown();
         let (layout, body) = match &self.margins.open {
             Some(open) => (&open.layout, &open.body),
