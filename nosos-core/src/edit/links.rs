@@ -131,6 +131,11 @@ fn same_name(a: &str, b: &str) -> bool {
     a == b || a.to_lowercase() == b.to_lowercase()
 }
 
+/// Letters and digits only: vowel marks and stretching are no part of a name.
+fn in_name(c: char) -> bool {
+    c.is_alphanumeric() && !matches!(c, '\u{640}' | '\u{64b}'..='\u{65f}' | '\u{670}')
+}
+
 /// A name the program that wrote the file may take away again, as Word does
 /// with those of a table of contents.
 fn passing(name: &str) -> bool {
@@ -245,7 +250,7 @@ impl EditSession {
     fn fresh_name(&self, title: &str) -> Arc<str> {
         let mut base = "_".to_owned();
         for word in title.split(|c: char| c.is_whitespace() || c == '_') {
-            let word: String = word.chars().filter(|c| c.is_alphanumeric()).collect();
+            let word: String = word.chars().filter(|c| in_name(*c)).collect();
             if !word.is_empty() && base.len() > 1 {
                 base.push('_')
             }
@@ -452,7 +457,11 @@ mod tests {
         // Typing right after a link, or right before it, does not grow it.
         s.insert_text(DocPos::new(0, 12), "s", None, false).unwrap();
         s.insert_text(DocPos::new(0, 8), "x", None, false).unwrap();
-        assert_eq!(links(&s, 0)[1], ("site".into(), Some(url.into())));
+        let linked = links(&s, 0).into_iter().filter(|(_, link)| link.is_some());
+        assert_eq!(
+            linked.collect::<Vec<_>>(),
+            [("site".into(), Some(url.into()))]
+        );
         s.undo();
         s.undo();
         s.set_link(&[piece(0, 8, 12)], Some("page"), Some("mailto:a@b.c"), None)

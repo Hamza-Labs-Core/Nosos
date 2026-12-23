@@ -10,7 +10,7 @@ use slint::{
     ComponentHandle, Model, SharedString,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     io::{Cursor, Read, Write},
     rc::Rc,
 };
@@ -36,7 +36,10 @@ fn document(lines: &[(&str, u8)]) -> Document {
     doc
 }
 fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
-    i_slint_backend_testing::init_no_event_loop();
+    thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
+    if !READY.replace(true) {
+        i_slint_backend_testing::init_no_event_loop()
+    }
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
     let controller = EditorController::new(edit, None).unwrap().attach(&ui);
@@ -150,7 +153,11 @@ fn a_link_is_added_changed_and_removed_by_keyboard() {
     assert_eq!(pieces(&editor, 0)[1], piece("more", url));
     ui.invoke_select_offsets(6, 6);
     send(&ui, "link-remove");
-    assert_eq!(pieces(&editor, 0), [piece("Read more!", "")]);
+    // Whoever typed the "!" is known, so it stays a piece of its own.
+    let plain = pieces(&editor, 0);
+    assert!(plain.iter().all(|(_, link)| link.is_empty()), "{plain:?}");
+    let text: String = plain.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(text, "Read more!");
     send(&ui, "link-remove");
     assert!(ui.get_notice().contains("no link"));
     send(&ui, "link-edit");

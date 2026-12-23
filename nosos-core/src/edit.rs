@@ -2285,7 +2285,8 @@ impl EditSession {
     }
 
     /// A link around a form field is written around all of the field, so a
-    /// link change is refused where it covers part of one.
+    /// link change is refused where it covers part of one. So is a tracked
+    /// change around a field, and the link goes around that.
     fn check_linked_fields(&self, start: DocPos, end: DocPos) -> Result<()> {
         for block in start.block..=end.block {
             let Some(Block::Paragraph(para)) = self.doc.blocks.get(block) else {
@@ -2306,7 +2307,7 @@ impl EditSession {
             for run in &para.runs {
                 let next = at + run.text.len();
                 let f = &run.format;
-                if f.control != 0 && f.control_in_link {
+                if f.control != 0 && (f.control_in_link || f.change.is_some()) {
                     if next > from && at < to {
                         covered.push(f.control)
                     }
