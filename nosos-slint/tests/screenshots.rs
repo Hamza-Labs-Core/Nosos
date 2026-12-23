@@ -160,6 +160,22 @@ fn screenshots() {
         let path = folder.join(format!("library-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
+        // Every row and pane open, with the name of a title bar button.
+        editor.set_more_open(true);
+        editor.set_inspector_open(true);
+        for (button, ar, en) in [
+            ("appearance", "المظهر", "Appearance"),
+            ("language", "اللغة", "Language"),
+        ] {
+            hover(editor.window(), if rtl { ar } else { en });
+            save(
+                &surface,
+                &folder.join(format!("buttons-{button}-{name}.png")),
+            );
+            away(editor.window());
+        }
+        editor.set_more_open(false);
+        editor.set_inspector_open(false);
         if dark {
             let state = editor.get_state();
             for id in 1..=3 {
