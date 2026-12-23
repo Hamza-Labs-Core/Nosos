@@ -419,8 +419,8 @@ impl EditorController {
         }
         let page = self.page_shown() + 1;
         let number = match field {
-            PageField::Page => page,
             PageField::NumPages => self.page_count(),
+            _ => page,
         };
         let number = digits(&number.to_string(), self.arabic_digits());
         self.transact(|e| {
