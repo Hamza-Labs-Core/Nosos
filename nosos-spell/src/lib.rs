@@ -105,7 +105,15 @@ impl Language {
     /// Unpack the word list, so that the first word does not wait for it. It
     /// takes a moment: this belongs on a thread of its own.
     pub fn load(self) {
-        self.knows("a");
+        if self == Self::Arabic {
+            arabic();
+            return;
+        }
+        american();
+        // The other two ask both lists.
+        if self != Self::American {
+            british();
+        }
     }
     /// Whether [`Language::knows`] answers at once.
     pub fn is_loaded(self) -> bool {

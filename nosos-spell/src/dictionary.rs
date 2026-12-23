@@ -474,8 +474,10 @@ fn flags_of(text: &str, long: bool) -> Vec<Flag> {
     let bytes = text.as_bytes();
     if long {
         bytes
-            .chunks_exact(2)
-            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_be_bytes(*b))
             .collect()
     } else {
         bytes.iter().map(|b| u16::from(*b)).collect()

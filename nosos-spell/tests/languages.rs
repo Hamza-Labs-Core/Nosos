@@ -124,3 +124,12 @@ fn it_is_quick() {
     assert!(checked.as_millis() < 1000, "{checked:?}");
     assert!(suggested.as_secs() < 3, "{suggested:?}");
 }
+
+#[test]
+fn a_loaded_language_says_so() {
+    // One after the other: English asks two lists.
+    for language in [Language::English, Language::British, Language::Arabic] {
+        language.load();
+        assert!(language.is_loaded(), "{language:?}");
+    }
+}
