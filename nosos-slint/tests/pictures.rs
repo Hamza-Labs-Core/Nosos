@@ -122,7 +122,8 @@ fn a_picture_is_put_in_changed_and_saved() {
     let shown = ui.get_picture();
     assert_eq!(shown.side, "right");
     let doc_width = {
-        let section = &editor.borrow().session().document().section;
+        let editor = editor.borrow();
+        let section = &editor.session().document().section;
         section.width - section.margins[1]
     };
     assert!((shown.x + shown.w - doc_width).abs() < 0.5, "{shown:?}");
