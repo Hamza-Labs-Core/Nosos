@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
-version="0.1.22"
+version="0.1.24"
 edition="2021"
 rust-version="1.95"
 
@@ -16,7 +16,7 @@ nosos-render.workspace=true
 slint={workspace=true,features=["renderer-software"]}
 # The Maktab chrome shared by every suite app: title bar, tokens, window
 # behaviour, suite switcher, command field, Snap Layouts and signed self-update.
-maktab-kit={workspace=true,features=["winit","update"]}
+maktab-kit={workspace=true,features=["winit","update","save"]}
 tracing={version="0.1",default-features=false,features=["std"]}
 arboard={version="3",default-features=false}
 url="2.5"
