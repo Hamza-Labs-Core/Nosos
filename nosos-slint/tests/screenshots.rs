@@ -204,10 +204,12 @@ fn screenshots() {
     away(editor.window());
     editor.hide().unwrap();
     buttons(&surface, folder);
+    menus(&surface, folder);
     reports(&surface, folder);
     samples(&surface, folder);
     matches(&surface, folder);
     updates(&surface, folder);
+    copies(&surface, folder);
 }
 
 /// The window as the app starts it, on a new document, with every row and pane
@@ -245,6 +247,74 @@ fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
         }
         ui.hide().unwrap();
     }
+}
+
+/// The File menu with recent files, the same files in the command field, and
+/// the question about one that is gone.
+fn menus(surface: &MinimalSoftwareWindow, folder: &Path) {
+    let data = std::env::temp_dir().join(format!("nosos-menus-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    let store = maktab_kit::recent::Store::at(&data);
+    for path in [
+        "/home/sara/المراسلات/رسالة شكر.odt",
+        "/home/sara/Projects/Team/Meeting notes.docx",
+        "/home/sara/المشاريع/التقارير/تقرير المبيعات الربع الثالث.docx",
+        "/home/sara/Projects/Finance/Budget proposal.docx",
+        "/home/sara/المشاريع/التخطيط/خطة العمل 2027.docx",
+    ] {
+        store.opened(Path::new(path)).unwrap();
+    }
+    let plan = store.read().files[0].path.clone();
+    store.pin(&plan, true).unwrap();
+    for (lang, rtl) in [("ar", true), ("en", false)] {
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            let ui = EditorWindow::new().unwrap();
+            ui.set_ui_rtl(rtl);
+            ui.set_dark(dark);
+            let _controller = EditorController::new(EditSession::new_blank(rtl), None)
+                .unwrap()
+                .with_recent(&data)
+                .attach(&ui);
+            let view = ui.global::<nosos_slint::PageView>();
+            view.on_remember(|_| {});
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.show().unwrap();
+            slint::platform::update_timers_and_animations();
+            let shot = |name: &str| folder.join(format!("menu-{name}-{lang}-{theme}.png"));
+            let (x, y) = find(ui.window(), if rtl { "ملف" } else { "File" }).unwrap();
+            let position = LogicalPosition::new(x, y);
+            let button = slint::platform::PointerEventButton::Left;
+            for event in [
+                WindowEvent::PointerMoved { position },
+                WindowEvent::PointerPressed { position, button },
+                WindowEvent::PointerReleased { position, button },
+            ] {
+                ui.window().dispatch_event(event);
+            }
+            save(surface, &shot("file"));
+            let text = slint::platform::Key::Escape;
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+            away(ui.window());
+            ui.invoke_open_palette();
+            for letter in if rtl { "تقرير" } else { "docx" }.chars() {
+                let text = slint::SharedString::from(letter);
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text });
+            }
+            save(surface, &shot("search"));
+            maktab_kit::window::close_popups(ui.window());
+            ui.global::<nosos_slint::RecentFiles>()
+                .set_missing("Meeting notes.docx".into());
+            save(surface, &shot("missing"));
+            ui.hide().unwrap();
+        }
+    }
+    std::fs::remove_dir_all(&data).unwrap();
 }
 
 /// A sample report with a header, a footnote on its introduction and a comment
@@ -371,8 +441,9 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         let pages = nosos_core::layout(session.document()).unwrap();
         assert_eq!(pages.len(), 1, "{name}");
         let ui = EditorWindow::new().unwrap();
-        let _controller = EditorController::new(session, Some(name.into()))
+        let controller = EditorController::new(session, Some(name.into()))
             .unwrap()
+            .with_spelling(false)
             .attach(&ui);
         let view = ui.global::<nosos_slint::PageView>();
         view.on_remember(|_| {});
@@ -408,6 +479,159 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                     &folder.join(format!("find-{place}-{lang}-{theme}.png")),
                 );
             }
+        }
+        ui.set_replacing(true);
+        ui.set_replace_text(
+            if lang == "ar" {
+                "المقاهي"
+            } else {
+                "Sunday"
+            }
+            .into(),
+        );
+        ui.set_find_whole(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            for step in ["one", "all"] {
+                let command = if step == "one" {
+                    "find-next"
+                } else {
+                    "replace-all"
+                };
+                ui.invoke_command(command.into(), word.into());
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-replace-{step}-{lang}-{theme}.png")),
+                );
+            }
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
+        // The dialog of a link, for the match that is selected.
+        ui.invoke_dispatch("find-close".into(), "".into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("link-edit".into(), "".into());
+            assert_eq!(ui.get_dialog(), "link-edit", "{}", ui.get_notice());
+            ui.set_link_place(1);
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("link-save".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-link-done-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
+        // A picture beside the introduction, chosen.
+        let photo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/library.jpg");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("block".into(), "2".into());
+            ui.invoke_dispatch("drop".into(), photo.to_str().unwrap().into());
+            assert!(ui.get_picture().shown, "{}", ui.get_notice());
+            let side = if lang == "ar" { "left" } else { "right" };
+            ui.invoke_dispatch(format!("picture-{side}").into(), "".into());
+            ui.invoke_dispatch("picture-centimeters".into(), "4.5".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("picture-describe".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-words-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+            for _ in 0..3 {
+                ui.invoke_dispatch("undo".into(), "".into());
+            }
+        }
+        // Words that may be wrong, and what may have been meant.
+        ui.invoke_dispatch("block".into(), "2".into());
+        ui.invoke_dispatch("end".into(), "".into());
+        for letter in if lang == "ar" {
+            " اجتمعت اللجنه في المدرصة أمس."
+        } else {
+            " The comittee will recieve teh report."
+        }
+        .chars()
+        {
+            ui.invoke_dispatch("text".into(), letter.to_string().into());
+        }
+        nosos_slint::nosos_spell::Language::Arabic.load();
+        nosos_slint::nosos_spell::Language::English.load();
+        controller.borrow_mut().check_spelling(true);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("block".into(), "2".into());
+            ui.invoke_dispatch("spelling-next".into(), "".into());
+            // The words come from another thread.
+            for _ in 0..2_000 {
+                if !ui.get_spelling().waiting {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                ui.invoke_command("spelling-words".into(), "".into());
+            }
+            assert!(ui.get_spelling().shown, "{}", ui.get_notice());
+            assert!(!ui.get_spelling().waiting);
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-spelling-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("spelling-close".into(), "".into());
+        }
+        controller.borrow_mut().check_spelling(false);
+        ui.invoke_dispatch("undo".into(), "".into());
+        // The footer open on the page with its number, and the page setup.
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("page-number".into(), "".into());
+            let margin = ui.get_margin();
+            assert!(margin.shown && !margin.header, "{}", ui.get_notice());
+            assert!(!margin.arabic, "the digits are 123 until others are chosen");
+            for place in ["footer", "header"] {
+                if place == "header" {
+                    ui.invoke_dispatch("margin-other".into(), "".into());
+                }
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-pages-{place}-{lang}-{theme}.png")),
+                );
+            }
+            ui.invoke_dispatch("page-setup".into(), "".into());
+            assert_eq!(ui.get_dialog(), "page-setup", "{}", ui.get_notice());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-pages-setup-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+            ui.invoke_dispatch("undo".into(), "".into());
         }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
@@ -489,6 +713,57 @@ fn updates(surface: &MinimalSoftwareWindow, folder: &Path) {
     }
 }
 
+/// The copy that is offered when the file cannot take the changes.
+fn copies(surface: &MinimalSoftwareWindow, folder: &Path) {
+    surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+    surface.set_size(PhysicalSize::new(2 * WIDTH, 2 * HEIGHT));
+    for (lang, name, bytes) in [
+        (
+            "ar",
+            "/مستندات/دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+        ),
+        (
+            "en",
+            "/Documents/Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+        ),
+    ] {
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            let mut doc = nosos_core::parse(bytes).unwrap();
+            // An end of a section that the file does not know of.
+            doc.sections.push((1, Default::default()));
+            let edit = EditSession::from_document(doc);
+            let ui = EditorWindow::new().unwrap();
+            ui.set_ui_rtl(lang == "ar");
+            ui.set_dark(dark);
+            let _editor = EditorController::new(edit, Some(name.into()))
+                .unwrap()
+                .attach(&ui);
+            let view = ui.global::<nosos_slint::PageView>();
+            view.on_remember(|_| {});
+            ui.show().unwrap();
+            view.set_choice(if dark { 1 } else { -1 });
+            slint::platform::update_timers_and_animations();
+            ui.invoke_dispatch("text".into(), "A".into());
+            ui.invoke_dispatch("save-as".into(), "".into());
+            let path = folder.join("refused.docx");
+            ui.invoke_dispatch("write".into(), path.to_str().unwrap().into());
+            assert_eq!(ui.get_dialog(), "save-copy", "{}", ui.get_notice());
+            // The folder of the computer that draws this is nobody's.
+            ui.set_destination(name.replace(".docx", "-edited.docx").into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-save-copy-{lang}-{theme}.png")),
+            );
+            ui.hide().unwrap();
+        }
+    }
+    surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+    surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+}
+
 // The JPEG is an original, generated illustration for this fictional report.
 fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
     use nosos_core::{Block, Cell, Format, Paragraph, Picture, Run};
@@ -557,6 +832,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
         height: 124.,
         anchor: None,
         source: "library.jpg".into(),
+        ..Default::default()
     });
     doc.blocks = vec![
         heading("مكتبة الواحة  |  Oasis Library", 22., [21, 58, 104]),
@@ -592,6 +868,7 @@ fn samples(surface: &MinimalSoftwareWindow, folder: &Path) {
     let ui = EditorWindow::new().unwrap();
     let ctrl = EditorController::new(EditSession::from_document(doc), None)
         .unwrap()
+        .with_spelling(false)
         .attach(&ui);
     let view = ui.global::<nosos_slint::PageView>();
     view.on_remember(|_| {});
@@ -689,6 +966,7 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
         let ui = EditorWindow::new().unwrap();
         let _controller = EditorController::new(session, Some(name.into()))
             .unwrap()
+            .with_spelling(false)
             .attach(&ui);
         let view = ui.global::<nosos_slint::PageView>();
         view.on_remember(|_| {});

@@ -240,8 +240,15 @@ fn tracked_cell_save_is_rejected_in_both_languages() {
     ui.invoke_dispatch("text".into(), "unsaved".into());
     for (rtl, notice) in [(true, "المراجعة"), (false, "tracked changes")] {
         ui.set_ui_rtl(rtl);
+        // Leave the offer of a copy that the last one ended with.
+        ui.set_dialog("".into());
         ui.invoke_dispatch("write".into(), path.to_string_lossy().as_ref().into());
-        assert!(ui.get_notice().as_str().contains(notice));
+        assert!(
+            ui.get_notice().as_str().contains(notice),
+            "{}",
+            ui.get_notice()
+        );
+        assert_eq!(ui.get_dialog(), "save-copy");
         assert!(ui.get_state().dirty && !path.exists());
     }
 }

@@ -242,6 +242,16 @@ fn ctrl_p_prints_and_saves() {
     });
     assert!(!state.get_open());
 
+    // With a header open the document is printed, not the header alone.
+    let blocks = || controller.borrow().session().document().blocks.len();
+    let whole = blocks();
+    ui.invoke_command("header".into(), "".into());
+    assert!(blocks() < whole);
+    ui.invoke_command("print".into(), "".into());
+    assert!(state.get_open() && blocks() == whole);
+    state.invoke_close();
+    assert!(!state.get_open());
+
     // Closing with unsaved changes asks where the question can be seen.
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });

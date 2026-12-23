@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{
-    classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Result,
+    classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
+    Result,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
@@ -80,6 +81,18 @@ pub(crate) fn escape_xml_attr(s: &str, out: &mut String) {
             c => out.push(c),
         }
     }
+}
+
+/// A link that is written: to a web or mail address, or to a bookmark.
+pub(crate) fn is_safe_link(url: &str) -> bool {
+    is_safe_external_link(url) || url.len() > 1 && url.starts_with('#')
+}
+
+/// A bookmark at one place, with nothing in it.
+pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String) {
+    out.push_str(&format!("<w:bookmarkStart w:id=\"{id}\" w:name=\""));
+    escape_xml_attr(name, out);
+    out.push_str(&format!("\"/><w:bookmarkEnd w:id=\"{id}\"/>"));
 }
 
 fn hex_color(c: Color) -> String {
@@ -200,6 +213,10 @@ fn write_run_props(f: &Format, out: &mut String) {
     if f.strike {
         inner.push_str("<w:strike/>");
     }
+    let proof = f.proofing.as_deref();
+    if proof.is_some_and(|p| p.off) {
+        inner.push_str("<w:noProof/>");
+    }
     if f.hidden {
         inner.push_str("<w:vanish/>");
     }
@@ -228,10 +245,18 @@ fn write_run_props(f: &Format, out: &mut String) {
     if f.rtl {
         inner.push_str("<w:rtl/>");
     }
-    if let Some(lang) = f.language {
-        inner.push_str("<w:lang w:bidi=\"");
-        escape_xml_attr(lang, &mut inner);
-        inner.push_str("\"/>");
+    let latin = proof.and_then(|p| p.latin.as_deref());
+    let complex = proof.and_then(|p| p.complex.as_deref()).or(f.language);
+    if latin.or(complex).is_some() {
+        inner.push_str("<w:lang");
+        for (name, lang) in [("val", latin), ("bidi", complex)] {
+            if let Some(lang) = lang {
+                inner.push_str(&format!(" w:{name}=\""));
+                escape_xml_attr(lang, &mut inner);
+                inner.push('"');
+            }
+        }
+        inner.push_str("/>");
     }
     if !inner.is_empty() {
         out.push_str("<w:rPr>");
@@ -259,6 +284,15 @@ fn escape_markdown_text(s: &str, out: &mut String) {
 pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
+fn serializable(picture: &Picture) -> bool {
+    !picture.locked
+        && (picture.anchor.is_none() || picture.side.is_some())
+        && picture
+            .data
+            .as_ref()
+            .is_some_and(|d| crate::drawing::kind(d).is_some())
+}
+
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
     if doc.has_revisions
@@ -285,7 +319,11 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     }
     if doc.undrawn
         || doc.any_paragraph(|p| {
-            p.format.graphics.is_some() || p.runs.iter().any(|r| r.picture.is_some())
+            p.format.graphics.is_some()
+                || p.runs
+                    .iter()
+                    .filter_map(|r| r.picture.as_ref())
+                    .any(|i| !serializable(i))
         })
     {
         return Err("refusing lossy docx save: embedded pictures are not yet serializable");
@@ -379,6 +417,11 @@ struct Numbering<'d> {
     /// Lists built by hand with levels of their own, by the instance each was
     /// given, so each keeps its own numbering.
     named: Vec<(&'d str, String)>,
+    /// The names of the bookmarks written so far, which are numbered too.
+    bookmarks: std::collections::HashSet<String>,
+    /// The images of the pictures in the text, and how many drawings show them.
+    pictures: Vec<std::sync::Arc<[u8]>>,
+    drawings: u32,
 }
 impl Numbering<'_> {
     fn unused_id(&self, preferred: &str) -> String {
@@ -701,26 +744,52 @@ fn write_para_xml(
         out.push_str(&ppr);
         out.push_str("</w:pPr>");
     }
+    for name in p.format.bookmarks.as_deref().unwrap_or(&[]) {
+        // Both halves of a split paragraph have its names.
+        if num.bookmarks.insert(name.to_lowercase()) {
+            bookmark_xml(name, num.bookmarks.len() as u64, out)
+        }
+    }
 
     for run in &p.runs {
         if run.format.generated_marker {
             continue;
         }
-        let safe_link = run
-            .format
-            .link
-            .as_deref()
-            .filter(|u| is_safe_external_link(u));
-        let rid = safe_link.map(|url| {
-            let id = format!("rId{}", hyperlinks.len() + 3);
-            hyperlinks.push((id.clone(), url.to_string()));
-            id
-        });
-        if let Some(ref rid) = rid {
-            out.push_str(&format!("<w:hyperlink r:id=\"{rid}\">"));
+        let safe_link = run.format.link.as_deref().filter(|u| is_safe_link(u));
+        match safe_link.map(|url| (url, url.strip_prefix('#'))) {
+            Some((_, Some(name))) => {
+                out.push_str("<w:hyperlink w:anchor=\"");
+                escape_xml_attr(name, out);
+                out.push_str("\">");
+            }
+            Some((url, None)) => {
+                let id = format!("rId{}", hyperlinks.len() + 3);
+                out.push_str(&format!("<w:hyperlink r:id=\"{id}\">"));
+                hyperlinks.push((id, url.to_string()));
+            }
+            None => {}
         }
         out.push_str("<w:r>");
         write_run_props(&run.format, out);
+        if let Some(picture) = &run.picture {
+            // Only pictures that can be written come this far.
+            let known = num
+                .pictures
+                .iter()
+                .position(|d| Some(d) == picture.data.as_ref());
+            let at = known.unwrap_or_else(|| {
+                num.pictures.extend(picture.data.clone());
+                num.pictures.len() - 1
+            });
+            num.drawings += 1;
+            let id = format!("rIdPicture{}", at + 1);
+            out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
+            out.push_str("</w:r>");
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
+        }
         // Split run text on `\t`, `\n`, `\u{000C}` so OOXML uses native `<w:tab/>` and `<w:br/>`.
         let mut seg = String::new();
         let flush_seg = |buf: &mut String, dest: &mut String| {
@@ -750,7 +819,7 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
-        if rid.is_some() {
+        if safe_link.is_some() {
             out.push_str("</w:hyperlink>");
         }
     }
@@ -921,8 +990,45 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
+    if let Some(settled) = crate::patch::pages::without_empty(doc) {
+        return write_docx(&settled);
+    }
     if let Some(origin) = &doc.origin {
         return crate::patch::save(doc, origin);
+    }
+    // Headers and what a new file does not say of its pages are added to one
+    // that has the rest.
+    let own = |s: &crate::Section| {
+        s.first
+            || s.even
+            || s.headers.iter().chain(&s.footers).any(Option::is_some)
+            || (s.header_distance, s.footer_distance) != (36., 36.)
+    };
+    if doc
+        .running
+        .keys()
+        .all(|part| doc.stories.contains_key(part))
+        && doc
+            .sections
+            .iter()
+            .map(|(_, s)| s)
+            .chain([&doc.section])
+            .any(own)
+    {
+        let mut text = doc.clone();
+        text.running.clear();
+        text.stories.clear();
+        for s in text
+            .sections
+            .iter_mut()
+            .map(|(_, s)| s)
+            .chain([&mut text.section])
+        {
+            (s.first, s.even) = (false, false);
+            (s.headers, s.footers) = Default::default();
+            (s.header_distance, s.footer_distance) = (36., 36.)
+        }
+        return crate::patch::pages::finish(write_docx(&text)?, doc);
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
@@ -931,6 +1037,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         defs: Vec::new(),
         authored: [None, None, None],
         named: Vec::new(),
+        bookmarks: Default::default(),
+        pictures: vec![],
+        drawings: 0,
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1013,6 +1122,34 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         ));
         escape_xml_attr(target, &mut doc_rels);
         doc_rels.push_str("\" TargetMode=\"External\"/>");
+    }
+    let body_images: Vec<(String, &'static str, &'static str, &[u8])> = num
+        .pictures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, data)| {
+            let (extension, kind) = crate::drawing::kind(data)?;
+            // Picture bullets keep the names they came with.
+            let path = (0..)
+                .map(|n| match n {
+                    0 => format!("word/media/picture{}.{extension}", i + 1),
+                    n => format!("word/media/picture{}-{n}.{extension}", i + 1),
+                })
+                .find(|path| {
+                    !doc.picture_bullets
+                        .iter()
+                        .flat_map(|b| &b.images)
+                        .any(|image| image.path.eq_ignore_ascii_case(path))
+                })?;
+            Some((path, extension, kind, &**data))
+        })
+        .collect();
+    for (i, (path, ..)) in body_images.iter().enumerate() {
+        doc_rels.push_str(&format!(
+            "<Relationship Id=\"rIdPicture{}\" Type=\"{IMAGE_REL_TYPE}\" Target=\"{}\"/>",
+            i + 1,
+            path.trim_start_matches("word/")
+        ));
     }
     doc_rels.push_str("</Relationships>");
 
@@ -1147,6 +1284,14 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     // relationships and typed by their file extensions.
     let mut media_types = String::new();
     let mut extensions: Vec<String> = vec![];
+    for (_, extension, kind, _) in &body_images {
+        if !extensions.iter().any(|e| e == extension) {
+            media_types.push_str(&format!(
+                "<Default Extension=\"{extension}\" ContentType=\"{kind}\"/>"
+            ));
+            extensions.push((*extension).to_owned());
+        }
+    }
     let mut numbering_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <Relationships xmlns=\"{REL_NS}\">"
@@ -1182,6 +1327,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     ];
     if !images.is_empty() {
         entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
+    }
+    for (path, _, _, bytes) in &body_images {
+        entries.push((path, bytes));
     }
     for (_, path, bytes) in &images {
         if !entries.iter().any(|(name, _)| name == path) {
@@ -1686,7 +1834,8 @@ pub fn save_docx_atomic(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn same_file_identity(a: &Path, b: &Path) -> bool {
+/// Whether both paths lead to the same file.
+pub fn same_file_identity(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }

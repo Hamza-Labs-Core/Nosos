@@ -24,12 +24,12 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | Open a file to edit it | Every way of opening a file shows it in the editor | Nothing | High | S | T `every_start_opens_the_editor` |
-| Open another file, or a new one, from the editor | Open, with Ctrl+O | New, with Ctrl+N | High | M | R |
-| Pick a file in the system's window | Open has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | R |
-| Recent files | Nothing | A list beside Open, with pinning | Medium | S | R |
+| Open another file, or a new one, from the editor | New, with Ctrl+N, and Open, with Ctrl+O | Nothing | High | M | T `a_document_opens_in_an_untouched_window_and_beside_one_in_use` |
+| Pick a file in the system's window | Open, Save as, Export and pictures have it on the three systems. The path is typed only on a Linux desktop without one | Nothing | High | M | T `a_document_is_saved_where_the_system_window_says`, `a_picture_is_chosen_in_the_system_window` |
+| Recent files | The last 10 in the File menu and the command field, with pinning | The list of Windows on the taskbar button and of macOS in the Dock | Medium | S | T `recent_files_are_the_ones_opened_and_saved_in_any_window` |
 | Open DOCX and ODT | Both, with limits on size that stop a hostile file | `.doc` and `.rtf` | Low | L | T `english`, `arabic`, `odf_list_table_image`, `zip_limits` |
 | Open a file that holds charts or shapes | The editor shows the rest and says so | Drawing them | High | M | R |
-| Open a file with a floating picture | Opened and drawn | Moving it and wrapping text around it | High | M | R |
+| Open a file with a floating picture | Opened and drawn, with the text beside one at the left or right | Moving it, and the other ways to wrap | Medium | M | T `beside` tests |
 
 ## Saving
 
@@ -38,7 +38,7 @@ or more.
 | Ctrl+S | Opens Save As every time | Saving over the open file | High | M | T `safe_save_and_export` |
 | Save a file that has pictures, headers, footers, notes, comments or tracked changes | Refused, so that nothing is lost | Saving it with those parts kept | High | L | T `tracked_changes_even_without_text_cannot_be_flattened_on_save`; the other parts R |
 | Keep the file's styles, theme, fonts and settings | Kept. Only the paragraphs that were edited are written, and theme fonts and colours stay named by the theme unless they were changed | Nothing | High | L | T `a_save_keeps_theme_names_unless_the_property_was_changed`, `text_joined_to_another_paragraph_keeps_its_theme_names` |
-| Save As | A typed path. An existing file is never replaced | The system's own window | High | M | T `safe_save_and_export` |
+| Save As | The system's own window, which asks before a file is replaced | Nothing | High | M | T `safe_save_and_export`, `a_document_is_saved_where_the_system_window_says` |
 | Get work back after a crash | Nothing | Recovery copies | High | M | R |
 | Save when closing | The question offers Discard and Cancel only | Save as the first answer | High | S | R |
 | Know that something else changed the file | Cannot arise, because the file is never saved over | A check at each save | High | S | R |
@@ -96,8 +96,8 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | See pictures | In the line and floating, for PNG, JPEG, GIF and BMP | EMF, WMF and SVG | Medium | L | T `inline_png`, `wide_image_keeps_aspect_ratio` |
-| Insert, replace, delete a picture | Nothing. Paste takes text only | All of it, with paste and drop | High | M | R |
-| Resize, move, wrap text | Nothing | Handles on the page, a few clear wrapping choices, a description for screen readers | High | L | R |
+| Insert, replace, delete a picture | From a file, by drop and by paste | Pictures in table cells | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
+| Resize, move, wrap text | Handles on the page and a width in centimeters; in the line, or left or right with text beside it; a description for screen readers | Moving by drag, cropping, other ways to wrap | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
 | Text boxes, shapes | The words in a text box are kept; the shape is not drawn | Drawing simple shapes | Medium | L | T `text_box_content_kept` |
 | Charts, SmartArt, equations | An equation is shown as plain text, the others not at all | Drawing the picture the file holds of each | Medium | L | R |
 
@@ -106,7 +106,7 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | See headers and footers | Yes, with first, odd and even pages and one set for each section | None | Low | S | T `header_types_not_merged`, `header_space_even_and_footnote` |
-| Edit them | Nothing | Editing in place, page numbers, the date | High | L | R |
+| Edit them | In place, on the page, with page numbers in 123 or ١٢٣ digits, other ones for the first and even pages, and a set for each section | The date, pictures in them, page numbers in their tables | Medium | M | T `a_header_is_written_on_the_page_and_is_one_step`, `page_numbers_go_in_the_footer_in_the_digits_chosen`, `first_and_even_pages_have_their_own` |
 | See footnotes and endnotes | At the foot of the page and at the end | None | Low | S | T `endnotes`, `table_notes_on_reference_page` |
 | Add and edit notes | Nothing | Both | Medium | M | R |
 
@@ -114,8 +114,8 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Paper size, orientation, margins | Drawn as the file has them. A new document is A4 | Any way to change them | High | M | T `sections` (drawing); the rest R |
-| Page breaks | Ctrl+Enter | Columns and section breaks | Medium | M | T `keyboard_and_shell` |
+| Paper size, orientation, margins | Set for the document, a section or from a paragraph on. A new document is A4 | Gutter and mirrored margins | Low | S | T `sections`, `the_pages_are_set_up_in_a_dialog` |
+| Page breaks | Ctrl+Enter, and a new section with other pages | Columns and other section breaks | Medium | M | T `keyboard_and_shell` |
 | Columns | Laid out as one column | Drawing and setting them | Medium | L | R |
 | See pages one after the other | One page at a time; scrolling stops at its edge | Continuous scrolling | High | L | R |
 
@@ -133,14 +133,14 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | Find | Ctrl+F, in the body, tables, headers, footers, footnotes, endnotes and comments. It ignores Arabic vowel marks and the forms of alef | Selecting a match in a header, footer, note or comment: it is only highlighted | Low | M | T `normalized_search`, `search_marks_headers_footers_notes_and_comments` |
-| Replace | Nothing | Replace and replace all, as one step to undo | High | M | R |
+| Replace | One match or all of them, as one step to undo, in the body, tables, headers and footers. The new text keeps the formatting | Notes and comments | Low | M | T `all_matches_are_one_step_and_the_notice_counts_them`, `replace_all_goes_over_the_headers_in_the_same_step` |
 | Go to a page or a heading | The outline and the page thumbnails | A page number to type | Low | S | R |
 
 ## Links, contents and references
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Links | Drawn, kept, and shown before they are followed. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
+| Links | Added, changed and removed (Ctrl+K), to a web or mail address or to a heading or bookmark, and shown before they are followed | Screen tips, and links on pictures | Low | S | R |
 | Table of contents | Shown as text. The outline pane goes to any heading | Inserting and updating one | High | M | R |
 | Bookmarks, cross-references, captions | Their text is shown | Adding and updating them | Low | L | R |
 
@@ -148,7 +148,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Spelling as you type | Nothing | Arabic and English together in one document, with suggestions and a dictionary of one's own | High | L | R |
+| Spelling as you type | Arabic and English together in one document, offline, with suggestions, Ignore and a dictionary of one's own. Each text in the language the file gives it | Other languages, lines in headers that are not open, choosing the language of a text | Medium | M | T `each_text_is_checked_in_its_own_language`, `a_word_is_put_right_by_keyboard` |
 | Automatic correction, word count | A word count in the status bar | The count of a selection; a short list of corrections | Medium | S | R |
 
 ## Printing and PDF
@@ -165,7 +165,7 @@ or more.
 | Move and select with the keyboard | Arrows, Ctrl+arrows, Home, End, Page Up and Page Down, with Shift for some | Home and End go to the ends of the paragraph, not of the line. Ctrl+Home, Ctrl+End, Ctrl+Backspace | High | S | T `ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right` (arrows); the rest R |
 | Select with the mouse | Drag | Double click for a word, three for a paragraph, Shift+click, scrolling while dragging | High | S | R |
 | Menu on right click | Nothing | Cut, copy, paste, links, spelling, rows and columns, by what is under the pointer | High | M | R |
-| Find any command by name | Ctrl+K, in both languages | None | Low | S | T titlebar tests |
+| Find any command by name | Alt+Q, in both languages | None | Low | S | T titlebar tests |
 | Undo and redo | Both, with the selection restored | None | Low | S | T `coalesced_typing_preserves_checkpoint_selection_and_redo_caret` |
 | Screen readers | The current paragraph can be read, selected and edited | The whole document | Medium | L | T `accessible_actions_edit_the_active_paragraph_and_follow_ui_language` |
 

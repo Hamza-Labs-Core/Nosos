@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
+mod bitmaps;
 struct Outline(PathBuilder);
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
@@ -465,9 +466,9 @@ pub fn render_display(
                 // Every further use of one of them is free.
                 let key = data.as_ptr();
                 if images.len() < 128 || images.contains_key(&key) {
-                    images
-                        .entry(key)
-                        .or_insert_with(|| decode(data, &mut remaining).map_err(|e| e == OVER));
+                    images.entry(key).or_insert_with(|| {
+                        bitmaps::bitmap(data, &mut remaining).map_err(|e| e == OVER)
+                    });
                 }
                 let image = match images.get(&key) {
                     Some(Ok(image)) => image,
@@ -500,7 +501,7 @@ pub fn render_display(
                 canvas.map.draw_pixmap(
                     0,
                     0,
-                    image.as_ref(),
+                    (**image).as_ref(),
                     &PixmapPaint {
                         quality: FilterQuality::Bilinear,
                         ..Default::default()

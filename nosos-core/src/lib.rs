@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+mod drawing;
 pub mod edit;
 mod error;
 mod layout;
@@ -7,6 +8,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
+pub mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 mod theme;
@@ -15,10 +17,22 @@ pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use parse::parse;
+pub use patch::pages::Story;
 use std::sync::Arc;
 pub use theme::ThemeNames;
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+/// What a file says about checking the spelling of some text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proofing {
+    /// The language of Latin text in it, such as `en-GB`.
+    pub latin: Option<Arc<str>>,
+    /// The language of Arabic and other complex text in it, such as `ar-SA`.
+    pub complex: Option<Arc<str>>,
+    /// It is not to be checked (`w:noProof`), such as a name or some code.
+    pub off: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
     pub cs_font: Arc<str>,
@@ -29,6 +43,8 @@ pub struct Format {
     pub bold_set: bool,
     pub hidden: bool,
     pub language: Option<&'static str>,
+    /// The languages to check the spelling in.
+    pub proofing: Option<Arc<Proofing>>,
     pub level: usize,
     pub indent: [f32; 3],
     pub spacing: [Option<f32>; 3],
@@ -61,6 +77,7 @@ pub struct Format {
     pub hyphenate: bool,
     pub eastern: bool,
     pub list: Arc<str>,
+    /// The address a link leads to, or `#` and the name of a bookmark.
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
     /// Author active when this run was typed or inserted, so later author
@@ -96,6 +113,10 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
+    /// Written in the place of text of the same [`run`](Self::run) by a
+    /// replacement: a field or a bookmark around that text stays around it.
+    /// Text typed over all of a field takes the field away instead.
+    pub stands_in: bool,
     /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
     pub field: Option<PageField>,
     /// `true` on the second and later runs of a multi-run page field result so
@@ -122,6 +143,9 @@ pub struct Format {
     pub para_mark_font: Arc<str>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
+    /// Names a link inside the document can lead to, given to this paragraph
+    /// since it was read. A save writes them as bookmarks.
+    pub bookmarks: Option<Arc<[Arc<str>]>>,
 }
 
 /// The space between two paragraphs of which one asks for space after it and
@@ -290,14 +314,32 @@ pub enum Change {
     Deletion,
     Comment,
 }
-#[derive(Clone, Debug)]
+/// The side of the text column a picture stands at, with text beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+/// The longest side of a picture, in points: that of the largest page.
+pub(crate) const LONGEST_SIDE: f32 = 1584.;
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
-    /// Floating drawing origin in page points. Excluded from text flow.
+    /// Floating drawing origin in page points. Excluded from text flow. For a
+    /// picture at a side it is measured from the side and from the top of the
+    /// paragraph.
     pub anchor: Option<[f32; 2]>,
     pub data: Option<Arc<[u8]>>,
     pub source: Arc<str>,
     pub width: f32,
     pub height: f32,
+    /// What it shows, for people who do not see it.
+    pub alt: Arc<str>,
+    pub side: Option<Side>,
+    /// Its source holds more than one plain picture, so it stays as it is.
+    pub locked: bool,
+    /// The file shows a part of it only. The crop goes when another picture
+    /// takes its place.
+    pub cropped: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Run {
@@ -358,6 +400,8 @@ pub struct Section {
     pub header_distance: f32,
     /// Footer distance from bottom edge (`pgMar/@footer`), in points.
     pub footer_distance: f32,
+    /// The section was made here: the file has no end of one at its end.
+    pub added: bool,
 }
 impl Default for Section {
     fn default() -> Self {
@@ -373,6 +417,7 @@ impl Default for Section {
             continuous: false,
             header_distance: 36.,
             footer_distance: 36.,
+            added: false,
         }
     }
 }
@@ -383,6 +428,9 @@ pub struct Document {
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     pub running: std::collections::HashMap<String, Vec<Paragraph>>,
+    /// The headers and footers that were edited or made here, by the path of
+    /// their part. [`running`](Self::running) has their paragraphs too.
+    pub stories: std::collections::BTreeMap<String, Arc<Story>>,
     pub endnotes: Vec<Paragraph>,
     pub section: Section,
     pub blocks: Vec<Block>,
@@ -416,6 +464,9 @@ pub struct Document {
     pub default_tab_stop: Option<f32>,
     /// Count of undrawn objects per kind, in encounter order.
     pub undrawn_counts: Vec<(UndrawnKind, usize)>,
+    /// The bookmarks of a DOCX body: the name of each and the number of the
+    /// paragraph it starts in ([`Format::source`]).
+    pub bookmarks: Vec<(Arc<str>, u32)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,

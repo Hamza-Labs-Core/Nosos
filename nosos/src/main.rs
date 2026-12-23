@@ -2,7 +2,6 @@
 // A GUI program on Windows: starting it from the Start menu opens no console
 // window. `console` keeps the command line and the errors working.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
-mod picker;
 use maktab_kit::{console, update::reopen};
 use nosos_slint::{
     desktop,
@@ -101,6 +100,72 @@ mod frame {
                 let _ = ui;
             }
         });
+    }
+}
+/// Files dropped on the window: a document is opened, and a picture is put
+/// where it was dropped.
+mod drop {
+    use nosos_slint::EditorWindow;
+    use slint::{
+        winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor},
+        ComponentHandle,
+    };
+
+    pub fn accept(ui: &EditorWindow) {
+        let weak = ui.as_weak();
+        ui.window().on_winit_window_event(move |_, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                // The event comes in the middle of the system's own drag and
+                // drop, so the work waits for its end.
+                let (weak, path) = (weak.clone(), path.clone());
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    let (Some(ui), Some(path)) = (weak.upgrade(), path.to_str()) else {
+                        return;
+                    };
+                    if let Some([x, y]) = pointer(&ui) {
+                        ui.invoke_point_at(x, y);
+                    }
+                    ui.invoke_dispatch("drop".into(), path.into());
+                });
+                return EventResult::PreventDefault;
+            }
+            EventResult::Propagate
+        });
+    }
+
+    /// Where the pointer is in the window. While a file is dragged over it
+    /// the window hears of no moves, so the system is asked.
+    #[cfg(windows)]
+    fn pointer(ui: &EditorWindow) -> Option<[f32; 2]> {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+        let mut at = Point { x: 0, y: 0 };
+        // SAFETY: the system writes the two numbers of `at`, which has the
+        // layout of its POINT, and nothing else.
+        if unsafe { GetCursorPos(&mut at) } == 0 {
+            return None;
+        }
+        let corner = ui
+            .window()
+            .with_winit_window(|w| w.inner_position().ok())
+            .flatten()?;
+        let scale = ui.window().scale_factor();
+        Some([
+            (at.x - corner.x) as f32 / scale,
+            (at.y - corner.y) as f32 / scale,
+        ])
+    }
+    /// Elsewhere what is dropped goes to the caret.
+    #[cfg(not(windows))]
+    fn pointer(_: &EditorWindow) -> Option<[f32; 2]> {
+        None
     }
 }
 const INSTALL_DIR_CLI_REFUSAL: &str = "refusing to write inside the Nosos installation folder because updates replace it; choose another folder";
@@ -307,11 +372,13 @@ struct Opened {
 /// Opens the window on what the start asks for. A file that is there but
 /// cannot be shown gives a blank document and a notice that says why.
 /// Unsaved work found in the folder `recovery` is offered first. `lost` says
-/// that an update closed documents that did not come back.
+/// that an update closed documents that did not come back. The list of recent
+/// files is in the folder `recent`.
 fn open(
     start: Start,
     rtl: bool,
     recovery: Option<&Path>,
+    recent: Option<&Path>,
     lost: bool,
 ) -> Result<Opened, Box<dyn std::error::Error>> {
     let file = |path: PathBuf, copy| -> Result<_, Box<dyn std::error::Error>> {
@@ -327,11 +394,14 @@ fn open(
         Start::Again(path, view) => EditorController::reopened(&path, &view, rtl)?,
     }
     .with_desktop(Desktop {
-        pick: picker::AVAILABLE.then_some(picker::pick),
+        pick: true,
         ..Desktop::default()
     });
     if let Some(folder) = recovery {
         controller = controller.with_recovery(folder);
+    }
+    if let Some(folder) = recent {
+        controller = controller.with_recent(folder);
     }
     if lost {
         controller = controller.some_not_reopened();
@@ -352,13 +422,17 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // Tracked changes made here are recorded under the name the user chose,
     // and under Word's "Author" until they choose one: the name they log in
     // with is never written into their files without being asked.
-    if let Some(folder) = nosos_slint::settings_folder() {
-        nosos_core::edit::set_author(&nosos_slint::author(&folder))
+    let data = nosos_slint::settings_folder();
+    if let Some(folder) = &data {
+        nosos_core::edit::set_author(&nosos_slint::author(folder));
+        nosos_slint::move_page_view(folder);
     }
     let recovery = nosos_slint::recovery_folder();
     let rtl = interface_is_arabic(language.as_deref());
-    let Opened { window, controller } = open(start, rtl, recovery.as_deref(), lost)?;
+    let Opened { window, controller } =
+        open(start, rtl, recovery.as_deref(), data.as_deref(), lost)?;
     frame::shadow(&window);
+    drop::accept(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
     console::detach();
@@ -405,6 +479,7 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     let dir = std::env::temp_dir().join(format!("nosos-start-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let recovery = dir.join("recovery");
+    let data = dir.join("data");
     let documents = dir.join("documents");
     std::fs::create_dir_all(&documents).unwrap();
     let path = documents.join("report.docx");
@@ -415,7 +490,14 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     let time = std::fs::metadata(&path).unwrap().modified().unwrap();
     let start_with = |args: &[&std::ffi::OsStr]| {
         let args = args.iter().map(|a| a.to_os_string()).collect();
-        open(start(args).unwrap().0, false, Some(&recovery), false).unwrap()
+        open(
+            start(args).unwrap().0,
+            false,
+            Some(&recovery),
+            Some(&data),
+            false,
+        )
+        .unwrap()
     };
     let close = |app: Opened| {
         app.window
@@ -452,7 +534,7 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
         let (asked, language) = start(vec![flag.into()]).unwrap();
         let interface = interface_is_arabic(language.as_deref());
         assert_eq!(interface, rtl);
-        let app = open(asked, interface, Some(&recovery), false).unwrap();
+        let app = open(asked, interface, Some(&recovery), Some(&data), false).unwrap();
         app.window.show().unwrap();
         let direction = |app: &Opened| {
             let state = app.window.get_state();
@@ -470,7 +552,7 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
         close(app);
         for interface in [true, false] {
             let start = Start::Edit(Some(saved.clone()));
-            let app = open(start, interface, Some(&recovery), false).unwrap();
+            let app = open(start, interface, Some(&recovery), Some(&data), false).unwrap();
             app.window.show().unwrap();
             assert_eq!(app.window.get_ui_rtl(), interface);
             assert_eq!(direction(&app), (rtl, "start".into()));
@@ -494,6 +576,141 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     assert_eq!(std::fs::read(&odd).unwrap(), b"not a document");
     assert_eq!(std::fs::read_dir(&documents).unwrap().count(), 2);
     assert_eq!(std::fs::read_dir(&recovery).unwrap().count(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// New starts the app the way the shortcut does, in the language of the window
+/// it came from, and never brings back what an update closed.
+#[test]
+fn new_starts_a_blank_document_in_the_same_language() {
+    for (arabic, tag) in [(true, "ar"), (false, "en")] {
+        let args = desktop::arguments(None, arabic);
+        let (closed, lost) = reopen::plain_start(&args, || panic!("not a plain start"));
+        assert!(closed.is_none() && !lost);
+        assert_eq!(start(args), Ok((Start::Edit(None), Some(tag.into()))));
+        let path = PathBuf::from("a b.docx");
+        assert_eq!(
+            start(desktop::arguments(Some(&path), arabic)),
+            Ok((Start::Edit(Some(path)), Some(tag.into())))
+        );
+    }
+}
+
+#[test]
+fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
+    use maktab_kit::{
+        files::{stand_in, Answer},
+        recent::Store,
+    };
+    use nosos_slint::{PageView, RecentFiles};
+    use slint::Model;
+    use std::time::Duration;
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-recent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (data, documents) = (dir.join("data"), dir.join("مستندات"));
+    std::fs::create_dir_all(&documents).unwrap();
+    let file = |name: &str| {
+        let path = documents.join(name);
+        run_cli_new(&[path.as_os_str().to_os_string()]).unwrap();
+        path
+    };
+    let (report, plan, mail) = (file("report.docx"), file("خطة.docx"), file("mail.docx"));
+    let show = |start: Start| {
+        let app = open(start, false, None, Some(&data), false).unwrap();
+        app.window.show().unwrap();
+        app
+    };
+    let names = |app: &Opened| {
+        let recent = app.window.global::<RecentFiles>();
+        recent.invoke_refresh();
+        let files = recent.get_files();
+        let names = files.iter().map(|file| file.name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    // Waits for the disk to say whether the file is there.
+    let settle = |done: &dyn Fn() -> bool| {
+        for _ in 0..200 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(60));
+        }
+        panic!("nothing happened");
+    };
+
+    let first = show(Start::Edit(Some(report.clone())));
+    assert_eq!(names(&first), ["report.docx"]);
+    // A mail attachment is a passing copy and is not listed, nor is a file
+    // that could not be opened.
+    let copy = show(Start::EditCopy(mail));
+    let odd = documents.join("odd.docx");
+    std::fs::write(&odd, b"odd").unwrap();
+    let refused = show(Start::Edit(Some(odd)));
+    assert_eq!(names(&refused), ["report.docx"]);
+    drop((copy, refused));
+
+    // The system's window starts in the last folder and knows the kinds.
+    let second = show(Start::Edit(None));
+    let (folder, answer) = (documents.clone(), plan.clone());
+    stand_in(move |ask| {
+        assert_eq!(ask.folder.as_deref(), Some(folder.as_path()));
+        assert_eq!(ask.kinds[0].1, ["docx", "docm", "odt"]);
+        assert!(ask.many && ask.title == "Open a document");
+        Answer::Files(vec![answer.clone()])
+    });
+    second.window.invoke_dispatch("open".into(), "".into());
+    assert_eq!(second.window.get_state().name, "خطة.docx");
+    // The other window lists it as well, once its menu opens.
+    assert_eq!(names(&first), ["خطة.docx", "report.docx"]);
+    // Save as.
+    let saved = documents.join("saved.docx");
+    let name = saved.to_str().unwrap();
+    second.window.invoke_dispatch("write".into(), name.into());
+    assert_eq!(names(&second), ["saved.docx", "خطة.docx", "report.docx"]);
+
+    // From the list into a new window, the way the menu does it.
+    let third = show(Start::Edit(None));
+    assert_eq!(names(&third).len(), 3);
+    let recent = third.window.global::<RecentFiles>();
+    recent.invoke_pin(2);
+    recent.invoke_open(0);
+    settle(&|| third.window.get_state().name == "report.docx");
+
+    // A file that is gone: the window asks, and the document stays.
+    std::fs::remove_file(&saved).unwrap();
+    names(&third);
+    recent.invoke_open(1);
+    settle(&|| recent.get_missing() == "saved.docx");
+    assert_eq!(third.window.get_state().name, "report.docx");
+    recent.invoke_answer(true);
+    assert_eq!(recent.get_missing(), "");
+    assert_eq!(names(&first), ["report.docx", "خطة.docx"]);
+
+    // It is all in the app's own folder, which "Delete my data" removes.
+    let list = Store::at(&data).read();
+    assert!(list.files[0].pinned && list.files[0].path == report);
+    // Clearing keeps what is pinned.
+    recent.invoke_clear();
+    assert_eq!(names(&first), ["report.docx"]);
+    recent.invoke_pin(0);
+    recent.invoke_clear();
+    assert!(names(&first).is_empty());
+    assert!(Store::at(&data).read().files.is_empty());
+
+    // So is the choice of the page, for the next window.
+    third.window.set_dark(true);
+    let view = third.window.global::<PageView>();
+    assert!(view.get_active() > 0);
+    view.invoke_choose(0);
+    assert_eq!(view.get_active(), 0);
+    assert!(data.join("page-view").is_file());
+    let next = show(Start::Edit(None));
+    next.window.set_dark(true);
+    assert_eq!(next.window.global::<PageView>().get_active(), 0);
+    drop(next);
+    drop((first, second, third));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

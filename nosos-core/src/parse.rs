@@ -290,6 +290,14 @@ fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
 fn properties(n: Node<'_>, f: &mut Format, theme: &Theme) {
     apply(n, f, None, theme)
 }
+/// The languages of the text in `f`, to change.
+fn proofing(f: &mut Format) -> &mut crate::Proofing {
+    Arc::make_mut(f.proofing.get_or_insert_default())
+}
+/// A language as a file names it. Real ones are short.
+fn tag_of(v: &str) -> Option<Arc<str>> {
+    (!v.is_empty() && v.len() <= 35).then(|| v.into())
+}
 /// The names of the theme in `f`, to change.
 fn names(f: &mut Format) -> &mut ThemeNames {
     Arc::make_mut(f.theme.get_or_insert_default())
@@ -338,8 +346,15 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 } else {
                     attr(prop, "bidi")
                 };
-                f.language = language(lang)
+                f.language = language(lang);
+                if let Some(latin) = tag_of(v) {
+                    proofing(f).latin = Some(latin)
+                }
+                if let Some(complex) = tag_of(attr(prop, "bidi")) {
+                    proofing(f).complex = Some(complex)
+                }
             }
+            "noProof" => proofing(f).off = on(v),
             "rFonts" => {
                 for (i, (key, theme_key)) in SCRIPTS.into_iter().enumerate() {
                     let Some((font, name)) = theme.font_of(prop, key, theme_key) else {
@@ -477,6 +492,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "outlineLvl" => f.heading = v.parse::<u8>().unwrap_or(9).min(9) + 1,
             "text-properties" | "paragraph-properties" => {
+                let named = |name, country| match (attr(prop, name), attr(prop, country)) {
+                    (name, "" | "none") => tag_of(name),
+                    ("", _) => None,
+                    (name, country) => tag_of(&format!("{name}-{country}")),
+                };
+                if let Some(latin) = named("language", "country") {
+                    proofing(f).latin = Some(latin)
+                }
+                if let Some(complex) = named("language-complex", "country-complex") {
+                    proofing(f).complex = Some(complex)
+                }
                 for a in prop.attributes() {
                     let v = a.value();
                     match a.name() {
@@ -980,6 +1006,10 @@ impl<'a> Reader<'a> {
         let mut f = base.clone();
         let mut picture = None;
         let mut text = String::new();
+        if self.word && self.main && tag(n) == "bookmarkStart" {
+            self.bookmark(n);
+            return Ok(());
+        }
         // What stands for something other than its text is one object.
         if f.object == 0
             && matches!(
@@ -1239,15 +1269,16 @@ impl<'a> Reader<'a> {
                 }
                 "hyperlink" | "a" => {
                     let href = if self.word {
-                        self.rels
-                            .get(attr(n, "id"))
-                            .map(|r| r.0.clone())
-                            .unwrap_or_default()
+                        let target = self.rels.get(attr(n, "id")).map(|r| &r.0);
+                        link_target(target, attr(n, "anchor"))
                     } else {
-                        Arc::from(attr(n, "href"))
+                        Some(Arc::from(attr(n, "href"))).filter(|h: &Arc<str>| !h.is_empty())
                     };
-                    if !href.is_empty() {
-                        f.link = Some(href);
+                    let inside = href.as_deref().is_some_and(|h| h.starts_with('#'));
+                    f.link = href.or(f.link);
+                    // A link inside the document looks as the file says: most
+                    // are the lines of a table of contents.
+                    if f.link.is_some() && !(self.word && inside) {
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
                     }
@@ -1360,7 +1391,20 @@ impl<'a> Reader<'a> {
                         w.unwrap_or(72.).clamp(1., 100_000.),
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
-                    let factor = (1024. / w.max(h)).min(1.);
+                    let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
+                    let locked = !(self.word
+                        && self.main
+                        && factor == 1.
+                        && data.is_some()
+                        && crate::drawing::plain(n));
+                    // Text wraps beside a picture in the body, not in a cell.
+                    let side = Some(n)
+                        .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
+                        .and_then(crate::drawing::side);
+                    let alt = n
+                        .descendants()
+                        .find(|x| tag(*x) == "docPr")
+                        .map_or("", |x| attr(x, "descr"));
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
                             child(a, dir)
@@ -1372,7 +1416,11 @@ impl<'a> Reader<'a> {
                         })
                     });
                     picture = Some(Picture {
-                        anchor,
+                        anchor: side.map_or(anchor, |(_, down)| Some([0., down])),
+                        side: side.map(|(side, _)| side),
+                        alt: alt.into(),
+                        locked,
+                        cropped: crate::drawing::cropped(n),
                         source: target,
                         data,
                         width: w * factor,
@@ -1388,6 +1436,11 @@ impl<'a> Reader<'a> {
         }
         if !text.is_empty() {
             self.charge(text.len())?;
+            // A page number is kept or deleted whole.
+            if self.word && self.main && f.field.is_some() && f.object == 0 {
+                self.object += 1;
+                f.object = self.object
+            }
             if !self.insertions.is_empty() && f.change.is_none() {
                 f.change = Some(Change::Insertion);
                 f.color = Some([0, 115, 78]);
@@ -1613,6 +1666,11 @@ impl<'a> Reader<'a> {
                 });
             }
         }
+        self.inherit(&mut section);
+        section
+    }
+    /// A section that names no header has that of the one before it.
+    fn inherit(&self, section: &mut Section) {
         if let Some((_, prior)) = self.doc.sections.last() {
             for i in 0..3 {
                 if section.headers[i].is_none() {
@@ -1623,7 +1681,6 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        section
     }
     fn metadata_section(&mut self, n: Node<'_>) {
         self.doc.section.rtl = child(n, "bidi").map(|v| on(attr(v, "val")));
@@ -1649,6 +1706,13 @@ impl<'a> Reader<'a> {
                     s.footer_distance = x.abs() / 20.;
                 }
             }
+        }
+    }
+    /// A place in the body that a link can lead to.
+    fn bookmark(&mut self, n: Node<'_>) {
+        let name = attr(n, "name");
+        if !name.is_empty() {
+            self.doc.bookmarks.push((name.into(), self.paragraph_count))
         }
     }
     fn paragraph(&mut self, n: Node<'_>) -> Result<Paragraph> {
@@ -1750,6 +1814,16 @@ impl<'a> Reader<'a> {
         if self.main {
             self.paragraph_count += 1;
             f.source = self.paragraph_count;
+            // A mark between two paragraphs belongs to the one after it.
+            let marks: Vec<Node<'_>> = n
+                .prev_siblings()
+                .skip(1)
+                .take_while(|s| !matches!(tag(*s), "p" | "tbl"))
+                .filter(|s| self.word && tag(*s) == "bookmarkStart")
+                .collect();
+            for mark in marks {
+                self.bookmark(mark)
+            }
             if self.record_trace {
                 self.trace.paragraphs.push((n.range(), f.clone()));
             }
@@ -1933,11 +2007,10 @@ impl<'a> Reader<'a> {
             let mut covered = 0;
             let mut inner = vec![];
             let mut owned = vec![];
-            let cell_count = tr.children().filter(|x| tag(*x) == "tc").count();
-            for c in tr
-                .children()
-                .filter(|x| matches!(tag(*x), "tc" | "table-cell" | "covered-table-cell"))
-            {
+            let mut cells = vec![];
+            cells_of(tr, &mut cells);
+            let cell_count = cells.iter().filter(|x| tag(**x) == "tc").count();
+            for c in cells {
                 if tag(c) == "covered-table-cell" && covered > 0 {
                     covered -= 1;
                     continue;
@@ -2197,6 +2270,25 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(())
+    }
+}
+/// Where a link of a DOCX file leads: an address, with the place in it when it
+/// names one, or `#` and the name of a bookmark of the document itself.
+pub(crate) fn link_target(target: Option<&Arc<str>>, anchor: &str) -> Option<Arc<str>> {
+    match target.filter(|t| !t.is_empty()) {
+        Some(target) if anchor.is_empty() || target.contains('#') => Some(target.clone()),
+        None if anchor.is_empty() => None,
+        target => Some(format!("{}#{anchor}", target.map_or("", |t| t)).into()),
+    }
+}
+/// The cells of a table row, also those inside a content control.
+fn cells_of<'a>(row: Node<'a>, out: &mut Vec<Node<'a>>) {
+    for n in row.children() {
+        match tag(n) {
+            "tc" | "table-cell" | "covered-table-cell" => out.push(n),
+            "sdt" | "sdtContent" | "customXml" => cells_of(n, out),
+            _ => (),
+        }
     }
 }
 pub(crate) fn directory(path: &str) -> String {
@@ -2596,10 +2688,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         if let Some(last) = child(body, "sectPr") {
             reader.doc.section = reader.section(last)
         } else {
-            reader.doc.section = Section {
+            let mut last = Section {
                 even: reader.doc.section.even,
                 ..Default::default()
-            }
+            };
+            reader.inherit(&mut last);
+            reader.doc.section = last
         }
     }
     let refs: std::collections::HashSet<_> = reader
@@ -2742,7 +2836,7 @@ fn read_theme(part: Option<&[u8]>, settings: Option<Node<'_>>, spare: usize) -> 
         .unwrap_or_default()
 }
 
-fn page_field_kind(instr: &str) -> Option<PageField> {
+pub(crate) fn page_field_kind(instr: &str) -> Option<PageField> {
     let first = instr.split_whitespace().next()?;
     if first.eq_ignore_ascii_case("PAGE") {
         Some(PageField::Page)

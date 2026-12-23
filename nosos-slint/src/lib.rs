@@ -5,6 +5,8 @@
 mod chrome;
 pub mod desktop;
 mod editor;
+mod matching;
+mod photo;
 pub mod plural;
 pub mod print;
 mod recovery;
@@ -15,7 +17,7 @@ pub mod update;
 pub use editor::{Desktop, EditorController};
 use nosos_core::{Page, Rect, Result};
 pub use recovery::{recovered, recovery_folder, Recovered};
-pub use settings::{author, settings_folder};
+pub use settings::{author, move_page_view, settings_folder};
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::{cell::RefCell, collections::VecDeque, ops::Range};
 
@@ -26,6 +28,7 @@ use unicode_casefold::UnicodeCaseFold;
 slint::include_modules!();
 maktab_kit::print_window!(EditorWindow);
 pub use nosos_core;
+pub use nosos_spell;
 
 fn document_fonts() -> Result<()> {
     nosos_text::register_alexandria(&ALEXANDRIA).map_err(|_| "invalid Alexandria font")

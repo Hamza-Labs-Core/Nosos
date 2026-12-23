@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: MPL-2.0
+// The dialog that adds a link, or changes or removes one.
+import { ScrollView } from "std-widgets.slint";
+import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+import { Field as Line } from "field.slint";
+
+// A heading (level 1 and up) or a bookmark (level 0) a link can lead to.
+export struct LinkRow { title: string, level: int }
+
+component Label inherits Text {
+    color: Tokens.ink-body; font-size: 12px; font-weight: 500;
+    vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+component Field inherits Rectangle {
+    in-out property <string> value <=> input.text;
+    in property <string> label;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    // An address reads from left to right in every language.
+    in property <bool> address;
+    callback accepted();
+    callback escaped();
+    callback edited();
+    public function start() { input.focus(); input.select-all(); }
+    height: 32px; border-radius: 6px; border-width: 1px;
+    background: Tokens.base; opacity: root.enabled ? 1 : 0.6;
+    border-color: input.has-focus ? Tokens.accent : Tokens.border-control;
+    if input.text == "": Text {
+        x: 9px; width: parent.width - 18px; text: root.hint; overflow: elide;
+        color: Tokens.ink-body; font-size: 12.5px; vertical-alignment: center;
+        horizontal-alignment: root.address || !Tokens.rtl ? left : right; accessible-role: none;
+    }
+    input := Line {
+        x: 9px; width: parent.width - 18px; enabled: root.enabled;
+        color: Tokens.ink; font-size: 12.5px; single-line: true; vertical-alignment: center;
+        horizontal-alignment: root.address || !Tokens.rtl ? left : right;
+        accessible-role: text-input; accessible-label: root.label;
+        edited => { root.edited(); }
+        accepted => { root.accepted(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escaped(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component LinkDialog inherits Rectangle {
+    in property <bool> open;
+    in-out property <string> words;
+    // The text can't be changed here: several paragraphs, or a picture in it.
+    in property <bool> words-fixed;
+    in-out property <string> address;
+    in property <[LinkRow]> places;
+    // The row chosen in `places`, or -1 when the address counts.
+    in-out property <int> place: -1;
+    in property <bool> exists;
+    // The link is in a header or footer, which has no places of its own.
+    in property <bool> in-margin;
+    in property <string> notice;
+    callback save();
+    callback remove();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+
+    public function start() {
+        if root.words == "" && !root.words-fixed { words-field.start(); }
+        else if root.place >= 0 { list-keys.focus(); root.reveal(); }
+        else { address-field.start(); }
+    }
+    function choose(row: int) {
+        root.place = row;
+        root.address = "";
+        root.reveal();
+    }
+    function reveal() {
+        let top = root.place * 28px;
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - 28px, -top),
+            min(0px, rows.visible-height - rows.content-height), 0px);
+    }
+
+    width: 520px; height: 432px;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    title := Text {
+        x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
+        font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
+        text: root.exists ? (root.ar ? "تعديل الرابط" : "Edit link") : (root.ar ? "إضافة رابط" : "Add a link");
+    }
+    Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.ar ? "النص الظاهر" : "Text to display"; }
+    words-field := Field {
+        x: 18px; y: 67px; width: parent.width - 36px;
+        label: root.ar ? "النص الظاهر" : "Text to display";
+        hint: root.words-fixed ? (root.ar ? "يبقى النص المحدد كما هو" : "The selected text stays as it is") : "";
+        enabled: root.open && !root.words-fixed;
+        value <=> root.words;
+        accepted => { root.save(); }
+        escaped => { root.cancel(); }
+    }
+    Label { x: 18px; y: 107px; width: parent.width - 36px; height: 18px; text: root.ar ? "عنوان ويب أو بريد" : "Web or mail address"; }
+    address-field := Field {
+        x: 18px; y: 128px; width: parent.width - 36px;
+        label: root.ar ? "عنوان ويب أو بريد" : "Web or mail address";
+        hint: "example.com";
+        address: true;
+        enabled: root.open;
+        value <=> root.address;
+        edited => { root.place = -1; }
+        accepted => { root.save(); }
+        escaped => { root.cancel(); }
+    }
+    Label { x: 18px; y: 168px; width: parent.width - 36px; height: 18px; text: root.ar ? "أو موضع في هذا المستند" : "Or a place in this document"; }
+    Rectangle {
+        x: 18px; y: 189px; width: parent.width - 36px; height: 146px; clip: true;
+        border-radius: 6px; border-width: 1px; background: Tokens.base;
+        border-color: list-keys.has-focus ? Tokens.accent : Tokens.border-control;
+        accessible-role: list; accessible-label: root.ar ? "العناوين والإشارات المرجعية" : "Headings and bookmarks";
+        if root.places.length == 0: Text {
+            width: parent.width; height: parent.height; wrap: word-wrap;
+            text: root.in-margin ? (root.ar ? "تقود الروابط في الترويسة والتذييل إلى عناوين الويب والبريد." : "Links in a header or footer lead to web and mail addresses.") :
+                root.ar ? "لا توجد عناوين ولا إشارات مرجعية في هذا المستند." : "This document has no headings or bookmarks.";
+            color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
+        }
+        list-keys := FocusScope {
+            enabled: root.open && root.places.length > 0;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.DownArrow { root.choose(min(root.places.length - 1, root.place + 1)); return accept; }
+                if e.text == Key.UpArrow { root.choose(max(0, root.place - 1)); return accept; }
+                if e.text == Key.Return { root.save(); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+        rows := ScrollView {
+            x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, root.places.length * 28px);
+            for row[i] in root.places: Rectangle {
+                private property <bool> chosen: i == root.place;
+                private property <length> indent: row.level == 0 ? 30px : 10px + (min(row.level, 6) - 1) * 14px;
+                y: i * 28px; width: rows.visible-width; height: 28px; border-radius: 5px;
+                background: self.chosen ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
+                accessible-role: list-item; accessible-label: row.title;
+                accessible-item-index: i; accessible-item-selectable: true; accessible-item-selected: self.chosen;
+                accessible-action-default => { root.choose(i); }
+                if row.level == 0: Text {
+                    x: root.ar ? parent.width - self.width - 8px : 8px; width: 18px; text: "#";
+                    color: Tokens.ink-body; font-size: 12.5px;
+                    horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+                }
+                Text {
+                    x: root.ar ? 8px : parent.indent; width: parent.width - parent.indent - 8px;
+                    text: row.title; overflow: elide; font-size: 12.5px; font-weight: row.level == 1 ? 600 : 400;
+                    color: parent.chosen ? Tokens.accent-ink : Tokens.ink;
+                    horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+                }
+                touch := TouchArea { clicked => { root.choose(i); list-keys.focus(); } }
+            }
+        }
+    }
+    Text {
+        x: 18px; y: 340px; width: parent.width - 36px; height: 36px; text: root.notice;
+        color: Tokens.info-ink; font-size: 12px; wrap: word-wrap; overflow: elide;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    confirm := IconLabelButton {
+        primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
+        enabled: root.open; icon: NososIcons.link;
+        label: root.exists ? (root.ar ? "حفظ" : "Save") : (root.ar ? "إضافة" : "Add");
+        clicked => { root.save(); }
+    }
+    cancel-button := IconLabelButton {
+        size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
+        enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
+        clicked => { root.cancel(); }
+    }
+    if root.exists: IconLabelButton {
+        size: 32px; x: cancel-button.x - 8px - self.width; y: parent.height - 49px;
+        enabled: root.open; icon: NososIcons.unlink; label: root.ar ? "إزالة الرابط" : "Remove link";
+        clicked => { root.remove(); }
+    }
+}
