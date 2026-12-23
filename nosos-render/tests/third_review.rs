@@ -935,6 +935,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
             .map(|_| Glyph {
                 font,
                 size: 144.,
+                fit: 1.,
                 id,
                 byte: 0,
                 x: 0.,
@@ -1275,6 +1276,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
     let glyph = |x: f32, size: f32| Glyph {
         font,
         size,
+        fit: 1.,
         id,
         byte: 0,
         x,

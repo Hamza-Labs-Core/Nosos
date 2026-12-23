@@ -76,6 +76,9 @@ fn a_selection_lies_on_its_words() {
     if ui.get_dark() {
         ui.invoke_dispatch("theme".into(), "".into());
     }
+    // The editor brings Alexandria. Without it the first text would be laid out
+    // in the fonts that take its place.
+    EditorController::new(EditSession::new_blank(true), None).unwrap();
     for (text, font) in [
         (ARABIC, "Alexandria"),
         (ARABIC, "Noto Naskh Arabic"),
