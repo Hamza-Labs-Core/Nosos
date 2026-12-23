@@ -487,7 +487,11 @@ fn ribbon_preserves_quick_commands() {
                 "Different even page headers",
                 "Page setup…",
                 "Check spelling",
-                "Turn the lines under misspelled words on or off"
+                "Turn the lines under misspelled words on or off",
+                "Superscript",
+                "Subscript",
+                "All capitals",
+                "Small capitals"
             ]
         );
     }
