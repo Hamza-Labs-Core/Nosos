@@ -313,17 +313,27 @@ impl EditorController {
 
     /// Put lines under the words on this page that may be wrong.
     pub(super) fn mark_spelling(&mut self, ui: &EditorWindow) {
-        let marks = if self.view_only.is_none() && !self.restricted && self.spelling_on() {
-            self.own_words();
-            self.spelling_marks(ui)
+        let marks = if self.checks_spelling() {
+            self.spelling_marks(ui, self.shown())
         } else {
             vec![]
         };
         ui.set_spelling_marks(model(marks));
+        // The other pages follow once the user rests.
+        self.flow.changed();
+        ui.set_drawing(true);
     }
 
-    fn spelling_marks(&mut self, ui: &EditorWindow) -> Vec<SpellMark> {
-        let page = self.shown();
+    /// Whether words that may be wrong are underlined in this document.
+    pub(super) fn checks_spelling(&mut self) -> bool {
+        let checks = self.view_only.is_none() && !self.restricted && self.spelling_on();
+        if checks {
+            self.own_words();
+        }
+        checks
+    }
+
+    pub(super) fn spelling_marks(&mut self, ui: &EditorWindow, page: usize) -> Vec<SpellMark> {
         // The lines of a paragraph are one after the other.
         let mut parts: Vec<(ParagraphAt, Range<usize>, Vec<BodyLine>)> = vec![];
         for src in self.layout.page_lines(page) {
@@ -677,10 +687,15 @@ impl EditorController {
                 if cmd == "spelling-at" {
                     let mut parts = arg.split(' ').map(str::parse::<f32>);
                     let mut part = || parts.next().and_then(std::result::Result::ok);
-                    let hit = part()
-                        .zip(part())
+                    let point = part().zip(part());
+                    // The page the point is on follows, when it may be another.
+                    let page = part().map_or_else(|| self.page_shown(), |page| page as usize);
+                    if self.page_of(page).is_none() {
+                        return Some(Ok(()));
+                    }
+                    let hit = point
                         .ok_or("invalid location")
-                        .and_then(|(x, y)| self.hit(x, y, false));
+                        .and_then(|(x, y)| self.hit(page, x, y, false));
                     if let Err(error) = hit {
                         return Some(Err(error));
                     }

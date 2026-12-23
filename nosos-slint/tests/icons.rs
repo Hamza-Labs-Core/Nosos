@@ -491,7 +491,10 @@ fn ribbon_preserves_quick_commands() {
                 "Superscript",
                 "Subscript",
                 "All capitals",
-                "Small capitals"
+                "Small capitals",
+                "Pages side by side",
+                "Start of the document",
+                "End of the document"
             ]
         );
     }

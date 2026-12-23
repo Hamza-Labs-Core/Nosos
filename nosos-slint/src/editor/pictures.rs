@@ -196,8 +196,7 @@ impl EditorController {
     }
 
     /// Choose the picture at this point of the page, if there is one.
-    pub(super) fn hit_picture(&mut self, x: f32, y: f32) -> bool {
-        let page = self.shown();
+    pub(super) fn hit_picture(&mut self, page: usize, x: f32, y: f32) -> bool {
         let inside = |r: &Rect| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
         let words = self.layout.page(page).is_some_and(|sheet| {
             sheet

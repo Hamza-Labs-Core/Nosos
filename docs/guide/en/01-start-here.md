@@ -14,7 +14,7 @@ Nosos opens Word (`.docx`) and OpenDocument (`.odt`) text files. You read them, 
 - **Title bar.** The **Nosos** button, which lists the Maktab apps, **File** with the commands for files and the files you opened last, **New document** in a wide window, **Save**, the name of the document, a dot for the saved state, the command field **Search or run a command…**, **Appearance**, **Language**, then **Minimize**, **Maximize** and **Close**.
 - **Ribbon.** The font, the size, **Bold**, **Italic**, **Underline**, four alignment buttons, two direction buttons, **More** and **Export**.
 - **Side pane.** **Outline** lists the headings. **Pages** shows page thumbnails.
-- **The page.** Nosos shows one page at a time. Scroll to see the rest of it.
+- **The pages.** They follow one another. Scroll to read on.
 - **Status bar.** The page and the number of words, the pane buttons, the font and size, the saved state and the zoom.
 
 Hold the pointer over an icon button to see its name.

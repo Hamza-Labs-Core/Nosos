@@ -188,8 +188,16 @@ impl EditorController {
     }
     /// The number of pages, and a page as it is now.
     pub(super) fn page_count(&self) -> usize {
+        self.body_layout().pages().len()
+    }
+    /// The pages of the document, also while its header is open.
+    pub(super) fn body_layout(&self) -> &DocumentLayout {
         let open = self.margins.open.as_ref();
-        open.map_or(&self.layout, |o| &o.layout).pages().len()
+        open.map_or(&self.layout, |o| &o.layout)
+    }
+    /// How far the open header reaches into the pages.
+    pub(super) fn margin_reach(&self) -> f32 {
+        self.margins.open.as_ref().map_or(0., |o| o.reach)
     }
     pub(super) fn sheet(&self, page: usize) -> Option<&Page> {
         match &self.margins.open {
@@ -368,7 +376,8 @@ impl EditorController {
         let mut parts = arg.split(' ').map(str::parse::<f32>);
         let mut part = || parts.next().and_then(std::result::Result::ok);
         let (x, y) = part().zip(part()).ok_or("invalid location")?;
-        let page = self.page_shown();
+        // The page the point is on follows, when it may be another one.
+        let page = part().map_or_else(|| self.page_shown(), |page| page as usize);
         let (layout, body) = match &self.margins.open {
             Some(open) => (&open.layout, &open.body),
             None => (&self.layout, &self.edit),
@@ -385,16 +394,17 @@ impl EditorController {
         }
         head = head.max(sheet.story_band(true).map_or(0., |[_, bottom]| bottom));
         foot = foot.min(sheet.story_band(false).map_or(f32::MAX, |[top, _]| top));
+        let own = page == self.page_shown();
         let open = self.margins.open.as_ref().map(|o| o.at.header);
         if y < head || y > foot {
             let header = y < head;
-            if open != Some(header) {
+            if open != Some(header) || !own {
                 self.open_margin(page, header)?
             }
-            self.hit(x, y, false)
+            self.hit(page, x, y, false)
         } else if open.is_some() {
             self.close_margin()?;
-            self.hit(x, y, false)
+            self.hit(page, x, y, false)
         } else {
             Ok(())
         }

@@ -163,7 +163,7 @@ fn a_picture_is_put_in_changed_and_saved() {
 
     // Chosen with a click, replaced, put back in the line and saved again.
     let x = doc_width - 20.;
-    ui.invoke_hit(x, shown.y + 10., false);
+    ui.invoke_hit(ui.get_state().page, x, shown.y + 10., false);
     assert!(ui.get_picture().shown);
     let tall = File::picture("tall.png", 100, 200);
     send(&ui, "picture-replace", "");

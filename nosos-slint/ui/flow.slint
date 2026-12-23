@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MPL-2.0
+// The pages around the one that is typed on, and the bar to scroll them all.
+import { Tokens } from "@maktab-kit/kit.slint";
+
+// All pages together: their size, and the place of the page of the caret. `x`
+// counts from the middle.
+export struct FlowCanvas { w: float, h: float, x: float, y: float, columns: int, side: bool }
+// A page that is in view, and its picture once it is drawn.
+export struct PageTile { page: int, x: float, y: float, w: float, h: float, image: image }
+// A point of the canvas: on which page it is, or near which, and where there.
+export struct PageSpot { page: int, x: float, y: float, inside: bool }
+// A selected part of a line, a match, or the number of a list row.
+export struct PaperMark { x: float, y: float, w: float, h: float, label: string }
+
+// A page of paper, without what is on it.
+export component Paper inherits Rectangle {
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028;
+    drop-shadow-blur: 20px;
+    drop-shadow-offset-y: 7px;
+    border-color: Tokens.dark ? Tokens.border-strong : Tokens.border-card;
+    border-width: 1px; border-radius: 10px; clip: true;
+}
+
+export component Mark inherits Rectangle {
+    in property <string> label;
+    in property <bool> match;
+    in property <float> scale;
+    in property <color> ink;
+    in property <color> selection;
+    in property <length> left;
+    in property <length> top;
+    in property <length> wide;
+    in property <length> high;
+    // A match has an outline, to stand out on highlighted text too. It goes
+    // around the letters, not over them.
+    private property <length> line: root.match && root.label == "" ? 1px : 0px;
+    x: root.left - root.line; y: root.top - root.line;
+    width: root.wide + 2 * root.line; height: root.high + 2 * root.line;
+    background: root.label == "" ? root.selection : transparent;
+    border-width: root.line;
+    border-color: Tokens.accent;
+    if root.label != "": Text {
+        text: root.label; color: root.ink; font-size: 12px * root.scale;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+}
+
+// The line under a word that may be wrong.
+export component Wave inherits Path {
+    in property <bool> dark-paper;
+    in property <float> scale;
+    in property <length> left;
+    in property <length> top;
+    in property <length> wide;
+    // Half of the stroke is outside the shape on each side.
+    x: root.left - 0.5px; y: root.top - 0.5px;
+    width: root.wide + 1px; height: 3.2px * root.scale + 1px;
+    viewbox-width: root.wide / 1px / max(0.01, root.scale); viewbox-height: 3.2;
+    stroke: root.dark-paper ? #ff8a80 : #d32f2f; stroke-width: 1px;
+}
+
+// The bar at the side of the pages. While it is dragged it names the page.
+export component PageBar inherits Rectangle {
+    // The part in view, all there is, and how far it is scrolled.
+    in property <length> view;
+    in property <length> all;
+    in property <length> offset;
+    in property <int> page;
+    in property <int> pages;
+    in property <bool> enabled: true;
+    callback go(length);
+    callback turn(int);
+    callback wheel(PointerScrollEvent);
+    private property <bool> ar: Tokens.rtl;
+    private property <length> room: max(1px, root.all - root.view);
+    private property <length> free: max(1px, root.height - thumb.height);
+    private property <length> grip;
+    private property <bool> dragging;
+    width: 12px;
+    accessible-role: slider;
+    accessible-label: root.ar ? "التمرير بين الصفحات" : "Scroll through the pages";
+    accessible-value: root.page + 1;
+    accessible-value-minimum: 1;
+    accessible-value-maximum: root.pages;
+    accessible-value-step: 1;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { root.turn(root.page + 1); }
+    accessible-action-decrement => { root.turn(root.page - 1); }
+    accessible-action-set-value(value) => { if value.is-float() { root.turn(round(value.to-float()) - 1); } }
+    touch := TouchArea {
+        enabled: root.enabled;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                if self.mouse-y >= thumb.y && self.mouse-y <= thumb.y + thumb.height {
+                    root.grip = self.mouse-y - thumb.y;
+                    root.dragging = true;
+                } else {
+                    // A window further, with some of what was there still in view.
+                    root.go(root.offset + (self.mouse-y < thumb.y ? -0.9 : 0.9) * root.view);
+                }
+            } else if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging { root.go((self.mouse-y - root.grip) / root.free * root.room); }
+        }
+        scroll-event(e) => { root.wheel(e); return accept; }
+    }
+    thumb := Rectangle {
+        x: root.ar ? 2px : parent.width - self.width - 2px;
+        width: touch.has-hover || root.dragging ? 8px : 5px;
+        height: clamp(root.height * (root.view / max(1px, root.all)), 36px, root.height);
+        y: clamp(root.offset / root.room, 0, 1) * (root.height - self.height);
+        border-radius: self.width / 2;
+        background: root.dragging ? Tokens.accent : touch.has-hover ? Tokens.ink-secondary : Tokens.border-control;
+    }
+    if root.dragging: Rectangle {
+        x: root.ar ? 18px : -self.width - 6px;
+        y: clamp(thumb.y + (thumb.height - self.height) / 2, 4px, max(4px, root.height - self.height - 4px));
+        width: name.preferred-width + 20px; height: 28px;
+        background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 6px;
+        name := Text {
+            text: root.ar ? "الصفحة " + (root.page + 1) + " من " + root.pages : "Page " + (root.page + 1) + " of " + root.pages;
+            color: Tokens.ink; font-size: 12.5px; font-weight: 500;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+    }
+}

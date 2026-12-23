@@ -36,6 +36,7 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod flow;
 mod links;
 mod pages;
 mod pictures;
@@ -242,6 +243,7 @@ pub struct EditorController {
     linking: Option<links::Linking>,
     photos: pictures::Photos,
     margins: pages::Margins,
+    flow: flow::Flow,
     spelling: spelling::Spelling,
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
@@ -729,6 +731,7 @@ impl EditorController {
             linking: None,
             photos: Default::default(),
             margins: Default::default(),
+            flow: Default::default(),
             spelling: Default::default(),
             resume: None,
             desktop: Desktop::default(),
@@ -1068,6 +1071,7 @@ impl EditorController {
         self.typing = None;
         self.history.clear();
         self.frame = None;
+        self.flow.forget();
         self.preview = None;
         self.view_only = None;
         self.viewed = None;
@@ -1154,6 +1158,7 @@ impl EditorController {
             ui.set_dark(view.dark);
             ui.invoke_restore_reading(view.scroll.0, view.scroll.1);
         }
+        ui.set_tiles(self.flow.tiles());
         self.tell_interrupted(ui.get_ui_rtl());
         self.sync(ui, None);
         self.offer(ui);
@@ -1264,12 +1269,14 @@ impl EditorController {
                                 ui.set_paper(image);
                                 editor.frame = Some(key);
                             }
+                            editor.repaint(&ui);
                         }
                     }
                     return;
                 }
                 let apart = editor
                     .page_command(&ui, &cmd, &arg)
+                    .or_else(|| editor.flow_command(&cmd, &arg))
                     .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
                 let error = match apart {
                     Some(result) => result.err(),
@@ -1341,7 +1348,7 @@ impl EditorController {
         });
         let c = shared.clone();
         let weak = ui.as_weak();
-        ui.on_hit(move |x, y, extend| {
+        ui.on_hit(move |page, x, y, extend| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
                 if editor.is_update_installing(&ui) {
@@ -1350,21 +1357,45 @@ impl EditorController {
                     );
                     return;
                 }
-                let error = editor.hit(x, y, extend).err();
+                let error = editor.hit(page as usize, x, y, extend).err();
                 editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
         });
         let c = shared.clone();
         let weak = ui.as_weak();
-        ui.on_link_at(move |x, y| {
+        ui.on_link_at(move |page, x, y| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
                 if editor.is_update_installing(&ui) {
                     return;
                 }
-                let error = editor.link_at(&ui, x, y).err();
+                let error = editor.link_at(&ui, page as usize, x, y).err();
                 editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        ui.on_page_at(move |x, y| {
+            c.try_borrow()
+                .map_or_else(|_| Default::default(), |editor| editor.page_at(x, y))
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_scrolled(move |y, width, height| {
+            // While a command runs it tells the window itself what to show.
+            if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
+                editor.scrolled(&ui, y, width, height);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_draw_next(move || {
+            if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
+                // The notice about a page that is not drawn in full, unless
+                // the window has something else to say.
+                if editor.draw_next(&ui) && ui.get_notice().is_empty() {
+                    editor.sync(&ui, None);
+                }
             }
         });
         let c = shared.clone();
@@ -1656,6 +1687,7 @@ impl EditorController {
             desktop: self.desktop,
             recent_folder: self.recent_folder.take(),
             recent: std::mem::take(&mut self.recent),
+            flow: self.flow.turned(),
             ..next
         };
     }
@@ -1768,10 +1800,13 @@ impl EditorController {
 
     /// Ask before the link at this point of the page is opened, if there is
     /// one.
-    fn link_at(&mut self, ui: &EditorWindow, x: f32, y: f32) -> Result<()> {
+    fn link_at(&mut self, ui: &EditorWindow, page: usize, x: f32, y: f32) -> Result<()> {
+        let Some(page) = self.page_of(page) else {
+            return Ok(());
+        };
         let link = self
             .layout
-            .page(self.shown())
+            .page(page)
             .and_then(|page| page.link(x, y))
             .map(str::to_owned);
         link.map_or(Ok(()), |url| self.follow(ui, url))
@@ -2049,18 +2084,32 @@ impl EditorController {
         Ok(())
     }
 
-    fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
-        let page = self.shown();
+    /// The page of the document that is edited, for one of the pages on
+    /// screen. Only the page of an open header has any of it.
+    fn page_of(&self, page: usize) -> Option<usize> {
+        if self.in_margin() {
+            return (page == self.page_shown()).then(|| self.shown());
+        }
+        Some(page)
+    }
+
+    fn hit(&mut self, page: usize, x: f32, y: f32, extend: bool) -> Result<()> {
+        let Some(page) = self.page_of(page) else {
+            return Ok(());
+        };
         // A hand that shakes while it clicks a picture selects no text.
         if if extend {
-            self.on_chosen(x, y)
+            page == self.shown() && self.on_chosen(x, y)
         } else {
-            self.hit_picture(x, y)
+            self.hit_picture(page, x, y)
         } {
             return Ok(());
         }
         if self.layout.page_lines(page).is_empty() {
             // A page with nothing to put the caret in, such as a picture.
+            if !extend && page != self.shown() && self.layout.page(page).is_some() {
+                self.viewed = Some((page, 0..0));
+            }
             return Ok(());
         }
         let distance = |s: &BodyLine| {
@@ -3432,6 +3481,7 @@ impl EditorController {
         ui.set_margin(self.margin_state());
         ui.set_spelling(self.spelling_state());
         self.mark_spelling(ui);
+        self.show_pages(ui);
         if let Ok(text) = self.text() {
             let anchor = self.input_anchor(text.len());
             ui.invoke_sync_input(
@@ -3444,7 +3494,7 @@ impl EditorController {
         let warning =
             if trunc_kind != nosos_core::TruncationKind::None || self.layout.pages().is_empty() {
                 Some(INCOMPLETE_LAYOUT)
-            } else if self.partial {
+            } else if self.partial || self.partly_drawn() {
                 Some(PARTIAL_RENDER)
             } else {
                 None
@@ -3542,7 +3592,7 @@ impl EditorController {
             return Err("no editable line");
         }
         let shown = self.shown();
-        let page = self.layout.page(shown).ok_or("page index")?;
+        self.layout.page(shown).ok_or("page index")?;
         let key = (
             self.edit.revision(),
             shown,
@@ -3551,7 +3601,7 @@ impl EditorController {
             ui.window().scale_factor(),
         );
         if self.frame != Some(key) {
-            let (image, partial) = render(page, self.zoom as f32 * 0.0124, key.4, key.3)?;
+            let (image, partial) = self.draw_sheet(ui, key)?;
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
@@ -3584,6 +3634,8 @@ impl EditorController {
             }
             self.frame = Some(key);
         }
+        self.arrange(ui);
+        let page = self.layout.page(shown).ok_or("page index")?;
         state.pages = self.page_count() as i32;
         state.page = self.page_shown() as i32;
         state.zoom = self.zoom;
@@ -3591,7 +3643,7 @@ impl EditorController {
         state.h = page.height;
         let Some(current) = current.filter(|_| self.viewed.is_none()) else {
             // There is no caret on this page. A match is scrolled to instead.
-            let mut marks = self.list_marks(shown);
+            let mut marks = Self::list_marks(&self.layout, self.edit.document(), shown);
             let found = self
                 .viewed
                 .as_ref()
@@ -3648,14 +3700,22 @@ impl EditorController {
         state.spacing = para.spacing[2].unwrap_or(-1.).abs();
         let [r, g, b] = run.color.unwrap_or([8; 3]);
         state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
-        let (a, b) = self.cursor.range.ordered();
-        let mut marks = self.list_marks(src.page);
+        let mut marks = Self::list_marks(&self.layout, self.edit.document(), src.page);
+        self.chosen_marks(src.page, &mut marks);
+        ui.set_marks(model(marks));
+        Ok(())
+    }
+
+    /// The part of the selection that is on a page.
+    fn chosen_marks(&self, page: usize, marks: &mut Vec<PaperMark>) {
         // A picture that is chosen has a frame instead.
-        let chosen = self.has_picture();
-        for s in self.layout.page_lines(src.page) {
+        if self.cursor.range.is_collapsed() || self.has_picture() {
+            return;
+        }
+        let (a, b) = self.cursor.range.ordered();
+        for s in self.layout.page_lines(page) {
             let l = self.line(s);
-            if chosen
-                || s.block < a.block
+            if s.block < a.block
                 || s.block > b.block
                 || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
             {
@@ -3677,15 +3737,14 @@ impl EditorController {
                 });
             }
         }
-        ui.set_marks(model(marks));
-        Ok(())
     }
 
     /// The numbers and bullets of the lists on a page.
-    fn list_marks(&self, page: usize) -> Vec<PaperMark> {
+    fn list_marks(layout: &DocumentLayout, doc: &Document, page: usize) -> Vec<PaperMark> {
+        let line = |s: &BodyLine| &layout.pages()[s.page].lines[s.line];
         let mut marks = Vec::new();
-        let page_lines = self.layout.page_lines(page);
-        let blocks = &self.edit.document().blocks;
+        let page_lines = layout.page_lines(page);
+        let blocks = &doc.blocks;
         // Compute decimal list counter before the first body block on this page only if needed.
         let mut number = 0usize;
         if let Some(first_body) = page_lines.iter().find(|s| s.cell.is_none()) {
@@ -3697,7 +3756,7 @@ impl EditorController {
                     )
             });
             if needs_decimal {
-                let mut k = if self.line(first_body).line.range.start > 0 {
+                let mut k = if line(first_body).line.range.start > 0 {
                     first_body.block + 1
                 } else {
                     first_body.block
@@ -3715,7 +3774,7 @@ impl EditorController {
             }
         }
         for s in page_lines {
-            let l = self.line(s);
+            let l = line(s);
             if s.cell.is_none() && l.line.range.start == 0 {
                 if let Block::Paragraph(p) = &blocks[s.block] {
                     let list = p.format.list.as_ref();
