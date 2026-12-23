@@ -224,9 +224,9 @@ export component PageDialog inherits Rectangle {
         HorizontalLayout {
             x: root.place(18px, self.width); y: 67px; width: self.preferred-width; height: 30px; spacing: 6px;
             for name[i] in root.ar ? ["Legal","Letter","A5","A3","A4"] : ["A4","A3","A5","Letter","Legal"]: Choice {
-                private property <int> row: root.ar ? 4 - i : i;
-                label: name; enabled: root.open; chosen: root.form.paper == self.row;
-                clicked => { root.paper(self.row); }
+                private property <int> pick: root.ar ? 4 - i : i;
+                label: name; enabled: root.open; chosen: root.form.paper == self.pick;
+                clicked => { root.paper(self.pick); }
             }
         }
         for i in 2: IconButton {
