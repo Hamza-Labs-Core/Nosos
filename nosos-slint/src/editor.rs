@@ -1856,6 +1856,10 @@ impl EditorController {
         }
         for r in &p.runs {
             if offset <= r.text.len() {
+                if r.format.note.is_some() && self.cursor.range.is_collapsed() {
+                    // What is typed beside a note mark looks like the text.
+                    return Ok(nosos_core::edit::typed_format(p, start.offset));
+                }
                 return Ok(r.format.clone());
             }
             offset -= r.text.len();

@@ -939,6 +939,7 @@ impl EditSession {
                                     mid_right.first(),
                                     (start.block == end.block).then(|| right.first()).flatten(),
                                 ],
+                                (&left, &mid_right),
                                 &head.format,
                             )
                         });
@@ -1112,6 +1113,7 @@ impl EditSession {
                                 mid_right.first(),
                                 right.first(),
                             ],
+                            (&left, &right),
                             &head_fmt,
                         )
                     });
@@ -1236,6 +1238,7 @@ impl EditSession {
                                 .then(|| tail_runs.first())
                                 .flatten(),
                         ],
+                        (&first_runs, &tail_runs),
                         &head_fmt,
                     )
                 });
@@ -1249,7 +1252,7 @@ impl EditSession {
             };
             let tail_run_fmt = match format {
                 Some(f) => unlinked(f),
-                None => inherited([tail_runs.first()], &next_para_fmt),
+                None => inherited([tail_runs.first()], (&[], &tail_runs), &next_para_fmt),
             };
             let mid_run_fmt = match format {
                 Some(f) => unlinked(f),
@@ -2254,6 +2257,7 @@ impl EditSession {
                             mid_right.first(),
                             right.first(),
                         ],
+                        (&left, &right),
                         &fmt,
                     );
                     left.push(Run {
@@ -2749,7 +2753,7 @@ fn insert_into_paragraph(
     let fmt = match explicit_fmt {
         Some(f) => authored(f.clone(), &para.format),
         None => {
-            let f = inherited([left.last(), right.first()], &para.format);
+            let f = inherited([left.last(), right.first()], (&left, &right), &para.format);
             // Text typed beside a link is not in it: only text between two
             // parts of one is.
             let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
@@ -2828,16 +2832,62 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     f
 }
 
+/// The look of the text nearest to a caret that has only a note mark, an
+/// object or deleted text beside it: typing goes on as before the mark. No
+/// link, field or form field comes along. `around` is what is before the caret
+/// and what is after it.
+fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
+    let text = |r: &&Run| {
+        let f = &r.format;
+        lends_format(f) && !f.generated_marker && f.link.is_none() && !r.text.trim().is_empty()
+    };
+    let near = left.iter().rev().find(text);
+    let Some(near) = near.or_else(|| right.iter().find(text)) else {
+        return paragraph.clone();
+    };
+    let f = near.format.clone();
+    Format {
+        font: f.font,
+        western_font: f.western_font,
+        cs_font: f.cs_font,
+        size: f.size,
+        cs_size: f.cs_size,
+        color: f.color,
+        theme: f.theme,
+        bold: f.bold,
+        italic: f.italic,
+        underline: f.underline,
+        strike: f.strike,
+        bold_set: f.bold_set,
+        cs_bold: f.cs_bold,
+        cs_italic: f.cs_italic,
+        rtl: f.rtl,
+        letter_spacing: f.letter_spacing,
+        ..paragraph.clone()
+    }
+}
+
+/// The format of text typed at `offset` of a paragraph.
+pub fn typed_format(para: &Paragraph, offset: usize) -> Format {
+    let (left, right) = split_runs_at(para, offset);
+    let beside = [left.last(), right.first()];
+    inherited(beside, (&left, &right), &para.format)
+}
+
 /// The format typed text takes from its neighbours, the first that lends one,
-/// or else the paragraph's own.
-fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) -> Format {
+/// or else from the nearest text of the paragraph.
+fn inherited<const N: usize>(
+    neighbours: [Option<&Run>; N],
+    around: (&[Run], &[Run]),
+    paragraph: &Format,
+) -> Format {
     let mut f = neighbours
         .into_iter()
         .flatten()
         .map(|r| &r.format)
         .find(|f| lends_format(f))
-        .unwrap_or(paragraph)
-        .clone();
+        .cloned()
+        .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
     f.stands_in = false;
     f.change_author = Some(author());
