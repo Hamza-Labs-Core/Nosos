@@ -2259,7 +2259,6 @@ impl EditorController {
         write_bytes_atomic(text.as_bytes(), path, source, false)
     }
 
-    /// The kind of file this document can be saved as.
     /// The name of the document without its ending.
     pub(crate) fn title(&self, arabic: bool) -> String {
         self.saved
@@ -2296,6 +2295,7 @@ impl EditorController {
         }
     }
 
+    /// The kind of file this document can be saved as.
     fn extension(&self) -> &'static str {
         match self.edit.document().has_macros() {
             true => "docm",
