@@ -371,3 +371,70 @@ fn spacing_is_the_same_after_an_edit_as_from_the_start() {
         }
     }
 }
+
+/// The baselines of the text of a page from the top, each once.
+fn baselines(page: &Page) -> Vec<f32> {
+    let mut all: Vec<_> = page
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Glyphs { origin, .. } => Some(origin[1]),
+            _ => None,
+        })
+        .collect();
+    all.sort_by(f32::total_cmp);
+    all.dedup_by(|a, b| (*a - *b).abs() < 1.);
+    all
+}
+
+/// Arabic letters are drawn in another font than the file asks for, and the
+/// lines are as high as with the one it asks for.
+#[test]
+fn arabic_lines_are_as_high_as_in_word() {
+    let path = format!(
+        "{}/tests/spacing/arabic-lines.docx",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let pages = layout(&parse(&std::fs::read(path).unwrap()).unwrap()).unwrap();
+    // The title, two lines, a heading, a box, a heading, six rows of a table,
+    // a quote, a heading and a line, below the header.
+    let word = [
+        43.8, 96.2, 131.8, 147.2, 175.5, 196.7, 225.6, 247.2, 260.6, 274.4, 288.4, 302.4, 317.2,
+        355.9, 400.5, 421.7,
+    ];
+    assert_eq!(pages.len(), 1);
+    let ours = baselines(&pages[0]);
+    assert!(
+        ours.len() == word.len() && ours.iter().zip(word).all(|(a, b)| (a - b).abs() < 1.),
+        "{ours:?}\nin Word\n{word:?}"
+    );
+}
+
+/// Beside Arabic text a number stands on the same line, in cells of one row.
+#[test]
+fn numbers_and_arabic_text_line_up_across_a_row() {
+    let cell = |font: &str, text: &str| {
+        format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="{font}"/><w:szCs w:val="24"/><w:sz w:val="24"/><w:rtl/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let line = |font: &str| {
+        let row = table("", &[&[&cell(font, "خزان"), &cell(font, "24")]]);
+        let page = layout(&parse(&docx(&row)).unwrap()).unwrap().remove(0);
+        let height = page.lines.iter().map(|l| l.bounds.h).fold(0., f32::max);
+        (baselines(&page), height)
+    };
+    let (at, height) = line("Arial");
+    assert_eq!(at.len(), 1, "{at:?}");
+    assert!((height - 14.65).abs() < 0.1, "{height}");
+    // The heights Word has for fonts that are not here.
+    for (font, em) in [
+        ("Traditional Arabic", 1.494),
+        ("Sakkal Majalla", 1.397),
+        ("Times New Roman", 1.2207),
+        ("Noto Naskh Arabic", 1.703),
+    ] {
+        let (_, height) = line(font);
+        assert!((height - em * 12.).abs() < 0.1, "{font}: {height}");
+    }
+}

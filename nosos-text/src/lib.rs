@@ -211,6 +211,11 @@ pub struct Style {
     /// The text is italic. A glyph from a face without an italic, as the
     /// Arabic ones are, is then leaned over when it is drawn.
     pub italic: bool,
+    /// Ascent, descent and line gap of the font the text asks for, in ems,
+    /// from [`Font::asked_line`]. When another font
+    /// is drawn in its place, for text or for Arabic letters, the line keeps
+    /// the height of the one asked for. `None` takes the font that is drawn.
+    pub asked: Option<[f32; 3]>,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -223,6 +228,7 @@ impl Default for Style {
             run: 0,
             letter_spacing: 0.,
             italic: false,
+            asked: None,
         }
     }
 }
@@ -574,7 +580,7 @@ impl Paragraph<'_> {
             let Some(face) = u.font.try_buzz() else {
                 continue;
             };
-            grow(&mut line.metrics, u.font.metrics(u.style.size));
+            grow(&mut line.metrics, line_metrics(&u.style, u.font));
             let scale = u.style.size / face.units_per_em() as f32;
             let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
@@ -779,6 +785,23 @@ impl Paragraph<'_> {
             }
             line.width = available;
         }
+    }
+}
+/// What the line is as high as for this text. Signs and emoji from a font of
+/// their own keep the height of that one.
+fn line_metrics(style: &Style, font: Font) -> Metrics {
+    let own = font.metrics(style.size);
+    match style.asked {
+        Some([ascent, descent, gap]) if font.is_arabic() || Some(font) == style.font.primary() => {
+            Metrics {
+                ascent: ascent * style.size,
+                descent: descent * style.size,
+                line_gap: gap * style.size,
+                baseline: ascent * style.size,
+                ..own
+            }
+        }
+        _ => own,
     }
 }
 fn grow(line: &mut Metrics, font: Metrics) {
