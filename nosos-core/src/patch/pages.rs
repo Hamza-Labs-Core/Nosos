@@ -713,12 +713,7 @@ fn shown(doc: &Document) -> BTreeMap<&str, String> {
 }
 
 /// The edit that ends a section with this paragraph.
-fn section_end(
-    raw: &str,
-    prefix: &str,
-    p: Node<'_>,
-    xml: &str,
-) -> Result<(Range<usize>, String)> {
+fn section_end(raw: &str, prefix: &str, p: Node<'_>, xml: &str) -> Result<(Range<usize>, String)> {
     let own = &raw[p.range()];
     Ok(match find(p, "pPr") {
         Some(props) => {

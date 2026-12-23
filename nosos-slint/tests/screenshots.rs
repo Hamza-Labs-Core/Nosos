@@ -208,6 +208,7 @@ fn screenshots() {
     samples(&surface, folder);
     matches(&surface, folder);
     updates(&surface, folder);
+    copies(&surface, folder);
 }
 
 /// The window as the app starts it, on a new document, with every row and pane
@@ -599,6 +600,57 @@ fn updates(surface: &MinimalSoftwareWindow, folder: &Path) {
             ui.hide().unwrap();
         }
     }
+}
+
+/// The copy that is offered when the file cannot take the changes.
+fn copies(surface: &MinimalSoftwareWindow, folder: &Path) {
+    surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+    surface.set_size(PhysicalSize::new(2 * WIDTH, 2 * HEIGHT));
+    for (lang, name, bytes) in [
+        (
+            "ar",
+            "/مستندات/دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+        ),
+        (
+            "en",
+            "/Documents/Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+        ),
+    ] {
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            let mut doc = nosos_core::parse(bytes).unwrap();
+            // An end of a section that the file does not know of.
+            doc.sections.push((1, Default::default()));
+            let edit = EditSession::from_document(doc);
+            let ui = EditorWindow::new().unwrap();
+            ui.set_ui_rtl(lang == "ar");
+            ui.set_dark(dark);
+            let _editor = EditorController::new(edit, Some(name.into()))
+                .unwrap()
+                .attach(&ui);
+            let view = ui.global::<nosos_slint::PageView>();
+            view.on_remember(|_| {});
+            ui.show().unwrap();
+            view.set_choice(if dark { 1 } else { -1 });
+            slint::platform::update_timers_and_animations();
+            ui.invoke_dispatch("text".into(), "A".into());
+            ui.invoke_dispatch("save-as".into(), "".into());
+            let path = folder.join("refused.docx");
+            ui.invoke_dispatch("write".into(), path.to_str().unwrap().into());
+            assert_eq!(ui.get_dialog(), "save-copy", "{}", ui.get_notice());
+            // The folder of the computer that draws this is nobody's.
+            ui.set_destination(name.replace(".docx", "-edited.docx").into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-save-copy-{lang}-{theme}.png")),
+            );
+            ui.hide().unwrap();
+        }
+    }
+    surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+    surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
 }
 
 // The JPEG is an original, generated illustration for this fictional report.

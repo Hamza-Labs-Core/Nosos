@@ -3,7 +3,8 @@
 //! read again.
 use nosos_core::{
     edit::{
-        digits, DocPos, DocRange, EditSession, PageSetup, ParaFormatPatch, StoryAt, EVEN, EVERY, FIRST, NO_ROOM,
+        digits, DocPos, DocRange, EditSession, PageSetup, ParaFormatPatch, StoryAt, EVEN, EVERY,
+        FIRST, NO_ROOM,
     },
     parse, story_layout, Block, DocumentLayout, PageField,
 };
@@ -601,9 +602,8 @@ fn page_numbers_in_other_wrappers_do_not_block_saving() {
         format!("<w:sdt><w:sdtPr/><w:sdtContent>{both}</w:sdtContent></w:sdt>"),
         format!("<w:ins {dated}>{both}</w:ins>"),
     ] {
-        let footer = format!(
-            r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>{inner}</w:p>"#
-        );
+        let footer =
+            format!(r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>{inner}</w:p>"#);
         let bytes = with_parts(&[("word/footer1.xml", story("ftr", &footer))]);
         let mut edit = EditSession::open(&bytes).unwrap();
         let name = change(&mut edit, at(0, false, EVERY), |own| {
@@ -614,7 +614,10 @@ fn page_numbers_in_other_wrappers_do_not_block_saving() {
         assert!(saved.is_ok(), "{:?} {inner}", saved.err());
         let saved = saved.unwrap();
         let written = part(&saved, &name);
-        assert!(written.contains("Draft ") && written.contains(" NUMPAGES "), "{written}");
+        assert!(
+            written.contains("Draft ") && written.contains(" NUMPAGES "),
+            "{written}"
+        );
     }
 }
 
@@ -653,7 +656,11 @@ fn a_file_without_last_section_properties_takes_page_setup() {
         let read = EditSession::open(&saved.unwrap()).unwrap();
         for i in 0..2 {
             let s = read.section(i);
-            assert_eq!(s.width > s.height, sections.contains(&i), "{i} {sections:?}");
+            assert_eq!(
+                s.width > s.height,
+                sections.contains(&i),
+                "{i} {sections:?}"
+            );
         }
     }
 }
@@ -667,7 +674,10 @@ fn an_exact_margin_stays_exact() {
     setup.margins[3] = 36.;
     edit.set_page_setup(0..=0, setup).unwrap();
     let main = part(&save(&edit), "word/document.xml");
-    assert!(main.contains(r#"w:top="-1440""#) && main.contains(r#"w:left="720""#), "{main}");
+    assert!(
+        main.contains(r#"w:top="-1440""#) && main.contains(r#"w:left="720""#),
+        "{main}"
+    );
 }
 
 /// A file in the strict form of the format, with no headers.
