@@ -2728,7 +2728,7 @@ fn read_theme(part: Option<&[u8]>, settings: Option<Node<'_>>, spare: usize) -> 
         .unwrap_or_default()
 }
 
-fn page_field_kind(instr: &str) -> Option<PageField> {
+pub(crate) fn page_field_kind(instr: &str) -> Option<PageField> {
     let first = instr.split_whitespace().next()?;
     if first.eq_ignore_ascii_case("PAGE") {
         Some(PageField::Page)
