@@ -32,6 +32,11 @@ export component EditorWindow inherits Window {
     in property <string> update-version <=> view.update-version;
     in property <bool> update-busy <=> view.update-busy;
     in property <bool> update-installing <=> view.update-installing;
+    /// The question about unsaved changes is asked by an update.
+    in-out property <bool> asking-update <=> view.asking-update;
+    out property <float> reading-x: view.reading-x;
+    out property <float> reading-y: view.reading-y;
+    public function restore-reading(x: float, y: float) { view.restore-reading(x, y); }
     out property <bool> has-composition: view.has-composition;
     out property <bool> editor-has-focus: view.editor-has-focus;
     out property <bool> update-banner-has-focus: view.update-banner-has-focus;

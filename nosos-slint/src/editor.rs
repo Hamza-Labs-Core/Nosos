@@ -9,14 +9,14 @@ use nosos_core::{
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::Duration,
 };
@@ -24,6 +24,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     recovery::{ago, recovered, Failure, Recovered, Recovery},
+    reopen::View,
+    update::{HostGuards, UpdateHandle},
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
@@ -201,10 +203,9 @@ pub struct EditorController {
     restricted: bool,
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
-    updater: Option<crate::update::UpdateHandle>,
+    updater: Option<Rc<UpdateHandle>>,
     update_installing: Arc<AtomicBool>,
     update_install_dir: Option<PathBuf>,
-    open_document_path: Arc<Mutex<Option<PathBuf>>>,
     /// Why the document is shown but cannot be edited here, when it cannot.
     view_only: Option<&'static str>,
     /// The page shown instead of the caret's: one with no text to put the
@@ -223,6 +224,8 @@ pub struct EditorController {
     link: Option<String>,
     /// What the open link dialog is about.
     linking: Option<links::Linking>,
+    /// The window an update closed: its language, its look and its place.
+    resume: Option<View>,
     desktop: Desktop,
 }
 
@@ -289,6 +292,10 @@ const NOT_LAID_OUT: &str = "cannot edit incomplete layout";
 const NO_TEXT: &str = "no editable text at this location";
 /// The file is not one that can be shown. The notice says why.
 const REFUSED: &str = "the file cannot be opened";
+/// An update closed the document, and its file is no longer there.
+const NOT_REOPENED: &str = "the file cannot be reopened";
+/// An update closed documents that did not come back.
+const SOME_NOT_REOPENED: &str = "some files cannot be reopened";
 const FILE_UNREADABLE: &str = "the file cannot be read";
 const NO_WINDOW: &str = "the new window cannot be started";
 /// The caret is on another page, so an edit would change what nobody sees.
@@ -535,7 +542,6 @@ impl EditorController {
         } else {
             None
         };
-        let open_document_path = Arc::new(Mutex::new(source.clone()));
         let mut editor = Self {
             edit,
             source,
@@ -568,7 +574,6 @@ impl EditorController {
             updater: None,
             update_installing: Arc::new(AtomicBool::new(false)),
             update_install_dir: None,
-            open_document_path,
             view_only,
             viewed: None,
             found: None,
@@ -577,6 +582,7 @@ impl EditorController {
             refused: None,
             link: None,
             linking: None,
+            resume: None,
             desktop: Desktop::default(),
         };
         if let Some((page, line)) = first {
@@ -621,6 +627,100 @@ impl EditorController {
             .unwrap_or_default();
         self.refused = Some((name, error));
         self.hint = Some(REFUSED);
+    }
+
+    /// The document an update closed, from its file as it is now, and where
+    /// the user was in it: `view` is what the closed window told the updater.
+    /// Without the file the window is blank and names it. `rtl` is the
+    /// language of a window whose view cannot be read.
+    pub fn reopened(path: &Path, view: &str, rtl: bool) -> Result<Self> {
+        let view = View::parse(view);
+        let rtl = view.map_or(rtl, |view| view.rtl);
+        let mut editor = Self::found_again(path, view.as_ref(), rtl)?;
+        editor.resume = view.map(|view| View {
+            // A blank document has nothing to scroll to.
+            scroll: editor.source.as_ref().map_or((0., 0.), |_| view.scroll),
+            ..view
+        });
+        Ok(editor)
+    }
+
+    fn found_again(path: &Path, view: Option<&View>, rtl: bool) -> Result<Self> {
+        let Ok(bytes) = super::desktop::read(path) else {
+            let mut editor = Self::refused(rtl, path, FILE_UNREADABLE)?;
+            editor.hint = Some(NOT_REOPENED);
+            return Ok(editor);
+        };
+        let copy = view.is_some_and(|view| view.copy);
+        let mut editor = EditSession::open(&bytes)
+            .and_then(|edit| Self::for_file(edit, path.to_owned(), &bytes, copy))
+            .or_else(|error| Self::refused(rtl, path, error))?;
+        if let (Some(view), Some(_)) = (view, &editor.source) {
+            editor.go_back(view);
+        }
+        Ok(editor)
+    }
+
+    /// Tell that an update closed documents that did not come back.
+    pub fn some_not_reopened(mut self) -> Self {
+        if self.refused.is_none() {
+            self.hint = Some(SOME_NOT_REOPENED);
+        }
+        self
+    }
+
+    /// Where the user is, for the window that shows the document again.
+    fn view(&self, ui: &EditorWindow) -> View {
+        let place = |at: DocPos| (at.block, at.offset);
+        View {
+            rtl: ui.get_ui_rtl(),
+            dark: ui.get_dark(),
+            copy: self.protection == Some(Protection::Copy),
+            zoom: self.zoom,
+            anchor: place(self.cursor.range.anchor),
+            focus: place(self.cursor.range.focus),
+            cell: self.cursor.cell,
+            page: self.viewed.as_ref().map(|(page, _)| *page),
+            scroll: (ui.get_reading_x(), ui.get_reading_y()),
+        }
+    }
+
+    /// Put the caret, the selection and the zoom back. The file may have
+    /// changed since: a place it no longer has is left out.
+    fn go_back(&mut self, view: &View) {
+        self.zoom = view.zoom.clamp(30, 250);
+        let before = self.cursor;
+        let place = |(block, offset)| DocPos::new(block, offset);
+        self.cursor = Cursor {
+            range: DocRange::new(place(view.anchor), place(view.focus)),
+            cell: view.cell,
+            visual: None,
+        };
+        let focus = self.cursor.range.focus;
+        let anchor = self.cursor.range.anchor;
+        let there = self.text().is_ok_and(|text| {
+            let fits = |at: DocPos| {
+                let same = at.block == focus.block;
+                let blocks = &self.edit.document().blocks;
+                let text = match blocks.get(at.block) {
+                    Some(_) if same => Some(text.clone()),
+                    Some(Block::Paragraph(_)) if view.cell.is_none() => {
+                        self.edit.paragraph_text(at.block)
+                    }
+                    _ => None,
+                };
+                text.is_some_and(|text| text.is_char_boundary(at.offset))
+                    && at.offset >= self.marker_len(at.block)
+            };
+            fits(focus) && fits(anchor)
+        });
+        if !there || self.current().is_none() {
+            self.cursor = before;
+        }
+        self.viewed = view
+            .page
+            .filter(|&page| self.layout.page(page).is_some())
+            .map(|page| (page, 0..0));
     }
 
     /// How the editor picks a document, starts a window and opens a link.
@@ -680,6 +780,23 @@ impl EditorController {
         }
     }
 
+    /// What to tell about documents an update closed and did not bring back.
+    fn not_reopened(&self, arabic: bool) -> String {
+        // The name keeps its own direction and does not turn the sentence.
+        match (&self.refused, arabic) {
+            (Some((name, _)), true) => {
+                format!(
+                    "تعذّر فتح «\u{2068}{name}\u{2069}» من جديد بعد التحديث. ربما نُقل الملف أو حُذف."
+                )
+            }
+            (Some((name, _)), false) => {
+                format!("Couldn't reopen “\u{2068}{name}\u{2069}” after the update. The file may have been moved or deleted.")
+            }
+            (None, true) => "تعذّر فتح بعض المستندات من جديد بعد التحديث.".into(),
+            (None, false) => "Some documents could not be reopened after the update.".into(),
+        }
+    }
+
     /// What to tell when no recovery copy can be kept, with the reason.
     fn no_copy(&self, arabic: bool) -> String {
         let folder = self
@@ -729,12 +846,6 @@ impl EditorController {
     /// The file the document was saved to last, or opened from.
     fn place(&self) -> Option<&Path> {
         self.saved.as_deref().or(self.source.as_deref())
-    }
-
-    fn sync_open_document_path(&self) {
-        if let Ok(mut guard) = self.open_document_path.lock() {
-            *guard = self.place().map(Path::to_path_buf);
-        }
     }
 
     fn is_in_managed_install_dir(&self, path: &Path) -> bool {
@@ -821,7 +932,6 @@ impl EditorController {
         self.recovery = Some(found.adopt());
         self.offers.clear();
         self.introduce();
-        self.sync_open_document_path();
         self.go(p0, l0, 0, None, false)
     }
 
@@ -846,9 +956,9 @@ impl EditorController {
         installed: bool,
         backend: Arc<dyn crate::update::UpdateBackend>,
     ) -> Rc<RefCell<Self>> {
-        self.attach_with_update_hook(ui, move |ui, installing, open_doc| {
+        self.attach_with_update_hook(ui, move |ui, installing, guards| {
             Some(crate::update::attach_editor_with_backend(
-                ui, config, installed, installing, open_doc, backend,
+                ui, config, installed, installing, guards, backend,
             ))
         })
     }
@@ -856,22 +966,23 @@ impl EditorController {
     fn attach_with_update_hook(
         mut self,
         ui: &EditorWindow,
-        attach_updater: impl FnOnce(
-            &EditorWindow,
-            Arc<AtomicBool>,
-            Arc<Mutex<Option<PathBuf>>>,
-        ) -> Option<crate::update::UpdateHandle>,
+        attach_updater: impl FnOnce(&EditorWindow, Arc<AtomicBool>, HostGuards) -> Option<UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
         if !page_view_chosen(settings_folder()) {
             ui.global::<crate::PageView>().set_choice(1);
         }
         ui.set_version(env!("CARGO_PKG_VERSION").into());
-        self.sync_open_document_path();
+        if let Some(view) = self.resume.take() {
+            ui.set_ui_rtl(view.rtl);
+            ui.set_dark(view.dark);
+            ui.invoke_restore_reading(view.scroll.0, view.scroll.1);
+        }
         self.sync(ui, None);
         self.offer(ui);
         let installing_flag = self.update_installing.clone();
-        let open_document_path = self.open_document_path.clone();
+        // The file picker of the system is open.
+        let picking = Rc::new(Cell::new(false));
         let shared = Rc::new(RefCell::new(self));
         if shared.borrow().recovery.is_some() {
             let timer = slint::Timer::default();
@@ -895,8 +1006,18 @@ impl EditorController {
         }
         let c = shared.clone();
         let weak = ui.as_weak();
+        let picker = picking.clone();
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
+                // The window closes for an update and lets the changes go. The
+                // updater asks the editor for its place, so it is not held.
+                if cmd == "discard" && ui.get_asking_update() {
+                    let updater = c.borrow().updater.clone();
+                    if let Some(updater) = updater {
+                        updater.discard_for_update();
+                    }
+                    return;
+                }
                 let mut cmd = cmd;
                 let mut picked = None;
                 if cmd == "open" && !c.borrow().is_update_installing(&ui) {
@@ -904,7 +1025,9 @@ impl EditorController {
                     // while it is open, so the editor is not held then.
                     let pick = c.borrow().desktop.pick;
                     if let Some(pick) = pick {
+                        picker.set(true);
                         picked = pick(ui.get_ui_rtl());
+                        picker.set(false);
                         if picked.is_none() {
                             return;
                         }
@@ -1058,28 +1181,33 @@ impl EditorController {
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
-        if let Some(handle) = attach_updater(ui, installing_flag.clone(), open_document_path) {
+        let guards = Self::guards(&shared, ui, picking);
+        if let Some(handle) = attach_updater(ui, installing_flag.clone(), guards) {
             let mut editor = shared.borrow_mut();
             editor.update_install_dir = Some(handle.install_dir().to_path_buf());
-            editor.updater = Some(handle);
+            editor.updater = Some(Rc::new(handle));
         }
         let weak = ui.as_weak();
         let c_close = Rc::downgrade(&shared);
         ui.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
-                if installing_flag.load(Ordering::SeqCst) || ui.get_update_installing() {
+                let updater = c_close
+                    .upgrade()
+                    .and_then(|editor| editor.try_borrow().ok()?.updater.clone());
+                if let Some(updater) = &updater {
+                    if !updater.may_close() {
+                        return CloseRequestResponse::KeepWindowShown;
+                    }
+                }
+                // A window that agreed to close for an update has nothing left
+                // to save, and takes no more input.
+                let agreed = updater.as_ref().is_some_and(|updater| updater.is_frozen());
+                if !agreed && !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
-                if !ui.invoke_flush_composition() {
-                    return CloseRequestResponse::KeepWindowShown;
-                }
-                if !ui.get_state().dirty {
-                    if let Some(editor) = c_close.upgrade() {
-                        if let Ok(editor) = editor.try_borrow() {
-                            if let Some(updater) = &editor.updater {
-                                updater.shutdown();
-                            }
-                        }
+                if agreed || !ui.get_state().dirty {
+                    if let Some(updater) = &updater {
+                        updater.shutdown();
                     }
                     return CloseRequestResponse::HideWindow;
                 }
@@ -1090,6 +1218,57 @@ impl EditorController {
             }
         });
         shared
+    }
+
+    /// What an update asks of this window.
+    fn guards(
+        shared: &Rc<RefCell<Self>>,
+        ui: &EditorWindow,
+        picking: Rc<Cell<bool>>,
+    ) -> HostGuards {
+        let weak = Rc::downgrade(shared);
+        let window = ui.as_weak();
+        let document = {
+            let weak = weak.clone();
+            move || {
+                let (editor, ui) = (weak.upgrade()?, window.upgrade()?);
+                let editor = editor.try_borrow().ok()?;
+                let path = std::path::absolute(editor.place()?).ok()?;
+                Some((path, editor.view(&ui).to_string()))
+            }
+        };
+        let changed = weak.clone();
+        let busy = weak.clone();
+        HostGuards {
+            document: Box::new(document),
+            has_unsaved_changes: Box::new(move || {
+                changed.upgrade().is_some_and(|editor| {
+                    editor
+                        .try_borrow()
+                        .map_or(true, |editor| editor.edit.is_dirty())
+                })
+            }),
+            is_busy: Box::new(move || {
+                picking.get()
+                    || busy
+                        .upgrade()
+                        .is_some_and(|editor| editor.try_borrow_mut().is_err())
+            }),
+            agreed: Box::new(move || {
+                // On macOS and Linux the updating window becomes the new
+                // version without closing first. Changes the user let go must
+                // not be offered there. If the update is called off, the next
+                // copy brings this one back.
+                let Some(editor) = weak.upgrade() else {
+                    return;
+                };
+                if let Ok(mut editor) = editor.try_borrow_mut() {
+                    if let Some(recovery) = &mut editor.recovery {
+                        recovery.clear();
+                    }
+                };
+            }),
+        }
     }
 
     fn cursor_page_hint(&self) -> usize {
@@ -1216,6 +1395,7 @@ impl EditorController {
             if !(self.desktop.window)(&path, ui.get_ui_rtl()) {
                 return Err(NO_WINDOW);
             }
+            self.opened(&path);
             ui.set_dialog("".into());
             return Ok(());
         }
@@ -1243,15 +1423,21 @@ impl EditorController {
             updater: self.updater.take(),
             update_installing: self.update_installing.clone(),
             update_install_dir: self.update_install_dir.take(),
-            open_document_path: self.open_document_path.clone(),
             desktop: self.desktop,
             ..next
         };
         self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
         self.only_own_offers();
-        self.sync_open_document_path();
+        self.opened(&path);
         self.offer(ui);
         Ok(())
+    }
+
+    /// The user opened this file: an earlier update must not open it again.
+    fn opened(&self, path: &Path) {
+        if let Some(updater) = &self.updater {
+            updater.opened(path);
+        }
     }
 
     /// Offer only the unsaved work of the file that is open, when one is.
@@ -2270,7 +2456,6 @@ impl EditorController {
                 self.protection = None;
                 // From here on it is the file being edited.
                 self.stamp = std::fs::read(path).ok().map(|bytes| FileStamp::of(&bytes));
-                self.sync_open_document_path();
                 self.settled();
                 return Ok(());
             }
@@ -2416,9 +2601,14 @@ impl EditorController {
                 self.save_in_place(ui)?
             }
             "save-close" => {
-                self.closing = true;
+                // For an update the window stays until every window is ready.
+                self.closing = !ui.get_asking_update();
                 self.save_in_place(ui)?;
-                if !self.edit.is_dirty() {
+                if self.edit.is_dirty() {
+                    // It asks for a name now.
+                } else if ui.get_asking_update() {
+                    ui.set_dialog("".into());
+                } else {
                     ui.hide().map_err(|_| "could not close editor")?
                 }
             }
@@ -2632,7 +2822,6 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
-        self.sync_open_document_path();
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
         if !self.edit.is_dirty() {
@@ -2711,6 +2900,10 @@ impl EditorController {
             }
             REFUSED => {
                 told = self.refused_text(ar);
+                told.as_str()
+            }
+            NOT_REOPENED | SOME_NOT_REOPENED => {
+                told = self.not_reopened(ar);
                 told.as_str()
             }
             m => m,
@@ -3098,6 +3291,104 @@ mod tests {
             Err(crate::settings::AUTHOR_NOT_KEPT)
         );
         assert!(explained(crate::settings::AUTHOR_NOT_KEPT, true).is_some());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_reopened_document_shows_the_place_the_user_was_at() {
+        let mut edit = EditSession::new_blank(false);
+        let end = edit
+            .insert_text(DocPos::default(), "سطر one", None, false)
+            .unwrap();
+        let next = edit.split_paragraph(end).unwrap();
+        edit.insert_text(next, "two", None, false).unwrap();
+        let table = edit.insert_table(1, 2, 2).unwrap();
+        edit.set_cell_text(table, 1, 0, "cell").unwrap();
+        let bytes = write_docx(edit.document()).unwrap();
+        let folder = std::env::temp_dir().join(format!("nosos-again-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("again.docx");
+        std::fs::write(&path, &bytes).unwrap();
+        let open = |view: &View| {
+            let editor = EditorController::reopened(&path, &view.to_string(), false).unwrap();
+            assert_eq!(editor.place(), Some(&*path));
+            assert!(!editor.edit.is_dirty());
+            editor
+        };
+
+        // A selection over two paragraphs, backwards, and a zoom.
+        let view = View {
+            zoom: 140,
+            anchor: (1, 2),
+            focus: (0, "سط".len()),
+            ..View::default()
+        };
+        let editor = open(&view);
+        assert_eq!(editor.zoom, 140);
+        let range = DocRange::new(DocPos::new(1, 2), DocPos::new(0, "سط".len()));
+        assert_eq!(editor.cursor.range, range);
+        // A caret in a cell.
+        let view = View {
+            zoom: 100,
+            anchor: (table, 4),
+            focus: (table, 4),
+            cell: Some((1, 0, 0)),
+            ..View::default()
+        };
+        let editor = open(&view);
+        assert_eq!(editor.cursor.cell, Some((1, 0, 0)));
+        assert_eq!(editor.text().unwrap(), "cell");
+
+        // The file changed since: what is not there is left out.
+        let start = open(&View::default()).cursor;
+        for (anchor, focus, cell) in [
+            ((0, 0), (0, 1), None),
+            ((0, 0), (0, 400), None),
+            ((90, 0), (0, 0), None),
+            ((0, 0), (90, 0), None),
+            ((table, 0), (table, 0), None),
+            ((table, 0), (table, 0), Some((7, 0, 0))),
+            ((0, 0), (table, 0), Some((1, 0, 0))),
+        ] {
+            let view = View {
+                zoom: 9999,
+                anchor,
+                focus,
+                cell,
+                page: Some(50),
+                ..View::default()
+            };
+            let editor = open(&view);
+            assert_eq!(editor.cursor.range, start.range, "{view:?}");
+            assert_eq!(editor.cursor.cell, None);
+            assert_eq!(editor.zoom, 250);
+            assert!(editor.viewed.is_none());
+        }
+        // A view that cannot be read, and a copy.
+        let editor = EditorController::reopened(&path, "?", true).unwrap();
+        assert_eq!((editor.zoom, editor.cursor.range), (100, start.range));
+        let copy = View {
+            copy: true,
+            ..View::default()
+        };
+        assert_eq!(open(&copy).protection, Some(Protection::Copy));
+
+        // The file is gone: a blank document that names it, in the language
+        // of the window that closed.
+        std::fs::remove_file(&path).unwrap();
+        let view = View {
+            rtl: true,
+            zoom: 100,
+            ..View::default()
+        };
+        let editor = EditorController::reopened(&path, &view.to_string(), false).unwrap();
+        assert!(editor.untouched());
+        assert_eq!(editor.hint, Some(NOT_REOPENED));
+        for arabic in [false, true] {
+            assert!(editor.not_reopened(arabic).contains("again.docx"));
+        }
+        let editor = editor.some_not_reopened();
+        assert_eq!(editor.hint, Some(NOT_REOPENED));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
