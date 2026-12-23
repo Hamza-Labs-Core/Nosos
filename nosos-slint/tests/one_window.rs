@@ -29,6 +29,8 @@ fn desktop() -> Desktop {
             ASKED.with_borrow_mut(|asked| asked.push(url.to_owned()));
             true
         },
+        save_pdf: |_, _| None,
+        ..Desktop::default()
     }
 }
 fn paragraph(text: &str) -> Paragraph {
