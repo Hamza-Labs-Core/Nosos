@@ -2,11 +2,15 @@
 //! The editor is the only window of the app. What reading a document needs is
 //! in it: opening another one, search, links, every page, and documents that
 //! cannot be edited.
+use maktab_kit::files::{self, Answer};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Cell, Document, Paragraph, Run},
-    Desktop, EditorController, EditorWindow,
+    Desktop, EditorController, EditorWindow, PageView, RecentFiles,
 };
-use slint::{ComponentHandle, Model};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle, Model, SharedString,
+};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -14,15 +18,16 @@ use std::{
 };
 
 thread_local! {
-    static PICK: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static PICK: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
     static ASKED: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
 }
 fn desktop() -> Desktop {
     Desktop {
-        pick: Some(|_| PICK.take()),
-        pick_picture: None,
+        pick: true,
         window: |path, arabic| {
-            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let name = path.map_or("new".into(), |path| {
+                path.file_name().unwrap().to_string_lossy()
+            });
             ASKED.with_borrow_mut(|asked| asked.push(format!("{name} {arabic}")));
             true
         },
@@ -53,6 +58,10 @@ fn document(blocks: Vec<Block>) -> Document {
 fn show(controller: EditorController) -> (EditorWindow, Rc<RefCell<EditorController>>) {
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
+    files::stand_in(|_| match PICK.take() {
+        files if files.is_empty() => Answer::Cancelled,
+        files => Answer::Files(files),
+    });
     let controller = controller.with_desktop(desktop()).attach(&ui);
     ui.show().unwrap();
     (ui, controller)
@@ -347,20 +356,25 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     send(&ui, "open", "");
     assert_eq!(ui.get_state().name, "Untitled");
     // A file that is no document: the window says so and stays usable.
-    PICK.set(Some(odd.clone()));
+    PICK.set(vec![odd.clone()]);
     send(&ui, "open", "");
     assert_eq!(ui.get_state().name, "Untitled");
     assert!(ui.get_notice().contains("odd.docx"), "{}", ui.get_notice());
-    PICK.set(Some(report.clone()));
+    PICK.set(vec![report.clone()]);
     send(&ui, "open", "");
     assert_eq!(ui.get_state().name, "report.docx");
     assert!(ui.get_state().stored && !ui.get_state().dirty);
     assert_eq!(ui.get_state().words, 2);
     assert_eq!(ui.get_notice(), "");
     // The window is in use now: the next document gets its own.
-    PICK.set(Some(odd));
+    PICK.set(vec![odd.clone()]);
     send(&ui, "open", "");
     assert_eq!(ASKED.take(), ["odd.docx false"]);
+    assert_eq!(ui.get_state().name, "report.docx");
+    // The one that is open here does not open again.
+    PICK.set(vec![report.clone()]);
+    send(&ui, "open", "");
+    assert!(ASKED.take().is_empty());
     assert_eq!(ui.get_state().name, "report.docx");
     // Editing, saving and closing go on as for a file opened at the start.
     send(&ui, "text", "zero ");
@@ -370,6 +384,23 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     assert_eq!(saved.paragraph_text(0).unwrap(), "zero one");
     ui.hide().unwrap();
     editor.borrow_mut().closed();
+    drop((ui, editor));
+
+    // Several files at once from a new window: the first that is a document
+    // opens here, the others beside it.
+    let third = dir.join("third.docx");
+    std::fs::write(&third, &bytes).unwrap();
+    let (ui, editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    PICK.set(vec![odd, report.clone(), third]);
+    send(&ui, "open", "");
+    assert_eq!(ui.get_state().name, "report.docx");
+    assert_eq!(ASKED.take(), ["third.docx false"]);
+    // A computer without such a window: the user types the path.
+    files::stand_in(|_| Answer::Unavailable);
+    send(&ui, "open", "");
+    assert_eq!(ui.get_dialog(), "open");
+    send(&ui, "cancel", "");
+    ui.hide().unwrap();
     drop((ui, editor));
 
     // Without a picker of the system the user types the path.
@@ -387,6 +418,290 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     assert_eq!(ui.get_dialog(), "");
     assert_eq!(ui.get_state().name, "report.docx");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_document_is_saved_where_the_system_window_says() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-place-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = |name: &str| {
+        let bytes = std::fs::read(dir.join(name)).unwrap();
+        let edit = EditSession::open(&bytes).unwrap();
+        edit.paragraph_text(0).unwrap().to_owned()
+    };
+    let answer = |answer: Answer| {
+        files::stand_in_save(move |save| {
+            assert_eq!(save.kinds.len(), 1);
+            assert_eq!(save.kinds[0].1, ["docx"]);
+            ASKED.with_borrow_mut(|asked| asked.push(save.name.clone()));
+            answer.clone()
+        });
+    };
+    let to = |name: &str| Answer::Files(vec![dir.join(name)]);
+    let (ui, editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    send(&ui, "text", "one");
+    // Nothing chosen, nothing written, and closing is off again.
+    answer(Answer::Cancelled);
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert_eq!(ui.get_dialog(), "close");
+    send(&ui, "save-close", "");
+    assert_eq!(ASKED.take(), ["Untitled.docx"]);
+    assert_eq!((ui.get_dialog(), ui.get_notice()), Default::default());
+    assert!(ui.get_state().dirty && ui.window().is_visible());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // The ending is added, and the window goes on with the new file.
+    answer(to("first"));
+    send(&ui, "save", "");
+    assert_eq!(ui.get_state().name, "first.docx");
+    assert!(ui.window().is_visible() && !ui.get_state().dirty);
+    assert_eq!(text("first.docx"), "one");
+    ASKED.take();
+    send(&ui, "text", " two");
+    send(&ui, "save", "");
+    assert!(ASKED.take().is_empty());
+    assert_eq!(text("first.docx"), "one two");
+    // The system asked before this one is replaced. The first stays.
+    let other = write_docx(&document(vec![body("other")])).unwrap();
+    std::fs::write(dir.join("other.docx"), &other).unwrap();
+    send(&ui, "text", " three");
+    answer(to("other.docx"));
+    send(&ui, "save-as", "");
+    assert_eq!(ui.get_state().name, "other.docx", "{}", ui.get_notice());
+    assert_eq!(text("other.docx"), "one two three");
+    assert_eq!(text("first.docx"), "one two");
+    // Its own file, which another program wrote meanwhile, is not replaced.
+    std::fs::write(dir.join("other.docx"), &other).unwrap();
+    send(&ui, "text", " four");
+    send(&ui, "save-as", "");
+    assert!(ui.get_state().dirty && !ui.get_notice().is_empty());
+    assert_eq!(text("other.docx"), "other");
+    // A computer without such a window: the user types the path.
+    answer(Answer::Unavailable);
+    send(&ui, "save-as", "");
+    assert_eq!(ui.get_dialog(), "save");
+    send(&ui, "write", &dir.join("third.docx").to_string_lossy());
+    assert_eq!(text("third.docx"), "one two three four");
+    // Closing: the window goes once the file is written.
+    send(&ui, "text", " five");
+    answer(to("fourth.docx"));
+    send(&ui, "save-as", "");
+    assert!(ui.window().is_visible());
+    ui.hide().unwrap();
+    editor.borrow_mut().closed();
+    drop((ui, editor));
+    let (ui, _editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    send(&ui, "text", "last");
+    answer(to("last.docx"));
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    send(&ui, "save-close", "");
+    assert!(!ui.window().is_visible());
+    assert_eq!(text("last.docx"), "last");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_system_window_asks_where_to_export() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let answer = |answer: Answer| {
+        files::stand_in_save(move |save| {
+            let endings: Vec<_> = save.kinds.iter().flat_map(|kind| &kind.1).collect();
+            assert_eq!(endings, ["docx", "md", "html", "txt"]);
+            answer.clone()
+        });
+    };
+    let to = |name: &str| Answer::Files(vec![dir.join(name)]);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    let (ui, _editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    send(&ui, "text", "one");
+    answer(Answer::Cancelled);
+    send(&ui, "export", "");
+    assert_eq!((ui.get_dialog(), ui.get_notice()), Default::default());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    // The ending says the format. The work itself is still to be saved.
+    for name in ["copy.txt", "copy.md", "copy.html"] {
+        answer(to(name));
+        send(&ui, "export", "");
+        assert!(read(name).contains("one"), "{name}: {}", ui.get_notice());
+        assert!(ui.get_state().dirty);
+        assert_eq!(ui.get_state().name, "Untitled");
+    }
+    // The system asked before this one is replaced.
+    send(&ui, "text", " two");
+    answer(to("copy.txt"));
+    send(&ui, "export", "");
+    assert!(read("copy.txt").contains("one two"));
+    // As a document it is the file being edited from then on.
+    answer(to("copy"));
+    send(&ui, "export", "");
+    assert_eq!(ui.get_state().name, "copy.docx", "{}", ui.get_notice());
+    assert!(!ui.get_state().dirty && ui.window().is_visible());
+    // A computer without such a window: the user types the path, and a file
+    // that is there stays.
+    send(&ui, "text", " three");
+    answer(Answer::Unavailable);
+    send(&ui, "export", "");
+    assert_eq!(ui.get_dialog(), "export");
+    send(&ui, "write", &dir.join("copy.txt").to_string_lossy());
+    assert_eq!(ui.get_dialog(), "export");
+    assert!(!read("copy.txt").contains("three"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn hold_control(ui: &EditorWindow, key: &str) {
+    let control = SharedString::from(Key::Control);
+    for event in [
+        WindowEvent::KeyPressed {
+            text: control.clone(),
+        },
+        WindowEvent::KeyPressed { text: key.into() },
+        WindowEvent::KeyReleased { text: key.into() },
+        WindowEvent::KeyReleased { text: control },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+}
+
+#[test]
+fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = edit(document(vec![body("one")]));
+    ui.invoke_focus_editor();
+    send(&ui, "text", "zero ");
+    let before = editor.borrow().session().full_text();
+    // Latin and Arabic letters on the same key.
+    for (key, arabic) in [("n", false), ("N", false), ("ى", true)] {
+        ui.set_ui_rtl(arabic);
+        hold_control(&ui, key);
+        assert_eq!(ASKED.take(), [format!("new {arabic}")], "{key}");
+    }
+    assert_eq!(editor.borrow().session().full_text(), before);
+    assert!(ui.get_state().dirty);
+    // From the command field, in both languages.
+    let commands = ui.get_commands();
+    let row = commands.iter().find(|c| c.id == 64).unwrap();
+    assert_eq!(
+        (row.en.as_str(), row.ar.as_str()),
+        ("New document", "مستند جديد")
+    );
+    // The others.
+    hold_control(&ui, "ئ");
+    assert_eq!(editor.borrow().session().full_text(), "one");
+    hold_control(&ui, "غ");
+    assert_eq!(editor.borrow().session().full_text(), before);
+    hold_control(&ui, "لا");
+    assert!(ui.get_state().bold);
+    hold_control(&ui, "ب");
+    assert!(ui.get_finding());
+    // From the search box as well, where the keyboard is now.
+    hold_control(&ui, "ا");
+    assert!(ui.get_replacing());
+    send(&ui, "find-close", "");
+    files::stand_in(|ask| {
+        ASKED.with_borrow_mut(|asked| asked.push(ask.title.clone()));
+        Answer::Cancelled
+    });
+    hold_control(&ui, "خ");
+    assert_eq!(ASKED.take(), ["فتح مستند"]);
+}
+
+#[test]
+fn shifted_shortcuts_work_on_an_arabic_keyboard() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = edit(document(vec![body("one")]));
+    ui.set_ui_rtl(true);
+    ui.set_dark(true);
+    ui.invoke_focus_editor();
+    send(&ui, "text", "zero ");
+    let typed = editor.borrow().session().full_text();
+    let shifted = |key: &str| {
+        let shift = SharedString::from(Key::Shift);
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        hold_control(&ui, key);
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    };
+    send(&ui, "undo", "");
+    assert_ne!(editor.borrow().session().full_text(), typed);
+    shifted("~");
+    assert_eq!(editor.borrow().session().full_text(), typed);
+    // The white page and the dark one, with the 9.
+    let page = || ui.global::<PageView>().get_active();
+    let before = page();
+    shifted(")");
+    assert_ne!(page(), before);
+    shifted(")");
+    assert_eq!(page(), before);
+    shifted("\u{64d}");
+    assert_eq!(ui.get_dialog(), "save");
+}
+
+#[test]
+fn an_answer_about_a_missing_file_goes_back_to_the_dialog() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = edit(document(vec![body("one")]));
+    files::stand_in(|_| Answer::Unavailable);
+    send(&ui, "open", "");
+    assert_eq!(ui.get_dialog(), "open");
+    // A slow disk answers only now.
+    let recent = ui.global::<RecentFiles>();
+    recent.set_missing("gone.docx".into());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+    let press = |key: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    };
+    press(Key::Escape.into());
+    assert_eq!(recent.get_missing(), "");
+    // What is typed now goes into the field, not into the page behind it.
+    let before = editor.borrow().session().full_text();
+    press("x".into());
+    assert_eq!(ui.get_destination(), "x");
+    assert_eq!(editor.borrow().session().full_text(), before);
+}
+
+#[test]
+fn a_new_document_turns_with_the_language_until_it_is_used() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    let runs = |rtl: bool| {
+        let state = ui.get_state();
+        assert_eq!((state.rtl, state.dirty, state.undo), (rtl, false, false));
+        let editor = editor.borrow();
+        assert_eq!(editor.session().document().section.rtl == Some(true), rtl);
+    };
+    runs(false);
+    for rtl in [true, false, true] {
+        send(&ui, "language", "");
+        assert_eq!(ui.get_ui_rtl(), rtl);
+        runs(rtl);
+    }
+    // The theme does not turn it.
+    send(&ui, "theme", "");
+    runs(true);
+    // Once something was typed it stays as it is, also when that is undone.
+    send(&ui, "text", "a");
+    send(&ui, "language", "");
+    assert!(ui.get_state().rtl && ui.get_state().dirty);
+    assert_eq!(editor.borrow().session().full_text(), "a");
+    send(&ui, "undo", "");
+    send(&ui, "language", "");
+    send(&ui, "language", "");
+    assert!(ui.get_state().rtl && ui.get_state().redo);
+    // A document that was opened never turns.
+    let (ui, _editor) = edit(document(vec![body("one")]));
+    send(&ui, "language", "");
+    assert!(!ui.get_state().rtl);
 }
 
 #[test]

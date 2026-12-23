@@ -3,14 +3,14 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase, RecentFile, RecentFiles } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
 import { LinkRow } from "link-dialog.slint";
 import { PictureState } from "picture.slint";
-export { LinkRow, PictureState, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+export { LinkRow, PictureState, RecentFile, RecentFiles, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -99,6 +99,7 @@ export component EditorWindow inherits Window {
     public function dispatch(name: string, value: string) { view.dispatch(name, value); }
     public function open-about() { about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
+    public function focus-dialog() { view.focus-dialog(); }
     forward-focus: view;
     // The kit opens the command list on Ctrl+K. In a word processor that is for
     // links, so the list opens on Alt+Q, both as in Word.
@@ -110,10 +111,16 @@ export component EditorWindow inherits Window {
                 view.open-palette();
                 return accept;
             }
+            // The 9 of an Arabic keyboard writes ")" with Shift. The kit knows
+            // the other ways to write it.
+            if PageView.available && Tokens.rtl && e.modifiers.control && !e.modifiers.alt && e.modifiers.shift && e.text == ")" {
+                PageView.choose(0);
+                return accept;
+            }
             return reject;
         }
         ChromeKeys {
-            open-palette => { if view.dialog == "" { view.dispatch("link-edit",""); } }
+            open-palette => { if view.dialog == "" && RecentFiles.missing == "" { view.dispatch("link-edit",""); } }
             view := DocumentEditor {
                 about => { root.open-about(); }
                 maximized: root.maximized;

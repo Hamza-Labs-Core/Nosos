@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the editor asks of the system: the content of a file, a window for
 //! another document, and the browser for a link the user confirmed.
-use std::{fs::File, io::Read, path::Path, process::Command};
+use std::{ffi::OsString, fs::File, io::Read, path::Path, process::Command};
 
 /// The most a document may hold, and one byte more: the reader refuses it
 /// as too large.
@@ -16,11 +16,18 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Starts the app again on the document at `path`, in the same language.
-pub(crate) fn window(path: &Path, arabic: bool) -> bool {
+/// The arguments that start the app on the document at `path`, or on a new one.
+pub fn arguments(path: Option<&Path>, arabic: bool) -> Vec<OsString> {
     let language = if arabic { "--lang=ar" } else { "--lang=en" };
+    let path = path.map(|path| path.as_os_str().to_owned());
+    [language.into()].into_iter().chain(path).collect()
+}
+
+/// Starts the app again on the document at `path`, or on a new one, in the same
+/// language.
+pub(crate) fn window(path: Option<&Path>, arabic: bool) -> bool {
     std::env::current_exe()
-        .and_then(|exe| Command::new(exe).arg(language).arg(path).spawn())
+        .and_then(|exe| Command::new(exe).args(arguments(path, arabic)).spawn())
         .is_ok()
 }
 

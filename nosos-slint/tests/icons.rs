@@ -467,7 +467,8 @@ fn ribbon_preserves_quick_commands() {
                 "Picture: left, text beside it",
                 "Picture: right, text beside it",
                 "Picture: description…",
-                "Picture: replace…"
+                "Picture: replace…",
+                "New document"
             ]
         );
     }

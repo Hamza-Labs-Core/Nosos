@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The editor owns the journal. Slint receives only a view of the current revision.
-use maktab_kit::store::Refused;
+use maktab_kit::{
+    files::{self, Answer, Ask, Save},
+    recent::Shown,
+    store::Refused,
+};
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     store::{self, FileStamp},
-    write::{export_text, write_bytes_atomic, write_docx, ExportFormat},
+    write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
     Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, TextLine,
     MAX_PAGES,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
@@ -233,6 +237,11 @@ pub struct EditorController {
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
+    /// The app's own data folder, where the list of recent files is kept.
+    /// Without one the list lives in this window only.
+    recent_folder: Option<PathBuf>,
+    /// The files opened last, in every window of the app.
+    recent: Shown,
 }
 
 /// What the page on screen was drawn from: the revision, the page, the zoom,
@@ -256,21 +265,19 @@ struct Found {
 /// What the editor asks of the desktop around it.
 #[derive(Clone, Copy)]
 pub struct Desktop {
-    /// Asks the user for a document, in Arabic or English. Without one the
-    /// user types its path.
-    pub pick: Option<fn(bool) -> Option<PathBuf>>,
-    /// Asks the user for a picture, in the same way.
-    pub pick_picture: Option<fn(bool) -> Option<PathBuf>>,
-    /// Shows a document in a window of its own. Whether it started.
-    pub window: fn(&Path, bool) -> bool,
+    /// The system has windows for opening and saving files. Without them the
+    /// user types the path of the document.
+    pub pick: bool,
+    /// Shows a document, or a new one without a path, in a window of its own.
+    /// Whether it started.
+    pub window: fn(Option<&Path>, bool) -> bool,
     /// Opens a web or mail address the user confirmed. Whether it started.
     pub browse: fn(&str) -> bool,
 }
 impl Default for Desktop {
     fn default() -> Self {
         Self {
-            pick: None,
-            pick_picture: None,
+            pick: false,
             window: super::desktop::window,
             browse: super::desktop::browse,
         }
@@ -387,8 +394,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Couldn't read the file. Check the path and that you are allowed to open it.",
         ),
         NO_WINDOW => (
-            "تعذّر فتح نافذة جديدة. افتح المستند من مجلده.",
-            "Couldn't open a new window. Open the document from its folder.",
+            "تعذّر فتح نافذة جديدة. حاول مرة أخرى، أو افتح «نصوص» من جديد.",
+            "Couldn't open a new window. Try again, or start Nosos again.",
         ),
         AWAY => (
             "لا يمكن الكتابة هنا. انقر في نص المستند أولًا، ثم اكتب.",
@@ -627,6 +634,8 @@ impl EditorController {
             photos: Default::default(),
             resume: None,
             desktop: Desktop::default(),
+            recent_folder: None,
+            recent: Shown::default(),
         };
         if let Some((page, line)) = first {
             editor.go(page, line, 0, None, false)?;
@@ -769,6 +778,12 @@ impl EditorController {
     /// How the editor picks a document, starts a window and opens a link.
     pub fn with_desktop(mut self, desktop: Desktop) -> Self {
         self.desktop = desktop;
+        self
+    }
+
+    /// Keep the list of recent files in `folder`, the app's own data folder.
+    pub fn with_recent(mut self, folder: &Path) -> Self {
+        self.recent_folder = Some(folder.to_owned());
         self
     }
 
@@ -1002,6 +1017,12 @@ impl EditorController {
             ui.global::<crate::PageView>().set_choice(1);
         }
         ui.set_version(env!("CARGO_PKG_VERSION").into());
+        // A file the user opened is a recent one. A passing copy is not, and
+        // neither is one an update closed: it is in the list already.
+        let recent = self
+            .source
+            .clone()
+            .filter(|_| self.resume.is_none() && self.protection != Some(Protection::Copy));
         if let Some(view) = self.resume.take() {
             ui.set_ui_rtl(view.rtl);
             ui.set_dark(view.dark);
@@ -1011,9 +1032,18 @@ impl EditorController {
         self.sync(ui, None);
         self.offer(ui);
         let installing_flag = self.update_installing.clone();
-        // The file picker of the system is open.
-        let picking = Rc::new(Cell::new(false));
+        let folder = self.recent_folder.clone();
         let shared = Rc::new(RefCell::new(self));
+        let shown = {
+            let shared = shared.clone();
+            maktab_kit::install_recent_files!(ui, crate, folder, move |ui: &EditorWindow, path| {
+                Self::open_files(&shared, ui, vec![path])
+            })
+        };
+        if let Some(path) = recent {
+            shown.opened(&path);
+        }
+        shared.borrow_mut().recent = shown;
         if shared.borrow().recovery.is_some() {
             let timer = slint::Timer::default();
             let (editor, weak) = (Rc::downgrade(&shared), ui.as_weak());
@@ -1036,7 +1066,6 @@ impl EditorController {
         }
         let c = shared.clone();
         let weak = ui.as_weak();
-        let picker = picking.clone();
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 // The window closes for an update and lets the changes go. The
@@ -1048,30 +1077,17 @@ impl EditorController {
                     }
                     return;
                 }
-                let mut cmd = cmd;
-                let mut picked = None;
-                if cmd == "open" && !c.borrow().is_update_installing(&ui) {
-                    // The picker of the system runs the events of the window
-                    // while it is open, so the editor is not held then.
-                    let pick = c.borrow().desktop.pick;
-                    if let Some(pick) = pick {
-                        picker.set(true);
-                        picked = pick(ui.get_ui_rtl());
-                        picker.set(false);
-                        if picked.is_none() {
-                            return;
-                        }
-                        cmd = "open-picked".into();
+                if cmd == "open" && c.borrow().desktop.pick {
+                    if !c.borrow().is_update_installing(&ui) {
+                        Self::pick_files(&c, &ui);
                     }
+                    return;
                 }
-                let pick = c.borrow().picture_picker(&cmd);
-                if let Some(pick) = pick.filter(|_| !c.borrow().is_update_installing(&ui)) {
-                    picker.set(true);
-                    picked = pick(ui.get_ui_rtl());
-                    picker.set(false);
-                    if picked.is_none() {
-                        return;
+                if c.borrow().asks_picture(&cmd) {
+                    if !c.borrow().is_update_installing(&ui) {
+                        Self::pick_picture(&c, &ui, &cmd);
                     }
+                    return;
                 }
                 let mut editor = c.borrow_mut();
                 if editor.is_update_installing(&ui) {
@@ -1116,11 +1132,7 @@ impl EditorController {
                     return;
                 }
                 let error = editor
-                    .transact(|e| match &picked {
-                        Some(path) if cmd != "open-picked" => e.picked_picture(&ui, &cmd, path),
-                        Some(path) => e.open(&ui, path),
-                        None => e.command(&ui, cmd.as_str(), arg.as_str()),
-                    })
+                    .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
                     .err();
                 // The next match is looked for once the page is laid out anew.
                 let error = error.or_else(|| {
@@ -1131,6 +1143,15 @@ impl EditorController {
                     editor.transact(|e| e.find(&ui, &words, false)).err()
                 });
                 editor.sync(&ui, error);
+                let asks = match cmd.as_str() {
+                    "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
+                    "export" => ui.get_dialog() == "export",
+                    _ => false,
+                };
+                if asks && editor.desktop.pick {
+                    drop(editor);
+                    Self::pick_place(&c, &ui);
+                }
             }
         });
         let c = shared.clone();
@@ -1221,7 +1242,7 @@ impl EditorController {
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
-        let guards = Self::guards(&shared, ui, picking);
+        let guards = Self::guards(&shared, ui);
         if let Some(handle) = attach_updater(ui, installing_flag.clone(), guards) {
             let mut editor = shared.borrow_mut();
             editor.update_install_dir = Some(handle.install_dir().to_path_buf());
@@ -1261,11 +1282,7 @@ impl EditorController {
     }
 
     /// What an update asks of this window.
-    fn guards(
-        shared: &Rc<RefCell<Self>>,
-        ui: &EditorWindow,
-        picking: Rc<Cell<bool>>,
-    ) -> HostGuards {
+    fn guards(shared: &Rc<RefCell<Self>>, ui: &EditorWindow) -> HostGuards {
         let weak = Rc::downgrade(shared);
         let window = ui.as_weak();
         let document = {
@@ -1289,7 +1306,7 @@ impl EditorController {
                 })
             }),
             is_busy: Box::new(move || {
-                picking.get()
+                files::asking()
                     || busy
                         .upgrade()
                         .is_some_and(|editor| editor.try_borrow_mut().is_err())
@@ -1418,9 +1435,13 @@ impl EditorController {
         })
     }
 
-    /// Nothing was opened, typed or saved in this window yet.
+    /// Nothing was opened, typed or saved in this window yet. What was typed
+    /// and undone counts: it can still be brought back.
     fn untouched(&self) -> bool {
-        self.place().is_none() && self.edit.revision() == 0 && !self.edit.is_dirty()
+        self.place().is_none()
+            && self.edit.revision() == 0
+            && !self.edit.is_dirty()
+            && !self.edit.can_redo()
     }
 
     /// Open another document: here when nothing was done in this window yet,
@@ -1428,11 +1449,20 @@ impl EditorController {
     fn open(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         self.hint = None;
         let path = std::path::absolute(path).map_err(|_| FILE_UNREADABLE)?;
+        // It is open here already, and a second window on it could only get in
+        // the way of this one.
+        if self
+            .place()
+            .is_some_and(|own| same_file_identity(own, &path))
+        {
+            ui.set_dialog("".into());
+            return Ok(());
+        }
         if !self.untouched() {
             if !path.is_file() {
                 return Err(FILE_UNREADABLE);
             }
-            if !(self.desktop.window)(&path, ui.get_ui_rtl()) {
+            if !(self.desktop.window)(Some(&path), ui.get_ui_rtl()) {
                 return Err(NO_WINDOW);
             }
             self.opened(&path);
@@ -1450,7 +1480,19 @@ impl EditorController {
                 return Ok(());
             }
         };
-        // The window goes on: what belongs to it stays.
+        self.go_on_with(next);
+        self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
+        self.only_own_offers();
+        self.opened(&path);
+        self.recent.opened(&path);
+        self.tell_interrupted(ui.get_ui_rtl());
+        self.offer(ui);
+        Ok(())
+    }
+
+    /// Show another document in this window. The window goes on: what belongs
+    /// to it stays.
+    fn go_on_with(&mut self, next: Self) {
         *self = Self {
             zoom: self.zoom,
             clipboard: self.clipboard.take(),
@@ -1464,14 +1506,90 @@ impl EditorController {
             update_installing: self.update_installing.clone(),
             update_install_dir: self.update_install_dir.take(),
             desktop: self.desktop,
+            recent_folder: self.recent_folder.take(),
+            recent: std::mem::take(&mut self.recent),
             ..next
         };
-        self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
-        self.only_own_offers();
-        self.opened(&path);
-        self.tell_interrupted(ui.get_ui_rtl());
-        self.offer(ui);
+    }
+
+    /// A new document that is still blank follows the language of the
+    /// interface, as it does at the start.
+    fn follow_language(&mut self, rtl: bool) -> Result<()> {
+        if !self.untouched()
+            || self.typing.is_some()
+            // It looks empty because it could not be read: the window goes on
+            // saying so.
+            || self.view_only.is_some()
+            || !self.edit.full_text().trim().is_empty()
+        {
+            return Ok(());
+        }
+        let next = Self::new(EditSession::new_blank(rtl), None)?;
+        // What the window says, and the work it offers, is still so.
+        let (hint, refused) = (self.hint, self.refused.take());
+        let offers = std::mem::take(&mut self.offers);
+        // A picture that is still being made ready goes into this one.
+        let photos = std::mem::take(&mut self.photos);
+        self.go_on_with(next);
+        (self.hint, self.refused, self.offers) = (hint, refused, offers);
+        self.photos = photos;
         Ok(())
+    }
+
+    /// Asks for documents with the system's own window, and opens them.
+    fn pick_files(shared: &Rc<RefCell<Self>>, ui: &EditorWindow) {
+        let arabic = ui.get_ui_rtl();
+        let say = |ar: &str, en: &str| if arabic { ar } else { en }.to_owned();
+        let recent = shared.borrow().recent.clone();
+        // Another window may have opened a file since.
+        recent.refresh();
+        let ask = Ask {
+            title: say("فتح مستند", "Open a document"),
+            kinds: vec![
+                (
+                    say("المستندات", "Documents"),
+                    ["docx", "docm", "odt"].map(str::to_owned).to_vec(),
+                ),
+                (say("كل الملفات", "All files"), vec!["*".to_owned()]),
+            ],
+            folder: recent.folder(),
+            many: true,
+        };
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        files::open(ui.window(), ask, move |answer| {
+            let Some(ui) = weak.upgrade() else { return };
+            match answer {
+                Answer::Files(paths) => Self::open_files(&shared, &ui, paths),
+                Answer::Cancelled => ui.invoke_focus_editor(),
+                // The user types the path instead. Not by a command: this may
+                // be the answer to one, and Slint drops a call within a call.
+                Answer::Unavailable => {
+                    ui.set_destination("".into());
+                    ui.set_dialog("open".into());
+                    ui.invoke_focus_dialog();
+                }
+            }
+        });
+    }
+
+    /// Open every one of these documents. What went wrong with the first that
+    /// did not open is told.
+    fn open_files(shared: &Rc<RefCell<Self>>, ui: &EditorWindow, paths: Vec<PathBuf>) {
+        let mut editor = shared.borrow_mut();
+        if editor.is_update_installing(ui) {
+            return;
+        }
+        let mut error = None;
+        for path in paths {
+            if let Err(why) = editor.transact(|e| e.open(ui, &path)) {
+                error.get_or_insert(why);
+            }
+        }
+        editor.sync(ui, error);
+        drop(editor);
+        if ui.get_dialog().is_empty() {
+            ui.invoke_focus_editor();
+        }
     }
 
     /// The user opened this file: an earlier update must not open it again.
@@ -2487,6 +2605,12 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
+        self.write_to(path, false)
+    }
+
+    /// Save or export to `path`. A text export takes the place of a file that
+    /// is there only with `replace`, a document never does here.
+    fn write_to(&mut self, path: &Path, replace: bool) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 path = %path.display(),
@@ -2512,12 +2636,7 @@ impl EditorController {
                 }
                 let bytes = write_docx(self.edit.document())?;
                 write_bytes_atomic(&bytes, path, source, false)?;
-                self.unsigned(&bytes);
-                self.saved = Some(path.to_owned());
-                self.protection = None;
-                // From here on it is the file being edited.
-                self.stamp = std::fs::read(path).ok().map(|bytes| FileStamp::of(&bytes));
-                self.settled();
+                self.took(path, &bytes);
                 return Ok(());
             }
             "txt" => ExportFormat::PlainText,
@@ -2526,7 +2645,111 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        write_bytes_atomic(text.as_bytes(), path, source, false)
+        write_bytes_atomic(text.as_bytes(), path, source, replace)
+    }
+
+    /// The document was written to the file at `path`, as `bytes`. From here on
+    /// that is the file being edited.
+    fn took(&mut self, path: &Path, bytes: &[u8]) {
+        self.saved = Some(path.to_owned());
+        self.protection = None;
+        self.recent.opened(path);
+        self.in_place(bytes);
+    }
+
+    /// Asks where to save or export with the system's own window, instead of the dialog
+    /// that asks for a path. The window suggests what the dialog would.
+    fn pick_place(shared: &Rc<RefCell<Self>>, ui: &EditorWindow) {
+        let arabic = ui.get_ui_rtl();
+        let say = |ar: &str, en: &str| if arabic { ar } else { en }.to_owned();
+        let suggested = PathBuf::from(ui.get_destination().as_str());
+        let dialog = ui.get_dialog();
+        ui.set_dialog("".into());
+        let extension = shared.borrow().extension();
+        let mut kinds = vec![(say("مستند Word", "Word document"), extension)];
+        let title = if dialog == "export" {
+            kinds.extend([
+                ("Markdown".to_owned(), "md"),
+                (say("صفحة ويب", "Web page"), "html"),
+                (say("نص عادي", "Plain text"), "txt"),
+            ]);
+            say("تصدير", "Export")
+        } else {
+            say("حفظ باسم", "Save as")
+        };
+        let ask = Save {
+            title,
+            kinds: kinds
+                .into_iter()
+                .map(|(name, ending)| (name, vec![ending.to_owned()]))
+                .collect(),
+            folder: suggested.parent().map(Path::to_owned),
+            name: suggested
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+        };
+        let (shared, weak) = (shared.clone(), ui.as_weak());
+        files::save(ui.window(), ask, move |answer| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut editor = shared.borrow_mut();
+            if editor.is_update_installing(&ui) {
+                return;
+            }
+            match answer {
+                Answer::Files(paths) => {
+                    let Some(path) = paths.first() else { return };
+                    let saved = editor.transact(|e| e.save_chosen(&ui, path));
+                    let closing = std::mem::take(&mut editor.closing);
+                    editor.sync(&ui, saved.err());
+                    if closing && !editor.edit.is_dirty() {
+                        drop(editor);
+                        let _ = ui.hide();
+                        return;
+                    }
+                }
+                Answer::Cancelled => editor.closing = false,
+                // The user types the path instead.
+                Answer::Unavailable => ui.set_dialog(dialog),
+            }
+            drop(editor);
+            ui.invoke_focus_dialog();
+        });
+    }
+
+    /// Save to the place the user chose in the system's window. It has asked
+    /// before a file that is there is replaced.
+    fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        if !has_extension(path, &["docx", "docm"]) {
+            return self.write_to(path, true);
+        }
+        let own = self
+            .place()
+            .is_some_and(|own| same_file_identity(own, path));
+        let stamp = match std::fs::read(path) {
+            // What another program wrote into the open file since is not
+            // known to the user, so it is not replaced here either.
+            Ok(_) if own => self.stamp,
+            Ok(now) => Some(FileStamp::of(&now)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("failed to commit saved file"),
+        };
+        let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
+            // A new file, or one that is never saved over.
+            return self.save(path);
+        };
+        let bytes = write_docx(self.edit.document())?;
+        let refused = saving::save(path, &bytes, stamp, ui.get_ui_rtl()).err();
+        // One that was kept is beside the file, and the notice says where.
+        if matches!(refused, None | Some(Refused::Kept(_))) {
+            self.took(path, &bytes);
+        }
+        let Some(refused) = refused else {
+            return Ok(());
+        };
+        let reason = saving::reason(&refused);
+        self.save_refused = Some(refused);
+        Err(reason)
     }
 
     /// The kind of file this document can be saved as.
@@ -2680,6 +2903,13 @@ impl EditorController {
         }
         match cmd {
             "refresh" => {}
+            "language" => self.follow_language(ui.get_ui_rtl())?,
+            // In a window of its own: nothing happens to what is open here.
+            "new" => {
+                if !(self.desktop.window)(None, ui.get_ui_rtl()) {
+                    return Err(NO_WINDOW);
+                }
+            }
             "discard" => {
                 if let Some(recovery) = &mut self.recovery {
                     recovery.clear();
@@ -2874,7 +3104,10 @@ impl EditorController {
                 self.closing = false;
                 self.ask_for_name(ui, "save")?
             }
-            "export" => self.ask_for_name(ui, "export")?,
+            "export" => {
+                self.closing = false;
+                self.ask_for_name(ui, "export")?
+            }
             "author" => {
                 let folder = self.settings.as_deref();
                 let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
