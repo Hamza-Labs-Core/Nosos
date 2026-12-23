@@ -882,6 +882,7 @@ impl<'a> Saver<'a> {
                     let token = NewToken {
                         token: Token::PageBreak,
                         format: plain(),
+                        picture: None,
                     };
                     if let Some(Output::Group(g)) = outputs.last_mut() {
                         if own[i] && g.id == id && !g.tokens.is_empty() && g.sections.is_empty() {
@@ -946,6 +947,7 @@ impl<'a> Saver<'a> {
                 fresh.push(NewToken {
                     token: Token::End(g.id),
                     format: plain(),
+                    picture: None,
                 })
             }
         }
@@ -1144,6 +1146,7 @@ impl<'a> Saver<'a> {
             tokens.push(NewToken {
                 token: Token::End(0),
                 format: &p.format,
+                picture: None,
             });
             let result = self
                 .place(&[], &[], &[], &tokens, &[0])
@@ -3375,6 +3378,7 @@ impl<'a> Saver<'a> {
                 tokens.push(NewToken {
                     token: Token::End(0),
                     format: &p.format,
+                    picture: None,
                 });
                 let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
                 let content = contents.into_iter().next().unwrap_or_default();
