@@ -168,6 +168,8 @@ fn wait(ui: &EditorWindow, ready: impl Fn(&PrintState<'_>) -> bool) {
     let end = Instant::now() + Duration::from_secs(60);
     let state = ui.global::<PrintState>();
     loop {
+        // The panel comes with the next turn of the event loop.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(5));
         state.invoke_refresh();
         if ready(&state) {
             return;
@@ -234,6 +236,7 @@ fn ctrl_p_prints_and_saves() {
     assert!(!controller.borrow().session().is_dirty());
 
     ctrl_p(&ui);
+    wait(&ui, |s| s.get_can_save());
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
     });
