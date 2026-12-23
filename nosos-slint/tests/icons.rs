@@ -258,7 +258,7 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         ui.set_ui_rtl(rtl);
         wait(1);
         let text = ui.global::<KitText>();
-        let field = text.get_command_field_label().to_string();
+        let field = text.get_command_field().to_string();
         let mut expected = vec![text.get_switch_apps().to_string(), field.clone()];
         expected.extend(choosers.map(String::from));
         let mut worded = Vec::new();
@@ -271,7 +271,7 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
                     .unwrap_or_default()
                     .to_string();
                 assert!(!name.is_empty(), "a button without a name, rtl={rtl}");
-                assert!(name == field || !name.contains("Ctrl"), "{name}");
+                assert!(!name.contains("Ctrl"), "{name}");
                 if !words_on(item).is_empty() && !worded.contains(&name) {
                     worded.push(name);
                 }
