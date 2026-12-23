@@ -19,6 +19,7 @@ slint={workspace=true,features=["renderer-software"]}
 maktab-kit={workspace=true,features=["winit","update"]}
 tracing={version="0.1",default-features=false,features=["std"]}
 arboard={version="3",default-features=false}
+url="2.5"
 
 unicode-casefold="0.2"
 

@@ -1650,7 +1650,7 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
 
 fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)> {
     let (pages, sources, saw_numpages) = paginate_once(doc, editing, None)?;
-    if !editing && saw_numpages {
+    if saw_numpages {
         let n1 = pages.len();
         let (pages2, sources2, _) = paginate_once(doc, editing, Some(n1))?;
         if pages2.len() != n1 {

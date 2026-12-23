@@ -774,3 +774,45 @@ fn drawn_fallback_does_not_authorize_removing_the_alternate_choice() {
     );
     assert_eq!(xml.matches(raw).count(), 1, "{xml}");
 }
+
+/// "Page X of N" in the editor says how many pages there are, not the number
+/// the file was last saved with.
+#[test]
+fn the_editor_counts_the_pages_in_headers() {
+    use nosos_core::{edit::EditSession, Block, PageField, Paragraph, Run};
+    let run = |text: &str, field| {
+        let mut run = Run {
+            text: text.into(),
+            format: Default::default(),
+            picture: None,
+        };
+        run.format.field = field;
+        run
+    };
+    let paragraph = |runs| Paragraph {
+        runs,
+        format: Default::default(),
+    };
+    let body = |text| Block::Paragraph(Box::new(paragraph(vec![run(text, None)])));
+    let mut doc = EditSession::new_blank(false).document().clone();
+    doc.header = vec![paragraph(vec![
+        run("Page ", None),
+        run("7", Some(PageField::Page)),
+        run(" of ", None),
+        run("9", Some(PageField::NumPages)),
+    ])];
+    doc.blocks = vec![
+        body("one"),
+        Block::Break,
+        body("two"),
+        Block::Break,
+        body("three"),
+    ];
+    let (pages, lines) = layout_for_editing(&doc).unwrap();
+    assert_eq!(pages.len(), 3);
+    for (i, page) in pages.iter().enumerate() {
+        let header = format!("Page {} of 3\n", i + 1);
+        assert!(page.text.starts_with(&header), "{:?}", page.text);
+    }
+    assert_eq!(lines.len(), 3);
+}
