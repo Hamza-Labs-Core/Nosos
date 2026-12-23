@@ -278,7 +278,12 @@ mod tests {
             let room = doc.section.width - doc.section.margins[1] - doc.section.margins[3];
             for block in &mut doc.blocks {
                 if let Block::Paragraph(p) = block {
-                    p.format.indent = [room / 2. - 30., room / 2. - 60., 0.];
+                    // The indent across from the picture takes the room beside it.
+                    p.format.indent = if (side == Side::Right) != rtl {
+                        [room - 200., 0., 0.]
+                    } else {
+                        [0., room - 200., 0.]
+                    };
                 }
             }
             let pages = layout(&doc).unwrap();
