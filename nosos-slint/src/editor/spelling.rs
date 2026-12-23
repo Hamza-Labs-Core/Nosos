@@ -265,7 +265,7 @@ impl EditorController {
                         let w = span.end - span.start;
                         marks.push(SpellMark {
                             x: l.bounds.x + span.start,
-                            y: l.bounds.y + l.bounds.h - 3.,
+                            y: l.baseline() + 1.,
                             w,
                             wave: wave(w).into(),
                         });

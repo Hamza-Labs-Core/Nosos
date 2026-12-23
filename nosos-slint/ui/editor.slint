@@ -919,8 +919,9 @@ export component DocumentEditor inherits Rectangle {
                                 margin: root.margin; scale: root.scale; page: root.page-color;
                             }
                             for mark in root.spelling-marks: Path {
-                                x: mark.x * root.scale * 1px; y: mark.y * root.scale * 1px;
-                                width: mark.w * root.scale * 1px; height: 3.2px * root.scale;
+                                // Half of the stroke is outside the shape on each side.
+                                x: mark.x * root.scale * 1px - 0.5px; y: mark.y * root.scale * 1px - 0.5px;
+                                width: mark.w * root.scale * 1px + 1px; height: 3.2px * root.scale + 1px;
                                 viewbox-width: mark.w; viewbox-height: 3.2;
                                 commands: mark.wave;
                                 stroke: root.paper-mode > 0 ? #ff8a80 : #d32f2f; stroke-width: 1px;

@@ -50,6 +50,27 @@ pub struct TextLine {
     pub line: Line,
     pub start: usize,
 }
+impl TextLine {
+    /// The letters stand on this line of the page.
+    pub fn baseline(&self) -> f32 {
+        self.bounds.y + baseline(&self.line, self.bounds.h)
+    }
+}
+/// How far below its top the letters of a line of this height stand.
+fn baseline(line: &Line, h: f32) -> f32 {
+    if line.metrics.ascent > 0. {
+        let natural = line.metrics.ascent + line.metrics.descent;
+        if h >= natural + line.metrics.line_gap {
+            line.metrics.ascent + line.metrics.line_gap * 0.5
+        } else if h >= natural {
+            line.metrics.ascent + (h - natural) * 0.5
+        } else {
+            (h - line.metrics.descent).max(h * 0.72).min(h)
+        }
+    } else {
+        h * 0.69
+    }
+}
 #[derive(Debug, PartialEq)]
 pub struct Page {
     pub truncated: bool,
@@ -1393,18 +1414,7 @@ impl<'a> Pager<'a> {
         }
         let (y, h) = (y + edge.pad[0], h - edge.pad[0] - edge.pad[1]);
         let x = x + dx;
-        let baseline = y + if line.metrics.ascent > 0. {
-            let natural = line.metrics.ascent + line.metrics.descent;
-            if h >= natural + line.metrics.line_gap {
-                line.metrics.ascent + line.metrics.line_gap * 0.5
-            } else if h >= natural {
-                line.metrics.ascent + (h - natural) * 0.5
-            } else {
-                (h - line.metrics.descent).max(h * 0.72).min(h)
-            }
-        } else {
-            h * 0.69
-        };
+        let baseline = y + baseline(&line, h);
         self.budget += line.glyphs.len() + 10;
         if self.over_budget() {
             return Err("layout limit");
