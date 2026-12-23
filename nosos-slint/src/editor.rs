@@ -10,7 +10,8 @@ use nosos_core::{
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
+    ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -202,8 +203,12 @@ pub struct EditorController {
     open_document_path: Arc<Mutex<Option<PathBuf>>>,
     /// Why the document is shown but cannot be edited here, when it cannot.
     view_only: Option<&'static str>,
-    /// The page shown when it has no text to put the caret in.
-    viewed: Option<usize>,
+    /// The page shown instead of the caret's: one with no text to put the
+    /// caret in, or one with a match in its header, footer or notes. The range
+    /// is that match in the text of the page.
+    viewed: Option<(usize, Range<usize>)>,
+    /// The matches of the last search, for the next step through them.
+    found: Option<Found>,
     /// The page as drawn on the other paper, for switching back at once.
     preview: Option<(Frame, Image)>,
     /// The name of a file that could not be opened, and why.
@@ -216,6 +221,20 @@ pub struct EditorController {
 /// What the page on screen was drawn from: the revision, the page, the zoom,
 /// the paper and the pixels per point of the screen.
 type Frame = (u64, usize, i32, i32, f32);
+
+/// A paragraph, by its block and table cell, and an offset in it.
+type Place = (usize, Option<(usize, usize, usize)>, usize);
+/// Where a search match is, in reading order: the page, then its header (0),
+/// body (1) or notes and footer (2). Outside the body the place holds the
+/// height on the page and the offset in the text of the page.
+type Spot = (usize, u8, Place);
+/// Where some words are in a revision of the document, in reading order, each
+/// with its end.
+struct Found {
+    revision: u64,
+    words: String,
+    hits: Vec<(Spot, usize)>,
+}
 
 /// What the editor asks of the desktop around it.
 #[derive(Clone, Copy)]
@@ -264,6 +283,8 @@ const NO_TEXT: &str = "no editable text at this location";
 const REFUSED: &str = "the file cannot be opened";
 const FILE_UNREADABLE: &str = "the file cannot be read";
 const NO_WINDOW: &str = "the new window cannot be started";
+/// The caret is on another page, so an edit would change what nobody sees.
+const AWAY: &str = "the caret is not on this page";
 const NO_LINK: &str = "no link at the caret";
 const LINK_REFUSED: &str = "the link is not a web or mail address";
 /// Part of the page in view could not be rasterized within budget.
@@ -344,6 +365,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         NO_WINDOW => (
             "تعذّر فتح نافذة جديدة. افتح المستند من مجلده.",
             "Couldn't open a new window. Open the document from its folder.",
+        ),
+        AWAY => (
+            "لا يمكن الكتابة هنا. انقر في نص المستند أولًا، ثم اكتب.",
+            "You can't type here. Click in the text of the document first, then type.",
         ),
         NO_LINK => (
             "لا يوجد رابط عند المؤشر.",
@@ -432,8 +457,8 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
 fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
     // job caps the raster at 15 million pixels and 8000 pixels per side.
     // If the extra detail exhausts a drawing budget, retry at the original zoom.
-    let base = super::job(0, page, scale).scale;
-    let target = super::job(0, page, scale * dpr).scale.max(base);
+    let target = super::job(0, page, scale * dpr).scale;
+    let base = target.min(super::part(scale * dpr, 1. / dpr));
     let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
     let rendered = if target > base {
         draw(target).ok().filter(|frame| !frame.partial)
@@ -518,6 +543,7 @@ impl EditorController {
             open_document_path,
             view_only,
             viewed: None,
+            found: None,
             preview: None,
             refused: None,
             link: None,
@@ -744,6 +770,7 @@ impl EditorController {
         let found = self.offers.remove(0);
         self.edit = edit;
         self.layout = layout;
+        self.found = None;
         self.outline_dirty = true;
         self.cursor = Cursor::default();
         self.typing = None;
@@ -1050,6 +1077,15 @@ impl EditorController {
             if self.restricted {
                 return Err(RESTRICTED);
             }
+            // Another page is shown: never replace a selection out of sight,
+            // and do not type past a match that only looks selected.
+            if self
+                .viewed
+                .as_ref()
+                .is_some_and(|(_, found)| !found.is_empty() || !before.range.is_collapsed())
+            {
+                return Err(AWAY);
+            }
             // As Word does, a signed document is edited only once the user
             // knows that the signature goes.
             if !self.signature_told && self.edit.document().is_signed() {
@@ -1190,6 +1226,8 @@ impl EditorController {
     /// The page on screen.
     fn shown(&self) -> usize {
         self.viewed
+            .as_ref()
+            .map(|(page, _)| *page)
             .or_else(|| self.current().map(|(page, _)| page))
             .unwrap_or(0)
     }
@@ -1213,22 +1251,87 @@ impl EditorController {
         Ok(())
     }
 
-    /// Select the next place these words are at, or the one before. Accents,
-    /// vowel marks and the forms of alef make no difference.
+    /// Where a match outside the body comes among all matches: a header
+    /// before the body of its page, notes and the footer after it.
+    fn aside(&self, page: usize, at: usize) -> Spot {
+        let lines = self.layout.page(page).map_or(&[][..], |p| &p.lines);
+        let line = lines.partition_point(|l| l.start <= at).saturating_sub(1);
+        let y = lines.get(line).map_or(0., |l| l.bounds.y);
+        let body = self
+            .layout
+            .page_lines(page)
+            .iter()
+            .map(|s| self.line(s).bounds.y)
+            .fold(f32::INFINITY, f32::min);
+        let part = if y < body { 0 } else { 2 };
+        (page, part, (y.max(0.) as usize, None, at))
+    }
+
+    /// Go to the next place these words are at, or the one before. Accents,
+    /// vowel marks and the forms of alef make no difference. A match in the
+    /// body is selected. One in a header, a footer or a note is only marked on
+    /// its page: the caret cannot go there and stays where it was.
     fn find(&mut self, ui: &EditorWindow, words: &str, back: bool) -> Result<()> {
-        type Place = (usize, Option<(usize, usize, usize)>, usize);
         let needle = super::normalize(words).0;
         if needle.is_empty() {
             ui.set_find_status("".into());
             return Ok(());
         }
-        let laid: HashSet<_> = (0..self.layout.pages().len())
-            .flat_map(|page| self.layout.page_lines(page))
-            .map(|s| (s.block, s.cell.map(|(r, c, p, _)| (r, c, p))))
-            .collect();
-        let mut hits: Vec<(Place, usize)> = vec![];
+        let revision = self.edit.revision();
+        let found = match self.found.take() {
+            Some(found) if found.revision == revision && found.words == needle => found,
+            _ => Found {
+                revision,
+                hits: self.search(&needle),
+                words: needle,
+            },
+        };
+        self.step(ui, &found.hits, back);
+        self.found = Some(found);
+        Ok(())
+    }
+
+    /// Every place these normalized words are at, in reading order.
+    fn search(&self, needle: &str) -> Vec<(Spot, usize)> {
+        let matches = |text: &str| {
+            let (text, map) = super::normalize(text);
+            let mut found: Vec<Range<usize>> = text
+                .match_indices(needle)
+                .map(|(i, _)| map[i].0..map[i + needle.len() - 1].1)
+                .collect();
+            found.dedup();
+            found
+        };
+        // The pages each paragraph is on, with the offset it reaches them at.
+        let mut laid = HashMap::<_, Vec<(usize, usize)>>::new();
+        let mut hits: Vec<(Spot, usize)> = vec![];
+        for (n, page) in self.layout.pages().iter().enumerate() {
+            let mut body = vec![false; page.lines.len()];
+            for s in self.layout.page_lines(n) {
+                body[s.line] = true;
+                laid.entry((s.block, s.cell.map(|(r, c, p, _)| (r, c, p))))
+                    .or_default()
+                    .push((self.line(s).line.range.start, n));
+            }
+            let mut line = 0;
+            for part in body.chunk_by(|a, b| a == b) {
+                let from = page.lines[line].start;
+                line += part.len();
+                let to = page.lines.get(line).map_or(page.text.len(), |l| l.start);
+                if !part[0] {
+                    for found in matches(&page.text[from..to]) {
+                        hits.push((self.aside(n, from + found.start), from + found.end));
+                    }
+                }
+            }
+        }
+        let page_of = |block, cell, offset| {
+            let lines: &Vec<_> = laid.get(&(block, cell))?;
+            let past = lines.partition_point(|(start, _)| *start <= offset);
+            lines.get(past.saturating_sub(1)).map(|(_, page)| *page)
+        };
         let mut search = |block, cell, p: &Paragraph| {
-            if !laid.contains(&(block, cell)) {
+            if !laid.contains_key(&(block, cell)) {
                 return;
             }
             let mut text = String::new();
@@ -1240,17 +1343,17 @@ impl EditorController {
                     labels.push(start..text.len());
                 }
             }
-            let (text, map) = super::normalize(&text);
-            for (i, _) in text.match_indices(&needle) {
-                let (start, end) = (map[i].0, map[i + needle.len() - 1].1);
+            for found in matches(&text) {
                 // The number of a list is drawn, not written: nothing can be
                 // typed over it.
-                if labels.iter().any(|l| l.start < end && start < l.end) {
+                if labels
+                    .iter()
+                    .any(|l| l.start < found.end && found.start < l.end)
+                {
                     continue;
                 }
-                let place = (block, cell, start);
-                if hits.last().is_none_or(|last| *last != (place, end)) {
-                    hits.push((place, end))
+                if let Some(page) = page_of(block, cell, found.start) {
+                    hits.push(((page, 1, (block, cell, found.start)), found.end));
                 }
             }
         };
@@ -1269,33 +1372,52 @@ impl EditorController {
                 _ => (),
             }
         }
+        hits.sort_unstable();
+        hits
+    }
+
+    /// Go from where the search is now to the match after it or before it.
+    fn step(&mut self, ui: &EditorWindow, hits: &[(Spot, usize)], back: bool) {
         if hits.is_empty() {
             ui.set_find_status("0 / 0".into());
-            return Ok(());
+            return;
         }
         let start = self.cursor.range.ordered().0;
-        let here = (start.block, self.cursor.cell, start.offset);
-        let collapsed = self.cursor.range.is_collapsed();
+        let (here, on_match) = match &self.viewed {
+            Some((page, found)) if !found.is_empty() => (self.aside(*page, found.start), true),
+            _ => {
+                let place = (start.block, self.cursor.cell, start.offset);
+                let line = self.layout.find_line_for_cursor(place.0, place.1, place.2);
+                let page = line.map_or(0, |(page, _)| page);
+                ((page, 1, place), !self.cursor.range.is_collapsed())
+            }
+        };
         let at = if back {
             hits.iter()
-                .rposition(|(place, _)| *place < here)
+                .rposition(|(spot, _)| *spot < here)
                 .unwrap_or(hits.len() - 1)
         } else {
             hits.iter()
-                .position(|(place, _)| *place > here || (collapsed && *place == here))
+                .position(|(spot, _)| *spot > here || (!on_match && *spot == here))
                 .unwrap_or(0)
         };
-        let ((block, cell, from), to) = hits[at];
-        self.cursor = Cursor {
-            range: DocRange::new(DocPos::new(block, from), DocPos::new(block, to)),
-            cell,
-            visual: None,
-        };
-        self.viewed = None;
+        let ((page, part, (block, cell, from)), to) = hits[at];
+        if part == 1 {
+            self.cursor = Cursor {
+                range: DocRange::new(DocPos::new(block, from), DocPos::new(block, to)),
+                cell,
+                visual: None,
+            };
+            self.viewed = None;
+        } else {
+            // Nothing stays selected out of sight.
+            self.cursor.range = DocRange::new(start, start);
+            self.cursor.visual = None;
+            self.viewed = Some((page, from..to));
+        }
         self.typing = None;
         self.edit.break_typing_coalesce();
         ui.set_find_status(format!("{} / {}", at + 1, hits.len()).into());
-        Ok(())
     }
 
     fn line(&self, src: &BodyLine) -> &TextLine {
@@ -1626,6 +1748,7 @@ impl EditorController {
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
         self.cursor.visual = None;
+        self.viewed = None;
         self.typing = None;
         self.edit.break_typing_coalesce();
         Ok(())
@@ -2028,6 +2151,20 @@ impl EditorController {
     }
 
     fn copy(&mut self) -> Result<()> {
+        if let Some((page, found)) = &self.viewed {
+            // What is marked on the page, not a selection out of sight.
+            let text = self
+                .layout
+                .page(*page)
+                .and_then(|p| p.text.get(found.clone()));
+            let Some(text) = text.filter(|t| !t.is_empty()).map(str::to_owned) else {
+                return Ok(());
+            };
+            return self
+                .clipboard()?
+                .set_text(text)
+                .map_err(|_| "clipboard write failed");
+        }
         let (a, b) = self.cursor.range.ordered();
         if a == b {
             return Ok(());
@@ -2260,6 +2397,7 @@ impl EditorController {
                     self.edit.redo()
                 };
                 if changed {
+                    self.viewed = None;
                     self.cursor = self
                         .history
                         .get(&self.edit.revision())
@@ -2327,6 +2465,7 @@ impl EditorController {
                 };
                 self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
                 self.cursor.visual = None;
+                self.viewed = None;
                 self.typing = None;
                 self.edit.break_typing_coalesce();
             }
@@ -2375,7 +2514,7 @@ impl EditorController {
                     self.layout.page(page).is_some() && self.layout.page_lines(page).is_empty()
                 }) =>
             {
-                self.viewed = arg.parse().ok();
+                self.viewed = arg.parse().ok().map(|page| (page, 0..0));
             }
             "block" | "page" => {
                 let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
@@ -2620,9 +2759,22 @@ impl EditorController {
         state.w = page.width;
         state.h = page.height;
         let Some(current) = current.filter(|_| self.viewed.is_none()) else {
-            // There is no caret on this page.
-            (state.x, state.y, state.caret_height) = (0., 0., 0.);
-            ui.set_marks(model(vec![]));
+            // There is no caret on this page. A match is scrolled to instead.
+            let mut marks = self.list_marks(shown);
+            let found = self
+                .viewed
+                .as_ref()
+                .map_or(vec![], |(_, found)| page.selection(found.clone()));
+            let first = found.first().map_or((0., 0.), |r| (r.x, r.y));
+            (state.x, state.y, state.caret_height) = (first.0, first.1, 0.);
+            marks.extend(found.iter().map(|r| PaperMark {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                label: SharedString::default(),
+            }));
+            ui.set_marks(model(marks));
             return Ok(());
         };
         let src = self.body_line(current).ok_or("no editable line")?;
@@ -2662,8 +2814,39 @@ impl EditorController {
         let [r, g, b] = run.color.unwrap_or([8; 3]);
         state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
         let (a, b) = self.cursor.range.ordered();
+        let mut marks = self.list_marks(src.page);
+        for s in self.layout.page_lines(src.page) {
+            let l = self.line(s);
+            if s.block < a.block
+                || s.block > b.block
+                || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
+            {
+                continue;
+            }
+            let start = if s.block == a.block { a.offset } else { 0 };
+            let end = if s.block == b.block {
+                b.offset
+            } else {
+                usize::MAX
+            };
+            for span in l.line.selection(start..end) {
+                marks.push(PaperMark {
+                    x: l.bounds.x + span.start,
+                    y: l.bounds.y,
+                    w: span.end - span.start,
+                    h: l.bounds.h,
+                    label: SharedString::default(),
+                });
+            }
+        }
+        ui.set_marks(model(marks));
+        Ok(())
+    }
+
+    /// The numbers and bullets of the lists on a page.
+    fn list_marks(&self, page: usize) -> Vec<PaperMark> {
         let mut marks = Vec::new();
-        let page_lines = self.layout.page_lines(src.page);
+        let page_lines = self.layout.page_lines(page);
         let blocks = &self.edit.document().blocks;
         // Compute decimal list counter before the first body block on this page only if needed.
         let mut number = 0usize;
@@ -2721,30 +2904,8 @@ impl EditorController {
                     }
                 }
             }
-            if s.block < a.block
-                || s.block > b.block
-                || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
-            {
-                continue;
-            }
-            let start = if s.block == a.block { a.offset } else { 0 };
-            let end = if s.block == b.block {
-                b.offset
-            } else {
-                usize::MAX
-            };
-            for span in l.line.selection(start..end) {
-                marks.push(PaperMark {
-                    x: l.bounds.x + span.start,
-                    y: l.bounds.y,
-                    w: span.end - span.start,
-                    h: l.bounds.h,
-                    label: SharedString::default(),
-                });
-            }
         }
-        ui.set_marks(model(marks));
-        Ok(())
+        marks
     }
 }
 
@@ -2766,12 +2927,12 @@ mod tests {
         let zoom = 250. * 0.0124;
         let (base, partial) = render(page, zoom, 1., 0).unwrap();
         assert!(!partial);
-        let size = base.size();
-        drop(base);
+        // As much detail as a raster may hold, less a step of its stretching.
+        let full = |image: Image| (3750..=3873).contains(&image.size().width);
+        assert!(full(base));
         let (dense, partial) = render(page, zoom, 3., 0).unwrap();
         assert!(!partial);
-        assert_eq!(dense.size(), size);
-        drop(dense);
+        assert!(full(dense));
         let thumb = |dpr| {
             render(page, 132. / page.width, dpr, 0)
                 .unwrap()

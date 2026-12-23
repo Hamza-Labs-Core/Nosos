@@ -129,7 +129,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Find | Ctrl+F, in the body and tables. It ignores Arabic vowel marks and the forms of alef | Headers, footers and notes | High | S | T `normalized_search` |
+| Find | Ctrl+F, in the body, tables, headers, footers, footnotes, endnotes and comments. It ignores Arabic vowel marks and the forms of alef | Selecting a match in a header, footer, note or comment: it is only highlighted | Low | M | T `normalized_search`, `search_marks_headers_footers_notes_and_comments` |
 | Replace | Nothing | Replace and replace all, as one step to undo | High | M | R |
 | Go to a page or a heading | The outline and the page thumbnails | A page number to type | Low | S | R |
 

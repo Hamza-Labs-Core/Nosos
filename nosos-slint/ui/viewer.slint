@@ -101,6 +101,13 @@ export component DocumentViewer inherits Rectangle {
     pure function page-width(i: int) -> float { return max(1, i < sizes.length ? sizes[i].w : paper-width); }
     pure function page-height(i: int) -> float { return max(1, i < sizes.length ? sizes[i].h : paper-height); }
     private property <float> dpr: 1px / 1phx;
+    // A raster is stretched in steps of 1/256 of its pixels, rounded down. At
+    // any other size the page would drift away from the marks on it, more and
+    // more towards its right and lower edges.
+    pure function shown(pixels: int, room: length) -> length {
+        if pixels <= 0 { return room; }
+        return floor(pixels * 256 / max(1, floor(pixels * 256phx / room + 0.01))) * 1phx;
+    }
     forward-focus: keys;
     pure callback highlights(int, int) -> [Highlight];
     callback select(int, float, float, bool);
@@ -405,8 +412,8 @@ export component DocumentViewer inherits Rectangle {
                     }
                     sheet := Image {
                         x: max(0px, (parent.width - self.width) / 2) - pan.value * max(0px, self.width - parent.width);
-                        width: root.page-width(i) * root.scale * 1px;
-                        height: root.page-height(i) * root.scale * 1px;
+                        width: root.shown(self.source.width, root.page-width(i) * root.scale * 1px);
+                        height: root.shown(self.source.height, root.page-height(i) * root.scale * 1px);
                         source: root.raster(i, root.scale * root.dpr, false, root.paper-mode + (2*i < root.versions.length ? root.versions[2*i] : 0));
                         image-fit: fill;
                         for mark in root.highlights(i, i < root.marks.length ? root.marks[i] : 0): Rectangle {
