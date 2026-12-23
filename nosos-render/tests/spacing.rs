@@ -466,7 +466,9 @@ fn arabic_letters_stay_inside_a_lower_line() {
                     continue;
                 };
                 letters += 1;
-                let em = g.size / f32::from(face.units_per_em());
+                assert_eq!(g.size, 20., "{font}: the size of the text is the file's");
+                assert!(g.fit < 1., "{font}: drawn at {}", g.fit);
+                let em = g.size * g.fit / f32::from(face.units_per_em());
                 let at = origin[1] + g.y;
                 let (top, bottom) = (
                     at - f32::from(ink.y_max) * em,

@@ -284,7 +284,11 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub font: Font,
+    /// The size of the text, as the file has it.
     pub size: f32,
+    /// How much of that size the letter is drawn at. Below 1 only for a
+    /// replacement font whose letters are too high for the line.
+    pub fit: f32,
     pub id: u16,
     pub byte: usize,
     pub x: f32,
@@ -582,8 +586,7 @@ impl Paragraph<'_> {
             };
             grow(&mut line.metrics, line_metrics(&u.style, u.font));
             let (fit, rise) = fitted(&u.style, u.font);
-            let size = u.style.size * fit;
-            let scale = size / face.units_per_em() as f32;
+            let scale = u.style.size * fit / face.units_per_em() as f32;
             let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
@@ -626,7 +629,8 @@ impl Paragraph<'_> {
                 clusters[i] = true;
                 line.glyphs.push(Glyph {
                     font: u.font,
-                    size,
+                    size: u.style.size,
+                    fit,
                     id: info.glyph_id as u16,
                     byte,
                     x: line.width + pos.x_offset as f32 * scale,
@@ -1294,6 +1298,7 @@ pub fn layout_with_stops(
                     let glyph = Glyph {
                         font,
                         size,
+                        fit: 1.,
                         id: id.0,
                         byte: line.range.end,
                         x: if rtl { 0. } else { line.width },
