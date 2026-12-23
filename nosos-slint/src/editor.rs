@@ -248,8 +248,8 @@ pub struct EditorController {
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
-    /// The app's own data folder, where the list of recent files is kept.
-    /// Without one the list lives in this window only.
+    /// The app's own data folder, where the list of recent files and the
+    /// choice of the page are kept. Without one they live in this window only.
     recent_folder: Option<PathBuf>,
     /// The files opened last, in every window of the app.
     recent: Shown,
@@ -1132,9 +1132,19 @@ impl EditorController {
         attach_updater: impl FnOnce(&EditorWindow, Arc<AtomicBool>, HostGuards) -> Option<UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
-        if !page_view_chosen(settings_folder()) {
-            ui.global::<crate::PageView>().set_choice(1);
-        }
+        // The kit keeps the choice in a folder of its own. Here it is in that
+        // of the app, which "Delete my data" removes. Until the user chooses,
+        // the page is dark in the dark theme.
+        let folder = self.recent_folder.clone();
+        let view = ui.global::<crate::PageView>();
+        let choice = folder.as_deref().and_then(crate::settings::page_view);
+        view.set_choice(choice.unwrap_or(1));
+        view.on_remember(move |choice| {
+            if let Some(folder) = &folder {
+                // The page is shown as chosen in any case.
+                let _ = crate::settings::set_page_view(folder, choice);
+            }
+        });
         ui.set_version(env!("CARGO_PKG_VERSION").into());
         ui.set_word_list_notices(nosos_spell::NOTICES.into());
         // A file the user opened is a recent one. A passing copy is not, and
@@ -3796,21 +3806,6 @@ impl EditorController {
     }
 }
 
-/// The folder of the user's settings, where the Kit keeps the page view too.
-fn settings_folder() -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from);
-    if cfg!(windows) {
-        return var("APPDATA");
-    }
-    var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
-}
-/// Whether a page view was ever chosen. Until then the page is dark in the dark
-/// theme; the Kit's own first choice is white, which it does not tell apart
-/// from white that was chosen.
-fn page_view_chosen(settings: Option<PathBuf>) -> bool {
-    settings.is_some_and(|f| f.join("Maktab/Nosos/page-view").is_file())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4600,18 +4595,6 @@ mod tests {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "Two bold runs");
         assert!(runs[0].format.bold && !runs.last().unwrap().format.bold);
-    }
-
-    #[test]
-    fn a_chosen_white_page_stays_white() {
-        let root = std::env::temp_dir().join(format!("nosos-page-view-{}", std::process::id()));
-        let folder = root.join("Maktab").join("Nosos");
-        std::fs::create_dir_all(&folder).unwrap();
-        assert!(!page_view_chosen(None));
-        assert!(!page_view_chosen(Some(root.clone())));
-        std::fs::write(folder.join("page-view"), "-1").unwrap();
-        assert!(page_view_chosen(Some(root.clone())));
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

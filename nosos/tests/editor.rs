@@ -33,6 +33,7 @@ fn mirrored_maktab_shell_and_live_paper() {
     ui.set_ui_rtl(true);
     EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
+        .with_recent(&settings)
         .attach(&ui);
     ui.show().unwrap();
     ui.window().set_size(PhysicalSize::new(1360, 840));
@@ -108,6 +109,7 @@ fn mirrored_maktab_shell_and_live_paper() {
     let next = EditorWindow::new().unwrap();
     let _controller = EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
+        .with_recent(&settings)
         .attach(&next);
     assert!(next.global::<PageView>().get_choice() < 0);
     std::fs::remove_dir_all(&settings).unwrap();

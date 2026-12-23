@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on an Arabic keyboard layout too: press the same keys.
+On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on an Arabic keyboard layout too: press the same keys. On the Windows layout **Arabic (102)**, use <kbd>F12</kbd> for Save as: <kbd>Ctrl+Shift+S</kbd> does nothing there.
 
 ## Write and move
 
