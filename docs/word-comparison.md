@@ -105,7 +105,7 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | See headers and footers | Yes, with first, odd and even pages and one set for each section | None | Low | S | T `header_types_not_merged`, `header_space_even_and_footnote` |
-| Edit them | Nothing | Editing in place, page numbers, the date | High | L | R |
+| Edit them | In place, on the page, with page numbers in 123 or ١٢٣ digits, other ones for the first and even pages, and a set for each section | The date, pictures in them, page numbers in their tables | Medium | M | T `a_header_is_written_on_the_page_and_is_one_step`, `page_numbers_go_in_the_footer_in_the_digits_chosen`, `first_and_even_pages_have_their_own` |
 | See footnotes and endnotes | At the foot of the page and at the end | None | Low | S | T `endnotes`, `table_notes_on_reference_page` |
 | Add and edit notes | Nothing | Both | Medium | M | R |
 
@@ -113,8 +113,8 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Paper size, orientation, margins | Drawn as the file has them. A new document is A4 | Any way to change them | High | M | T `sections` (drawing); the rest R |
-| Page breaks | Ctrl+Enter | Columns and section breaks | Medium | M | T `keyboard_and_shell` |
+| Paper size, orientation, margins | Set for the document, a section or from a paragraph on. A new document is A4 | Gutter and mirrored margins | Low | S | T `sections`, `the_pages_are_set_up_in_a_dialog` |
+| Page breaks | Ctrl+Enter, and a new section with other pages | Columns and other section breaks | Medium | M | T `keyboard_and_shell` |
 | Columns | Laid out as one column | Drawing and setting them | Medium | L | R |
 | See pages one after the other | One page at a time; scrolling stops at its edge | Continuous scrolling | High | L | R |
 

@@ -444,6 +444,38 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("undo".into(), "".into());
             }
         }
+        // The footer open on the page with its number, and the page setup.
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("page-number".into(), "".into());
+            let margin = ui.get_margin();
+            assert!(margin.shown && !margin.header, "{}", ui.get_notice());
+            if margin.arabic != (lang == "ar") {
+                ui.invoke_dispatch("page-digits".into(), "".into());
+            }
+            for place in ["footer", "header"] {
+                if place == "header" {
+                    ui.invoke_dispatch("margin-other".into(), "".into());
+                }
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-pages-{place}-{lang}-{theme}.png")),
+                );
+            }
+            ui.invoke_dispatch("page-setup".into(), "".into());
+            assert_eq!(ui.get_dialog(), "page-setup", "{}", ui.get_notice());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-pages-setup-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();

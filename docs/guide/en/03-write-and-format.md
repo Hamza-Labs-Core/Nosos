@@ -61,6 +61,23 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 - **Replace the picture** puts another file in its place and keeps its width, place and description. **Delete the picture** removes it.
 - To move a picture, cut it and paste it where you want it.
 
+## Headers, footers and page numbers
+
+- Double-click the top of a page to write its header, or the bottom to write its footer. You can also click **Header** in the **More** row. The text of the page turns pale and a bar opens over the page.
+- Click **Page number** in the **More** row to number the pages in the middle of the footer. In the bar, **Page number** and **Number of pages** go in at the caret.
+- **Arabic digits** changes the page numbers from 123 to ١٢٣ and back.
+- **Different first page** and **Different even pages** give those pages their own header and footer.
+- **Same as previous section** is on when a section shows the header of the section before it. Turn it off to write another one.
+- Press <kbd>Esc</kbd>, or double-click the text of the page, to go back. The whole visit is then one step to undo.
+
+## Set up the page
+
+1. Click **Page setup** in the **More** row.
+2. Choose **A4**, **A3**, **A5**, **Letter** or **Legal**, or type a width and a height. Choose **Portrait** or **Landscape**.
+3. Type the margins in centimetres, and how far the header and the footer are from the edge of the paper.
+4. Under **Apply to**, choose **Whole document**, **This section** or **From here on**. **From here on** starts a new section on a new page at the paragraph you are in.
+5. Click **Apply**.
+
 ## What Nosos refuses to change
 
 A line under the ribbon tells you when an edit is not made:
@@ -68,6 +85,7 @@ A line under the ribbon tells you when an edit is not made:
 - Formatting is available in body paragraphs, not inside a table cell.
 - A new picture goes in the text of the document, not in a table cell.
 - A picture that Word placed in another way, such as behind the text, stays as it is. You can only delete it.
+- Page numbers go in a header or a footer, not in one of its tables.
 - A cell that holds a picture, a note or a comment cannot have its text changed here.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save.
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.

@@ -282,7 +282,7 @@ export component PageDialog inherits Rectangle {
         for i in 3: Choice {
             x: root.place(18px + i * 164px, self.width); y: 347px; width: 156px;
             label: root.ar ? ["المستند كله","هذا القسم","من هنا إلى النهاية"][i] : ["Whole document","This section","From here on"][i];
-            enabled: root.open && (i == 0 || i == 1 && root.form.sections || i == 2 && root.form.split);
+            enabled: root.open && (i == 0 || (i == 1 && root.form.sections) || (i == 2 && root.form.split));
             chosen: root.form.scope == i;
             clicked => { root.form.scope = i; }
         }

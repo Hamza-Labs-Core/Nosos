@@ -20,7 +20,7 @@
 | <kbd>Ctrl+V</kbd> | Paste |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
-| <kbd>Esc</kbd> | Close a box, or cancel text your input method has not finished |
+| <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
 
 ## Format
 
