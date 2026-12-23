@@ -229,6 +229,8 @@ struct Wrapper<'a> {
     close: String,
     tag: &'a str,
     link: Option<Arc<str>>,
+    /// What a simple field shows.
+    field: &'a str,
 }
 #[derive(Clone, PartialEq)]
 enum Around {
@@ -273,6 +275,13 @@ enum Output<'b> {
     Table(&'b Rows, Vec<usize>),
 }
 
+/// A field or a bookmark around text that is still there.
+enum Kept {
+    /// Its instruction, and the letters it shows.
+    Field(String, String),
+    Bookmark(String),
+}
+
 struct Saver<'a> {
     raw: &'a str,
     tree: &'a roxmltree::Document<'a>,
@@ -291,6 +300,10 @@ struct Saver<'a> {
     reopened: HashSet<usize>,
     edits: Vec<(Range<usize>, String)>,
     links: Vec<(String, String)>,
+    /// The addresses links of the source lead to.
+    known: HashSet<Arc<str>>,
+    /// The fields and bookmarks that must be in the saved file.
+    kept: Vec<Kept>,
     lists: Vec<(String, String)>,
     abstracts: String,
     numbers: String,
@@ -445,12 +458,25 @@ fn text_of(paragraphs: &[Paragraph]) -> impl Iterator<Item = &str> {
 /// break ends the paragraph it is in, so the two ways to write one are alike.
 /// `holders` adds the empty paragraphs a save needs to end a section after a
 /// table, or a second one at the same place.
-fn outline(doc: &Document, holders: bool) -> String {
-    fn paragraph(p: &Paragraph, out: &mut String) {
+///
+/// Text with a link is between marks that name the address, when it is one that
+/// is written: `known` are the addresses the file had already.
+fn outline(doc: &Document, holders: bool, known: &HashSet<Arc<str>>) -> String {
+    let paragraph = |p: &Paragraph, out: &mut String| {
+        let mut last = None;
         for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
-            clean_text(&r.text, out)
+            let mut text = String::new();
+            clean_text(&r.text, &mut text);
+            let link = r.format.link.as_ref().filter(|l| writes_link(l, known));
+            if !text.is_empty() && r.format.object == 0 && link != last {
+                out.push('\u{5}');
+                out.push_str(link.map_or("", |l| l));
+                out.push('\u{6}');
+                last = link
+            }
+            out.push_str(&text)
         }
-    }
+    };
     let mut out = String::new();
     for (i, block) in doc.blocks.iter().enumerate() {
         match block {
@@ -484,12 +510,125 @@ fn outline(doc: &Document, holders: bool) -> String {
     out.replace("\u{1}\u{c}", "\u{c}")
 }
 
+/// Whether a link is written into the file: to a web or mail address, or to
+/// whatever the file already leads to.
+fn writes_link(url: &Arc<str>, known: &HashSet<Arc<str>>) -> bool {
+    is_safe_link(url) || known.contains(url)
+}
+/// The addresses the text of a document leads to.
+fn links_of(doc: &Document) -> HashSet<Arc<str>> {
+    let out = std::cell::RefCell::new(HashSet::new());
+    doc.any_paragraph(|p| {
+        let links = p.runs.iter().filter_map(|r| r.format.link.clone());
+        out.borrow_mut().extend(links);
+        false
+    });
+    out.into_inner()
+}
+
 /// The longest run of equal tokens, as the source token of each new one.
 /// Shared ends are matched first. The rest is compared in full when it is not
-/// too different, and by its objects alone when it is.
+/// too different, and piece by piece when it is: between the objects and the
+/// ends of paragraphs, and there run by run.
 fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
+    let mut out = vec![None; new.len()];
+    if align_closely(old, new, 0, 0, &mut out) {
+        return out;
+    }
+    let fixed = |t: &Token| matches!(t, Token::Object(_) | Token::End(_));
+    let (mut at, mut from) = (0, 0);
+    loop {
+        // The next object or paragraph end that both have.
+        let next = (from..new.len())
+            .filter(|j| fixed(&new[*j].token))
+            .find_map(|j| {
+                let found = old[at..].iter().position(|t| *t == new[j].token)?;
+                Some((at + found, j))
+            });
+        let (i, j) = next.unwrap_or((old.len(), new.len()));
+        align_runs(&old[at..i], &new[from..j], at, from, &mut out);
+        if next.is_none() {
+            return out;
+        }
+        out[j] = Some(i);
+        (at, from) = (i + 1, j + 1)
+    }
+}
+/// The run a token is text of; zero for a page break or typed text.
+fn run_of(token: &Token) -> u32 {
+    match token {
+        Token::Char(_, run) => *run,
+        _ => 0,
+    }
+}
+/// [`align`] for text that changed in many places. What is left of a run is
+/// compared with that run alone, so no change to one touches another.
+fn align_runs(
+    old: &[Token],
+    new: &[NewToken<'_>],
+    old_at: usize,
+    new_at: usize,
+    out: &mut [Option<usize>],
+) {
+    if align_closely(old, new, old_at, new_at, out) {
+        return;
+    }
+    let mut at = 0;
+    let mut j = 0;
+    for part in new.chunk_by(|a, b| run_of(&a.token) == run_of(&b.token)) {
+        let from = j;
+        j += part.len();
+        let run = run_of(&part[0].token);
+        let same = |t: &Token| match run {
+            0 => *t == part[0].token,
+            _ => run_of(t) == run,
+        };
+        let Some(start) = old[at..].iter().position(same).map(|i| at + i) else {
+            continue;
+        };
+        let end = start + old[start..].iter().take_while(|t| same(t)).count();
+        if align_closely(&old[start..end], part, old_at + start, new_at + from, out) {
+            at = end;
+            continue;
+        }
+        // Text that stays is there as it was, between what was replaced.
+        at = start;
+        let mut k = from;
+        for piece in part.chunk_by(|a, b| a.format.stands_in == b.format.stands_in) {
+            let first = k;
+            k += piece.len();
+            if piece[0].format.stands_in {
+                continue;
+            }
+            let found = old[at..end]
+                .windows(piece.len())
+                .position(|w| w.iter().zip(piece).all(|(a, b)| *a == b.token));
+            let Some(found) = found else { break };
+            for n in 0..piece.len() {
+                out[new_at + first + n] = Some(old_at + at + found + n)
+            }
+            at += found + piece.len()
+        }
+        at = end
+    }
+}
+/// Compare in full, after Myers. Gives false, with nothing noted, when the
+/// two are too different for that.
+fn align_closely(
+    old: &[Token],
+    new: &[NewToken<'_>],
+    old_at: usize,
+    new_at: usize,
+    all: &mut [Option<usize>],
+) -> bool {
     const MAX_DIFFERENCE: usize = 1500;
     let mut out = vec![None; new.len()];
+    let done = |out: Vec<Option<usize>>, all: &mut [Option<usize>]| {
+        for (to, i) in all[new_at..].iter_mut().zip(out) {
+            *to = i.map(|i| old_at + i)
+        }
+        true
+    };
     let mut head = 0;
     while head < old.len() && head < new.len() && old[head] == new[head].token {
         out[head] = Some(head);
@@ -506,7 +645,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
     let a = &old[head..old.len() - tail];
     let b = &new[head..new.len() - tail];
     if a.is_empty() || b.is_empty() {
-        return out;
+        return done(out, all);
     }
     // Myers' greedy comparison, keeping each step's frontier to walk back.
     let (n, m) = (a.len() as isize, b.len() as isize);
@@ -535,16 +674,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
         }
     }
     if !found {
-        let mut from = 0;
-        for (j, token) in b.iter().enumerate() {
-            if matches!(token.token, Token::Object(_) | Token::End(_)) {
-                if let Some(i) = a[from..].iter().position(|t| *t == token.token) {
-                    out[head + j] = Some(head + from + i);
-                    from += i + 1
-                }
-            }
-        }
-        return out;
+        return false;
     }
     let (mut x, mut y) = (n, m);
     for d in (0..steps.len() as isize).rev() {
@@ -568,7 +698,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
         }
         (x, y) = (px, py)
     }
-    out
+    done(out, all)
 }
 
 /// A fresh paragraph's tokens. An object is one, whatever text stands for it.
@@ -1272,6 +1402,10 @@ impl<'a> Saver<'a> {
                             link_target(self.rels.get(attribute(n, "id")), attribute(n, "anchor"))
                         })
                         .flatten(),
+                    field: match tag {
+                        "fldSimple" => attribute(n, "instr"),
+                        _ => "",
+                    },
                 });
                 debug_assert!(raw.starts_with('<'));
                 let mut inner_path = (**path).clone();
@@ -1398,6 +1532,96 @@ impl<'a> Saver<'a> {
         out
     }
 
+    /// Note the fields and the bookmarks around text that stays or was
+    /// replaced where it stood, to look for them in the saved file.
+    fn keep_track(
+        &mut self,
+        items: &[Item<'_>],
+        wrappers: &[Wrapper<'_>],
+        new: &[NewToken<'_>],
+        home: &[Option<usize>],
+    ) {
+        // What each item is inside: a place in `found`.
+        let mut found: Vec<(Kept, bool)> = vec![];
+        let mut within: Vec<Vec<usize>> = vec![vec![]; items.len()];
+        let mut simple: HashMap<usize, usize> = HashMap::new();
+        for (i, item) in items.iter().enumerate() {
+            for w in item.path.iter().filter(|w| !wrappers[**w].field.is_empty()) {
+                let field = *simple.entry(*w).or_insert_with(|| {
+                    let instruction = wrappers[*w].field.trim().to_owned();
+                    found.push((Kept::Field(instruction, String::new()), false));
+                    found.len() - 1
+                });
+                within[i].push(field)
+            }
+        }
+        // Those that begin and end here.
+        let mut fields: Vec<usize> = vec![];
+        let mut marks: HashMap<&str, usize> = HashMap::new();
+        for (i, item) in items.iter().enumerate() {
+            let around = match item.kind {
+                Kind::Mark(Mark::Begin) => {
+                    fields.push(i);
+                    continue;
+                }
+                Kind::Mark(Mark::End) => fields.pop().map(|begin| {
+                    let mut instruction = String::new();
+                    let mut depth = 0;
+                    for inner in &items[begin..i] {
+                        match inner.kind {
+                            Kind::Mark(Mark::Begin) => depth += 1,
+                            Kind::Mark(Mark::End) => depth -= 1,
+                            Kind::Mark(Mark::Separate) if depth == 1 => break,
+                            Kind::Mark(Mark::Instruction) if depth == 1 => {
+                                instruction.push_str(inner.node.text().unwrap_or_default())
+                            }
+                            _ => (),
+                        }
+                    }
+                    let instruction = instruction.trim().to_owned();
+                    (begin, Kept::Field(instruction, String::new()))
+                }),
+                Kind::Mark(Mark::Start("bookmark")) => {
+                    marks.insert(attribute(item.node, "id"), i);
+                    continue;
+                }
+                Kind::Mark(Mark::Stop("bookmark")) => {
+                    marks.remove(attribute(item.node, "id")).map(|start| {
+                        let name = attribute(items[start].node, "name").to_owned();
+                        (start, Kept::Bookmark(name))
+                    })
+                }
+                _ => continue,
+            };
+            if let Some((start, what)) = around {
+                found.push((what, false));
+                for inner in &mut within[start..i] {
+                    inner.push(found.len() - 1)
+                }
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        for (token, i) in new.iter().zip(home) {
+            let (Token::Char(c, _), Some(i)) = (token.token, *i) else {
+                continue;
+            };
+            for f in &within[i] {
+                let (what, stays) = &mut found[*f];
+                *stays = true;
+                if let Kept::Field(_, text) = what {
+                    if c.is_alphanumeric() && (token.format.stands_in || name(items[i].node) == "t")
+                    {
+                        text.push(c)
+                    }
+                }
+            }
+        }
+        self.kept
+            .extend(found.into_iter().filter(|f| f.1).map(|f| f.0))
+    }
+
     /// Lay the edited text over the source's content. Gives the content of
     /// each paragraph, and what was left over after the last one.
     fn place(
@@ -1446,6 +1670,25 @@ impl<'a> Saver<'a> {
             line: vec![],
             styles: HashMap::new(),
         };
+        // The text of the source that each new token is, or stands in for.
+        let home: Vec<Option<usize>> = new
+            .iter()
+            .zip(&matched)
+            .map(|(t, m)| match (m, t.token) {
+                (Some(m), _) => Some(item_of[*m]),
+                (None, Token::Char(_, run)) if t.format.stands_in => state.runs.get(&run).copied(),
+                _ => None,
+            })
+            .collect();
+        self.keep_track(items, wrappers, new, &home);
+        // What the next of these is inside.
+        let mut inside: Vec<Option<&[usize]>> = vec![None; new.len() + 1];
+        for j in (0..new.len()).rev() {
+            inside[j] = match home[j] {
+                Some(i) => Some(&items[i].path),
+                None => inside[j + 1],
+            }
+        }
         let mut next_mark = 0;
         let mut at = 0;
         let mut j = 0;
@@ -1542,7 +1785,7 @@ impl<'a> Saver<'a> {
                     .get(spot)
                     .copied()
                     .or_else(|| item_of.get(to).copied().filter(|i| *i != usize::MAX));
-                for token in &new[j..k] {
+                for (n, token) in (j..).zip(&new[j..k]) {
                     if first.is_some() {
                         while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
                             if *i > own {
@@ -1552,7 +1795,15 @@ impl<'a> Saver<'a> {
                             spot += 1;
                         }
                     }
-                    state.insert(self, token, after)?
+                    // A mark that comes next is in what it is in; text further
+                    // on that took the place of other text, in what that was.
+                    let next = (n + 1..k)
+                        .any(|n| home[n].is_some())
+                        .then_some(inside[n + 1])
+                        .flatten()
+                        .or_else(|| after.map(|i| &items[i].path[..]))
+                        .unwrap_or(&[]);
+                    state.insert(self, token, next)?
                 }
             }
             for i in &gap[spot..] {
@@ -2284,11 +2535,16 @@ impl<'a> Placing<'_, 'a> {
         })
     }
     /// The wrappers for text that has this link, starting from a path.
-    fn around(&self, saver: &mut Saver<'a>, path: &[usize], link: Option<&str>) -> Vec<Around> {
+    fn around(
+        &self,
+        saver: &mut Saver<'a>,
+        path: &[usize],
+        link: Option<&Arc<str>>,
+    ) -> Vec<Around> {
         let linked = path
             .iter()
             .position(|i| self.wrappers[*i].tag == "hyperlink");
-        let has = linked.and_then(|at| self.wrappers[path[at]].link.as_deref());
+        let has = linked.and_then(|at| self.wrappers[path[at]].link.as_ref());
         if has == link {
             return Self::source(path);
         }
@@ -2301,7 +2557,7 @@ impl<'a> Placing<'_, 'a> {
             tag != "hyperlink" && reopens(tag)
         }));
         let mut out = Self::source(&kept);
-        if let Some(url) = link.filter(|url| is_safe_link(url)) {
+        if let Some(url) = link.filter(|url| writes_link(url, &saver.known)) {
             // A tracked change holds text only: the link goes around it.
             let at = kept
                 .iter()
@@ -2342,7 +2598,7 @@ impl<'a> Placing<'_, 'a> {
         let around = if object {
             Self::source(&item.path)
         } else {
-            self.around(saver, &item.path, want.link.as_deref())
+            self.around(saver, &item.path, want.link.as_ref())
         };
         let run = item.run.map(|r| (Some(r.range().start), properties));
         if object || item.len == 1 {
@@ -2386,12 +2642,7 @@ impl<'a> Placing<'_, 'a> {
         Ok(())
     }
     /// New text. It takes the run of the text it was typed beside.
-    fn insert(
-        &mut self,
-        saver: &mut Saver<'a>,
-        new: &NewToken<'a>,
-        next: Option<usize>,
-    ) -> Result<()> {
+    fn insert(&mut self, saver: &mut Saver<'a>, new: &NewToken<'a>, after: &[usize]) -> Result<()> {
         let c = match new.token {
             Token::End(_) => {
                 self.end();
@@ -2450,10 +2701,11 @@ impl<'a> Placing<'_, 'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let after: &[usize] = next.map_or(&[], |i| &self.items[i].path);
         let shared = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        // What took the place of other text stays inside all that text was in.
+        let stands_in = new.format.stands_in && home.is_some();
         let mut path = match home {
-            Some(h) if *h.path == before || *h.path == after => (*h.path).clone(),
+            Some(h) if stands_in || *h.path == before || *h.path == after => (*h.path).clone(),
             _ => before[..shared].to_vec(),
         };
         // Typed text that reads as inserted is an insertion of its own: of
@@ -2467,7 +2719,13 @@ impl<'a> Placing<'_, 'a> {
         if let Some(at) = in_ins {
             mine &= path[at..].iter().all(|w| reopens(self.wrappers[*w].tag));
         }
-        if let Some(cut) = path.iter().enumerate().position(|(i, w)| {
+        if stands_in {
+            path.retain(|w| match self.wrappers[*w].tag {
+                "del" | "moveFrom" => false,
+                "ins" | "moveTo" => !mine,
+                _ => true,
+            })
+        } else if let Some(cut) = path.iter().enumerate().position(|(i, w)| {
             match self.wrappers[*w].tag {
                 // A field would take it away, and it was not deleted.
                 "fldSimple" => i >= shared,
@@ -2478,7 +2736,7 @@ impl<'a> Placing<'_, 'a> {
         }) {
             path.truncate(cut)
         }
-        let mut around = self.around(saver, &path, new.format.link.as_deref());
+        let mut around = self.around(saver, &path, new.format.link.as_ref());
         if mine {
             let who = new
                 .format
@@ -2930,6 +3188,8 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         reopened: HashSet::new(),
         edits: vec![],
         links: vec![],
+        known: links_of(&read),
+        kept: vec![],
         lists: vec![],
         abstracts: String::new(),
         numbers: String::new(),
@@ -3025,6 +3285,8 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     let Saver {
         edits,
         links,
+        known,
+        kept,
         abstracts,
         numbers,
         styles,
@@ -3042,7 +3304,8 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         ..Default::default()
     };
     match roxmltree::Document::parse_with_options(&main, limited) {
-        Ok(_) => (),
+        Ok(tree) if has_kept(&tree, kept) => (),
+        Ok(_) => return Err("the saved file would not read back as the edited document"),
         Err(roxmltree::Error::NodesLimitReached) => {
             return Err("serialized document.xml exceeds reader XML node limit")
         }
@@ -3148,13 +3411,82 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
     if reopened.incomplete() {
         return Err("serialized docx exceeds reader budgets");
     }
-    if outline(&reopened, false) != outline(doc, true)
+    if outline(&reopened, false, &known) != outline(doc, true, &known)
         || reopened.sections.len() != doc.sections.len()
         || side(&reopened) != side(doc)
     {
         return Err("the saved file would not read back as the edited document");
     }
     Ok(bytes)
+}
+
+/// Whether a saved text has these fields, each around the letters it shows,
+/// and these bookmarks.
+fn has_kept(tree: &roxmltree::Document<'_>, kept: Vec<Kept>) -> bool {
+    if kept.is_empty() {
+        return true;
+    }
+    let mut names: HashSet<&str> = HashSet::new();
+    let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+    let mut add = |instruction: &str, text: String| {
+        let same = fields.entry(instruction.trim().to_owned()).or_default();
+        same.push(text)
+    };
+    // The instruction, whether the result has begun, and the result.
+    let mut open: Vec<(String, bool, String)> = vec![];
+    for n in tree.descendants().filter(|n| n.is_element()) {
+        match name(n) {
+            "bookmarkStart" => {
+                names.insert(attribute(n, "name"));
+            }
+            "fldSimple" => {
+                let text = n
+                    .descendants()
+                    .filter(|t| name(*t) == "t")
+                    .filter_map(|t| t.text())
+                    .collect();
+                add(attribute(n, "instr"), text)
+            }
+            "fldChar" => match attribute(n, "fldCharType") {
+                "begin" => open.push(Default::default()),
+                "separate" => {
+                    if let Some(field) = open.last_mut() {
+                        field.1 = true
+                    }
+                }
+                _ => {
+                    if let Some((instruction, _, text)) = open.pop() {
+                        add(&instruction, text)
+                    }
+                }
+            },
+            "instrText" | "delInstrText" => {
+                if let Some(field) = open.last_mut() {
+                    field.0.push_str(n.text().unwrap_or_default())
+                }
+            }
+            "t" | "delText" => {
+                for field in &mut open {
+                    field.2.push_str(n.text().unwrap_or_default())
+                }
+            }
+            _ => (),
+        }
+    }
+    // The file may show more than is known here, such as a page number.
+    let shows = |have: &str, want: &str| {
+        let mut have = have.chars();
+        want.chars().all(|c| have.any(|h| h == c))
+    };
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    kept.into_iter().all(|kept| match kept {
+        Kept::Bookmark(name) => names.contains(&*name),
+        Kept::Field(instruction, text) => fields.get(&instruction).is_some_and(|all| {
+            let count = seen.entry(instruction).or_default();
+            *count += 1;
+            *count <= all.len() && all.iter().any(|have| shows(have, &text))
+        }),
+    })
 }
 
 /// Edits without those inside a range that another one replaces.

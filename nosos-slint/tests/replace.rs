@@ -105,7 +105,7 @@ fn all_matches_are_one_step_and_the_notice_counts_them() {
     assert!(text(&editor).starts_with("dog Dog DOG cats\n"));
     assert_eq!(
         ui.get_notice(),
-        "3 matches were replaced. 1 match can't be edited here, such as text in a header, a note or a comment."
+        "3 matches were replaced. 1 match can't be edited here, such as text in a header, a note or a comment, or text deleted in review."
     );
     send(&ui, "undo");
     assert!(text(&editor).starts_with("cat Cat CAT cats\n"));
@@ -265,4 +265,113 @@ fn a_field_and_a_bookmark_around_a_whole_match_stay() {
     })
     .collect();
     assert_eq!(order.len(), 9, "{xml}");
+}
+
+/// `package`, with one more relationship: rId900, an external hyperlink.
+fn package_with_link(body: &str, target: &str) -> Vec<u8> {
+    let source = package(body);
+    let mut source = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..source.len() {
+        let mut part = source.by_index(i).unwrap();
+        let name = part.name().unwrap().into_owned();
+        let mut data = vec![];
+        part.read_to_end(&mut data).unwrap();
+        if name == "word/_rels/document.xml.rels" {
+            data = String::from_utf8(data)
+                .unwrap()
+                .replace(
+                    "</Relationships>",
+                    &format!(
+                        r#"<Relationship Id="rId900" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="{target}" TargetMode="External"/></Relationships>"#
+                    ),
+                )
+                .into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+fn replaced(source: &[u8], find: &str, with: &str) -> String {
+    let (ui, editor) = show(EditSession::open(source).unwrap());
+    ui.set_finding(true);
+    ui.set_find_text(find.into());
+    ui.set_replace_text(with.into());
+    send(&ui, "replace-all");
+    body_of(&write_docx(editor.borrow().session().document()).unwrap())
+}
+
+#[test]
+fn a_link_inside_the_document_stays_when_all_its_text_is_replaced() {
+    let xml = replaced(
+        &package(
+            r#"<w:p><w:bookmarkStart w:id="1" w:name="place"/><w:bookmarkEnd w:id="1"/><w:r><w:t xml:space="preserve">see </w:t></w:r><w:hyperlink w:anchor="place" w:tooltip="Go"><w:r><w:t>cat</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#,
+        ),
+        "cat",
+        "lion",
+    );
+    assert!(xml.contains(r#"w:anchor="place""#), "{xml}");
+    assert!(xml.contains(r#"w:tooltip="Go""#), "{xml}");
+}
+
+#[test]
+fn a_link_to_a_file_stays_when_all_its_text_is_replaced() {
+    for target in [
+        "file:///C:/work/budget.xlsx",
+        "budget.xlsx",
+        "tel:+96512345",
+    ] {
+        let xml = replaced(
+            &package_with_link(
+                r#"<w:p><w:r><w:t xml:space="preserve">see </w:t></w:r><w:hyperlink xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId900"><w:r><w:t>cat</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#,
+                target,
+            ),
+            "cat",
+            "lion",
+        );
+        assert!(xml.contains("rId900"), "{target}: {xml}");
+    }
+}
+
+#[test]
+fn a_simple_field_keeps_the_text_replaced_in_it() {
+    for words in ["cat", "cat corp"] {
+        let xml = replaced(
+            &package(&format!(
+                r#"<w:p><w:r><w:t xml:space="preserve">by </w:t></w:r><w:fldSimple w:instr=" DOCPROPERTY Company "><w:r><w:t>{words}</w:t></w:r></w:fldSimple><w:r><w:t xml:space="preserve"> now</w:t></w:r></w:p>"#
+            )),
+            "cat",
+            "lion",
+        );
+        let inside = xml
+            .split("<w:fldSimple")
+            .nth(1)
+            .and_then(|x| x.split("</w:fldSimple>").next())
+            .unwrap_or_default();
+        assert!(inside.contains("lion"), "{words}: {xml}");
+    }
+}
+
+#[test]
+fn many_matches_in_one_paragraph_leave_other_fields_and_bookmarks_alone() {
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let many = "supplier, ".repeat(120);
+    let body = [
+        "<w:p>",
+        &run(&many),
+        r#"<w:bookmarkStart w:id="1" w:name="Price"/>"#,
+        &run("ninety"),
+        r#"<w:bookmarkEnd w:id="1"/>"#,
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF Price </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        &run("ninety"),
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#,
+        &run(&many),
+        "</w:p>",
+    ]
+    .concat();
+    let xml = replaced(&package(&body), "supplier", "xxxxxxxx");
+    assert!(xml.contains(r#"w:name="Price""#), "{xml}");
+    assert!(xml.contains(" REF Price "), "{xml}");
 }
