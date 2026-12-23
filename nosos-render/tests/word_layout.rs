@@ -352,3 +352,293 @@ fn omitted_spacing_matches_explicit_zero_after() {
     };
     assert_eq!(step(""), step(r#"<w:pPr><w:spacing w:after="0"/></w:pPr>"#));
 }
+
+fn invoice() -> Vec<u8> {
+    docx_parts(&[("word/document.xml", include_str!("tabs/document.xml"))])
+}
+
+#[test]
+fn aligned_tabs_keep_amounts_on_one_line_in_both_directions() {
+    let pages = layout(&parse(&invoice()).unwrap()).unwrap();
+    let page = &pages[0];
+    for (index, stop) in [
+        (0, 296.),
+        (1, 196.),
+        (2, 216.),
+        (4, 64.),
+        (5, 164.),
+        (6, 144.),
+    ] {
+        let row = &page.lines[index];
+        let glyphs = &row.line.glyphs;
+        let digits: Vec<_> = glyphs
+            .iter()
+            .filter(|g| {
+                page.text[row.start + g.byte - row.line.range.start..]
+                    .starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            })
+            .collect();
+        assert_eq!(digits.len(), 7, "row {index}");
+        let left = digits[0].x;
+        let right = digits[6].x + digits[6].advance;
+        let anchor = row.bounds.x
+            + match index {
+                0 => right,
+                4 => left,
+                1 | 5 => (left + right) * 0.5,
+                _ => digits[4].x,
+            };
+        assert!((anchor - stop).abs() < 0.5, "row {index} at {anchor}");
+    }
+    for x in [236., 124.] {
+        assert!(page.items.iter().any(
+            |item| matches!(item,nosos_core::Item::Line(a,b,_) if (a[0]-x).abs()<0.1 && a[0]==b[0])
+        ));
+    }
+    assert_eq!(
+        page.items
+            .iter()
+            .filter(|i| matches!(i, nosos_core::Item::Leader(..)))
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn exact_and_minimum_line_heights_are_distinct() {
+    for (rule, exact) in [("exact", true), ("atLeast", false)] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="200" w:lineRule="{rule}"/></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>A</w:t><w:br/><w:t>B</w:t></w:r></w:p>"#
+        );
+        let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let lines = &pages[0].lines;
+        let step = lines[1].bounds.y - lines[0].bounds.y;
+        if exact {
+            assert_eq!(step, 10.)
+        } else {
+            assert!(step >= 20.)
+        }
+    }
+}
+
+#[test]
+fn keep_source_tab_and_spacing_xml() {
+    use nosos_core::{
+        edit::{DocPos, EditSession},
+        write::write_docx,
+    };
+    let bytes = invoice();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    assert_eq!(bytes, write_docx(edit.document()).unwrap());
+    edit.insert_text(DocPos::new(0, 0), "X", None, false)
+        .unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(saved)).unwrap();
+    let xml = std::io::read_to_string(archive.by_name("word/document.xml").unwrap()).unwrap();
+    for props in include_str!("tabs/document.xml").split("<w:pPr>").skip(1) {
+        assert!(xml.contains(props.split("</w:pPr>").next().unwrap()));
+    }
+}
+
+#[test]
+fn render_invoice_at_double_scale() {
+    let Some(path) = std::env::var_os("NOSOS_TAB_IMAGE") else {
+        return;
+    };
+    let pages = layout(&parse(&invoice()).unwrap()).unwrap();
+    let after =
+        nosos_render::render_checked(&pages[0], 2., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap;
+    after.save_png(&path).unwrap();
+    let before = tiny_skia::Pixmap::load_png("tests/tabs/before.png").unwrap();
+    let word = tiny_skia::Pixmap::load_png("tests/tabs/word.png").unwrap();
+    let mut strip = tiny_skia::Pixmap::new(after.width() * 3, after.height()).unwrap();
+    for (i, image) in [&before, &after, &word].into_iter().enumerate() {
+        assert_eq!(
+            (image.width(), image.height()),
+            (after.width(), after.height())
+        );
+        strip.draw_pixmap(
+            i as i32 * after.width() as i32,
+            0,
+            image.as_ref(),
+            &Default::default(),
+            Default::default(),
+            None,
+        );
+    }
+    strip
+        .save_png(std::path::Path::new(&path).with_file_name("before-after-word-2x.png"))
+        .unwrap();
+}
+
+#[test]
+fn a_bar_does_not_advance_the_text_or_consume_a_tab() {
+    let body = r#"<w:p><w:pPr><w:tabs><w:tab w:val="bar" w:pos="800"/><w:tab w:val="right" w:pos="2000"/><w:tab w:val="center" w:pos="4000"/></w:tabs></w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t><w:tab/><w:t>C</w:t></w:r></w:p>"#;
+    let pages = layout(&parse(&docx(body)).unwrap()).unwrap();
+    let line = &pages[0].lines[0].line;
+    let b = &line.glyphs[2];
+    let c = &line.glyphs[4];
+    assert!((b.x + b.advance - 100.).abs() < 0.1);
+    assert!((c.x + c.advance / 2. - 200.).abs() < 0.1);
+    assert!(line.carets.windows(2).all(|w| w[0].x <= w[1].x));
+}
+
+#[test]
+fn decimal_tabs_skip_grouping_separators() {
+    for amount in ["1,234.56", "1.234,56", "1234٫56"] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="decimal" w:pos="3600"/></w:tabs></w:pPr><w:r><w:t>Total</w:t><w:tab/><w:t>{amount}</w:t></w:r></w:p>"#
+        );
+        let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let glyphs = &pages[0].lines[0].line.glyphs;
+        assert!((glyphs[glyphs.len() - 3].x - 180.).abs() < 0.1, "{amount}");
+    }
+}
+
+#[test]
+fn adjacent_tab_fields_remain_distinct() {
+    for bidi in ["", "<w:bidi/>"] {
+        for kind in ["right", "center", "decimal"] {
+            for (a, b) in [("1234567890", "9876543210"), ("Order total", "$125,500.00")] {
+                let body = format!(
+                    r#"<w:p><w:pPr><w:tabs><w:tab w:val="{kind}" w:pos="1800"/></w:tabs>{bidi}</w:pPr><w:r><w:t>{a}</w:t><w:tab/><w:t>{b}</w:t></w:r></w:p>"#
+                );
+                let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+                let line = &pages[0].lines[0].line;
+                let tab = line.glyphs.iter().find(|g| g.byte == a.len()).unwrap();
+                assert!(tab.advance >= 2., "{bidi} {kind} {a} {b}");
+            }
+        }
+    }
+}
+
+#[test]
+fn tight_tab_leaders_leave_a_rendered_space_in_both_directions() {
+    let mut body = String::new();
+    for bidi in ["", "<w:bidi/>"] {
+        for kind in ["right", "center", "decimal"] {
+            for leader in ["dot", "hyphen"] {
+                body.push_str(&format!(
+                    r#"<w:p><w:pPr><w:tabs><w:tab w:val="{kind}" w:pos="1600" w:leader="{leader}"/></w:tabs>{bidi}</w:pPr><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>556600</w:t><w:tab/><w:t>9876543210.1234567890</w:t></w:r></w:p>"#
+                ));
+            }
+        }
+    }
+    body.push_str(r#"<w:p><w:r><w:rPr><w:sz w:val="32"/></w:rPr><w:t>1 2</w:t></w:r></w:p>"#);
+    let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+    let page = &pages[0];
+    assert_eq!(page.lines.len(), 13);
+    let space = page.lines[12]
+        .line
+        .glyphs
+        .iter()
+        .find(|g| g.byte == 1)
+        .unwrap()
+        .advance;
+    let pix = nosos_render::render_checked(page, 4., &std::sync::atomic::AtomicBool::new(false))
+        .unwrap()
+        .pixmap;
+    for (i, row) in page.lines[..12].iter().enumerate() {
+        let tab = row.line.glyphs.iter().find(|g| g.byte == 6).unwrap();
+        assert!(
+            tab.advance + 0.001 >= space,
+            "row {i}: {} < {space}",
+            tab.advance
+        );
+        let left = (row.bounds.x + tab.x) * 4.;
+        let right = left + tab.advance * 4.;
+        let top = row.bounds.y * 4.;
+        let bottom = top + row.bounds.h * 4.;
+        for x in left.ceil() as u32..right.floor() as u32 {
+            for y in top.ceil() as u32..bottom.floor() as u32 {
+                assert!(
+                    pix.pixel(x, y).unwrap().red() > 240,
+                    "ink in row {i} at {x},{y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn leaders_start_at_three_complete_marks() {
+    for (leader, threshold) in [("dot", 8.7), ("hyphen", 11.9)] {
+        let body = format!(
+            r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="3000" w:leader="{leader}"/></w:tabs></w:pPr><w:r><w:t>1</w:t><w:tab/><w:t>2</w:t></w:r></w:p>"#
+        );
+        let mut pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        let page = &mut pages[0];
+        page.items
+            .retain(|item| matches!(item, nosos_core::Item::Leader(..)));
+        assert_eq!(page.items.len(), 1);
+        for (width, expected) in [(threshold - 0.05, 0), (threshold + 0.05, 3)] {
+            if let nosos_core::Item::Leader(gap, _, _, _) = &mut page.items[0] {
+                gap.end = gap.start + width;
+            }
+            let pix =
+                nosos_render::render_checked(page, 2., &std::sync::atomic::AtomicBool::new(false))
+                    .unwrap()
+                    .pixmap;
+            let mut ink = false;
+            let mut marks = 0;
+            for x in 0..pix.width() {
+                let drawn = (0..pix.height()).any(|y| pix.pixel(x, y).unwrap().red() < 240);
+                if drawn && !ink {
+                    marks += 1;
+                }
+                ink = drawn;
+            }
+            assert_eq!(marks, expected, "{leader} at {width}");
+        }
+    }
+}
+
+#[test]
+fn long_dotted_index_keeps_every_entry() {
+    let body=(0..3200).map(|i|format!(r#"<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="8400" w:leader="dot"/></w:tabs></w:pPr><w:r><w:t>Entry {i}</w:t><w:tab/><w:t>123</w:t></w:r></w:p>"#)).collect::<String>();
+    let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+    assert!(pages.iter().all(|p| !p.truncated));
+    assert_eq!(
+        pages
+            .iter()
+            .map(|p| p.text.matches("Entry ").count())
+            .sum::<usize>(),
+        3200
+    );
+    assert!(pages.last().unwrap().text.contains("Entry 3199"));
+}
+
+#[test]
+fn a_passed_stop_is_skipped_and_a_grouped_integer_ends_at_the_decimal_stop() {
+    for bidi in ["", "<w:bidi/>"] {
+        for stops in [
+            r#"<w:tab w:val="right" w:pos="400"/><w:tab w:val="right" w:pos="4000"/>"#,
+            r#"<w:tab w:val="decimal" w:pos="4000"/>"#,
+        ] {
+            let body = format!(
+                r#"<w:p><w:pPr><w:tabs>{stops}</w:tabs>{bidi}</w:pPr><w:r><w:t>1234567890</w:t><w:tab/><w:t>1,234</w:t></w:r></w:p>"#
+            );
+            let page = &layout(&parse(&docx(&body)).unwrap()).unwrap()[0];
+            let row = &page.lines[0];
+            let amount: Vec<_> = row.line.glyphs.iter().filter(|g| g.byte > 10).collect();
+            let end = amount.last().unwrap();
+            let rtl = !bidi.is_empty();
+            let edge = if rtl && stops.contains("right") {
+                amount[0].x
+            } else {
+                end.x + end.advance
+            };
+            let expected = if rtl {
+                page.width - 54. - 200.
+            } else {
+                54. + 200.
+            };
+            assert!(
+                (row.bounds.x + edge - expected).abs() < 0.5,
+                "{bidi} {stops}"
+            );
+        }
+    }
+}

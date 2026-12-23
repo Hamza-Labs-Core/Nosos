@@ -49,6 +49,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -j 4
       - run: cargo test --release --locked -j 4
+      - name: Compare invoice tabs and line spacing with Word at 2x
+        if: runner.os == 'Linux'
+        env:
+          NOSOS_TAB_IMAGE: ${{ runner.temp }}/after-2x.png
+        run: cargo test --release --locked -j 2 -p nosos-render --test word_layout render_invoice_at_double_scale
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: runner.os == 'Linux'
+        with:
+          name: tabs-before-after-word-2x
+          path: ${{ runner.temp }}/before-after-word-2x.png
+          if-no-files-found: error
       - name: Render website samples at 1x and 2x
         if: runner.os == 'Linux'
         env:
