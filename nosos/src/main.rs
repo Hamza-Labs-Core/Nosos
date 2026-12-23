@@ -542,7 +542,8 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     let names = |app: &Opened| {
         let recent = app.window.global::<RecentFiles>();
         recent.invoke_refresh();
-        let names = recent.get_files().iter().map(|file| file.name.to_string());
+        let files = recent.get_files();
+        let names = files.iter().map(|file| file.name.to_string());
         names.collect::<Vec<_>>()
     };
     // Waits for the disk to say whether the file is there.
