@@ -30,6 +30,7 @@ The list holds the paths of the files and nothing from inside them. It stays on 
 
 - If the window still shows the blank document and you have not typed anything, the file opens in this window.
 - If the window already holds a document, or you have typed in it, the file opens in a new window. The first window stays as it was.
+- If you choose the file that is already open in this window, nothing changes.
 - If you choose several files, each one gets its own window.
 
 ## If the file does not open
