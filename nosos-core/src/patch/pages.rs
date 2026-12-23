@@ -606,7 +606,7 @@ fn even_pages(data: &[u8], on: bool) -> Result<String> {
     let at = root
         .children()
         .filter(|n| BEFORE_EVEN.contains(&name(*n)))
-        .last()
+        .next_back()
         .map_or(root.range().start + element_head(own), |n| n.range().end);
     Ok(splice(raw, vec![(at..at, wanted)]))
 }
