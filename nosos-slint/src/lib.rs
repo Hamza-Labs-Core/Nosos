@@ -9,6 +9,7 @@ mod matching;
 mod photo;
 pub mod plural;
 mod recovery;
+pub mod reopen;
 mod settings;
 pub mod update;
 pub use editor::{Desktop, EditorController};
