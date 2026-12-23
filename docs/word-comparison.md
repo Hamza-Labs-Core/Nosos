@@ -64,6 +64,7 @@ or more.
 |---|---|---|---|---|---|
 | Align, justify | All four, following the direction of the paragraph. Arabic is justified by kashida | Shortcuts (Ctrl+L, E, R, J) | Medium | S | T `hit_test_format_and_navigate_across_pages_and_table_cells`, `justified_line_is_flush`, `kashida_report_golden_paragraph` |
 | Line spacing | Six steps | Exact values, space before and after | Medium | S | R |
+| Space between paragraphs | Drawn as in Word: the larger of the space after one and before the next, or both where the file asks for that, and none between paragraphs of one style that say so. In cells, headers and notes too | Changing it | Medium | S | T `paragraphs_stand_where_word_puts_them` (drawing); the rest R |
 | Indents | Drawn as the file has them | Any way to change them | High | S | T `indentation_applied` (drawing); the rest R |
 | Headings | Levels 1 to 6. Enter after a heading starts body text | The text does not take the look of a heading until the file is opened again | High | M | T `heading_enter_resets_heading_and_table_and_page_break_work`; the look R |
 | The file's own styles | Drawn | A list to pick from, changing a style, making one from the selection | High | L | T `inheritance_review_and_links` (drawing); the rest R |
@@ -86,7 +87,7 @@ or more.
 | Type in cells | One plain line in each; Tab goes to the next, in reading order also in Arabic | Paragraphs, lists and pictures in a cell; Tab at the end adding a row | High | L | T `tab_visits_wrapped_cells_in_logical_order_in_both_directions` |
 | Add, delete and move rows and columns | Nothing | All of it | High | M | R |
 | Merge and split cells | Drawn | Doing it | Medium | M | T `merged_paginated_table` (drawing); the rest R |
-| Column widths, borders, shading | Drawn, with the header row and bands of the table's style. Every line has one width | Changing them, with the mouse too, and lines of the file's width | High | M | T `table_without_borders_has_no_lines`, `a_table_style_shades_its_header_and_bands` (drawing); the rest R |
+| Column widths, borders, shading | Drawn, with the header row and bands of the table's style, and lines of the file's width, double ones too | Changing them, with the mouse too | High | M | T `table_without_borders_has_no_lines`, `table_lines_have_the_width_and_kind_of_the_file`, `a_table_style_shades_its_header_and_bands` (drawing); the rest R |
 | Right-to-left tables | Drawn mirrored | A button for the direction of the table | Medium | S | T `bidi_visual_table_is_mirrored` |
 
 ## Pictures and objects
