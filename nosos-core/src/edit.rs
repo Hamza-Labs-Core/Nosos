@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reversible rich-text document editing session (`EditSession`), addressing, and undo/redo journal.
-use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Section};
+use crate::{
+    Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Section,
+};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -215,6 +217,7 @@ impl ParaFormatPatch {
             }
         }
         if let Some(sp) = self.spacing {
+            let old = f.spacing;
             for (i, val) in sp.iter().enumerate() {
                 if let Some(v) = val {
                     if v.is_finite() {
@@ -226,6 +229,10 @@ impl ParaFormatPatch {
                     }
                 } else {
                     f.spacing[i] = None;
+                }
+                // A value that was set goes before the automatic one.
+                if i < 2 && f.spacing[i] != old[i] {
+                    f.auto_spacing[i] = false
                 }
             }
         }
@@ -2124,7 +2131,12 @@ impl EditSession {
                     span: 1,
                     rows: 1,
                     border: Some([180, 180, 180]),
-                    sides: [Some([180, 180, 180]); 4],
+                    sides: [Some(Border {
+                        color: [180, 180, 180],
+                        width: 0.5,
+                        space: 0.,
+                        style: BorderStyle::Single,
+                    }); 4],
                     paragraphs: vec![Paragraph {
                         format: pf,
                         runs: Vec::new(),

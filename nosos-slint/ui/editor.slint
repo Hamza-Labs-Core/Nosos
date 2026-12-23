@@ -31,12 +31,12 @@ struct Palette {
 }
 
 // A labelled choice: a row of a drop-down menu, or a file type in the
-// export dialog. Commands of the ribbon, panes and status bar are icons.
+// export dialog. Commands of the title bar, ribbon, panes and status bar are
+// icons, and the tooltip of each is its name alone.
 component Action inherits Rectangle {
     in property <Palette> p;
     in property <string> label;
     in property <string> kind;
-    in property <bool> disclosure;
     in property <bool> active;
     callback clicked();
     accessible-role: button;
@@ -48,18 +48,10 @@ component Action inherits Rectangle {
     border-width: kind == "ghost" ? 1px : 0px;
     border-radius: Tokens.radius;
     Text {
-        x: root.disclosure && Tokens.rtl ? 16px : 0px;
-        width: parent.width - (root.disclosure ? 16px : 0px);
         text: root.label; color: root.ink;
         font-size: 12.5px;
         font-weight: root.active ? 600 : 500;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
-    }
-    if root.disclosure: Glyph {
-        width: 12px; height: 12px;
-        x: Tokens.rtl ? 6px : parent.width - 18px;
-        y: (parent.height - self.height) / 2;
-        commands: IconPaths.chevron-down; stroke: root.ink; stroke-width: 2px;
     }
     FocusScope {
         focus-on-click: false;
@@ -99,16 +91,17 @@ component Pick inherits Rectangle {
         x: root.rtl ? 6px : parent.width - 15px; y: 12px; width: 9px; height: 6px;
         commands: "M1 1 L4.5 4.5 L8 1"; stroke: root.p.icon; stroke-width: 1.4px;
     }
-    FocusScope {
+    scope := FocusScope {
         focus-on-click: false;
         key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { root.open-menu(); return accept; }
+            if e.text == Key.Return || e.text == " " { tip.hide(); root.open-menu(); return accept; }
+            if e.text == Key.Escape && tip.dismiss() { return accept; }
             return reject;
         }
         Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: Tokens.radius; }
     }
     tap := TouchArea { mouse-cursor: pointer; clicked => { root.open-menu(); } }
-    Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; }
+    tip := Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; focused: scope.has-focus; }
     popup := PopupWindow {
         x: 0px; y: root.height + 2px;
         width: root.width; height: 6px + root.choices.length * 30px;
@@ -561,13 +554,13 @@ export component DocumentEditor inherits Rectangle {
                 value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
             }
             for tool[i] in [
-                {id:"bold",on:root.state.bold,icon:FormatIcons.bold,keys:"Ctrl+B"},
-                {id:"italic",on:root.state.italic,icon:FormatIcons.italic,keys:"Ctrl+I"},
-                {id:"underline",on:root.state.underline,icon:FormatIcons.underline,keys:"Ctrl+U"}
+                {id:"bold",on:root.state.bold,icon:FormatIcons.bold},
+                {id:"italic",on:root.state.italic,icon:FormatIcons.italic},
+                {id:"underline",on:root.state.underline,icon:FormatIcons.underline}
             ]: IconButton {
                 x: root.at(320px + i * 36px,self.width); y: 8px;
                 enabled: !root.update-installing;
-                icon: tool.icon; checked: tool.on; shortcut: tool.keys;
+                icon: tool.icon; checked: tool.on;
                 text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
@@ -591,15 +584,14 @@ export component DocumentEditor inherits Rectangle {
                 text: root.direction-label(i); checked: root.state.rtl == (i == 0);
                 clicked => { root.dispatch(tool,""); }
             }
-            Action {
-                x: root.at(424px,self.width); y: 8px; width: 68px; height: 30px;
-                disclosure: true; p: root.p;
-                label: root.ar ? "المزيد" : "More"; active: root.more-open;
+            IconButton {
+                x: root.at(428px,self.width); y: 8px;
+                icon: NososIcons.more; text: root.ar ? "المزيد" : "More"; checked: root.more-open;
                 clicked => { root.more-open = !root.more-open; }
             }
-            IconLabelButton {
-                x: root.at(root.width - self.width - 14px,self.width); y: 8px; size: 30px;
-                icon: AppIcons.export; label: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
+            IconButton {
+                x: root.at(root.width - self.width - 14px,self.width); y: 8px;
+                icon: AppIcons.export; text: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
                 clicked => { root.dispatch("export",""); }
             }
             Rectangle {
@@ -609,7 +601,6 @@ export component DocumentEditor inherits Rectangle {
                     icon: i == 0 ? EditIcons.undo : EditIcons.redo; directional: true;
                     enabled: !root.update-installing && (i == 0 ? root.state.undo || root.composing : root.state.redo && !root.composing);
                     text: i == 0 ? (root.ar ? "تراجع" : "Undo") : (root.ar ? "إعادة" : "Redo");
-                    shortcut: i == 0 ? "Ctrl+Z" : "Ctrl+Y";
                     clicked => { root.dispatch(tool,""); }
                 }
                 Pick {
@@ -643,7 +634,7 @@ export component DocumentEditor inherits Rectangle {
                 IconButton {
                     x: root.at(382px,self.width); y: 8px;
                     enabled: !root.update-installing;
-                    icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break"; shortcut: "Ctrl+Enter";
+                    icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
                 IconButton {
@@ -656,18 +647,18 @@ export component DocumentEditor inherits Rectangle {
                 IconButton {
                     x: root.at(460px,self.width); y: 8px;
                     enabled: !root.update-installing;
-                    icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as"; shortcut: "Ctrl+Shift+S";
+                    icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
                 }
                 for tool[i] in [
-                    {id:"open",icon:NososIcons.open,keys:"Ctrl+O"},
-                    {id:"find",icon:NososIcons.find,keys:"Ctrl+F"},
-                    {id:"fit",icon:NososIcons.fit-width,keys:""},
-                    {id:"about",icon:AppIcons.info,keys:""}
+                    {id:"open",icon:NososIcons.open},
+                    {id:"find",icon:NososIcons.find},
+                    {id:"fit",icon:NososIcons.fit-width},
+                    {id:"about",icon:AppIcons.info}
                 ]: IconButton {
                     x: root.at(504px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
-                    icon: tool.icon; shortcut: tool.keys;
+                    icon: tool.icon;
                     text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
@@ -1006,13 +997,13 @@ export component DocumentEditor inherits Rectangle {
                         clicked => { find-bar.run("replace-all"); }
                     }
                     for tool[i] in [
-                        {id:"find-previous",icon:EditIcons.move-up,keys:"Shift+F3"},
-                        {id:"find-next",icon:EditIcons.move-down,keys:"F3"},
-                        {id:"find-close",icon:AppIcons.close,keys:"Esc"}
+                        {id:"find-previous",icon:EditIcons.move-up},
+                        {id:"find-next",icon:EditIcons.move-down},
+                        {id:"find-close",icon:AppIcons.close}
                     ]: IconButton {
                         x: find-bar.place(find-bar.width - 102px + i * 32px,self.width); y: 7px;
                         enabled: !root.update-installing;
-                        icon: tool.icon; shortcut: tool.keys;
+                        icon: tool.icon;
                         text: root.ar ? ["النتيجة السابقة","النتيجة التالية","إغلاق البحث"][i] : ["Previous match","Next match","Close the search"][i];
                         clicked => { root.dispatch(tool.id,""); }
                     }
@@ -1239,29 +1230,26 @@ export component DocumentEditor inherits Rectangle {
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
-            // The main action keeps its label; the others are icons.
+            // The buttons of a dialog keep their words.
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
                 private property <bool> opens: root.dialog == "link" || root.dialog == "open";
                 icon: box.recover ? EditIcons.undo : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
                 label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
                     root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
-                shortcut: box.asks ? "" : "Enter";
                 clicked => {
                     root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }
             }
-            cancel := IconButton {
+            cancel := IconLabelButton {
                 size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-                icon: AppIcons.close; text: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
-                // Esc reaches the dialog while the document has the focus.
-                shortcut: box.asks ? "Esc" : "";
+                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
                 clicked => { root.dispatch("cancel",""); }
             }
-            if box.asks && root.dialog != "link": IconButton {
+            if box.asks && root.dialog != "link": IconLabelButton {
                 size: 32px; x: cancel.x - 8px - self.width; y: parent.height - 49px;
                 icon: EditIcons.delete;
-                text: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
+                label: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
                 clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
             }
         }

@@ -125,6 +125,18 @@ pub(crate) fn shading_xml(c: Color) -> String {
     )
 }
 
+fn border_kind(b: &crate::Border) -> &'static str {
+    match b.style {
+        crate::BorderStyle::Single => "single",
+        crate::BorderStyle::Double => "double",
+        crate::BorderStyle::Dotted => "dotted",
+        crate::BorderStyle::Dashed => "dashed",
+    }
+}
+/// In eighths of a point.
+fn border_size(b: &crate::Border) -> u32 {
+    (b.width.clamp(0.25, 12.) * 8.).round() as u32
+}
 /// The borders and shading of a paragraph, in schema order.
 fn write_frame(frame: &crate::Frame, out: &mut String) {
     if frame.borders.iter().any(Option::is_some) {
@@ -139,13 +151,8 @@ fn write_frame(frame: &crate::Frame, out: &mut String) {
             if let Some(b) = frame.borders[i] {
                 out.push_str(&format!(
                     "<w:{tag} w:val=\"{}\" w:sz=\"{}\" w:space=\"{}\" w:color=\"{}\"/>",
-                    match b.style {
-                        crate::BorderStyle::Single => "single",
-                        crate::BorderStyle::Double => "double",
-                        crate::BorderStyle::Dotted => "dotted",
-                        crate::BorderStyle::Dashed => "dashed",
-                    },
-                    (b.width.clamp(0.25, 12.) * 8.).round() as u32,
+                    border_kind(&b),
+                    border_size(&b),
                     b.space.clamp(0., 31.).round() as u32,
                     hex_color(b.color)
                 ))
@@ -619,9 +626,14 @@ fn write_para_xml(
             "<w:bidi w:val=\"0\"/>"
         });
     }
-    let has_spacing = f.spacing.iter().any(|v| v.is_some());
+    let has_spacing = f.spacing.iter().any(|v| v.is_some()) || f.auto_spacing.contains(&true);
     if has_spacing {
         ppr.push_str("<w:spacing");
+        for (on, name) in f.auto_spacing.iter().zip(["before", "after"]) {
+            if *on {
+                ppr.push_str(&format!(" w:{name}Autospacing=\"1\""))
+            }
+        }
         if let Some(b) = f.spacing[0].filter(|v| v.is_finite()) {
             ppr.push_str(&format!(
                 " w:before=\"{}\"",
@@ -822,7 +834,14 @@ pub(crate) fn table_xml<'p>(
             if has_any_border {
                 out.push_str("<w:tcBorders>");
                 for (tag, idx) in sides {
-                    if let Some(col) = cell.sides[idx].or(cell.border) {
+                    if let Some(b) = &cell.sides[idx] {
+                        out.push_str(&format!(
+                            "<w:{tag} w:val=\"{}\" w:sz=\"{}\" w:color=\"{}\"/>",
+                            border_kind(b),
+                            border_size(b),
+                            hex_color(b.color)
+                        ));
+                    } else if let Some(col) = cell.border {
                         out.push_str(&format!(
                             "<w:{tag} w:val=\"single\" w:sz=\"4\" w:color=\"{}\"/>",
                             hex_color(col)
@@ -2401,9 +2420,9 @@ mod tests {
                     cell.mirrored = true;
                 }
             }
-            rows[0][0].sides[1] = Some([255, 0, 0]); // right = red
-            rows[0][0].sides[3] = Some([0, 0, 255]); // left = blue
-                                                     // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
+            rows[0][0].sides[1].as_mut().unwrap().color = [255, 0, 0]; // right = red
+            rows[0][0].sides[3].as_mut().unwrap().color = [0, 0, 255]; // left = blue
+                                                                       // Supply explicit widths so `<w:tblGrid>` generation is exercised across `span = 2`!
             rows[0].pop();
             rows[0][0].span = 2;
             rows[0][0].width = Some(200.0);
@@ -2426,12 +2445,12 @@ mod tests {
         let tbl_reopened = crate::parse(&tbl_bytes).unwrap();
         if let Block::Table(ref rows) = tbl_reopened.blocks[t_idx] {
             assert_eq!(
-                rows[0][0].sides[1],
+                rows[0][0].sides[1].map(|b| b.color),
                 Some([255, 0, 0]),
                 "right border must round-trip"
             );
             assert_eq!(
-                rows[0][0].sides[3],
+                rows[0][0].sides[3].map(|b| b.color),
                 Some([0, 0, 255]),
                 "left border must round-trip"
             );
