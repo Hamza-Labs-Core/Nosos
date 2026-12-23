@@ -87,6 +87,9 @@ fn cells(doc: &mut Document, change: impl Fn(&mut nosos_core::Cell)) {
     }
 }
 
+// The files of mode 14 leave out one place, w1 and the w2 below it: a paragraph
+// that begins with a page break keeps its space above there, which Nosos does
+// not do yet.
 #[test]
 fn paragraphs_stand_where_word_puts_them() {
     let mut wrong = vec![];

@@ -500,8 +500,9 @@ fn random_edits_preserve_exact_spacing_leaders_and_adjacent_paragraph_properties
     let first = &pages[0].lines[0];
     assert_eq!(first.bounds.h, 10.);
     assert_eq!(first.bounds.y, 47.);
-    // 10 pt line, 4 pt after, 1 pt of rule and 6 pt before the next paragraph.
-    assert_eq!(pages[0].lines[1].bounds.y, 68.);
+    // 10 pt line, 6 pt of space (the larger of 4 after and 6 before) and 1 pt
+    // of rule.
+    assert_eq!(pages[0].lines[1].bounds.y, 64.);
     // The rule between two paragraphs is there at the top of a page too.
     assert_eq!(pages[1].lines[0].bounds.y, 41.);
     assert!(pages
