@@ -11,7 +11,7 @@ use i_slint_core::{
     window::WindowInner,
 };
 use nosos_core::edit::EditSession;
-use nosos_slint::{EditorController, EditorWindow, TooltipState};
+use nosos_slint::{EditorController, EditorWindow, KitText, TooltipState};
 use slint::{
     platform::{Key, WindowEvent},
     ComponentHandle, LogicalPosition, LogicalSize,
@@ -175,8 +175,12 @@ fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
 
 /// The words drawn on the button.
 fn words(window: &slint::Window, label: &str) -> Vec<String> {
+    words_on(&button(window, label))
+}
+
+fn words_on(button: &ItemRc) -> Vec<String> {
     let mut words = Vec::new();
-    button(window, label).visit_descendants(|item| {
+    button.visit_descendants(|item| {
         if let Some(text) = item.downcast::<i_slint_core::items::ComplexText>() {
             words.push(text.as_pin_ref().text().to_string());
         }
@@ -203,6 +207,8 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Save", "حفظ"),
             ("White page", "صفحة بيضاء"),
             ("Page view", "عرض الصفحة"),
+            ("Appearance", "المظهر"),
+            ("Language", "اللغة"),
             ("More", "المزيد"),
             ("Export", "تصدير"),
             ("Undo", "تراجع"),
@@ -225,6 +231,58 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
         assert!(!words(ui.window(), label).is_empty(), "{label}");
         focus(ui.window(), label);
         assert_eq!(tip(&ui).as_deref(), Some(label));
+    }
+    ui.hide().unwrap();
+}
+
+/// Every button in sight, with all panes and rows open: only the app button,
+/// the command field and the choosers of a value show words.
+#[test]
+fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
+    let ui = editor();
+    ui.set_more_open(true);
+    ui.set_inspector_open(true);
+    ui.set_dark(true);
+    for (rtl, choosers) in [
+        (
+            false,
+            [
+                "Font family",
+                "Font size",
+                "Paragraph style",
+                "Line spacing",
+            ],
+        ),
+        (true, ["نوع الخط", "حجم الخط", "نمط الفقرة", "تباعد الأسطر"]),
+    ] {
+        ui.set_ui_rtl(rtl);
+        wait(1);
+        let text = ui.global::<KitText>();
+        let field = text.get_command_field_label().to_string();
+        let mut expected = vec![text.get_switch_apps().to_string(), field.clone()];
+        expected.extend(choosers.map(String::from));
+        let mut worded = Vec::new();
+        let mut count = 0;
+        let inner = WindowInner::from_pub(ui.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::Button && item.is_visible() {
+                let name = item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .unwrap_or_default()
+                    .to_string();
+                assert!(!name.is_empty(), "a button without a name, rtl={rtl}");
+                assert!(name == field || !name.contains("Ctrl"), "{name}");
+                if !words_on(item).is_empty() && !worded.contains(&name) {
+                    worded.push(name);
+                }
+                count += 1;
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(count > 40, "{count} buttons");
+        expected.sort();
+        worded.sort();
+        assert_eq!(worded, expected);
     }
     ui.hide().unwrap();
 }
