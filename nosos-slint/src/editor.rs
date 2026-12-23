@@ -1059,6 +1059,11 @@ impl EditorController {
                     }
                     return CloseRequestResponse::HideWindow;
                 }
+                // The question must not end up under the print window.
+                let print = ui.global::<crate::PrintState>();
+                if print.get_open() {
+                    print.invoke_close();
+                }
                 ui.set_dialog("close".into());
                 CloseRequestResponse::KeepWindowShown
             } else {

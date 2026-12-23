@@ -2977,7 +2977,7 @@ dependencies = [
 [[package]]
 name = "maktab-kit"
 version = "0.9.14"
-source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=d065e532ea204ba27813494d6381c5d8bb07a908#d065e532ea204ba27813494d6381c5d8bb07a908"
+source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=20c923f615d6b9015a3c17a3b7fcecec21af8a77#20c923f615d6b9015a3c17a3b7fcecec21af8a77"
 dependencies = [
  "ed25519-dalek",
  "flate2",
@@ -3001,7 +3001,7 @@ dependencies = [
 [[package]]
 name = "maktab-print"
 version = "0.9.13"
-source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=d065e532ea204ba27813494d6381c5d8bb07a908#d065e532ea204ba27813494d6381c5d8bb07a908"
+source = "git+https://github.com/Hamza-Labs-Core/Maktab-Kit?rev=20c923f615d6b9015a3c17a3b7fcecec21af8a77#20c923f615d6b9015a3c17a3b7fcecec21af8a77"
 dependencies = [
  "hayro",
  "image",
@@ -3188,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "nosos"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "i-slint-backend-testing",
  "maktab-kit",
@@ -3198,7 +3198,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-core"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "nosos-text",
  "quick-xml",
@@ -3208,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-render"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "image",
  "nosos-core",
@@ -3219,7 +3219,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-slint"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "arboard",
  "i-slint-backend-testing",
@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "nosos-text"
-version = "0.1.20"
+version = "0.1.21"
 dependencies = [
  "fontdb",
  "hyphenation",
