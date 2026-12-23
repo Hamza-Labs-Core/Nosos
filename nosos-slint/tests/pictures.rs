@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Pictures in the window: put in, chosen, sized, placed, described, replaced
 //! and deleted, and in the file that is saved.
+use maktab_kit::files::{self, Answer};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Document, Picture, Run, Side},
-    EditorController, EditorWindow,
+    Desktop, EditorController, EditorWindow,
 };
 use slint::{
     platform::{Key, WindowEvent},
@@ -287,4 +288,63 @@ fn what_cannot_go_in_is_refused_and_says_why() {
     send(&ui, "drop", file.path());
     assert!(ui.get_notice().contains("outside tables"));
     assert!(pictures(editor.borrow().session().document()).is_empty());
+}
+
+#[test]
+fn a_picture_is_chosen_in_the_system_window() {
+    let (ui, editor) = show(EditSession::from_document(document(vec![text("ab")])));
+    drop((ui, editor));
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(true);
+    let editor =
+        EditorController::new(EditSession::from_document(document(vec![text("ab")])), None)
+            .unwrap()
+            .with_desktop(Desktop {
+                pick: true,
+                ..Desktop::default()
+            })
+            .attach(&ui);
+    ui.show().unwrap();
+    let answers = Rc::new(RefCell::new(vec![]));
+    let next = answers.clone();
+    files::stand_in(move |ask| {
+        assert_eq!(ask.title, "اختيار صورة");
+        assert!(!ask.many && ask.folder.is_none());
+        assert!(ask.kinds[0].1.contains(&"png".to_owned()));
+        next.borrow_mut().pop().unwrap()
+    });
+    let answer = |answer| answers.borrow_mut().push(answer);
+    let count = || pictures(editor.borrow().session().document()).len();
+    // Nothing chosen, nothing done.
+    answer(Answer::Cancelled);
+    send(&ui, "picture", "");
+    assert_eq!((count(), ui.get_dialog().as_str()), (0, ""));
+    let small = File::picture("small.png", 30, 30);
+    let wide = File::picture("wide.png", 60, 30);
+    answer(Answer::Files(vec![small.0.clone()]));
+    send(&ui, "picture", "");
+    assert_eq!((count(), ui.get_dialog().as_str()), (1, ""));
+    assert!(ui.get_picture().shown);
+    // The new one takes the place of the one that is chosen.
+    let data = || {
+        pictures(editor.borrow().session().document())[0]
+            .data
+            .clone()
+    };
+    let before = data();
+    answer(Answer::Files(vec![wide.0.clone()]));
+    send(&ui, "picture-replace", "");
+    assert_eq!(count(), 1);
+    assert_ne!(data(), before);
+    // A computer without such a window: the user types the path.
+    answer(Answer::Unavailable);
+    send(&ui, "picture", "");
+    assert_eq!(ui.get_dialog(), "picture");
+    send(&ui, "write", small.path());
+    assert_eq!((count(), ui.get_dialog().as_str()), (2, ""));
+    // In a table there is no question to ask.
+    send(&ui, "table", "");
+    send(&ui, "picture", "");
+    assert_eq!(count(), 2);
+    assert!(!ui.get_notice().is_empty());
 }

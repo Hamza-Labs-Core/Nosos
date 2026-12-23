@@ -6,6 +6,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
+    MissingFile, RecentFiles,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
@@ -334,7 +335,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
         else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
-        else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("refresh",""); }
+        else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("language",""); }
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
         else if name == "window-minimize" { root.chrome("minimize"); }
         else if name == "window-maximize" { root.chrome("maximize"); }
@@ -360,15 +361,31 @@ export component DocumentEditor inherits Rectangle {
             root.command("zoom-to", floor((stage.width - (stage.width < 850px ? 26px : 74px)) / 1px / max(1, root.state.w) / 0.0124) + "");
         }
         else { root.command(name,value); }
+        // A field of the page setup that was refused keeps the keyboard.
+        if root.dialog != "page-setup" || name == "page-setup" { root.focus-dialog(); }
+    }
+    // The keyboard goes to the field of the dialog that is open, or to the page.
+    public function focus-dialog() {
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
-        else if root.dialog == "page-setup" { if name == "page-setup" { page-dialog.start(); } }
+        else if root.dialog == "page-setup" { page-dialog.start(); }
     }
     // Opens the command palette (Alt+Q).
     public function open-palette() {
-        if root.dialog != "" || !root.flush-composition() { return; }
+        if root.dialog != "" || RecentFiles.missing != "" || !root.flush-composition() { return; }
         titlebar.open-palette();
+    }
+    // The letter on the same key of a Latin keyboard, for the shortcuts, when
+    // the keyboard writes Arabic: the letter of the key, then what it writes
+    // with Shift. A Latin keyboard has "~" and "{" on other keys, so these
+    // count only in the Arabic interface.
+    pure function letter(key: string) -> string {
+        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f"
+            : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
+            : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "ع" || key == "‘" ? "u"
+            : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
+            : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
@@ -440,14 +457,15 @@ export component DocumentEditor inherits Rectangle {
         { id: 61, ar: "الصورة: يمينًا والنص بجانبها", en: "Picture: right, text beside it" },
         { id: 62, ar: "الصورة: وصفها…", en: "Picture: description…" },
         { id: 63, ar: "الصورة: استبدالها…", en: "Picture: replace…" },
-        { id: 64, ar: "الترويسة", en: "Header" },
-        { id: 65, ar: "التذييل", en: "Footer" },
-        { id: 66, ar: "إدراج رقم الصفحة", en: "Insert the page number" },
-        { id: 67, ar: "إدراج عدد الصفحات", en: "Insert the number of pages" },
-        { id: 68, ar: "أرقام الصفحات: عربية أو غربية", en: "Page numbers: Arabic or Western digits" },
-        { id: 69, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
-        { id: 70, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
-        { id: 71, ar: "إعداد الصفحة…", en: "Page setup…" },
+        { id: 64, ar: "مستند جديد", en: "New document", keys: "Ctrl+N" },
+        { id: 65, ar: "الترويسة", en: "Header" },
+        { id: 66, ar: "التذييل", en: "Footer" },
+        { id: 67, ar: "إدراج رقم الصفحة", en: "Insert the page number" },
+        { id: 68, ar: "إدراج عدد الصفحات", en: "Insert the number of pages" },
+        { id: 69, ar: "أرقام الصفحات: عربية أو غربية", en: "Page numbers: Arabic or Western digits" },
+        { id: 70, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
+        { id: 71, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
+        { id: 72, ar: "إعداد الصفحة…", en: "Page setup…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -515,6 +533,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "picture-right", value: "" },
         { id: "picture-describe", value: "" },
         { id: "picture-replace", value: "" },
+        { id: "new", value: "" },
         { id: "header", value: "" },
         { id: "footer", value: "" },
         { id: "page-number", value: "" },
@@ -528,6 +547,7 @@ export component DocumentEditor inherits Rectangle {
     titlebar := TitleBar {
         y: 0px;
         width: root.width;
+        window-height: root.height;
         app: 1;
         document: root.state.name;
         saved: root.state.stored;
@@ -537,7 +557,7 @@ export component DocumentEditor inherits Rectangle {
         can-rename: false;
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
-        commands: root.dialog == "" ? root.commands : [];
+        commands: root.dialog == "" && RecentFiles.missing == "" ? root.commands : [];
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;
@@ -552,6 +572,7 @@ export component DocumentEditor inherits Rectangle {
         save => { root.dispatch("save",""); }
         toggle-theme => { root.dispatch("theme",""); }
         toggle-language => { root.dispatch("language",""); }
+        menu-closed => { root.focus-editor(); }
     }
     banner-scope := FocusScope {
         y: 40px;
@@ -922,19 +943,21 @@ export component DocumentEditor inherits Rectangle {
                                 else if e.text == Key.F12 { root.dispatch("save-as",""); }
                                 else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
                                 else if ctrl {
-                                    if e.text == "z" || e.text == "Z" { root.dispatch(shift ? "redo" : "undo",""); }
-                                    else if e.text == "y" || e.text == "Y" { root.dispatch("redo",""); }
-                                    else if e.text == "s" || e.text == "S" { root.dispatch(shift ? "save-as" : "save",""); }
-                                    else if e.text == "b" || e.text == "B" { root.dispatch("bold",""); }
-                                    else if e.text == "i" || e.text == "I" { root.dispatch("italic",""); }
-                                    else if e.text == "u" || e.text == "U" { root.dispatch("underline",""); }
-                                    else if e.text == "a" || e.text == "A" { root.dispatch("all",""); }
-                                    else if e.text == "c" || e.text == "C" { root.dispatch("copy",""); }
-                                    else if e.text == "x" || e.text == "X" { root.dispatch("cut",""); }
-                                    else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
-                                    else if e.text == "o" || e.text == "O" { root.dispatch("open",""); }
-                                    else if e.text == "f" || e.text == "F" { root.dispatch("find",""); }
-                                    else if e.text == "h" || e.text == "H" { root.dispatch("replace-open",""); }
+                                    let key = root.letter(e.text);
+                                    if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
+                                    else if key == "y" { root.dispatch("redo",""); }
+                                    else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
+                                    else if key == "b" { root.dispatch("bold",""); }
+                                    else if key == "i" { root.dispatch("italic",""); }
+                                    else if key == "u" { root.dispatch("underline",""); }
+                                    else if key == "a" { root.dispatch("all",""); }
+                                    else if key == "c" { root.dispatch("copy",""); }
+                                    else if key == "x" { root.dispatch("cut",""); }
+                                    else if key == "v" { root.dispatch("paste",""); }
+                                    else if key == "o" { root.dispatch("open",""); }
+                                    else if key == "n" { root.dispatch("new",""); }
+                                    else if key == "f" { root.dispatch("find",""); }
+                                    else if key == "h" { root.dispatch("replace-open",""); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
@@ -1050,8 +1073,8 @@ export component DocumentEditor inherits Rectangle {
                     function keys-of(e: KeyEvent) -> EventResult {
                         if e.text == Key.Escape { root.dispatch("find-close",""); return accept; }
                         if e.text == Key.F3 { self.run(e.modifiers.shift ? "find-previous" : "find-next"); return accept; }
-                        if e.modifiers.control && (e.text == "h" || e.text == "H") { root.dispatch("replace-open",""); return accept; }
-                        if e.modifiers.control && (e.text == "f" || e.text == "F") { root.dispatch("find",""); return accept; }
+                        if e.modifiers.control && root.letter(e.text) == "h" { root.dispatch("replace-open",""); return accept; }
+                        if e.modifiers.control && root.letter(e.text) == "f" { root.dispatch("find",""); return accept; }
                         return reject;
                     }
                     TouchArea {}
@@ -1434,5 +1457,10 @@ export component DocumentEditor inherits Rectangle {
             save => { root.dispatch("page-setup-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
+    }
+    if RecentFiles.missing != "": MissingFile {
+        y: 40px; width: root.width; height: root.height - 40px;
+        // It may have come up over another dialog.
+        answered => { root.focus-dialog(); }
     }
 }

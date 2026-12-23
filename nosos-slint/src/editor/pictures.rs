@@ -361,8 +361,8 @@ impl EditorController {
         Ok(())
     }
 
-    /// The picker to ask for a picture with, when `command` needs one.
-    pub(super) fn picture_picker(&self, command: &str) -> Option<fn(bool) -> Option<PathBuf>> {
+    /// Whether `command` asks for a picture with the system's own window.
+    pub(super) fn asks_picture(&self, command: &str) -> bool {
         let wanted = match command {
             "picture" => self.cursor.cell.is_none(),
             "picture-replace" => {
@@ -373,8 +373,59 @@ impl EditorController {
             }
             _ => false,
         };
-        let open = self.view_only.is_none() && !self.restricted;
-        self.desktop.pick_picture.filter(|_| wanted && open)
+        wanted && self.desktop.pick && self.view_only.is_none() && !self.restricted
+    }
+
+    /// Asks for a picture with the system's own window, for `command`.
+    pub(super) fn pick_picture(shared: &Rc<RefCell<Self>>, ui: &EditorWindow, command: &str) {
+        let arabic = ui.get_ui_rtl();
+        let say = |ar: &str, en: &str| if arabic { ar } else { en }.to_owned();
+        let ask = Ask {
+            title: say("اختيار صورة", "Choose a picture"),
+            kinds: vec![
+                (
+                    say("الصور", "Pictures"),
+                    ["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp"]
+                        .map(str::to_owned)
+                        .to_vec(),
+                ),
+                (say("كل الملفات", "All files"), vec!["*".to_owned()]),
+            ],
+            // Where the documents are says nothing about the pictures.
+            folder: None,
+            many: false,
+        };
+        let chosen = shared.borrow().chosen_at();
+        let (shared, weak, command) = (shared.clone(), ui.as_weak(), command.to_owned());
+        files::open(ui.window(), ask, move |answer| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut editor = shared.borrow_mut();
+            if editor.is_update_installing(&ui) {
+                return;
+            }
+            let done = match answer {
+                Answer::Files(paths) => {
+                    let Some(path) = paths.first() else { return };
+                    editor.transact(|e| {
+                        // Some desktops let the user go on in the document
+                        // meanwhile: another picture is not replaced.
+                        if command == "picture-replace" && e.chosen_at() != chosen {
+                            return Err(NONE_CHOSEN);
+                        }
+                        e.picked_picture(&ui, &command, path)
+                    })
+                }
+                Answer::Cancelled => {
+                    drop(editor);
+                    return ui.invoke_focus_editor();
+                }
+                // The user types the path instead.
+                Answer::Unavailable => editor.transact(|e| e.command(&ui, &command, "")),
+            };
+            editor.sync(&ui, done.err());
+            drop(editor);
+            ui.invoke_focus_dialog();
+        });
     }
 
     /// Take the picture in this file in.
