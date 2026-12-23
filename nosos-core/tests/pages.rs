@@ -719,8 +719,10 @@ fn relationships_shared_by_headers_have_ids_of_their_own() {
     let mut edit = EditSession::open(&bytes).unwrap();
     for header in [true, false] {
         change(&mut edit, at(0, header, EVERY), |own| {
-            let mut list = ParaFormatPatch::default();
-            list.list = Some("bullet".into());
+            let list = ParaFormatPatch {
+                list: Some("bullet".into()),
+                ..Default::default()
+            };
             own.apply_paragraph_format(0, 0, &list).unwrap();
         });
     }

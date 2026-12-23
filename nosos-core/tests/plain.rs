@@ -2,11 +2,11 @@
 //! The safety net under saving: a document its own file refuses is still
 //! written, as a new file.
 use nosos_core::{
-    edit::{DocPos, EditSession, PageField, StoryAt, EVERY},
+    edit::{DocPos, EditSession, StoryAt, EVERY},
     parse,
     plain::{plain_copy, Lost},
     write::write_docx,
-    Block, Document, Section,
+    Block, Document, PageField, Section,
 };
 
 /// A document from a file, with something in it the file cannot take.
