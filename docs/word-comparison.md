@@ -23,13 +23,13 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Open a file to edit it | `nosos edit file.docx` from a terminal | The viewer has no Edit button, so a file opened by double click can only be read | High | S | R |
-| Open another file, or a new one, from the editor | Nothing | Open and New, with Ctrl+O and Ctrl+N | High | M | R |
-| Pick a file in the system's window | The welcome state has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | T `the_open_action_does_not_wait_for_the_document` |
-| Recent files | Nothing | A list on the welcome state, with pinning | Medium | S | R |
+| Open a file to edit it | Every way of opening a file shows it in the editor | Nothing | High | S | T `every_start_opens_the_editor` |
+| Open another file, or a new one, from the editor | Open, with Ctrl+O | New, with Ctrl+N | High | M | R |
+| Pick a file in the system's window | Open has it on Windows; elsewhere the path is typed | The same on macOS and Linux | High | M | R |
+| Recent files | Nothing | A list beside Open, with pinning | Medium | S | R |
 | Open DOCX and ODT | Both, with limits on size that stop a hostile file | `.doc` and `.rtf` | Low | L | T `english`, `arabic`, `odf_list_table_image`, `zip_limits` |
-| Open a file that holds charts or shapes | The viewer shows the rest and says so | The editor refuses the file | High | M | R |
-| Open a file with a floating picture | The viewer draws it | The editor refuses the file | High | M | T `floating_picture_between_runs_is_view_only` |
+| Open a file that holds charts or shapes | The editor shows the rest and says so | Drawing them | High | M | R |
+| Open a file with a floating picture | Opened and drawn | Moving it and wrapping text around it | High | M | R |
 
 ## Saving
 
@@ -129,7 +129,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Find | In the viewer, with Ctrl+F. It ignores Arabic vowel marks and the forms of alef | The same in the editor | High | S | T `normalized_search` |
+| Find | Ctrl+F, in the body and tables. It ignores Arabic vowel marks and the forms of alef | Headers, footers and notes | High | S | T `normalized_search` |
 | Replace | Nothing | Replace and replace all, as one step to undo | High | M | R |
 | Go to a page or a heading | The outline and the page thumbnails | A page number to type | Low | S | R |
 
@@ -137,7 +137,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Links | Drawn, kept, and shown before they are followed in the viewer. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
+| Links | Drawn, kept, and shown before they are followed. Only web and mail addresses are written | Adding, changing and removing one (Ctrl+K opens the command list) | High | S | R |
 | Table of contents | Shown as text. The outline pane goes to any heading | Inserting and updating one | High | M | R |
 | Bookmarks, cross-references, captions | Their text is shown | Adding and updating them | Low | L | R |
 
@@ -188,10 +188,10 @@ everyday editing, then what people expect of a word processor.
    of unsaved work for after a crash. *Better than Word:* Word writes the whole
    file again at each save, changing parts nobody touched, and keeps a recovery
    copy every ten minutes. Here one is kept seconds after a change.
-2. **Starting and files.** An Edit button in the viewer, New and Open in the
-   editor, the system's Open and Save windows on the three systems, recent
-   files. *Choice:* one window that turns from reading to editing in place, at
-   the same page, where Word has a separate reading view and a yellow bar.
+2. **Starting and files.** New in the editor, the system's Open and Save windows
+   on the three systems, recent files. *Choice:* one window for every document,
+   ready to edit as soon as it opens, where Word has a separate reading view and
+   a yellow bar.
 3. **Moving, selecting and finding.** Home and End on the line, word and
    paragraph selection with the mouse, a menu on right click, find and replace
    in the editor. *Choice:* search ignores vowel marks and the forms of alef by

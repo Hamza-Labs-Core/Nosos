@@ -155,7 +155,9 @@ fn rejected_replacement_keeps_document_and_selection() {
         truncated: true,
         ..Default::default()
     };
-    assert!(EditorController::new(EditSession::from_document(doc), None).is_err());
+    // A document that was not read in full is shown, and never edited.
+    let cut = EditorController::new(EditSession::from_document(doc), None).unwrap();
+    assert!(cut.read_only_reason(false).is_some());
 }
 
 #[test]
@@ -245,10 +247,11 @@ fn tracked_cell_save_is_rejected_in_both_languages() {
 }
 
 #[test]
-fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
+fn layout_failure_preserves_selection_undo_and_saving() {
     i_slint_backend_testing::init_no_event_loop();
     let mut doc = EditSession::new_blank(false).document().clone();
-    // External references count toward the journal budget but don't affect pagination.
+    // Undo keeps only the blocks an edit changed: the size of the rest of the
+    // document does not take it away.
     doc.external
         .push("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into());
     let ui = EditorWindow::new().unwrap();
@@ -257,15 +260,19 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
         .attach(&ui);
     let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
     send("text", "keep");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(editor.borrow().session().full_text(), "");
+    send("redo", "");
+    assert_eq!(editor.borrow().session().full_text(), "keep");
     send("all", "");
-    assert!(!ui.get_state().undo);
     let rev = editor.borrow().session().revision();
     // One grapheme exceeding the shaper's limit passes the aggregate edit limits.
     send("text", &format!("x{}", "\u{301}".repeat(1024)));
     assert!(!ui.get_notice().is_empty());
     assert_eq!(editor.borrow().session().revision(), rev);
     assert_eq!(editor.borrow().session().full_text(), "keep");
-    assert!(ui.get_state().dirty && !ui.get_state().undo);
+    assert!(ui.get_state().dirty && ui.get_state().undo);
     for ext in ["txt", "docx"] {
         let path =
             std::env::temp_dir().join(format!("nosos-rollback-{}.{ext}", std::process::id()));
@@ -280,6 +287,77 @@ fn layout_failure_preserves_selection_and_saving_even_without_undo_budget() {
     }
     send("text", "replacement");
     assert_eq!(editor.borrow().session().full_text(), "replacement");
+    // Undo takes back each edit in turn, and nothing of the refused one.
+    for text in ["keep", ""] {
+        assert!(ui.get_state().undo);
+        send("undo", "");
+        assert_eq!(editor.borrow().session().full_text(), text);
+    }
+    assert!(!ui.get_state().undo);
+}
+
+#[test]
+fn an_edit_larger_than_the_undo_budget_is_kept_without_undo() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut doc = EditSession::new_blank(false).document().clone();
+    let mut large = doc.blocks[0].clone();
+    let Block::Paragraph(p) = &mut large else {
+        panic!()
+    };
+    // One paragraph alone is more than undo may keep.
+    p.runs = vec![nosos_core::Run {
+        text: "large".into(),
+        format: nosos_core::Format {
+            link: Some("x".repeat(nosos_core::edit::MAX_HISTORY_BYTES).into()),
+            ..Default::default()
+        },
+        picture: None,
+    }];
+    doc.blocks.push(large);
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::from_document(doc), None)
+        .unwrap()
+        .attach(&ui);
+    let send = |cmd: &str, value: &str| ui.invoke_dispatch(cmd.into(), value.into());
+    let text = || editor.borrow().session().full_text();
+    // An edit beside it can be undone.
+    send("text", "keep");
+    assert!(ui.get_state().undo);
+
+    // An edit of it that cannot be laid out is refused. The undo step from
+    // before is still there, and works.
+    send("all", "");
+    send("text", &format!("x{}", "\u{301}".repeat(1024)));
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(text(), "keep\nlarge");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(text(), "\nlarge");
+    send("redo", "");
+    assert_eq!(text(), "keep\nlarge");
+
+    // One that can be laid out stays. Its old text is too large to keep, so
+    // no undo is offered, and asking for it changes nothing.
+    send("all", "");
+    send("text", "replacement");
+    assert_eq!(text(), "replacement");
+    assert!(ui.get_state().dirty && !ui.get_state().undo && !ui.get_state().redo);
+    send("undo", "");
+    assert_eq!(text(), "replacement");
+    let path = std::env::temp_dir().join(format!("nosos-budget-{}.docx", std::process::id()));
+    send("write", path.to_str().unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        EditSession::open(&bytes).unwrap().full_text(),
+        "replacement"
+    );
+
+    // The next edit can be undone again.
+    send("text", " more");
+    assert!(ui.get_state().undo);
+    send("undo", "");
+    assert_eq!(text(), "replacement");
 }
 
 // The high-level element query API needs SLINT_EMIT_DEBUG_INFO. Walk the

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! End-to-end UI and controller integration tests for the in-app self-updater
-//! in `EditorWindow` and `ViewerWindow`.
+//! in `EditorWindow`.
 use i_slint_core::{
     accessibility::AccessibleStringProperty,
     input::{InternalKeyEvent, KeyEventType},
@@ -14,7 +14,7 @@ use maktab_kit::update::{
 use nosos_core::edit::EditSession;
 use nosos_slint::{
     update::{parse_release_public_key, UpdateBackend, RELEASE_PUB_HEX},
-    EditorController, EditorWindow, KitText, UpdatePhase, ViewerWindow,
+    EditorController, EditorWindow, KitText, UpdatePhase,
 };
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
@@ -349,50 +349,6 @@ fn editor_palette_and_update_banner_wire_check_install_retry_and_dismiss() {
         click(ui.window(), &t.get_update_retry());
         assert_eq!(retries.get(), before_retries + 1);
         assert_eq!(checks.get(), before_checks);
-        let _ = ui.hide();
-    });
-}
-
-#[test]
-fn viewer_palette_and_keyboard_banner_route_work_bilingually() {
-    run_on_ui_thread(|| {
-        let ui = ViewerWindow::new().unwrap();
-        nosos_slint::attach_chrome(&ui);
-        ui.show().unwrap();
-        ui.window().set_size(LogicalSize::new(990., 780.));
-
-        let checks = Rc::new(Cell::new(0usize));
-        let c = checks.clone();
-        ui.on_check_updates(move || c.set(c.get() + 1));
-
-        for rtl in [false, true] {
-            ui.set_rtl(rtl);
-            let t = ui.global::<KitText>();
-            let before = checks.get();
-            click(ui.window(), &t.get_command_field_label());
-            type_text(ui.window(), &t.get_check_for_updates());
-            // Row 0 in ViewerWindow is "Find in document: <query>", so step down to "Check for updates".
-            key(ui.window(), Key::DownArrow);
-            key(ui.window(), Key::Return);
-            assert_eq!(
-                checks.get(),
-                before + 1,
-                "viewer palette check-for-updates command should fire (rtl={rtl})"
-            );
-        }
-
-        // Keyboard banner access in ViewerWindow: F6 focuses banner, Escape restores focus to viewer.
-        ui.set_rtl(false);
-        ui.set_update_phase(UpdatePhase::Available);
-        ui.set_update_version("0.2.0".into());
-        ui.set_update_message("Nosos 0.2.0 is available.".into());
-        assert!(ui.get_viewer_has_focus());
-        key(ui.window(), Key::F6);
-        assert!(ui.get_update_banner_has_focus());
-        assert!(!ui.get_viewer_has_focus());
-        key(ui.window(), Key::Escape);
-        assert!(ui.get_viewer_has_focus());
-        assert!(!ui.get_update_banner_has_focus());
         let _ = ui.hide();
     });
 }
@@ -1026,11 +982,11 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
 }
 
 #[test]
-fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
+fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
     run_on_ui_thread(|| {
-        // Part 1: delayed FAILED handoff keeps ViewerWindow open on CloseRequested while
+        // Part 1: delayed FAILED handoff keeps the window open on CloseRequested while
         // installing, then allows CloseRequested cleanly once failure unfreezes it.
-        let dir1 = unique_test_dir("viewer-close-fail");
+        let dir1 = unique_test_dir("close-fail");
         let cfg1 = test_config(&dir1);
         let (entered1_tx, entered1_rx) = mpsc::channel::<()>();
         let (release1_tx, release1_rx) = mpsc::channel::<Result<(), UpdateError>>();
@@ -1047,11 +1003,12 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
             },
         );
 
-        let ui1 = ViewerWindow::new().unwrap();
-        nosos_slint::attach_chrome(&ui1);
-        nosos_slint::update::attach_viewer_with_backend(&ui1, cfg1, false, None, backend1.clone());
+        let ui1 = EditorWindow::new().unwrap();
+        let editor1 = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui1, cfg1, false, backend1.clone());
         ui1.show().unwrap();
-        ui1.window().set_size(LogicalSize::new(990., 780.));
+        ui1.window().set_size(LogicalSize::new(1360., 840.));
 
         ui1.invoke_check_updates();
         wait_until(Duration::from_secs(5), || {
@@ -1061,21 +1018,21 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         ui1.invoke_install_update();
         entered1_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("viewer handoff worker should start");
+            .expect("handoff worker should start");
         assert!(ui1.get_update_installing());
         assert_eq!(ui1.get_update_phase(), UpdatePhase::Closing);
 
-        // CloseRequested during delayed handoff MUST keep the viewer window shown.
+        // CloseRequested during delayed handoff MUST keep the window shown.
         ui1.window().dispatch_event(WindowEvent::CloseRequested);
         pump();
         assert!(
             ui1.window().is_visible(),
-            "ViewerWindow must stay shown when CloseRequested arrives during handoff"
+            "the window must stay shown when CloseRequested arrives during handoff"
         );
         assert!(ui1.get_update_installing());
         assert_eq!(ui1.get_update_phase(), UpdatePhase::Closing);
 
-        // Fail handoff -> unfreezes viewer and surfaces RelaunchFailed.
+        // Fail handoff -> unfreezes the editor and surfaces RelaunchFailed.
         release1_tx
             .send(Err(UpdateError::LaunchFailed("spawn failed".into())))
             .unwrap();
@@ -1085,19 +1042,20 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         assert!(!ui1.get_update_installing());
         assert!(ui1.window().is_visible());
 
-        // Now CloseRequested closes cleanly after failure unfreezes the viewer.
+        // Now CloseRequested closes cleanly after failure unfreezes it.
         ui1.window().dispatch_event(WindowEvent::CloseRequested);
         pump();
         assert!(
             !ui1.window().is_visible(),
-            "ViewerWindow should close cleanly after failed handoff unfreezes"
+            "the window should close cleanly after failed handoff unfreezes"
         );
         assert_eq!(backend1.handoff_calls.load(Ordering::SeqCst), 1);
+        editor1.borrow_mut().closed();
         let _ = std::fs::remove_dir_all(&dir1);
 
         // Part 2: delayed SUCCESSFUL handoff also blocks CloseRequested while installing,
         // and does not prematurely shut down the handoff before it completes cleanly.
-        let dir2 = unique_test_dir("viewer-close-ok");
+        let dir2 = unique_test_dir("close-ok");
         let cfg2 = test_config(&dir2);
         let (entered2_tx, entered2_rx) = mpsc::channel::<()>();
         let (release2_tx, release2_rx) = mpsc::channel::<Result<(), UpdateError>>();
@@ -1114,11 +1072,12 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
             },
         );
 
-        let ui2 = ViewerWindow::new().unwrap();
-        nosos_slint::attach_chrome(&ui2);
-        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, None, backend2.clone());
+        let ui2 = EditorWindow::new().unwrap();
+        let editor2 = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui2, cfg2, false, backend2.clone());
         ui2.show().unwrap();
-        ui2.window().set_size(LogicalSize::new(990., 780.));
+        ui2.window().set_size(LogicalSize::new(1360., 840.));
 
         ui2.invoke_check_updates();
         wait_until(Duration::from_secs(5), || {
@@ -1128,20 +1087,21 @@ fn viewer_close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         ui2.invoke_install_update();
         entered2_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("second viewer handoff worker should start");
+            .expect("second handoff worker should start");
         assert!(ui2.get_update_installing());
 
         ui2.window().dispatch_event(WindowEvent::CloseRequested);
         pump();
         assert!(
             ui2.window().is_visible(),
-            "ViewerWindow must stay shown while successful handoff is still in progress"
+            "the window must stay shown while successful handoff is still in progress"
         );
         assert!(ui2.get_update_installing());
 
         release2_tx.send(Ok(())).unwrap();
         wait_until(Duration::from_secs(5), || !ui2.window().is_visible());
         assert_eq!(backend2.handoff_calls.load(Ordering::SeqCst), 1);
+        editor2.borrow_mut().closed();
         let _ = std::fs::remove_dir_all(&dir2);
     });
 }
@@ -1346,91 +1306,50 @@ fn late_document_is_left_for_setup_at_the_replacement_boundary() {
 }
 
 #[test]
-fn viewer_opened_on_install_dir_document_blocks_handoff() {
+fn a_document_opened_later_from_the_install_dir_blocks_handoff() {
     run_on_ui_thread(|| {
-        // Part 1: Viewer opened directly with a document path inside install_dir
-        // (even when install_dir has no files on disk yet, proving open_document_path itself blocks).
-        let dir1 = unique_test_dir("viewer-install-doc-direct");
-        let cfg1 = test_config(&dir1);
-        let install_doc1 = cfg1.install_dir.join("opened-in-viewer.docx");
+        // The window starts blank and stages an update. Then a document of the
+        // installation folder takes its place: the handoff must block.
+        let dir = unique_test_dir("install-doc-opened-later");
+        let cfg = test_config(&dir);
+        std::fs::create_dir_all(&cfg.install_dir).unwrap();
+        let document = cfg.install_dir.join("opened-later.docx");
+        let bytes =
+            nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
+        std::fs::write(&document, &bytes).unwrap();
 
-        let backend1 = ScriptedBackend::new(
+        let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
             move |_cfg, _staged, _lang| Ok(()),
         );
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
 
-        let ui1 = ViewerWindow::new().unwrap();
-        ui1.set_rtl(false);
-        nosos_slint::attach_chrome(&ui1);
-        nosos_slint::update::attach_viewer_with_backend(
-            &ui1,
-            cfg1,
-            false,
-            Some(install_doc1),
-            backend1.clone(),
-        );
-        ui1.show().unwrap();
-        ui1.window().set_size(LogicalSize::new(990., 780.));
-
-        ui1.invoke_check_updates();
+        ui.invoke_check_updates();
         wait_until(Duration::from_secs(5), || {
-            ui1.get_update_phase() == UpdatePhase::Available
+            ui.get_update_phase() == UpdatePhase::Available
         });
+        ui.invoke_dispatch("open".into(), "".into());
+        assert_eq!(ui.get_dialog(), "open");
+        ui.invoke_dispatch("write".into(), document.to_string_lossy().as_ref().into());
+        assert_eq!(ui.get_state().name, "opened-later.docx");
 
-        ui1.invoke_install_update();
+        ui.invoke_install_update();
         pump();
-        assert_eq!(ui1.get_update_phase(), UpdatePhase::Blocked);
-        assert!(
-            ui1.get_update_message().contains("installation folder"),
-            "expected EN viewer install-dir block notice, got: {}",
-            ui1.get_update_message()
-        );
-        assert!(!ui1.get_update_installing());
-        assert_eq!(backend1.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui1.window().is_visible());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        assert!(ui.get_update_message().contains("installation folder"));
+        assert!(!ui.get_update_installing());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui.window().is_visible());
 
-        let _ = ui1.hide();
-        let _ = std::fs::remove_dir_all(&dir1);
-
-        // Part 2: Viewer starts on Welcome state (`None`), stages an update, then opens
-        // a document inside install_dir via `show_with_path` -> handoff MUST block.
-        let dir2 = unique_test_dir("viewer-install-doc-welcome");
-        let cfg2 = test_config(&dir2);
-        let install_doc2 = cfg2.install_dir.join("opened-from-welcome.docx");
-
-        let backend2 = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
-        );
-
-        let ui2 = ViewerWindow::new().unwrap();
-        ui2.set_rtl(false);
-        nosos_slint::attach_chrome(&ui2);
-        nosos_slint::update::attach_viewer_with_backend(&ui2, cfg2, false, None, backend2.clone());
-        ui2.show().unwrap();
-        ui2.window().set_size(LogicalSize::new(990., 780.));
-
-        ui2.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui2.get_update_phase() == UpdatePhase::Available
-        });
-
-        // Simulate opening a document from the Welcome screen on an upgraded Weak handle.
-        let session =
-            nosos_slint::Session::from_edit_session(&EditSession::new_blank(false)).unwrap();
-        let upgraded = ui2.as_weak().upgrade().unwrap();
-        nosos_slint::show_with_path(&upgraded, session, install_doc2);
-
-        ui2.invoke_install_update();
-        pump();
-        assert_eq!(ui2.get_update_phase(), UpdatePhase::Blocked);
-        assert!(ui2.get_update_message().contains("installation folder"));
-        assert!(!ui2.get_update_installing());
-        assert_eq!(backend2.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui2.window().is_visible());
-
-        let _ = ui2.hide();
-        let _ = std::fs::remove_dir_all(&dir2);
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
     });
 }
 

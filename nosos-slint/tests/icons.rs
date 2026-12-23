@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The ribbon, pane, status-bar and dialog buttons of the editor and the
-//! viewer are icons with tooltips: each has its tooltip text as accessible
+//! The ribbon, pane, status-bar and dialog buttons of the
+//! editor are icons with tooltips: each has its tooltip text as accessible
 //! name, in Arabic and English, and the tooltip shows on hover (after the
 //! delay) and at once on keyboard focus. Pointer and key events go to the
 //! window (never the system cursor), with the testing backend's mock clock.
@@ -11,10 +11,10 @@ use i_slint_core::{
     window::WindowInner,
 };
 use nosos_core::edit::EditSession;
-use nosos_slint::{EditorController, EditorWindow, TooltipState, ViewerWindow};
+use nosos_slint::{EditorController, EditorWindow, TooltipState};
 use slint::{
     platform::{Key, WindowEvent},
-    ComponentHandle, LogicalPosition, LogicalSize, Rgb8Pixel, SharedPixelBuffer,
+    ComponentHandle, LogicalPosition, LogicalSize,
 };
 use std::{ops::ControlFlow, time::Duration};
 
@@ -260,89 +260,6 @@ fn directional_icons_mirror_in_arabic_only() {
     ui.hide().unwrap();
 }
 
-fn viewer() -> ViewerWindow {
-    i_slint_backend_testing::init_no_event_loop();
-    let ui = ViewerWindow::new().unwrap();
-    nosos_slint::attach_chrome(&ui);
-    ui.set_pages(1);
-    ui.set_paper_width(595.);
-    ui.set_paper_height(842.);
-    ui.on_raster(|_, _, _, _| slint::Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::new(2, 2)));
-    ui.show().unwrap();
-    ui.window().set_size(LogicalSize::new(990., 780.));
-    ui
-}
-
-#[test]
-fn viewer_buttons_are_icons_with_tooltips() {
-    let ui = viewer();
-    for (rtl, labels) in [
-        (
-            true,
-            [
-                "حول نصوص",
-                "نسخ (Ctrl+C)",
-                "تصغير العرض",
-                "ملاءمة العرض",
-                "تكبير العرض",
-                "النتيجة التالية",
-                "النتيجة السابقة",
-            ],
-        ),
-        (
-            false,
-            [
-                "About Nosos",
-                "Copy (Ctrl+C)",
-                "Zoom out",
-                "Fit width",
-                "Zoom in",
-                "Next match",
-                "Previous match",
-            ],
-        ),
-    ] {
-        ui.set_rtl(rtl);
-        for label in labels {
-            button(ui.window(), label);
-        }
-    }
-    let delay = ui.global::<TooltipState>().get_delay() as u64;
-    hover(&ui, "Zoom in");
-    wait(delay + 50);
-    assert_eq!(tip(&ui).as_deref(), Some("Zoom in"));
-    // The button still does its work.
-    ui.set_zoom(1.);
-    button(ui.window(), "Zoom in")
-        .accessible_action(&i_slint_core::accessibility::AccessibilityAction::Default);
-    assert!(ui.get_zoom() > 1.);
-    ui.window().dispatch_event(WindowEvent::PointerExited);
-    wait(delay);
-    focus(ui.window(), "Fit width");
-    assert_eq!(tip(&ui).as_deref(), Some("Fit width"));
-    ui.hide().unwrap();
-}
-
-#[test]
-fn the_viewer_error_is_a_state_icon_named_by_the_error() {
-    let ui = viewer();
-    ui.set_error_text("The file could not be read".into());
-    let inner = WindowInner::from_pub(ui.window());
-    let found = ItemRc::new_root(inner.component()).visit_descendants(|item| {
-        if item.accessible_role() == AccessibleRole::Image
-            && item
-                .accessible_string_property(AccessibleStringProperty::Label)
-                .is_some_and(|s| s == "The file could not be read")
-        {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    });
-    assert!(found.is_some(), "an error icon named by the error");
-    ui.hide().unwrap();
-}
-
 // Original command IDs and labels, before the ribbon was split into two rows.
 // Both states must expose the same ordered actions to Ctrl+K.
 #[test]
@@ -413,7 +330,22 @@ fn ribbon_preserves_quick_commands() {
                 "{label}"
             );
         }
-        assert_eq!(after.len(), before.len() + 1);
-        assert_eq!(after.last().unwrap().1, "Check for updates");
+        let added: Vec<_> = after[before.len()..]
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect();
+        assert_eq!(
+            added,
+            [
+                "Check for updates",
+                "Open a document…",
+                "Find in document…",
+                "Next match",
+                "Previous match",
+                "Fit width",
+                "Open the link at the cursor…",
+                "About Nosos"
+            ]
+        );
     }
 }

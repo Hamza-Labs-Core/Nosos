@@ -25,10 +25,6 @@ unicode-casefold="0.2"
 [build-dependencies]
 slint-build="=1.19.1"
 
-[features]
-# Makes the worker probe public for the tests of the workspace. Not for hosts.
-test-probe=[]
-
 [dev-dependencies]
 # Send real Slint composition events through the headless backend.
 i-slint-core={version="=1.19.1",default-features=false}

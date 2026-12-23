@@ -10,7 +10,7 @@ use nosos_core::{
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -166,7 +166,7 @@ pub struct EditorController {
     typing: Option<Format>,
     history: HashMap<u64, Cursor>,
     zoom: i32,
-    frame: Option<(u64, usize, i32, i32, f32)>,
+    frame: Option<Frame>,
     partial: bool,
     clipboard: Option<arboard::Clipboard>,
     /// What the file being edited held when it was read or written last. A
@@ -200,6 +200,42 @@ pub struct EditorController {
     update_installing: Arc<AtomicBool>,
     update_install_dir: Option<PathBuf>,
     open_document_path: Arc<Mutex<Option<PathBuf>>>,
+    /// Why the document is shown but cannot be edited here, when it cannot.
+    view_only: Option<&'static str>,
+    /// The page shown when it has no text to put the caret in.
+    viewed: Option<usize>,
+    /// The page as drawn on the other paper, for switching back at once.
+    preview: Option<(Frame, Image)>,
+    /// The name of a file that could not be opened, and why.
+    refused: Option<(String, &'static str)>,
+    /// The link that waits for the user to confirm it.
+    link: Option<String>,
+    desktop: Desktop,
+}
+
+/// What the page on screen was drawn from: the revision, the page, the zoom,
+/// the paper and the pixels per point of the screen.
+type Frame = (u64, usize, i32, i32, f32);
+
+/// What the editor asks of the desktop around it.
+#[derive(Clone, Copy)]
+pub struct Desktop {
+    /// Asks the user for a document, in Arabic or English. Without one the
+    /// user types its path.
+    pub pick: Option<fn(bool) -> Option<PathBuf>>,
+    /// Shows a document in a window of its own. Whether it started.
+    pub window: fn(&Path, bool) -> bool,
+    /// Opens a web or mail address the user confirmed. Whether it started.
+    pub browse: fn(&str) -> bool,
+}
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            pick: None,
+            window: super::desktop::window,
+            browse: super::desktop::browse,
+        }
+    }
 }
 
 /// Refusal code when attempting to save or export inside the managed install folder.
@@ -218,6 +254,18 @@ const RESTRICTED: &str = "editing is restricted";
 const UNDRAWN: &str = "some objects are not shown";
 /// Layout did not complete for all content.
 const INCOMPLETE_LAYOUT: &str = "incomplete layout";
+/// Part of the file was not read: an edit could lose it.
+const NOT_READ: &str = "cannot edit truncated document";
+/// The document is longer than can be laid out.
+const NOT_LAID_OUT: &str = "cannot edit incomplete layout";
+/// No paragraph of the document is on a page.
+const NO_TEXT: &str = "no editable text at this location";
+/// The file is not one that can be shown. The notice says why.
+const REFUSED: &str = "the file cannot be opened";
+const FILE_UNREADABLE: &str = "the file cannot be read";
+const NO_WINDOW: &str = "the new window cannot be started";
+const NO_LINK: &str = "no link at the caret";
+const LINK_REFUSED: &str = "the link is not a web or mail address";
 /// Part of the page in view could not be rasterized within budget.
 const PARTIAL_RENDER: &str = "partial render";
 
@@ -276,6 +324,34 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         INCOMPLETE_LAYOUT => (
             "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
             "This document couldn't be laid out in full. Your file hasn't been changed.",
+        ),
+        NOT_READ => (
+            "تعذّرت قراءة جزء من هذا المستند، لذلك فُتح للقراءة فقط حفاظًا على ملفك.",
+            "Part of this document couldn't be read, so it is open read-only to protect your file.",
+        ),
+        NOT_LAID_OUT => (
+            "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
+            "This document is too long to show in full, so it is open read-only. Your file hasn't been changed.",
+        ),
+        NO_TEXT => (
+            "لا يوجد في هذا المستند نص يمكن تعديله هنا، لذلك فُتح للقراءة فقط.",
+            "This document has no text that can be edited here, so it is open read-only.",
+        ),
+        FILE_UNREADABLE => (
+            "تعذّرت قراءة الملف. تحقق من المسار ومن أن لديك إذنًا بفتحه.",
+            "Couldn't read the file. Check the path and that you are allowed to open it.",
+        ),
+        NO_WINDOW => (
+            "تعذّر فتح نافذة جديدة. افتح المستند من مجلده.",
+            "Couldn't open a new window. Open the document from its folder.",
+        ),
+        NO_LINK => (
+            "لا يوجد رابط عند المؤشر.",
+            "There is no link at the cursor.",
+        ),
+        LINK_REFUSED => (
+            "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
+            "This link can't be opened from here. Only web and mail links open.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
@@ -356,8 +432,8 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
 fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
     // job caps the raster at 15 million pixels and 8000 pixels per side.
     // If the extra detail exhausts a drawing budget, retry at the original zoom.
-    let base = super::job(0, page, scale, false).scale;
-    let target = super::job(0, page, scale * dpr, false).scale.max(base);
+    let base = super::job(0, page, scale).scale;
+    let target = super::job(0, page, scale * dpr).scale.max(base);
     let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
     let rendered = if target > base {
         draw(target).ok().filter(|frame| !frame.partial)
@@ -383,23 +459,29 @@ fn doc_exceeds_page_limit(doc: &Document) -> bool {
 }
 
 fn init_layout(doc: &Document) -> Result<DocumentLayout> {
-    if doc_exceeds_page_limit(doc) {
-        return Err("cannot edit incomplete layout");
-    }
     let mut layout = DocumentLayout::new(doc, true)?;
-    // Publish an exact page count and validate the entire file before enabling edits.
+    // Publish an exact page count and look at the entire file before enabling
+    // edits. One that is too long stops early, and is shown read-only.
     layout.ensure_all(doc)?;
-    if layout.layout_stopped() {
-        return Err("cannot edit incomplete layout");
-    }
     Ok(layout)
 }
 
 impl EditorController {
+    /// The editor of a document. One that cannot be edited without losing part
+    /// of it is shown read-only, and the notice says why.
     pub fn new(edit: EditSession, source: Option<PathBuf>) -> Result<Self> {
         super::document_fonts()?;
-        edit.ensure_editable()?;
         let layout = init_layout(edit.document())?;
+        let first = layout.first_line();
+        let view_only = if edit.ensure_editable().is_err() {
+            Some(NOT_READ)
+        } else if layout.layout_stopped() {
+            Some(NOT_LAID_OUT)
+        } else if first.is_none() {
+            Some(NO_TEXT)
+        } else {
+            None
+        };
         let open_document_path = Arc::new(Mutex::new(source.clone()));
         let mut editor = Self {
             edit,
@@ -434,12 +516,16 @@ impl EditorController {
             update_installing: Arc::new(AtomicBool::new(false)),
             update_install_dir: None,
             open_document_path,
+            view_only,
+            viewed: None,
+            preview: None,
+            refused: None,
+            link: None,
+            desktop: Desktop::default(),
         };
-        let (p0, l0) = editor
-            .layout
-            .first_line()
-            .ok_or("no editable text at this location")?;
-        editor.go(p0, l0, 0, None, false)?;
+        if let Some((page, line)) = first {
+            editor.go(page, line, 0, None, false)?;
+        }
         editor.introduce();
         Ok(editor)
     }
@@ -452,24 +538,54 @@ impl EditorController {
         let mut editor = Self::new(edit, Some(path.clone()))?;
         editor.protection = Protection::of(&path, copy);
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
-        if editor.protection.is_none() && !crate::update::is_inside_managed_install_dir(&path) {
+        if editor.protection.is_none() {
             // Saves of this file that ended with their program left these.
-            store::sweep(&path);
+            // Looking for them must not hold up the window.
+            std::thread::spawn(move || {
+                if !crate::update::is_inside_managed_install_dir(&path) {
+                    store::sweep(&path);
+                }
+            });
         }
         Ok(editor)
+    }
+
+    /// A blank document, telling that the file at `path` could not be opened
+    /// and why.
+    pub fn refused(rtl: bool, path: &Path, error: &'static str) -> Result<Self> {
+        let mut editor = Self::new(EditSession::new_blank(rtl), None)?;
+        editor.refuse(path, error);
+        Ok(editor)
+    }
+
+    fn refuse(&mut self, path: &Path, error: &'static str) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.refused = Some((name, error));
+        self.hint = Some(REFUSED);
+    }
+
+    /// How the editor picks a document, starts a window and opens a link.
+    pub fn with_desktop(mut self, desktop: Desktop) -> Self {
+        self.desktop = desktop;
+        self
+    }
+
+    /// Why the document cannot be edited here, in Arabic or English. `None`
+    /// when it can.
+    pub fn read_only_reason(&self, arabic: bool) -> Option<&'static str> {
+        let reason = self.view_only.or(self.restricted.then_some(RESTRICTED))?;
+        explained(reason, arabic)
     }
 
     /// Keep copies of unsaved work in `folder`, and offer what a window that
     /// did not get to close left there: of this file, or of any when none is
     /// open.
     pub fn with_recovery(mut self, folder: &Path) -> Self {
-        let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
         self.offers = recovered(folder);
-        if let Some(source) = &self.source {
-            let source = full(source);
-            self.offers
-                .retain(|found| found.path.as_deref().is_some_and(|p| full(p) == source));
-        }
+        self.only_own_offers();
         self.recovery = Recovery::start(folder);
         self.copy_folder = Some(folder.to_owned());
         if self.recovery.is_none() {
@@ -491,6 +607,20 @@ impl EditorController {
             self.hint = Some(SIGNED);
         } else if doc.undrawn {
             self.hint = Some("some objects are not shown");
+        }
+    }
+
+    /// What to tell about a file that could not be opened.
+    fn refused_text(&self, arabic: bool) -> String {
+        use nosos_core::ErrorKind;
+        let (name, error) = self.refused.as_ref().map_or(("", ""), |(n, e)| (n, e));
+        match (nosos_core::error_kind(error), arabic) {
+            (ErrorKind::Limit, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}» لأنه أكبر أو أعقد مما يمكن عرضه. لم يتغيّر الملف."),
+            (ErrorKind::Limit, false) => format!("“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."),
+            (ErrorKind::Corrupt, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."),
+            (ErrorKind::Corrupt, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."),
+            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(‎.docx) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
+            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.docx) and OpenDocument (.odt) files. The file hasn't been changed."),
         }
     }
 
@@ -606,6 +736,9 @@ impl EditorController {
         let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
         edit.ensure_editable().map_err(|_| ERROR)?;
         let layout = init_layout(edit.document()).map_err(|_| ERROR)?;
+        if layout.layout_stopped() {
+            return Err(ERROR);
+        }
         let (p0, l0) = layout.first_line().ok_or(ERROR)?;
         edit.mark_unsaved();
         let found = self.offers.remove(0);
@@ -616,6 +749,9 @@ impl EditorController {
         self.typing = None;
         self.history.clear();
         self.frame = None;
+        self.preview = None;
+        self.view_only = None;
+        self.viewed = None;
         self.saved = None;
         // The file it belongs to may have changed since. The stamp tells, so
         // that a save does not undo that.
@@ -670,6 +806,7 @@ impl EditorController {
         ) -> Option<crate::update::UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
+        ui.set_version(env!("CARGO_PKG_VERSION").into());
         self.sync_open_document_path();
         self.sync(ui, None);
         self.offer(ui);
@@ -698,9 +835,22 @@ impl EditorController {
         }
         let c = shared.clone();
         let weak = ui.as_weak();
-        let previous = RefCell::new(None);
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
+                let mut cmd = cmd;
+                let mut picked = None;
+                if cmd == "open" && !c.borrow().is_update_installing(&ui) {
+                    // The picker of the system runs the events of the window
+                    // while it is open, so the editor is not held then.
+                    let pick = c.borrow().desktop.pick;
+                    if let Some(pick) = pick {
+                        picked = pick(ui.get_ui_rtl());
+                        if picked.is_none() {
+                            return;
+                        }
+                        cmd = "open-picked".into();
+                    }
+                }
                 let mut editor = c.borrow_mut();
                 if editor.is_update_installing(&ui) {
                     if cmd.as_str() != "refresh" {
@@ -718,7 +868,7 @@ impl EditorController {
                         let mode = ui.global::<crate::PageView>().get_active();
                         let key = (old.0, old.1, old.2, mode, ui.window().scale_factor());
                         if key != old {
-                            let cached = previous.take().filter(|(k, _)| *k == key);
+                            let cached = editor.preview.take().filter(|(k, _)| *k == key);
                             let next = cached.map(|(_, image)| image).or_else(|| {
                                 render(
                                     editor.layout.page(old.1)?,
@@ -734,7 +884,7 @@ impl EditorController {
                                 let paper = ui.get_paper();
                                 let size = paper.size();
                                 if old.4 == key.4 && size.width * size.height <= 4 * 1024 * 1024 {
-                                    previous.replace(Some((old, paper)));
+                                    editor.preview = Some((old, paper));
                                 }
                                 ui.set_paper(image);
                                 editor.frame = Some(key);
@@ -744,7 +894,10 @@ impl EditorController {
                     return;
                 }
                 let error = editor
-                    .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
+                    .transact(|e| match &picked {
+                        Some(path) => e.open(&ui, path),
+                        None => e.command(&ui, cmd.as_str(), arg.as_str()),
+                    })
                     .err();
                 editor.sync(&ui, error);
             }
@@ -805,11 +958,22 @@ impl EditorController {
             }
         });
         let c = shared.clone();
-        let viewer = ui.as_weak();
+        let weak = ui.as_weak();
+        ui.on_link_at(move |x, y| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    return;
+                }
+                let error = editor.link_at(&ui, x, y).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
         ui.on_thumbnail(move |i, dark, _| {
             let mode = if dark {
-                viewer
-                    .upgrade()
+                weak.upgrade()
                     .map_or(0, |ui| ui.global::<crate::PageView>().get_active())
             } else {
                 0
@@ -817,9 +981,8 @@ impl EditorController {
             c.try_borrow()
                 .ok()
                 .and_then(|e| {
-                    let idx = i as usize;
-                    let page = e.layout.page(idx)?;
-                    let dpr = viewer.upgrade()?.window().scale_factor();
+                    let page = e.layout.page(i as usize)?;
+                    let dpr = weak.upgrade()?.window().scale_factor();
                     let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
                 })
@@ -881,6 +1044,9 @@ impl EditorController {
             if self.edit.revision() == prev_rev {
                 return Ok(());
             }
+            if let Some(reason) = self.view_only {
+                return Err(reason);
+            }
             if self.restricted {
                 return Err(RESTRICTED);
             }
@@ -924,6 +1090,7 @@ impl EditorController {
             } else {
                 self.outline_dirty = true;
             }
+            self.viewed = None;
             // Restore visual affinity only when returning to the exact layout
             // that recorded it. New edits may have reflowed the paragraph.
             self.cursor.visual = self
@@ -948,7 +1115,186 @@ impl EditorController {
                 self.layout = init_layout(self.edit.document())?;
             }
         }
-        result
+        // What an edit ran into matters less than why there is no editing.
+        result.map_err(|error| match self.view_only {
+            Some(reason) if explained(error, false).is_none() => reason,
+            _ => error,
+        })
+    }
+
+    /// Nothing was opened, typed or saved in this window yet.
+    fn untouched(&self) -> bool {
+        self.place().is_none() && self.edit.revision() == 0 && !self.edit.is_dirty()
+    }
+
+    /// Open another document: here when nothing was done in this window yet,
+    /// and in a window of its own otherwise.
+    fn open(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        self.hint = None;
+        let path = std::path::absolute(path).map_err(|_| FILE_UNREADABLE)?;
+        if !self.untouched() {
+            if !path.is_file() {
+                return Err(FILE_UNREADABLE);
+            }
+            if !(self.desktop.window)(&path, ui.get_ui_rtl()) {
+                return Err(NO_WINDOW);
+            }
+            ui.set_dialog("".into());
+            return Ok(());
+        }
+        let bytes = super::desktop::read(&path).map_err(|_| FILE_UNREADABLE)?;
+        ui.set_dialog("".into());
+        let opened = EditSession::open(&bytes)
+            .and_then(|edit| Self::for_file(edit, path.clone(), &bytes, false));
+        let next = match opened {
+            Ok(next) => next,
+            Err(error) => {
+                self.refuse(&path, error);
+                return Ok(());
+            }
+        };
+        // The window goes on: what belongs to it stays.
+        *self = Self {
+            zoom: self.zoom,
+            clipboard: self.clipboard.take(),
+            recovery: self.recovery.take(),
+            warned: self.warned,
+            copy_failure: self.copy_failure,
+            settings: self.settings.take(),
+            copy_folder: self.copy_folder.take(),
+            timer: self.timer.take(),
+            updater: self.updater.take(),
+            update_installing: self.update_installing.clone(),
+            update_install_dir: self.update_install_dir.take(),
+            open_document_path: self.open_document_path.clone(),
+            desktop: self.desktop,
+            ..next
+        };
+        self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
+        self.only_own_offers();
+        self.sync_open_document_path();
+        self.offer(ui);
+        Ok(())
+    }
+
+    /// Offer only the unsaved work of the file that is open, when one is.
+    fn only_own_offers(&mut self) {
+        let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_owned());
+        if let Some(source) = &self.source {
+            let source = full(source);
+            self.offers
+                .retain(|found| found.path.as_deref().is_some_and(|p| full(p) == source));
+        }
+    }
+
+    /// The page on screen.
+    fn shown(&self) -> usize {
+        self.viewed
+            .or_else(|| self.current().map(|(page, _)| page))
+            .unwrap_or(0)
+    }
+
+    /// Ask before the link at this point of the page is opened, if there is
+    /// one.
+    fn link_at(&mut self, ui: &EditorWindow, x: f32, y: f32) -> Result<()> {
+        let link = self
+            .layout
+            .page(self.shown())
+            .and_then(|page| page.link(x, y))
+            .map(str::to_owned);
+        link.map_or(Ok(()), |url| self.ask_link(ui, url))
+    }
+
+    fn ask_link(&mut self, ui: &EditorWindow, url: String) -> Result<()> {
+        use nosos_core::LinkScheme;
+        // Marks that turn the direction of text can make an address read as
+        // another one.
+        let turns = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if url.contains(turns)
+            || !matches!(
+                nosos_core::classify_link(&url),
+                LinkScheme::Http | LinkScheme::Https | LinkScheme::Mailto
+            )
+        {
+            return Err(LINK_REFUSED);
+        }
+        let url = url.trim().to_owned();
+        ui.set_destination(url.as_str().into());
+        ui.set_dialog("link".into());
+        self.link = Some(url);
+        Ok(())
+    }
+
+    /// Select the next place these words are at, or the one before. Accents,
+    /// vowel marks and the forms of alef make no difference.
+    fn find(&mut self, ui: &EditorWindow, words: &str, back: bool) -> Result<()> {
+        type Place = (usize, Option<(usize, usize, usize)>, usize);
+        let needle = super::normalize(words).0;
+        if needle.is_empty() {
+            ui.set_find_status("".into());
+            return Ok(());
+        }
+        let laid: HashSet<_> = (0..self.layout.pages().len())
+            .flat_map(|page| self.layout.page_lines(page))
+            .map(|s| (s.block, s.cell.map(|(r, c, p, _)| (r, c, p))))
+            .collect();
+        let mut hits: Vec<(Place, usize)> = vec![];
+        let mut search = |block, cell, p: &Paragraph| {
+            if !laid.contains(&(block, cell)) {
+                return;
+            }
+            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            let (text, map) = super::normalize(&text);
+            for (i, _) in text.match_indices(&needle) {
+                let (start, end) = (map[i].0, map[i + needle.len() - 1].1);
+                let place = (block, cell, start);
+                if hits.last().is_none_or(|last| *last != (place, end)) {
+                    hits.push((place, end))
+                }
+            }
+        };
+        for (i, block) in self.edit.document().blocks.iter().enumerate() {
+            match block {
+                Block::Paragraph(p) => search(i, None, p),
+                Block::Table(rows) => {
+                    for (r, row) in rows.iter().enumerate() {
+                        for (c, cell) in row.iter().enumerate() {
+                            for (n, p) in cell.paragraphs.iter().enumerate() {
+                                search(i, Some((r, c, n)), p)
+                            }
+                        }
+                    }
+                }
+                _ => (),
+            }
+        }
+        if hits.is_empty() {
+            ui.set_find_status("0 / 0".into());
+            return Ok(());
+        }
+        let start = self.cursor.range.ordered().0;
+        let here = (start.block, self.cursor.cell, start.offset);
+        let collapsed = self.cursor.range.is_collapsed();
+        let at = if back {
+            hits.iter()
+                .rposition(|(place, _)| *place < here)
+                .unwrap_or(hits.len() - 1)
+        } else {
+            hits.iter()
+                .position(|(place, _)| *place > here || (collapsed && *place == here))
+                .unwrap_or(0)
+        };
+        let ((block, cell, from), to) = hits[at];
+        self.cursor = Cursor {
+            range: DocRange::new(DocPos::new(block, from), DocPos::new(block, to)),
+            cell,
+            visual: None,
+        };
+        self.viewed = None;
+        self.typing = None;
+        self.edit.break_typing_coalesce();
+        ui.set_find_status(format!("{} / {}", at + 1, hits.len()).into());
+        Ok(())
     }
 
     fn line(&self, src: &BodyLine) -> &TextLine {
@@ -1040,13 +1386,18 @@ impl EditorController {
             cell,
             visual: x.filter(|_| requested == offset).map(|x| (page, li, x)),
         };
+        self.viewed = None;
         self.typing = None;
         self.edit.break_typing_coalesce();
         Ok(())
     }
 
     fn hit(&mut self, x: f32, y: f32, extend: bool) -> Result<()> {
-        let (page, _) = self.current().ok_or("no editable line")?;
+        let page = self.shown();
+        if self.layout.page_lines(page).is_empty() {
+            // A page with nothing to put the caret in, such as a picture.
+            return Ok(());
+        }
         let distance = |s: &BodyLine| {
             let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
             let dy = (b.y - y).max(y - b.y - b.h).max(0.);
@@ -1102,8 +1453,8 @@ impl EditorController {
             return Ok(fmt.clone());
         }
         let start = self.cursor.range.ordered().0;
-        let p = match &self.edit.document().blocks[start.block] {
-            Block::Paragraph(p) => p.as_ref(),
+        let p = match self.edit.document().blocks.get(start.block) {
+            Some(Block::Paragraph(p)) => p.as_ref(),
             _ => self.paragraph()?,
         };
         let mut offset = start.offset;
@@ -1993,6 +2344,38 @@ impl EditorController {
                     self.replace(range, &text)?;
                 }
             }
+            "open" => {
+                ui.set_destination("".into());
+                ui.set_dialog("open".into());
+            }
+            "write" if ui.get_dialog() == "open" => {
+                // "Copy as path" puts quotes around it.
+                let path = arg.trim().trim_matches('"').trim();
+                if path.is_empty() {
+                    return Err(FILE_UNREADABLE);
+                }
+                self.open(ui, Path::new(path))?;
+            }
+            "find-next" | "find-previous" => self.find(ui, arg, cmd == "find-previous")?,
+            "link" => {
+                let link = self.run()?.link.ok_or(NO_LINK)?;
+                self.ask_link(ui, link.to_string())?;
+            }
+            "open-link" => {
+                ui.set_dialog("".into());
+                if let Some(url) = self.link.take() {
+                    if !(self.desktop.browse)(&url) {
+                        return Err(LINK_REFUSED);
+                    }
+                }
+            }
+            "page"
+                if arg.parse::<usize>().is_ok_and(|page| {
+                    self.layout.page(page).is_some() && self.layout.page_lines(page).is_empty()
+                }) =>
+            {
+                self.viewed = arg.parse().ok();
+            }
             "block" | "page" => {
                 let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
                 let (tp, tli) = if cmd == "block" {
@@ -2017,6 +2400,7 @@ impl EditorController {
                 self.zoom =
                     (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
             }
+            "zoom-to" => self.zoom = arg.parse::<i32>().unwrap_or(100).clamp(30, 250),
             "save-as" => {
                 self.closing = false;
                 self.ask_for_name(ui, "save")?
@@ -2074,6 +2458,7 @@ impl EditorController {
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
         state.protection = self.protection.map_or("", Protection::name).into();
+        state.read_only = self.view_only.is_some() || self.restricted;
         state.undo = self.edit.can_undo();
         state.redo = self.edit.can_redo();
         state.name = self
@@ -2105,6 +2490,7 @@ impl EditorController {
                 None
             };
         let message = error
+            .or(self.view_only)
             .or(warning)
             .or(result.err())
             .or(self.hint)
@@ -2130,6 +2516,10 @@ impl EditorController {
             }
             store::STRANDED_ERROR => {
                 told = self.stranded_text(ar);
+                told.as_str()
+            }
+            REFUSED => {
+                told = self.refused_text(ar);
                 told.as_str()
             }
             m => m,
@@ -2176,14 +2566,15 @@ impl EditorController {
     }
 
     fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {
-        let (cur_page, cur_li) = self.current().ok_or("no editable line")?;
-        let src = self
-            .body_line((cur_page, cur_li))
-            .ok_or("no editable line")?;
-        let page = &self.layout.pages()[src.page];
+        let current = self.current();
+        if current.is_none() && self.layout.first_line().is_some() {
+            return Err("no editable line");
+        }
+        let shown = self.shown();
+        let page = self.layout.page(shown).ok_or("page index")?;
         let key = (
             self.edit.revision(),
-            src.page,
+            shown,
             self.zoom,
             ui.global::<crate::PageView>().get_active(),
             ui.window().scale_factor(),
@@ -2222,16 +2613,22 @@ impl EditorController {
             }
             self.frame = Some(key);
         }
-        let page = &self.layout.pages()[src.page];
-        let row = self.line(&src);
-        let para = &self.paragraph()?.format;
-        let run = self.run()?;
         state.pages = self.layout.pages().len() as i32;
-        state.page = src.page as i32;
-        state.block = src.block as i32;
+        state.page = shown as i32;
         state.zoom = self.zoom;
         state.w = page.width;
         state.h = page.height;
+        let Some(current) = current.filter(|_| self.viewed.is_none()) else {
+            // There is no caret on this page.
+            (state.x, state.y, state.caret_height) = (0., 0., 0.);
+            ui.set_marks(model(vec![]));
+            return Ok(());
+        };
+        let src = self.body_line(current).ok_or("no editable line")?;
+        let row = self.line(&src);
+        let para = &self.paragraph()?.format;
+        let run = self.run()?;
+        state.block = src.block as i32;
         state.x = row.bounds.x + self.caret_x(row);
         state.y = row.bounds.y;
         state.caret_height = row.bounds.h;

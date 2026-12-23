@@ -1,21 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the Maktab title bar asks of Nosos, answered by the kit: window
 //! actions, the suite switcher, the command field's filter and Snap Layouts.
-//! The viewer and the editor are wired the same way.
-use crate::{EditorWindow, PaletteItem, ViewerWindow};
+use crate::{EditorWindow, PaletteItem};
 use maktab_kit::{commands, snap, suite, window, App};
 use slint::{ComponentHandle, ModelRc, SharedString};
 
 /// This app, in the suite switcher.
 pub const APP: App = App::Nosos;
 
-/// Whether a palette row matches the words typed, in either language or by
-/// its shortcut.
-pub fn matches(item: &PaletteItem, query: &str) -> bool {
-    commands::matches(query, &[&item.ar, &item.en, &item.keys])
-}
-
-/// The palette rows that match the words typed.
+/// The palette rows that match the words typed, in either language or by
+/// their shortcut.
 pub fn filter(items: &ModelRc<PaletteItem>, query: &str) -> ModelRc<PaletteItem> {
     commands::filter(items, query, |c: &PaletteItem| {
         [c.ar.clone(), c.en.clone(), c.keys.clone()]
@@ -68,7 +62,6 @@ macro_rules! chrome {
         }
     };
 }
-chrome!(ViewerWindow);
 chrome!(EditorWindow);
 
 /// Connects the title bar and the resize frame of a window to the kit.
@@ -102,9 +95,11 @@ fn commands_match_either_language_and_shortcut() {
         en: "Paragraph style: Heading 1".into(),
         keys: "Ctrl+S".into(),
     };
-    assert!(matches(&item, "heading 1"));
-    assert!(matches(&item, "عنوان"));
-    assert!(matches(&item, "ctrl+s"));
-    assert!(matches(&item, ""));
-    assert!(!matches(&item, "italic"));
+    let rows = ModelRc::new(slint::VecModel::from(vec![item]));
+    let matches = |query| slint::Model::row_count(&filter(&rows, query)) == 1;
+    assert!(matches("heading 1"));
+    assert!(matches("عنوان"));
+    assert!(matches("ctrl+s"));
+    assert!(matches(""));
+    assert!(!matches("italic"));
 }
