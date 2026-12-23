@@ -58,7 +58,7 @@ impl Outcome {
 impl EditorController {
     /// A match as the document knows it, when it is in the body.
     fn in_document(((_, part, (block, cell, start)), end): &(Spot, usize)) -> Option<TextMatch> {
-        (*part == 1).then(|| TextMatch {
+        (*part == 1).then_some(TextMatch {
             at: (*block, *cell),
             start: *start,
             end: *end,

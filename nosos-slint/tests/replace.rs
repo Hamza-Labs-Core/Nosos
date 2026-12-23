@@ -130,7 +130,7 @@ fn package(body: &str) -> Vec<u8> {
     let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
     for i in 0..source.len() {
         let mut part = source.by_index(i).unwrap();
-        let name = part.name().to_owned();
+        let name = part.name().unwrap().into_owned();
         let mut data = vec![];
         part.read_to_end(&mut data).unwrap();
         if name == "word/document.xml" {
