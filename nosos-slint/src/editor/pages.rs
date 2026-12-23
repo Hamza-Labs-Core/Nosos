@@ -175,6 +175,10 @@ impl EditorController {
     pub(super) fn body(&self) -> &EditSession {
         self.margins.open.as_ref().map_or(&self.edit, |o| &o.body)
     }
+    /// The caret in the text, also while a header is open.
+    pub(super) fn body_cursor(&self) -> Cursor {
+        self.margins.open.as_ref().map_or(self.cursor, |o| o.cursor)
+    }
     pub(super) fn in_margin(&self) -> bool {
         self.margins.open.is_some()
     }
@@ -674,5 +678,16 @@ mod tests {
         editor.close_margin().unwrap();
         assert_eq!(texts(&editor.edit), ["Reports"]);
         assert!(editor.dirty() && editor.whole().0.is_none());
+
+        // An update asks about these changes, also while a header is open that
+        // has none of its own, and comes back to the caret in the text.
+        let caret = editor.cursor.range;
+        editor.open_margin(0, false).unwrap();
+        assert!(!editor.edit.is_dirty());
+        assert_eq!(editor.body_cursor().range, caret);
+        let ui = EditorWindow::new().unwrap();
+        let editor = Rc::new(RefCell::new(editor));
+        let guards = EditorController::guards(&editor, &ui, Default::default());
+        assert!((guards.has_unsaved_changes)());
     }
 }
