@@ -90,18 +90,14 @@ pub fn story_layout(
         return Err(STORY_TOO_TALL);
     }
     // The same place that a page gives it.
+    let foot = tall - section.margins[2];
     let start = if header {
-        section
-            .header_distance
-            .min((section.margins[0] - height).max(8.))
-            .max(4.)
+        let lowest = (foot - 44. - height).max(4.);
+        section.header_distance.clamp(4., lowest)
     } else {
-        let at = tall - section.footer_distance - height;
-        if at >= tall - section.margins[2] {
-            at.min(tall - height - 4.)
-        } else {
-            tall - height - 8.
-        }
+        let lowest = tall - height - 4.;
+        let highest = (section.margins[0] + 44.).min(lowest);
+        (tall - section.footer_distance - height).clamp(highest, lowest)
     };
     let top = start.min(tall - LEAST - height).max(0.);
     if (top - doc.section.margins[0]).abs() > 0.01 {
