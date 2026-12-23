@@ -1,3 +1,5 @@
 target/
 fuzz/artifacts/
 fuzz/corpus/
+/packaging/validate/bin
+/packaging/validate/obj

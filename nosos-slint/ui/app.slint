@@ -72,6 +72,10 @@ export component EditorWindow inherits Window {
     in-out property <bool> finding <=> view.finding;
     in-out property <string> find-text <=> view.find-text;
     in-out property <string> find-status <=> view.find-status;
+    in-out property <bool> replacing <=> view.replacing;
+    in-out property <string> replace-text <=> view.replace-text;
+    in-out property <bool> find-exact <=> view.find-exact;
+    in-out property <bool> find-whole <=> view.find-whole;
     // The version of the app, for the About box.
     in property <string> version;
     callback hit <=> view.hit;

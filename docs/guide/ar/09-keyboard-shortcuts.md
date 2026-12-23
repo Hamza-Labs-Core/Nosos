@@ -47,6 +47,7 @@
 | المفاتيح | الإجراء |
 | --- | --- |
 | <kbd>Ctrl+F</kbd> | بحث في المستند |
+| <kbd>Ctrl+H</kbd> | استبدال |
 | <kbd>Enter</kbd> في مربع البحث، <kbd>F3</kbd> | النتيجة التالية |
 | <kbd>Shift+Enter</kbd>، <kbd>Shift+F3</kbd> | النتيجة السابقة |
 | <kbd>Esc</kbd> | إغلاق البحث |

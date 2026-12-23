@@ -47,6 +47,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl+F</kbd> | Find in the document |
+| <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |
 | <kbd>Shift+Enter</kbd>, <kbd>Shift+F3</kbd> | Previous match |
 | <kbd>Esc</kbd> | Close the search |

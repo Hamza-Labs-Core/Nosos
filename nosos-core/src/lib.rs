@@ -96,6 +96,10 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
+    /// Written in the place of text of the same [`run`](Self::run) by a
+    /// replacement: a field or a bookmark around that text stays around it.
+    /// Text typed over all of a field takes the field away instead.
+    pub stands_in: bool,
     /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
     pub field: Option<PageField>,
     /// `true` on the second and later runs of a multi-run page field result so

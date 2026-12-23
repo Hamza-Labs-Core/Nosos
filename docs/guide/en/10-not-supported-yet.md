@@ -11,7 +11,7 @@ These things do not work in this version of Nosos.
 
 ## Text
 
-- **Replace.** The search box finds text. It has no Replace.
+- **Replace in headers, footers, notes and comments.** The search finds text there. Replace leaves it as it is.
 - **Tracked changes in a file you save as a new Word file.** Nosos cannot write them. Accept or reject them in the original document first.
 - **Pictures in the text.** There is no command to insert a picture. A selection that holds a picture cannot be replaced by typing.
 
