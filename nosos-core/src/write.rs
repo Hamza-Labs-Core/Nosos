@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 use crate::{
-    classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Result,
+    classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
+    Result,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
@@ -271,6 +272,15 @@ fn escape_markdown_text(s: &str, out: &mut String) {
 pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
+fn serializable(picture: &Picture) -> bool {
+    !picture.locked
+        && (picture.anchor.is_none() || picture.side.is_some())
+        && picture
+            .data
+            .as_ref()
+            .is_some_and(|d| crate::drawing::kind(d).is_some())
+}
+
 fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     let is_revision = |c: Option<&Change>| matches!(c, Some(Change::Insertion | Change::Deletion));
     if doc.has_revisions
@@ -297,7 +307,11 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     }
     if doc.undrawn
         || doc.any_paragraph(|p| {
-            p.format.graphics.is_some() || p.runs.iter().any(|r| r.picture.is_some())
+            p.format.graphics.is_some()
+                || p.runs
+                    .iter()
+                    .filter_map(|r| r.picture.as_ref())
+                    .any(|i| !serializable(i))
         })
     {
         return Err("refusing lossy docx save: embedded pictures are not yet serializable");
@@ -393,6 +407,9 @@ struct Numbering<'d> {
     named: Vec<(&'d str, String)>,
     /// The names of the bookmarks written so far, which are numbered too.
     bookmarks: std::collections::HashSet<String>,
+    /// The images of the pictures in the text, and how many drawings show them.
+    pictures: Vec<std::sync::Arc<[u8]>>,
+    drawings: u32,
 }
 impl Numbering<'_> {
     fn unused_id(&self, preferred: &str) -> String {
@@ -742,6 +759,25 @@ fn write_para_xml(
         }
         out.push_str("<w:r>");
         write_run_props(&run.format, out);
+        if let Some(picture) = &run.picture {
+            // Only pictures that can be written come this far.
+            let known = num
+                .pictures
+                .iter()
+                .position(|d| Some(d) == picture.data.as_ref());
+            let at = known.unwrap_or_else(|| {
+                num.pictures.extend(picture.data.clone());
+                num.pictures.len() - 1
+            });
+            num.drawings += 1;
+            let id = format!("rIdPicture{}", at + 1);
+            out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
+            out.push_str("</w:r>");
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
+        }
         // Split run text on `\t`, `\n`, `\u{000C}` so OOXML uses native `<w:tab/>` and `<w:br/>`.
         let mut seg = String::new();
         let flush_seg = |buf: &mut String, dest: &mut String| {
@@ -953,6 +989,8 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         authored: [None, None, None],
         named: Vec::new(),
         bookmarks: Default::default(),
+        pictures: vec![],
+        drawings: 0,
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1035,6 +1073,34 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         ));
         escape_xml_attr(target, &mut doc_rels);
         doc_rels.push_str("\" TargetMode=\"External\"/>");
+    }
+    let body_images: Vec<(String, &'static str, &'static str, &[u8])> = num
+        .pictures
+        .iter()
+        .enumerate()
+        .filter_map(|(i, data)| {
+            let (extension, kind) = crate::drawing::kind(data)?;
+            // Picture bullets keep the names they came with.
+            let path = (0..)
+                .map(|n| match n {
+                    0 => format!("word/media/picture{}.{extension}", i + 1),
+                    n => format!("word/media/picture{}-{n}.{extension}", i + 1),
+                })
+                .find(|path| {
+                    !doc.picture_bullets
+                        .iter()
+                        .flat_map(|b| &b.images)
+                        .any(|image| image.path.eq_ignore_ascii_case(path))
+                })?;
+            Some((path, extension, kind, &**data))
+        })
+        .collect();
+    for (i, (path, ..)) in body_images.iter().enumerate() {
+        doc_rels.push_str(&format!(
+            "<Relationship Id=\"rIdPicture{}\" Type=\"{IMAGE_REL_TYPE}\" Target=\"{}\"/>",
+            i + 1,
+            path.trim_start_matches("word/")
+        ));
     }
     doc_rels.push_str("</Relationships>");
 
@@ -1169,6 +1235,14 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     // relationships and typed by their file extensions.
     let mut media_types = String::new();
     let mut extensions: Vec<String> = vec![];
+    for (_, extension, kind, _) in &body_images {
+        if !extensions.iter().any(|e| e == extension) {
+            media_types.push_str(&format!(
+                "<Default Extension=\"{extension}\" ContentType=\"{kind}\"/>"
+            ));
+            extensions.push((*extension).to_owned());
+        }
+    }
     let mut numbering_rels = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
          <Relationships xmlns=\"{REL_NS}\">"
@@ -1204,6 +1278,9 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     ];
     if !images.is_empty() {
         entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
+    }
+    for (path, _, _, bytes) in &body_images {
+        entries.push((path, bytes));
     }
     for (_, path, bytes) in &images {
         if !entries.iter().any(|(name, _)| name == path) {

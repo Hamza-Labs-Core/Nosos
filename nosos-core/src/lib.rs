@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+mod drawing;
 pub mod edit;
 mod error;
 mod layout;
@@ -298,14 +299,32 @@ pub enum Change {
     Deletion,
     Comment,
 }
-#[derive(Clone, Debug)]
+/// The side of the text column a picture stands at, with text beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+/// The longest side of a picture, in points: that of the largest page.
+pub(crate) const LONGEST_SIDE: f32 = 1584.;
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
-    /// Floating drawing origin in page points. Excluded from text flow.
+    /// Floating drawing origin in page points. Excluded from text flow. For a
+    /// picture at a side it is measured from the side and from the top of the
+    /// paragraph.
     pub anchor: Option<[f32; 2]>,
     pub data: Option<Arc<[u8]>>,
     pub source: Arc<str>,
     pub width: f32,
     pub height: f32,
+    /// What it shows, for people who do not see it.
+    pub alt: Arc<str>,
+    pub side: Option<Side>,
+    /// Its source holds more than one plain picture, so it stays as it is.
+    pub locked: bool,
+    /// The file shows a part of it only. The crop goes when another picture
+    /// takes its place.
+    pub cropped: bool,
 }
 #[derive(Clone, Debug)]
 pub struct Run {

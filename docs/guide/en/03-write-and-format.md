@@ -51,11 +51,24 @@ To change a link, click in it and press <kbd>Ctrl+K</kbd> again. **Remove link**
 
 To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document goes to its place at once. For an address, Nosos shows all of it first and opens it when you agree.
 
+## Insert a picture
+
+- Click **Insert picture** in the **More** row and choose a PNG, JPEG, GIF or BMP file. You can also drop the file on the page, or copy a picture and press <kbd>Ctrl+V</kbd>.
+- Click a picture to select it. A bar opens over the page.
+- Drag a corner to size it, or type the width in centimeters in the bar. The picture keeps its shape.
+- **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.
+- **Describe the picture** opens a box for the words a screen reader reads.
+- **Replace the picture** puts another file in its place and keeps its width, place and description. **Delete the picture** removes it.
+- To move a picture, cut it and paste it where you want it.
+
 ## What Nosos refuses to change
 
 A line under the ribbon tells you when an edit is not made:
 
 - Formatting is available in body paragraphs, not inside a table cell.
+- A new picture goes in the text of the document, not in a table cell.
+- A picture that is part of a group or a drawing stays as it is. You can only delete it.
+- Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - A cell that holds a picture, a note or a comment cannot have its text changed here.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save.
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.

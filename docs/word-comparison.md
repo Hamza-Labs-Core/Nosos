@@ -29,7 +29,7 @@ or more.
 | Recent files | Nothing | A list beside Open, with pinning | Medium | S | R |
 | Open DOCX and ODT | Both, with limits on size that stop a hostile file | `.doc` and `.rtf` | Low | L | T `english`, `arabic`, `odf_list_table_image`, `zip_limits` |
 | Open a file that holds charts or shapes | The editor shows the rest and says so | Drawing them | High | M | R |
-| Open a file with a floating picture | Opened and drawn | Moving it and wrapping text around it | High | M | R |
+| Open a file with a floating picture | Opened and drawn, with the text beside one at the left or right | Moving it, and the other ways to wrap | Medium | M | T `beside` tests |
 
 ## Saving
 
@@ -96,8 +96,8 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | See pictures | In the line and floating, for PNG, JPEG, GIF and BMP | EMF, WMF and SVG | Medium | L | T `inline_png`, `wide_image_keeps_aspect_ratio` |
-| Insert, replace, delete a picture | Nothing. Paste takes text only | All of it, with paste and drop | High | M | R |
-| Resize, move, wrap text | Nothing | Handles on the page, a few clear wrapping choices, a description for screen readers | High | L | R |
+| Insert, replace, delete a picture | From a file, by drop and by paste | Pictures in table cells | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
+| Resize, move, wrap text | Handles on the page and a width in centimeters; in the line, or left or right with text beside it; a description for screen readers | Moving by drag, cropping, other ways to wrap | Medium | M | T `a_picture_is_put_in_changed_and_saved` |
 | Text boxes, shapes | The words in a text box are kept; the shape is not drawn | Drawing simple shapes | Medium | L | T `text_box_content_kept` |
 | Charts, SmartArt, equations | An equation is shown as plain text, the others not at all | Drawing the picture the file holds of each | Medium | L | R |
 

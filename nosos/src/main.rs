@@ -103,6 +103,72 @@ mod frame {
         });
     }
 }
+/// Files dropped on the window: a document is opened, and a picture is put
+/// where it was dropped.
+mod drop {
+    use nosos_slint::EditorWindow;
+    use slint::{
+        winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor},
+        ComponentHandle,
+    };
+
+    pub fn accept(ui: &EditorWindow) {
+        let weak = ui.as_weak();
+        ui.window().on_winit_window_event(move |_, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                // The event comes in the middle of the system's own drag and
+                // drop, so the work waits for its end.
+                let (weak, path) = (weak.clone(), path.clone());
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    let (Some(ui), Some(path)) = (weak.upgrade(), path.to_str()) else {
+                        return;
+                    };
+                    if let Some([x, y]) = pointer(&ui) {
+                        ui.invoke_point_at(x, y);
+                    }
+                    ui.invoke_dispatch("drop".into(), path.into());
+                });
+                return EventResult::PreventDefault;
+            }
+            EventResult::Propagate
+        });
+    }
+
+    /// Where the pointer is in the window. While a file is dragged over it
+    /// the window hears of no moves, so the system is asked.
+    #[cfg(windows)]
+    fn pointer(ui: &EditorWindow) -> Option<[f32; 2]> {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+        let mut at = Point { x: 0, y: 0 };
+        // SAFETY: the system writes the two numbers of `at`, which has the
+        // layout of its POINT, and nothing else.
+        if unsafe { GetCursorPos(&mut at) } == 0 {
+            return None;
+        }
+        let corner = ui
+            .window()
+            .with_winit_window(|w| w.inner_position().ok())
+            .flatten()?;
+        let scale = ui.window().scale_factor();
+        Some([
+            (at.x - corner.x) as f32 / scale,
+            (at.y - corner.y) as f32 / scale,
+        ])
+    }
+    /// Elsewhere what is dropped goes to the caret.
+    #[cfg(not(windows))]
+    fn pointer(_: &EditorWindow) -> Option<[f32; 2]> {
+        None
+    }
+}
 const INSTALL_DIR_CLI_REFUSAL: &str = "refusing to write inside the Nosos installation folder because updates replace it; choose another folder";
 
 fn reject_install_dir_output(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -314,6 +380,7 @@ fn open(
     }
     .with_desktop(Desktop {
         pick: picker::AVAILABLE.then_some(picker::pick),
+        pick_picture: picker::AVAILABLE.then_some(picker::pick_picture),
         ..Desktop::default()
     });
     if let Some(folder) = recovery {
@@ -345,6 +412,7 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     let rtl = interface_is_arabic(language.as_deref());
     let Opened { window, controller } = open(start, rtl, recovery.as_deref(), lost)?;
     frame::shadow(&window);
+    drop::accept(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
     console::detach();

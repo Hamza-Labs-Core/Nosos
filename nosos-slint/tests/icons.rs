@@ -461,7 +461,13 @@ fn ribbon_preserves_quick_commands() {
                 "About Nosos",
                 "Replace…",
                 "Add or edit a link…",
-                "Remove link"
+                "Remove link",
+                "Insert a picture…",
+                "Picture: in line with text",
+                "Picture: left, text beside it",
+                "Picture: right, text beside it",
+                "Picture: description…",
+                "Picture: replace…"
             ]
         );
     }

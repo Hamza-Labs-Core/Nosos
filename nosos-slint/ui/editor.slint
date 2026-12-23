@@ -9,6 +9,7 @@ import {
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
+import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { Field } from "field.slint";
 
 export struct EditorState {
@@ -152,6 +153,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> find-exact;
     in-out property <bool> find-whole;
     private property <bool> thumbs;
+    private property <bool> asks-picture: root.dialog == "picture" || root.dialog == "picture-replace" || root.dialog == "picture-describe";
     private property <bool> blink: true;
     private property <bool> composing: keys.preedit-text != "";
     private property <bool> ar: ui-rtl;
@@ -184,6 +186,8 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places <=> link-dialog.places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists <=> link-dialog.exists;
+    // The picture that is chosen.
+    in property <PictureState> picture;
     // The point of the page a link was asked for at, in points.
     callback link-at(float,float);
     callback about();
@@ -291,6 +295,15 @@ export component DocumentEditor inherits Rectangle {
         banner-scope.focus();
         return true;
     }
+    // Put the caret at a point of the window, for what is dropped there.
+    public function point-at(x: length, y: length) {
+        if root.update-installing || root.dialog != "" || !root.flush-composition() { return; }
+        let left = x - page-image.absolute-position.x;
+        let top = y - page-image.absolute-position.y;
+        if left >= 0px && top >= 0px && left <= page-image.width && top <= page-image.height {
+            root.hit(left / 1px / root.scale, top / 1px / root.scale, false);
+        }
+    }
     public function sync-input(value: string, anchor: int, caret: int) {
         keys.text = value;
         keys.set-selection-offsets(anchor, caret);
@@ -344,7 +357,7 @@ export component DocumentEditor inherits Rectangle {
         }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
-        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" { filename.focus(); }
+        else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
     }
     // Opens the command palette (Alt+Q).
@@ -416,6 +429,12 @@ export component DocumentEditor inherits Rectangle {
         { id: 55, ar: "استبدال…", en: "Replace…", keys: "Ctrl+H" },
         { id: 56, ar: "إضافة رابط أو تعديله…", en: "Add or edit a link…", keys: "Ctrl+K" },
         { id: 57, ar: "إزالة الرابط", en: "Remove link" },
+        { id: 58, ar: "إدراج صورة…", en: "Insert a picture…" },
+        { id: 59, ar: "الصورة: في السطر", en: "Picture: in line with text" },
+        { id: 60, ar: "الصورة: يسارًا والنص بجانبها", en: "Picture: left, text beside it" },
+        { id: 61, ar: "الصورة: يمينًا والنص بجانبها", en: "Picture: right, text beside it" },
+        { id: 62, ar: "الصورة: وصفها…", en: "Picture: description…" },
+        { id: 63, ar: "الصورة: استبدالها…", en: "Picture: replace…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -477,6 +496,12 @@ export component DocumentEditor inherits Rectangle {
         { id: "replace-open", value: "" },
         { id: "link-edit", value: "" },
         { id: "link-remove", value: "" },
+        { id: "picture", value: "" },
+        { id: "picture-inline", value: "" },
+        { id: "picture-left", value: "" },
+        { id: "picture-right", value: "" },
+        { id: "picture-describe", value: "" },
+        { id: "picture-replace", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -687,9 +712,15 @@ export component DocumentEditor inherits Rectangle {
                     icon: NososIcons.link; text: root.ar ? "رابط" : "Link";
                     clicked => { root.dispatch("link-edit",""); }
                 }
+                IconButton {
+                    x: root.at(450px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: InsertIcons.image; text: root.ar ? "إدراج صورة" : "Insert picture";
+                    clicked => { root.dispatch("picture",""); }
+                }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
-                    x: root.at(460px,self.width); y: 8px;
+                    x: root.at(494px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
@@ -700,7 +731,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
                 ]: IconButton {
-                    x: root.at(504px + i * 34px,self.width); y: 8px;
+                    x: root.at(538px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
@@ -820,6 +851,10 @@ export component DocumentEditor inherits Rectangle {
                                     if e.text == Key.Escape { root.dispatch("cancel",""); }
                                     return accept;
                                 }
+                                if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
+                                    root.dispatch("picture-leave","");
+                                    return accept;
+                                }
                                 if e.text == Key.Escape && self.preedit-text != "" {
                                     self.clear-focus();
                                     root.command("refresh", "");
@@ -871,7 +906,7 @@ export component DocumentEditor inherits Rectangle {
                                 return accept;
                             }
                         }
-                        Image {
+                        page-image := Image {
                             x: 1px; y: 1px;
                             width: root.shown(root.paper.width, parent.width - 2px);
                             height: root.shown(root.paper.height, parent.height - 2px);
@@ -893,7 +928,7 @@ export component DocumentEditor inherits Rectangle {
                             Rectangle {
                                 x: root.state.x * root.scale * 1px; y: root.state.y * root.scale * 1px;
                                 height: root.state.caret-height * root.scale * 1px; width: 2px;
-                                background: root.p.cursor; visible: root.blink && keys.has-focus && !root.composing;
+                                background: root.p.cursor; visible: root.blink && keys.has-focus && !root.composing && !root.picture.shown;
                             }
                             if root.composing: Rectangle {
                                 width: min(parent.width, composition.preferred-width + 6px);
@@ -926,12 +961,23 @@ export component DocumentEditor inherits Rectangle {
                                     return accept;
                                 }
                             }
+                            if root.picture.shown: PictureFrame {
+                                x: root.picture.x * root.scale * 1px; y: root.picture.y * root.scale * 1px;
+                                width: root.picture.w * root.scale * 1px; height: root.picture.h * root.scale * 1px;
+                                locked: root.picture.locked || root.update-installing;
+                                resized(factor) => { root.dispatch("picture-width", root.picture.w * factor + ""); }
+                            }
                         }
                     }
                 }
                 if root.notice != "" && root.dialog == "": Rectangle {
                     height: 34px; y: 0px; background: root.p.blue-bg;
                     Text { text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                if root.picture.shown && root.dialog == "": PictureBar {
+                    x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
+                    picture: root.picture; enabled: !root.update-installing;
+                    run(name, value) => { root.dispatch(name, value); }
                 }
                 // The search of the document, over the top of the page.
                 find-bar := Rectangle {
@@ -1227,6 +1273,9 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "link" ? (root.ar ? "هل تريد فتح هذا الرابط؟" : "Open this link?") :
                     root.dialog == "open" ? (root.ar ? "فتح مستند" : "Open a document") :
+                    root.dialog == "picture" ? (root.ar ? "إدراج صورة" : "Insert a picture") :
+                    root.dialog == "picture-replace" ? (root.ar ? "استبدال الصورة" : "Replace the picture") :
+                    root.dialog == "picture-describe" ? (root.ar ? "وصف الصورة" : "Describe the picture") :
                     root.dialog == "save" ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "تصدير" : "Export");
             }
             Text {
@@ -1236,6 +1285,8 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "close" ? root.state.name :
                     root.dialog == "link" ? "" :
                     root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
+                    root.dialog == "picture-describe" ? (root.ar ? "يقرؤه قارئ الشاشة لمن لا يرى الصورة." : "Screen readers read this to people who can't see the picture.") :
+                    root.asks-picture ? (root.ar ? "اكتب مسار صورة PNG أو JPEG أو GIF أو BMP." : "Type the path of a PNG, JPEG, GIF or BMP picture.") :
                     root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
                     root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
             }
@@ -1279,8 +1330,10 @@ export component DocumentEditor inherits Rectangle {
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
                 private property <bool> opens: root.dialog == "link" || root.dialog == "open";
-                icon: box.recover ? EditIcons.undo : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
+                private property <bool> inserts: root.dialog == "picture" || root.dialog == "picture-replace";
+                icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
                 label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
+                    self.inserts ? (root.dialog == "picture" ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "استبدال" : "Replace")) :
                     root.dialog == "export" ? (root.ar ? "تصدير" : "Export") : (root.ar ? "حفظ" : "Save");
                 clicked => {
                     root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);

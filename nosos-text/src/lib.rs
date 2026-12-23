@@ -966,6 +966,18 @@ pub fn layout_with_stops(
     options: Options,
     tab_stops: &[TabStop],
 ) -> Result<Vec<Line>, Error> {
+    layout_beside(text, spans, options, tab_stops, &[])
+}
+
+/// Lay out beside something that takes room from the lines: `narrower` says
+/// how much from each, from the first on.
+pub fn layout_beside(
+    text: &str,
+    spans: &[Span],
+    options: Options,
+    tab_stops: &[TabStop],
+    narrower: &[f32],
+) -> Result<Vec<Line>, Error> {
     if text.len() > options.limits.bytes.min(262144)
         || spans.len() > options.limits.spans.min(32768)
         || options.max_lines == 0
@@ -1173,10 +1185,11 @@ pub fn layout_with_stops(
     let mut start = 0;
     while start < p.units.len() {
         let units = &mut p.units;
+        let taken = narrower.get(lines.len()).copied().unwrap_or(0.);
         let available = if start == 0 {
-            (options.width - options.first_line_indent).max(1.)
+            (options.width - options.first_line_indent - taken).max(1.)
         } else {
-            options.width
+            (options.width - taken).max(1.)
         };
         let mut end = start;
         let mut best = start;
