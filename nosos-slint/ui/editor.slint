@@ -184,6 +184,34 @@ export component DocumentEditor inherits Rectangle {
     in property <string> update-version;
     in property <bool> update-busy;
     in property <bool> update-installing: false;
+    // An update asks about unsaved changes, not the close button.
+    in-out property <bool> asking-update;
+    // How far the page is scrolled, and a place to scroll to when the window
+    // opens again after an update.
+    out property <float> reading-x: scroll.content-x / 1px;
+    out property <float> reading-y: scroll.content-y / 1px;
+    // A check or an update that waits for the windows can still be left.
+    private property <bool> cancellable: root.update-phase == UpdatePhase.waiting ||
+        ((root.update-phase == UpdatePhase.checking || root.update-phase == UpdatePhase.downloading) && !root.update-installing);
+    private property <length> resume-x;
+    private property <length> resume-y;
+    private property <int> resuming;
+    public function restore-reading(x: float, y: float) {
+        root.resume-x = x * 1px;
+        root.resume-y = y * 1px;
+        root.resuming = 10;
+    }
+    // The window takes its size in steps while it opens: hold the place until
+    // it has settled.
+    Timer {
+        interval: 50ms; running: root.resuming > 0;
+        triggered => {
+            if scroll.width < 64px || scroll.height < 96px { return; }
+            scroll.content-x = clamp(root.resume-x, scroll.width - scroll.content-width, 0px);
+            scroll.content-y = clamp(root.resume-y, scroll.height - scroll.content-height, 0px);
+            root.resuming -= 1;
+        }
+    }
     out property <bool> has-composition: keys.preedit-text != "";
     out property <bool> editor-has-focus: keys.has-focus;
     out property <bool> update-banner-has-focus: banner-scope.has-focus;
@@ -231,14 +259,20 @@ export component DocumentEditor inherits Rectangle {
     forward-focus: keys;
     init => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
     changed dark => { Scheme.color-scheme = root.dark ? ColorScheme.dark : ColorScheme.light; }
-    changed update-installing => { if self.update-installing { keys.clear-focus(); } }
+    changed update-installing => {
+        if self.update-installing {
+            keys.clear-focus();
+            // Escape still cancels while the other windows are asked.
+            if root.update-phase == UpdatePhase.waiting { banner-scope.focus(); }
+        }
+    }
     public function focus-editor() {
         if root.update-installing { return; }
         keys.focus();
         root.blink = true;
     }
     public function focus-update-banner() -> bool {
-        if !update-banner.shown || root.dialog != "" || root.update-installing { return false; }
+        if !update-banner.shown || root.dialog != "" || (root.update-installing && root.update-phase != UpdatePhase.waiting) { return false; }
         if !root.flush-composition() { return false; }
         banner-scope.focus();
         return true;
@@ -467,7 +501,7 @@ export component DocumentEditor inherits Rectangle {
             }
             if e.text == Key.Escape {
                 TooltipState.hide();
-                if (root.update-phase == UpdatePhase.checking || root.update-phase == UpdatePhase.downloading) && !root.update-installing {
+                if root.cancellable {
                     root.dismiss-update();
                 }
                 root.focus-editor();
@@ -503,6 +537,15 @@ export component DocumentEditor inherits Rectangle {
             check-updates => { root.retry-update(); }
             install-update => { root.install-update(); }
             dismiss => { root.dismiss-update(); root.focus-editor(); }
+        }
+        // The question about unsaved changes covers it and cancels too.
+        if root.cancellable && !root.asking-update: IconButton {
+            x: root.ar ? 12px : parent.width - self.width - 12px;
+            y: (parent.height - self.height) / 2;
+            icon: AppIcons.close;
+            text: root.update-phase == UpdatePhase.waiting ? (root.ar ? "إلغاء التحديث" : "Cancel update")
+                : root.ar ? "إلغاء التحقق من التحديثات" : "Cancel update check";
+            clicked => { root.dismiss-update(); root.focus-editor(); }
         }
         if self.has-focus && update-banner.shown: Rectangle {
             border-width: 2px;
@@ -1062,9 +1105,9 @@ export component DocumentEditor inherits Rectangle {
     if !root.maximized: Rectangle { border-width: 1px; border-color: Tokens.border-stage; border-radius: 10px; }
     // Avoid scrolling the page during the pre-show layout pass. Reveal the
     // caret only once the stage has a usable viewport.
-    changed height => { scroll.content-y = 0px; }
+    changed height => { if root.resuming == 0 { scroll.content-y = 0px; } }
     changed state => {
-        if scroll.width < 64px || scroll.height < 96px { return; }
+        if root.resuming > 0 || scroll.width < 64px || scroll.height < 96px { return; }
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;
         scroll.content-x = clamp(clamp(scroll.content-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.content-width,0px);
@@ -1090,6 +1133,7 @@ export component DocumentEditor inherits Rectangle {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
                 text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
+                    root.dialog == "close" && root.asking-update ? (root.ar ? "هل تريد حفظ التغييرات قبل تحديث «نصوص»؟" : "Save your changes before Nosos updates?") :
                     root.dialog == "close" ? (root.ar ? "هل تريد حفظ التغييرات؟" : "Save your changes?") :
                     root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "link" ? (root.ar ? "هل تريد فتح هذا الرابط؟" : "Open this link?") :
@@ -1155,7 +1199,8 @@ export component DocumentEditor inherits Rectangle {
             }
             cancel := IconLabelButton {
                 size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 49px;
-                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
+                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") :
+                    root.dialog == "close" && root.asking-update ? (root.ar ? "إلغاء التحديث" : "Cancel update") : (root.ar ? "إلغاء" : "Cancel");
                 clicked => { root.dispatch("cancel",""); }
             }
             if box.asks && root.dialog != "link": IconLabelButton {

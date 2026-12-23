@@ -3,7 +3,7 @@
 // window. `console` keeps the command line and the errors working.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 mod picker;
-use maktab_kit::console;
+use maktab_kit::{console, update::reopen};
 use nosos_slint::{
     desktop,
     nosos_core::{
@@ -229,6 +229,8 @@ enum Start {
     Edit(Option<PathBuf>),
     /// The editor, on a copy that is not saved over, such as a mail attachment.
     EditCopy(PathBuf),
+    /// The document an update closed, and where the user was in it.
+    Again(PathBuf, String),
 }
 
 /// Reads the arguments of a start of the window: what to open, and the
@@ -304,24 +306,25 @@ struct Opened {
 
 /// Opens the window on what the start asks for. A file that is there but
 /// cannot be shown gives a blank document and a notice that says why.
-/// Unsaved work found in the folder `recovery` is offered first.
+/// Unsaved work found in the folder `recovery` is offered first. `lost` says
+/// that an update closed documents that did not come back.
 fn open(
     start: Start,
     rtl: bool,
     recovery: Option<&Path>,
+    lost: bool,
 ) -> Result<Opened, Box<dyn std::error::Error>> {
-    let (path, copy) = match start {
-        Start::Edit(path) => (path, false),
-        Start::EditCopy(path) => (Some(path), true),
+    let file = |path: PathBuf, copy| -> Result<_, Box<dyn std::error::Error>> {
+        let bytes = desktop::read(&path)?;
+        Ok(EditSession::open(&bytes)
+            .and_then(|edit| EditorController::for_file(edit, path.clone(), &bytes, copy))
+            .or_else(|error| EditorController::refused(rtl, &path, error))?)
     };
-    let mut controller = match path {
-        Some(path) => {
-            let bytes = desktop::read(&path)?;
-            EditSession::open(&bytes)
-                .and_then(|edit| EditorController::for_file(edit, path.clone(), &bytes, copy))
-                .or_else(|error| EditorController::refused(rtl, &path, error))?
-        }
-        None => EditorController::new(EditSession::new_blank(rtl), None)?,
+    let mut controller = match start {
+        Start::Edit(Some(path)) => file(path, false)?,
+        Start::EditCopy(path) => file(path, true)?,
+        Start::Edit(None) => EditorController::new(EditSession::new_blank(rtl), None)?,
+        Start::Again(path, view) => EditorController::reopened(&path, &view, rtl)?,
     }
     .with_desktop(Desktop {
         pick: picker::AVAILABLE.then_some(picker::pick),
@@ -330,6 +333,9 @@ fn open(
     if let Some(folder) = recovery {
         controller = controller.with_recovery(folder);
     }
+    if lost {
+        controller = controller.some_not_reopened();
+    }
     let window = EditorWindow::new()?;
     window.set_ui_rtl(rtl);
     let controller = controller.attach(&window);
@@ -337,7 +343,12 @@ fn open(
 }
 
 fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    let (start, language) = start(args)?;
+    // A start that asks for nothing brings back what an update closed.
+    let (closed, lost) = reopen::plain_start(&args, nosos_slint::update::default_update_config);
+    let (mut start, language) = start(args)?;
+    if let Some((path, view)) = closed {
+        start = Start::Again(path, view);
+    }
     // Tracked changes made here are recorded under the name the user chose,
     // and under Word's "Author" until they choose one: the name they log in
     // with is never written into their files without being asked.
@@ -346,7 +357,7 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     }
     let recovery = nosos_slint::recovery_folder();
     let rtl = interface_is_arabic(language.as_deref());
-    let Opened { window, controller } = open(start, rtl, recovery.as_deref())?;
+    let Opened { window, controller } = open(start, rtl, recovery.as_deref(), lost)?;
     frame::shadow(&window);
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
@@ -404,7 +415,7 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     let time = std::fs::metadata(&path).unwrap().modified().unwrap();
     let start_with = |args: &[&std::ffi::OsStr]| {
         let args = args.iter().map(|a| a.to_os_string()).collect();
-        open(start(args).unwrap().0, false, Some(&recovery)).unwrap()
+        open(start(args).unwrap().0, false, Some(&recovery), false).unwrap()
     };
     let close = |app: Opened| {
         app.window
