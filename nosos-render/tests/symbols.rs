@@ -129,7 +129,7 @@ fn a_fixed_hyphen_holds_its_word_together_and_an_optional_one_shows_at_the_end()
     assert_eq!(hyphens.count(), 1, "the optional one is not seen");
     // Long words, each with a hyphen in the middle.
     let mut broken = 0;
-    for start in 0..12 {
+    for start in (0..60).step_by(5) {
         let long = |hyphen: &str| {
             let word =
                 format!(r#"<w:t>mmmmmmmm</w:t>{hyphen}<w:t xml:space="preserve">mmmmmmmm </w:t>"#);

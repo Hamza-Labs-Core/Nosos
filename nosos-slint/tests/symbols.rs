@@ -167,7 +167,7 @@ fn every_group_has_its_characters_and_their_pictures() {
         ui.set_ui_rtl(rtl);
         send(&ui, "symbols", "");
         let groups = ui.get_symbol_groups().row_count();
-        assert_eq!(groups, 12);
+        assert_eq!(groups, 11);
         for group in 1..groups {
             ui.set_symbol_group(group as i32);
             ui.invoke_command("symbols-show".into(), "".into());

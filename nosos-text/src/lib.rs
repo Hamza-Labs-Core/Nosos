@@ -1324,7 +1324,9 @@ pub fn layout_beside(
             if b == 2 {
                 break;
             }
-            if b == 1 || b == 3 && width + u.style.size * 0.4 <= available {
+            // A break inside a word shows a hyphen, which needs its room.
+            let hyphen = b == 3 || text[u.start..u.end].ends_with('\u{ad}');
+            if b != 0 && (!hyphen || width + u.style.size * 0.4 <= available) {
                 best = end
             }
         }

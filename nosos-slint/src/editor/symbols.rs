@@ -304,7 +304,7 @@ mod tests {
     #[test]
     fn every_character_of_the_list_can_be_seen_and_has_its_names() {
         let mut seen = std::collections::HashSet::new();
-        assert_eq!(GROUPS.len(), 11);
+        assert_eq!(GROUPS.len(), 10);
         for entry in entries() {
             let sign = entry.sign;
             assert!(seen.insert(sign), "{sign} is there twice");

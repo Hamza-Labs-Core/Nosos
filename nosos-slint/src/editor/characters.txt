@@ -323,8 +323,6 @@ FDFC|rial sign|ريال
 21D3|down double arrow|سهم مزدوج إلى أسفل
 21D4|left right double arrow, if and only if|سهم مزدوج يسار ويمين، إذا وفقط إذا
 21B5|enter arrow, return|سهم الإدخال، رجوع
-21A9|left arrow with hook, undo|سهم معقوف إلى اليسار، تراجع
-21AA|right arrow with hook, redo|سهم معقوف إلى اليمين، إعادة
 21BA|anticlockwise circle arrow|سهم دائري عكس عقارب الساعة
 21BB|clockwise circle arrow|سهم دائري مع عقارب الساعة
 21C4|right arrow over left arrow|سهمان متعاكسان
