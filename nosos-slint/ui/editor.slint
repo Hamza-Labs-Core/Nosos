@@ -230,7 +230,6 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> asking-update;
     // How far the page of the caret is scrolled, and a place to scroll to when
     // the window opens again after an update.
-    out property <string> scroll-numbers: "y " + scroll.content-y / 1px + " all " + scroll.content-height / 1px + " view " + scroll.height / 1px + " above " + root.above / 1px + " canvas " + root.canvas.y + " " + root.canvas.h + " caret " + root.state.y + " touched " + (root.touched ? 1 : 0) + " resuming " + root.resuming;
     out property <float> reading-x: scroll.content-x / 1px;
     out property <float> reading-y: (scroll.content-y - root.page-start()) / 1px;
     // A check or an update that waits for the windows can still be left.
@@ -259,7 +258,8 @@ export component DocumentEditor inherits Rectangle {
     // The user scrolled or clicked: the window no longer starts at the top when
     // its size changes.
     private property <bool> touched;
-    private property <int> last-zoom;
+    // The caret and the text at the last look.
+    private property <EditorState> seen;
     // Page Down goes to the next row of pages.
     private property <int> page-step: max(1, root.canvas.columns);
     // Above the first page.
@@ -428,6 +428,10 @@ export component DocumentEditor inherits Rectangle {
             root.command("zoom-to", floor(((root.canvas.side ? (room - 20) / 2 : room) - 2) / max(1, root.state.w) / 0.0124) + "");
         }
         else { root.command(name,value); }
+        // What moves the caret shows it, also when it is there already.
+        if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
+            || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
+            || name == "next" || name == "previous" || name == "spelling-next" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field of the page setup that was refused keeps the keyboard.
@@ -952,6 +956,112 @@ export component DocumentEditor inherits Rectangle {
                 x: root.ar ? root.panel-width : root.nav-width;
                 width: parent.width - root.nav-width - root.panel-width;
                 background: root.p.stage; clip: true;
+                // The native input owns composition and accessibility. Rich text and
+                // selection are painted by the document renderer in front of it.
+                keys := TextInput {
+                    private property <length> cursor-x;
+                    // Where the caret is, or the nearest place in view. It is not
+                    // on the canvas: a field there is scrolled into view when
+                    // it gets the keyboard or its text.
+                    x: clamp(scroll.content-x + sheet.x + 1px + root.state.x * root.scale * 1px, 0px, stage.width) - self.cursor-x;
+                    y: clamp(scroll.content-y + sheet.y + 1px + root.state.y * root.scale * 1px, 0px, max(0px, stage.height - self.height));
+                    width: sheet.width; height: max(1px, root.state.caret-height * root.scale * 1px);
+                    color: transparent; selection-background-color: transparent;
+                    selection-foreground-color: transparent; text-cursor-width: 0px;
+                    font-size: max(1px,root.state.size * root.scale * 1px);
+                    read-only: root.update-installing;
+                    enabled: !root.update-installing;
+                    accessible-role: text-input;
+                    accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
+                        root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
+                    accessible-value: self.text;
+                    accessible-action-set-selection-offsets(anchor, caret) => {
+                        if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
+                    }
+                    accessible-action-set-value(value) => {
+                        if !root.update-installing { root.dispatch("paragraph-text", value); }
+                    }
+                    cursor-position-changed(pos) => { self.cursor-x = pos.x; }
+                    edited => {
+                        if !root.update-installing {
+                            root.input-edited(self.text, self.cursor-position-byte-offset);
+                            root.blink = true;
+                        }
+                    }
+                    key-pressed(e) => {
+                        if root.update-installing {
+                            return accept;
+                        }
+                        if root.dialog != "" {
+                            if e.text == Key.Escape { root.dispatch("cancel",""); }
+                            return accept;
+                        }
+                        if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
+                            root.dispatch("picture-leave","");
+                            return accept;
+                        }
+                        if e.text == Key.Escape && self.preedit-text == "" && root.margin.shown {
+                            root.dispatch("margin-close","");
+                            return accept;
+                        }
+                        if e.text == Key.Escape && self.preedit-text != "" {
+                            self.clear-focus();
+                            root.command("refresh", "");
+                            root.focus-editor();
+                            return accept;
+                        }
+                        let ctrl = e.modifiers.control;
+                        let shift = e.modifiers.shift;
+                        let extend = shift ? "extend" : "";
+                        if e.text == Key.F6 {
+                            if !root.focus-update-banner() { return reject; }
+                        }
+                        else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
+                            if !root.focus-update-banner() { return reject; }
+                        }
+                        else if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
+                        else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
+                        else if e.text == Key.UpArrow { root.dispatch("up",extend); }
+                        else if e.text == Key.DownArrow { root.dispatch("down",extend); }
+                        else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
+                        else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
+                        else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
+                        else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
+                        else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
+                        else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
+                        else if e.text == Key.Backspace { root.dispatch("backspace",""); }
+                        else if e.text == Key.Delete { root.dispatch("delete",""); }
+                        else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
+                        else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
+                        else if e.text == Key.F12 { root.dispatch("save-as",""); }
+                        else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
+                        else if ctrl {
+                            let key = root.letter(e.text);
+                            if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
+                            else if key == "y" { root.dispatch("redo",""); }
+                            else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
+                            else if key == "b" { root.dispatch("bold",""); }
+                            else if key == "i" { root.dispatch("italic",""); }
+                            else if key == "u" { root.dispatch("underline",""); }
+                            else if key == "a" { root.dispatch(shift ? "caps" : "all",""); }
+                            // The plus is on the key of "=", or on one of its own.
+                            else if key == "+" || (key == "=" && shift) { root.dispatch("superscript",""); }
+                            else if key == "=" { root.dispatch("subscript",""); }
+                            else if key == "c" { root.dispatch("copy",""); }
+                            else if key == "x" { root.dispatch("cut",""); }
+                            else if key == "v" { root.dispatch("paste",""); }
+                            else if key == "o" { root.dispatch("open",""); }
+                            else if key == "n" { root.dispatch("new",""); }
+                            else if key == "f" { root.dispatch("find",""); }
+                            else if key == "h" { root.dispatch("replace-open",""); }
+                            else { return reject; }
+                        }
+                        else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
+                            root.dispatch("text",e.text);
+                        } else { return reject; }
+                        return accept;
+                    }
+                }
                 scroll := Flickable {
                     x: 0px; y: 0px; width: stage.width; height: stage.height;
                     interactive: false;
@@ -994,109 +1104,6 @@ export component DocumentEditor inherits Rectangle {
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
                         background: root.page-color;
-                        // The native input owns composition and accessibility. Rich text and
-                        // selection are painted by the document renderer in front of it.
-                        keys := TextInput {
-                            private property <length> cursor-x;
-                            x: 1px + root.state.x * root.scale * 1px - self.cursor-x;
-                            y: 1px + root.state.y * root.scale * 1px;
-                            width: parent.width; height: max(1px, root.state.caret-height * root.scale * 1px);
-                            color: transparent; selection-background-color: transparent;
-                            selection-foreground-color: transparent; text-cursor-width: 0px;
-                            font-size: max(1px,root.state.size * root.scale * 1px);
-                            read-only: root.update-installing;
-                            enabled: !root.update-installing;
-                            accessible-role: text-input;
-                            accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
-                                root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
-                            accessible-value: self.text;
-                            accessible-action-set-selection-offsets(anchor, caret) => {
-                                if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
-                            }
-                            accessible-action-set-value(value) => {
-                                if !root.update-installing { root.dispatch("paragraph-text", value); }
-                            }
-                            cursor-position-changed(pos) => { self.cursor-x = pos.x; }
-                            edited => {
-                                if !root.update-installing {
-                                    root.input-edited(self.text, self.cursor-position-byte-offset);
-                                    root.blink = true;
-                                }
-                            }
-                            key-pressed(e) => {
-                                if root.update-installing {
-                                    return accept;
-                                }
-                                if root.dialog != "" {
-                                    if e.text == Key.Escape { root.dispatch("cancel",""); }
-                                    return accept;
-                                }
-                                if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
-                                    root.dispatch("picture-leave","");
-                                    return accept;
-                                }
-                                if e.text == Key.Escape && self.preedit-text == "" && root.margin.shown {
-                                    root.dispatch("margin-close","");
-                                    return accept;
-                                }
-                                if e.text == Key.Escape && self.preedit-text != "" {
-                                    self.clear-focus();
-                                    root.command("refresh", "");
-                                    root.focus-editor();
-                                    return accept;
-                                }
-                                let ctrl = e.modifiers.control;
-                                let shift = e.modifiers.shift;
-                                let extend = shift ? "extend" : "";
-                                if e.text == Key.F6 {
-                                    if !root.focus-update-banner() { return reject; }
-                                }
-                                else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
-                                    if !root.focus-update-banner() { return reject; }
-                                }
-                                else if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
-                                else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
-                                else if e.text == Key.UpArrow { root.dispatch("up",extend); }
-                                else if e.text == Key.DownArrow { root.dispatch("down",extend); }
-                                else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
-                                else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
-                                else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
-                                else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
-                                else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
-                                else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
-                                else if e.text == Key.Backspace { root.dispatch("backspace",""); }
-                                else if e.text == Key.Delete { root.dispatch("delete",""); }
-                                else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
-                                else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
-                                else if e.text == Key.F12 { root.dispatch("save-as",""); }
-                                else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
-                                else if ctrl {
-                                    let key = root.letter(e.text);
-                                    if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
-                                    else if key == "y" { root.dispatch("redo",""); }
-                                    else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
-                                    else if key == "b" { root.dispatch("bold",""); }
-                                    else if key == "i" { root.dispatch("italic",""); }
-                                    else if key == "u" { root.dispatch("underline",""); }
-                                    else if key == "a" { root.dispatch(shift ? "caps" : "all",""); }
-                                    // The plus is on the key of "=", or on one of its own.
-                                    else if key == "+" || (key == "=" && shift) { root.dispatch("superscript",""); }
-                                    else if key == "=" { root.dispatch("subscript",""); }
-                                    else if key == "c" { root.dispatch("copy",""); }
-                                    else if key == "x" { root.dispatch("cut",""); }
-                                    else if key == "v" { root.dispatch("paste",""); }
-                                    else if key == "o" { root.dispatch("open",""); }
-                                    else if key == "n" { root.dispatch("new",""); }
-                                    else if key == "f" { root.dispatch("find",""); }
-                                    else if key == "h" { root.dispatch("replace-open",""); }
-                                    else { return reject; }
-                                }
-                                else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
-                                    root.dispatch("text",e.text);
-                                } else { return reject; }
-                                return accept;
-                            }
-                        }
                         page-image := Image {
                             x: 1px; y: 1px;
                             width: root.shown(root.paper.width, parent.width - 2px);
@@ -1527,10 +1534,12 @@ export component DocumentEditor inherits Rectangle {
         if root.touched { root.scroll-by(0px); } else { scroll.content-y = 0px; root.reveal(); }
     }
     changed state => {
-        // Another zoom keeps what is in view, and what is clicked is in view.
-        let zoomed = root.last-zoom != 0 && root.last-zoom != root.state.zoom;
-        root.last-zoom = root.state.zoom;
-        if !zoomed && !canvas.pressed { root.reveal(); }
+        // Only another place of the caret or other text is looked for: a save
+        // or another zoom keeps what is in view. What is clicked is in view.
+        let moved = root.state.page != root.seen.page || root.state.x != root.seen.x || root.state.y != root.seen.y
+            || root.state.version != root.seen.version;
+        root.seen = root.state;
+        if moved && !canvas.pressed { root.reveal(); }
     }
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.

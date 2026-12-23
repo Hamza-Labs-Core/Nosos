@@ -40,7 +40,6 @@ export component EditorWindow inherits Window {
     /// The question about unsaved changes is asked by an update.
     in-out property <bool> asking-update <=> view.asking-update;
     out property <float> reading-x: view.reading-x;
-    out property <string> scroll-numbers: view.scroll-numbers;
     out property <float> reading-y: view.reading-y;
     public function restore-reading(x: float, y: float) { view.restore-reading(x, y); }
     out property <bool> has-composition: view.has-composition;

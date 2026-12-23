@@ -223,13 +223,6 @@ fn window() {
         let now = state(&ui);
         if now != last {
             publish(&path("state"), &now);
-            use std::io::Write;
-            let mut log = std::fs::File::options()
-                .create(true)
-                .append(true)
-                .open(path("log"))
-                .unwrap();
-            writeln!(log, "{} {now}", ui.get_scroll_numbers()).unwrap();
             last = now;
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -343,12 +336,7 @@ impl App {
                 let all: Vec<_> = self
                     .windows
                     .iter()
-                    .map(|(n, _)| {
-                        (
-                            n,
-                            std::fs::read_to_string(self.root.join(format!("{n}.log"))),
-                        )
-                    })
+                    .map(|(n, _)| (n, self.state(n)))
                     .collect();
                 panic!("timed out: {what}\n{all:#?}");
             }

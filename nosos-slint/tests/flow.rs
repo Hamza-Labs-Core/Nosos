@@ -60,14 +60,17 @@ fn beside(ui: &EditorWindow, label: &str) -> LogicalPosition {
     LogicalPosition::new(at.x, at.y)
 }
 fn show(doc: Document) -> (EditorWindow, Rc<RefCell<EditorController>>) {
+    ready();
+    open(EditorController::new(EditSession::from_document(doc), None).unwrap())
+}
+fn ready() {
     thread_local!(static READY: () = i_slint_backend_testing::init_no_event_loop());
     READY.with(|()| ());
+}
+fn open(editor: EditorController) -> (EditorWindow, Rc<RefCell<EditorController>>) {
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
-    let editor = EditorController::new(EditSession::from_document(doc), None)
-        .unwrap()
-        .with_spelling(false)
-        .attach(&ui);
+    let editor = editor.with_spelling(false).attach(&ui);
     ui.show().unwrap();
     resize(&ui, 1_360., 840.);
     ui.invoke_focus_editor();
@@ -152,6 +155,77 @@ fn pages_follow_each_other_while_scrolling() {
     // Looking at a document does not change it.
     let after = write_docx(editor.borrow().session().document()).unwrap();
     assert!(before == after);
+}
+
+#[test]
+fn commands_leave_the_view_where_it_was_scrolled() {
+    let (ui, _editor) = show(document(40, false));
+    let height = ui.get_state().h * 1.24 + 22.;
+    wheel(&ui, -height * 10.);
+    for (command, value) in [("zoom-to", "90"), ("copy", ""), ("side-by-side", "")] {
+        let before = ui.get_view_page();
+        assert!(before >= 9, "{before} before {command}");
+        send(&ui, command, value);
+        let after = ui.get_view_page();
+        assert!(
+            (after - before).abs() <= 1,
+            "{command}: {before} to {after}"
+        );
+        assert_eq!(ui.get_state().page, 0);
+    }
+    // A key that moves the caret comes back to it, also when it cannot move.
+    key(&ui, Key::LeftArrow);
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (0, 0));
+}
+
+#[test]
+fn a_click_after_find_stays_on_its_page() {
+    let (ui, _editor) = show(document(40, false));
+    let height = ui.get_state().h * 1.24 + 22.;
+    send(&ui, "find", "");
+    assert!(!ui.get_editor_has_focus());
+    wheel(&ui, -height * 10.);
+    let position = LogicalPosition::new(PAGES.0, PAGES.1);
+    let button = PointerEventButton::Left;
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    settle(&ui);
+    assert!(ui.get_editor_has_focus());
+    let page = ui.get_state().page;
+    assert!(page >= 9, "{page}");
+    // Nothing goes on scrolling after it.
+    for _ in 0..100 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+        slint::platform::update_timers_and_animations();
+    }
+    settle(&ui);
+    assert_eq!((ui.get_state().page, ui.get_view_page()), (page, page));
+}
+
+#[test]
+fn a_save_leaves_the_view_where_it_was_scrolled() {
+    ready();
+    let folder = std::env::temp_dir().join(format!("nosos-flow-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("long.docx");
+    let bytes = write_docx(&document(40, false)).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    let session = EditSession::open(&bytes).unwrap();
+    let editor = EditorController::for_file(session, file.clone(), &bytes, false).unwrap();
+    let (ui, _editor) = open(editor);
+    key(&ui, "x");
+    assert!(ui.get_state().dirty);
+    let height = ui.get_state().h * 1.24 + 22.;
+    wheel(&ui, -height * 10.);
+    let before = ui.get_view_page();
+    assert!(before >= 9, "{before}");
+    send(&ui, "save", "");
+    assert!(!ui.get_state().dirty, "{}", ui.get_notice());
+    assert!(std::fs::read(&file).unwrap() != bytes);
+    assert_eq!(ui.get_view_page(), before);
+    ui.hide().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
