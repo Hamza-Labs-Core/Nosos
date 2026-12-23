@@ -907,6 +907,7 @@ fn together(surface: &MinimalSoftwareWindow, folder: &Path) {
             });
             away(ui.window());
             ui.invoke_dispatch("document-start".into(), "".into());
+            drawn();
             ui.invoke_dispatch("side-by-side".into(), "".into());
             drawn();
             save(

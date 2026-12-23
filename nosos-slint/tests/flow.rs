@@ -68,9 +68,15 @@ fn ready() {
     READY.with(|()| ());
 }
 fn open(editor: EditorController) -> (EditorWindow, Rc<RefCell<EditorController>>) {
+    open_with(editor, false)
+}
+fn open_with(
+    editor: EditorController,
+    spelling: bool,
+) -> (EditorWindow, Rc<RefCell<EditorController>>) {
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
-    let editor = editor.with_spelling(false).attach(&ui);
+    let editor = editor.with_spelling(spelling).attach(&ui);
     ui.show().unwrap();
     resize(&ui, 1_360., 840.);
     ui.invoke_focus_editor();
@@ -94,6 +100,13 @@ fn settle(ui: &EditorWindow) {
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("the pages are never all drawn");
+}
+/// What follows from a change is done once the window rests.
+fn rest(ui: &EditorWindow) {
+    for _ in 0..4 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(20));
+        settle(ui);
+    }
 }
 fn send(ui: &EditorWindow, command: &str, value: &str) {
     ui.invoke_dispatch(command.into(), value.into());
@@ -204,6 +217,69 @@ fn a_click_after_find_stays_on_its_page() {
 }
 
 #[test]
+fn text_that_is_composed_comes_into_view() {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    let (ui, editor) = show(document(40, false));
+    let height = ui.get_state().h * 1.24 + 22.;
+    wheel(&ui, -height * 10.);
+    assert!(ui.get_view_page() >= 9);
+    let mut event = InternalKeyEvent {
+        event_type: KeyEventType::UpdateComposition,
+        preedit_text: "ka".into(),
+        ..Default::default()
+    };
+    ui.window()
+        .dispatch_event(WindowEvent::internal(event.clone()));
+    rest(&ui);
+    assert!(ui.get_has_composition());
+    assert_eq!(ui.get_view_page(), 0);
+    event.event_type = KeyEventType::CommitComposition;
+    event.preedit_text = Default::default();
+    event.key_event.text = "か".into();
+    ui.window().dispatch_event(WindowEvent::internal(event));
+    rest(&ui);
+    assert!(editor.borrow().session().full_text().contains('か'));
+    assert_eq!(ui.get_view_page(), 0);
+}
+
+#[test]
+fn the_card_of_a_misspelled_word_comes_into_view() {
+    ready();
+    nosos_slint::nosos_spell::Language::English.load();
+    let mut doc = document(40, false);
+    doc.blocks[0] = page("recieve", false);
+    let session = EditSession::open(&write_docx(&doc).unwrap()).unwrap();
+    let editor = EditorController::new(session, None).unwrap();
+    let (ui, _editor) = open_with(editor, true);
+    let height = ui.get_state().h * 1.24 + 22.;
+    for _ in 0..2 {
+        wheel(&ui, -height * 10.);
+        assert!(ui.get_view_page() >= 9);
+        // The same word again, too: it is selected already then.
+        key(&ui, Key::Menu);
+        rest(&ui);
+        assert!(ui.get_spelling().shown);
+        assert_eq!(ui.get_view_page(), 0);
+        send(&ui, "spelling-close", "");
+    }
+}
+
+#[test]
+fn enter_in_the_search_goes_back_to_the_only_match() {
+    let (ui, _editor) = show(document(40, false));
+    send(&ui, "find", "");
+    ui.set_find_text("page 37".into());
+    for _ in 0..2 {
+        key(&ui, Key::Return);
+        rest(&ui);
+        assert_eq!((ui.get_state().page, ui.get_view_page()), (36, 36));
+        assert!(!ui.get_editor_has_focus());
+        wheel(&ui, 1e6);
+        assert_eq!(ui.get_view_page(), 0);
+    }
+}
+
+#[test]
 fn a_save_leaves_the_view_where_it_was_scrolled() {
     ready();
     let folder = std::env::temp_dir().join(format!("nosos-flow-{}", std::process::id()));
@@ -291,9 +367,15 @@ fn text_is_selected_over_two_pages() {
     settle(&ui);
     // The caret is on the second page, and both have a part of the selection.
     assert_eq!(ui.get_state().page, 1);
-    assert_eq!(ui.get_marks().iter().filter(|m| m.label == "").count(), 1);
     assert_eq!(
-        ui.get_tile_marks().iter().filter(|m| m.label == "").count(),
+        ui.get_marks().iter().filter(|m| m.label.is_empty()).count(),
+        1
+    );
+    assert_eq!(
+        ui.get_tile_marks()
+            .iter()
+            .filter(|m| m.label.is_empty())
+            .count(),
         1
     );
     send(&ui, "delete", "");
