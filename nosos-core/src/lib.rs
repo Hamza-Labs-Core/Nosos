@@ -9,12 +9,14 @@ mod parse;
 mod patch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+mod theme;
 mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use parse::parse;
 use std::sync::Arc;
+pub use theme::ThemeNames;
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
 #[derive(Clone, Debug, Default)]
@@ -35,6 +37,13 @@ pub struct Format {
     pub size: Option<f32>,
     pub color: Option<Color>,
     pub highlight: Option<Color>,
+    /// Background of the text (`w:rPr/w:shd`), under any highlight.
+    pub shade: Option<Color>,
+    /// Shading and borders of the paragraph (`w:pPr/w:shd`, `w:pPr/w:pBdr`).
+    pub frame: Option<Arc<Frame>>,
+    /// What the font, colour and shading of the text are called in the
+    /// theme of the file, so that a save can name them the same way.
+    pub theme: Option<Arc<ThemeNames>>,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -110,6 +119,35 @@ pub struct Format {
     pub para_mark_font: Arc<str>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
+}
+
+/// How the line of a paragraph border is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum BorderStyle {
+    #[default]
+    Single,
+    Double,
+    Dotted,
+    Dashed,
+}
+
+/// One side of a paragraph's border, in points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Border {
+    pub color: Color,
+    pub width: f32,
+    /// Room between the line and the text.
+    pub space: f32,
+    pub style: BorderStyle,
+}
+
+/// Shading and borders of a paragraph.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    pub fill: Option<Color>,
+    /// Top, right, bottom and left, then the line between two paragraphs
+    /// that share the same borders.
+    pub borders: [Option<Border>; 5],
 }
 
 /// Kind of object in a document that the engine cannot draw yet.

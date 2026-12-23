@@ -499,13 +499,14 @@ fn random_edits_preserve_exact_spacing_leaders_and_adjacent_paragraph_properties
     assert!(pages.len() > 4);
     let first = &pages[0].lines[0];
     assert_eq!(first.bounds.h, 10.);
-    assert_eq!(first.bounds.y, 46.);
-    // 10 pt line, 4 pt after and 6 pt before the next paragraph.
-    assert_eq!(pages[0].lines[1].bounds.y, 66.);
-    assert_eq!(pages[1].lines[0].bounds.y, 40.);
+    assert_eq!(first.bounds.y, 47.);
+    // 10 pt line, 4 pt after, 1 pt of rule and 6 pt before the next paragraph.
+    assert_eq!(pages[0].lines[1].bounds.y, 68.);
+    // The rule between two paragraphs is there at the top of a page too.
+    assert_eq!(pages[1].lines[0].bounds.y, 41.);
     assert!(pages
         .iter()
-        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 46.));
+        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 47.));
     assert!(pages[0]
         .items
         .iter()

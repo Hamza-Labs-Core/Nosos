@@ -106,6 +106,46 @@ pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     }
 }
 
+pub(crate) fn shading_xml(c: Color) -> String {
+    format!(
+        "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
+        hex_color(c)
+    )
+}
+
+/// The borders and shading of a paragraph, in schema order.
+fn write_frame(frame: &crate::Frame, out: &mut String) {
+    if frame.borders.iter().any(Option::is_some) {
+        out.push_str("<w:pBdr>");
+        for (tag, i) in [
+            ("top", 0),
+            ("left", 3),
+            ("bottom", 2),
+            ("right", 1),
+            ("between", 4),
+        ] {
+            if let Some(b) = frame.borders[i] {
+                out.push_str(&format!(
+                    "<w:{tag} w:val=\"{}\" w:sz=\"{}\" w:space=\"{}\" w:color=\"{}\"/>",
+                    match b.style {
+                        crate::BorderStyle::Single => "single",
+                        crate::BorderStyle::Double => "double",
+                        crate::BorderStyle::Dotted => "dotted",
+                        crate::BorderStyle::Dashed => "dashed",
+                    },
+                    (b.width.clamp(0.25, 12.) * 8.).round() as u32,
+                    b.space.clamp(0., 31.).round() as u32,
+                    hex_color(b.color)
+                ))
+            }
+        }
+        out.push_str("</w:pBdr>")
+    }
+    if let Some(fill) = frame.fill {
+        out.push_str(&shading_xml(fill))
+    }
+}
+
 fn write_run_props(f: &Format, out: &mut String) {
     let mut inner = String::new();
     let has_fonts = !f.font.is_empty() || !f.western_font.is_empty() || !f.cs_font.is_empty();
@@ -174,6 +214,9 @@ fn write_run_props(f: &Format, out: &mut String) {
     }
     if f.underline {
         inner.push_str("<w:u w:val=\"single\"/>");
+    }
+    if let Some(shade) = f.shade {
+        inner.push_str(&shading_xml(shade));
     }
     if f.rtl {
         inner.push_str("<w:rtl/>");
@@ -551,6 +594,9 @@ fn write_para_xml(
             "<w:numPr><w:ilvl w:val=\"{}\"/><w:numId w:val=\"{num_id}\"/></w:numPr>",
             f.level.min(8)
         ));
+    }
+    if let Some(frame) = &f.frame {
+        write_frame(frame, &mut ppr);
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {

@@ -82,7 +82,13 @@ fn display(
             stop,
             p.page,
             |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
-            |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+            |c, marked| {
+                if marked {
+                    p.marker(c)
+                } else {
+                    nosos_render::dark_shading(p.page, c)
+                }
+            },
         ),
     }
 }
@@ -788,7 +794,10 @@ fn white_table_rules_follow_dark_paper_even_over_a_coloured_cell() {
         assert_eq!(pixel(44, 16), pale);
         assert_eq!(pixel(32, 8), pale);
         assert_eq!(pixel(32, 28), pale);
-        assert_eq!(pixel(32, 16), theme.map_or(blue, |p| p.shading(blue)));
+        assert_eq!(
+            pixel(32, 16),
+            theme.map_or(blue, |p| nosos_render::dark_shading(p.page, blue))
+        );
         for (x, colour) in [(12, [0; 3]), (18, blue)] {
             assert_eq!(pixel(x, 16), theme.map_or(colour, |p| p.ink(colour)));
             assert_ne!(pixel(x, 16), paper);

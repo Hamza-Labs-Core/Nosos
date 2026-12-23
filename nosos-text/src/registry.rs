@@ -235,6 +235,19 @@ impl Font {
             .and_then(|r| r.get((id - FIRST_EXTRA) as usize).map(|v| v.1 >= 600))
             .unwrap_or(false)
     }
+    /// Whether the face itself is italic.
+    pub(super) fn italic(self) -> bool {
+        match self.base_id() {
+            id @ 0..=15 => id % 4 >= 2,
+            id @ 18..=21 => id >= 20,
+            id if (FIRST_EXTRA..ALEXANDRIA_BASE).contains(&id) => REGISTERED
+                .lock()
+                .ok()
+                .and_then(|r| r.get((id - FIRST_EXTRA) as usize).map(|v| v.2))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
         if let Some(index) = self.base_id().checked_sub(ALEXANDRIA_BASE) {
             return ALEXANDRIA.get()?.get(usize::from(index));

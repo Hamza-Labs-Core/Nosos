@@ -118,6 +118,96 @@ struct OwnedRow {
     h: f32,
     dx: f32,
     column_width: f32,
+    /// Where the paragraph starts and ends across the column, hanging indent
+    /// and all: what its shading and borders go around.
+    extent: [f32; 2],
+    edge: Edge,
+}
+/// How a row takes part in the shading and borders of its paragraph.
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    /// Room for borders above and below the text, inside the row's height.
+    pad: [f32; 2],
+    /// The first row of its paragraph, and the last.
+    ends: [bool; 2],
+    /// The paragraph before is in the same box, and the one after is.
+    joined: [bool; 2],
+    /// The paragraph whose box this row carries on: its own, or the one before.
+    from: usize,
+}
+/// Shading and side borders on the page that a further row may carry on.
+struct Boxed {
+    paragraph: usize,
+    /// Across the page, and down to where it is drawn.
+    across: [f32; 2],
+    bottom: f32,
+    /// The space after the paragraph, which takes its shade.
+    after: f32,
+    fill: Option<(usize, Color)>,
+    sides: [Option<usize>; 2],
+}
+/// How far shading and borders stand out from the text on each side in Word.
+const OUTSET: f32 = 1.5;
+fn is_arabic(c: char) -> bool {
+    matches!(c, '\u{600}'..='\u{8ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
+}
+/// Two paragraphs with the same borders and indents share one box.
+fn same_box(a: &Paragraph, b: &Paragraph) -> bool {
+    match (&a.format.frame, &b.format.frame) {
+        (Some(x), Some(y)) => {
+            x.borders == y.borders
+                && a.format.indent == b.format.indent
+                && a.format.bidi == b.format.bidi
+        }
+        _ => false,
+    }
+}
+fn thickness(border: &Border) -> f32 {
+    border.width
+        * if border.style == BorderStyle::Double {
+            3.
+        } else {
+            1.
+        }
+}
+/// Mark the rows of `p` with their part in its shading and borders, which take
+/// their room here. `before` and `after` are its neighbours.
+fn enclose(
+    rows: &mut [OwnedRow],
+    p: &Paragraph,
+    before: Option<&Paragraph>,
+    after: Option<&Paragraph>,
+) {
+    let Some(frame) = &p.format.frame else {
+        return;
+    };
+    let before = before.filter(|b| same_box(b, p));
+    let joined = [before.is_some(), after.is_some_and(|a| same_box(p, a))];
+    let room = |b: &Option<Border>| b.as_ref().map_or(0., |b| thickness(b) + b.space);
+    let [top, _, bottom, _, between] = &frame.borders;
+    let count = rows.len();
+    for (i, row) in rows.iter_mut().enumerate() {
+        let ends = [i == 0, i + 1 == count];
+        let above = match (ends[0], joined[0]) {
+            (true, false) => room(top),
+            (true, true) => between.as_ref().map_or(0., |b| room(between) + b.space),
+            _ => 0.,
+        };
+        let below = if ends[1] && !joined[1] {
+            room(bottom)
+        } else {
+            0.
+        };
+        row.h += above + below;
+        row.edge = Edge {
+            pad: [above, below],
+            ends,
+            joined,
+            from: before
+                .filter(|_| ends[0])
+                .map_or(std::ptr::from_ref(p), std::ptr::from_ref) as usize,
+        }
+    }
 }
 /// Hard page safety ceiling for pathological documents (e.g. infinite page breaks).
 pub const MAX_PAGES: usize = 10_000;
@@ -177,6 +267,8 @@ fn min_row(p: &Paragraph) -> f32 {
 /// `bleed` is the room outside the column that an outdent may use on the
 /// physical left and right, so text never leaves the page. `directed` says
 /// that the source records a direction for every run.
+/// Refused for its spans alone, so that fewer of them can still do.
+const SPANS: &str = "paragraph spans";
 #[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
@@ -189,6 +281,42 @@ fn lines(
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
+) -> Result<Vec<OwnedRow>> {
+    let lines = |plain| {
+        lines_with(
+            p,
+            width,
+            rtl,
+            bleed,
+            max_lines,
+            directed,
+            editing,
+            page_num,
+            default_tab_stop,
+            total_pages,
+            plain,
+        )
+    };
+    match lines(false) {
+        Err(SPANS) => lines(true).map_err(|e| if e == SPANS { "paragraph limit" } else { e }),
+        done => done,
+    }
+}
+/// `plain` keeps to one font for the text that is not Arabic, which takes
+/// fewer spans: a long paragraph then has less of its look, but is shown.
+#[allow(clippy::too_many_arguments)]
+fn lines_with(
+    p: &Paragraph,
+    width: f32,
+    rtl: Option<bool>,
+    bleed: [f32; 2],
+    max_lines: usize,
+    directed: bool,
+    editing: bool,
+    page_num: Option<usize>,
+    default_tab_stop: f32,
+    total_pages: Option<usize>,
+    plain: bool,
 ) -> Result<Vec<OwnedRow>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -217,6 +345,8 @@ fn lines(
     let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
     // The source number of the last run, and the run number given to its spans.
     let mut source = (0u32, 0u32);
+    // Whether the last letter was a Latin one.
+    let mut latin = false;
     for (idx, r) in p.runs.iter().enumerate() {
         if r.picture.as_ref().is_some_and(|i| i.anchor.is_some()) {
             gaps.push((text.len(), r.text.len()));
@@ -297,6 +427,7 @@ fn lines(
                         letter_spacing: format.letter_spacing,
                         language: format.language,
                         run: source.1,
+                        italic: format.italic,
                     },
                 });
                 runs.push(idx);
@@ -310,6 +441,7 @@ fn lines(
                         letter_spacing: 0.,
                         language: format.language,
                         run: source.1,
+                        italic: format.italic,
                     },
                 });
                 runs.push(idx);
@@ -317,11 +449,30 @@ fn lines(
             }
         }
         let mut prev = None;
+        // Word draws the plain digits of a right-to-left run in the font for
+        // Latin text, unless they follow Latin letters.
+        let numerals = directed
+            && !plain
+            && format.rtl
+            && !f.eastern
+            && !format.font.is_empty()
+            && !format.cs_font.is_empty()
+            && format.font != format.cs_font;
         for (pos, c) in run_text.char_indices() {
-            let script = if matches!(c,'\u{600}'..='\u{8ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}')
-            {
+            if c.is_alphabetic() {
+                latin = !is_arabic(c)
+            }
+            let number = numerals
+                && !latin
+                && (c.is_ascii_digit()
+                    || (prev == Some(3)
+                        && matches!(c, '.' | ',')
+                        && run_text[pos + 1..].starts_with(|c: char| c.is_ascii_digit())));
+            let script = if number {
+                3
+            } else if is_arabic(c) {
                 1
-            } else if !c.is_ascii() && !format.western_font.is_empty() {
+            } else if !c.is_ascii() && !plain && !format.western_font.is_empty() {
                 2
             } else {
                 0
@@ -331,20 +482,25 @@ fn lines(
             }
             prev = Some(script);
             let cs = script == 1 || format.rtl;
-            let font = if cs && !format.cs_font.is_empty() {
+            let font = if script == 3 {
+                &format.font
+            } else if cs && !format.cs_font.is_empty() {
                 &format.cs_font
             } else if script == 2 || format.font.is_empty() {
                 &format.western_font
             } else {
                 &format.font
             };
-            let bold = if cs {
-                format.cs_bold.unwrap_or(format.bold)
+            // Word goes by the direction of the run here, not by its letters,
+            // and never takes the bold and italic of Latin text for Arabic.
+            let arabic = if directed { format.rtl } else { cs };
+            let bold = if arabic {
+                format.cs_bold.unwrap_or(!directed && format.bold)
             } else {
                 format.bold
             };
-            let italic = if cs {
-                format.cs_italic.unwrap_or(format.italic)
+            let italic = if arabic {
+                format.cs_italic.unwrap_or(!directed && format.italic)
             } else {
                 format.italic
             };
@@ -369,11 +525,12 @@ fn lines(
                     // only the default for runs without one.
                     language: format.language,
                     run: source.1,
+                    italic,
                 },
             });
             runs.push(idx);
             if spans.len() > 16384 {
-                return Err("paragraph limit");
+                return Err(SPANS);
             }
         }
     }
@@ -472,6 +629,7 @@ fn lines(
             _ => 0.,
         };
         let dx = dx + if line.rtl { end } else { start + indent };
+        let line_rtl = f.bidi.or(rtl).unwrap_or(line.rtl);
         if let Some(spacing) = f.spacing[2] {
             h = if spacing < 0. {
                 h * (-spacing)
@@ -527,6 +685,12 @@ fn lines(
             h,
             dx,
             column_width,
+            extent: if line_rtl {
+                [end, column_width - start - first.min(0.)]
+            } else {
+                [start + first.min(0.), column_width - end]
+            },
+            edge: Edge::default(),
         });
         page_break = ends;
     }
@@ -683,6 +847,10 @@ struct Pager<'a> {
     moved: usize,
     clipped: bool,
     behind: Vec<Item>,
+    /// Shading and borders on this page, and the cell being filled: its sides
+    /// and its colour.
+    boxes: Vec<Boxed>,
+    cell: Option<([f32; 2], Option<Color>)>,
     pending: Vec<(OwnedRow, &'a Paragraph, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
@@ -741,7 +909,11 @@ impl<'a> Pager<'a> {
             if !self.saw_numpages && !tail.frontier.stopped && ps.block_idx >= tail.after_edit_block
             {
                 let target_old = ps.block_idx as isize - tail.delta_blocks;
-                if target_old >= 0 {
+                // The box of a paragraph depends on the one before it.
+                let boxed = ps.block_idx == tail.after_edit_block
+                    && matches!(&self.doc.blocks[ps.block_idx],
+                        Block::Paragraph(p) if p.format.frame.is_some());
+                if target_old >= 0 && !boxed {
                     let old_block = target_old as usize;
                     // Reuse a suffix only at its original page number. Even a
                     // body text box can contain a PAGE field, and odd/even
@@ -1010,8 +1182,16 @@ impl<'a> Pager<'a> {
             h,
             dx,
             column_width,
+            extent,
+            edge,
         } = row;
         let column_left = x;
+        let ground = para.format.frame.as_ref().and_then(|f| f.fill);
+        let ground = ground.or(self.cell.and_then(|(_, fill)| fill));
+        if para.format.frame.is_some() {
+            self.enclosed(para, edge, extent.map(|e| column_left + e), y, h)
+        }
+        let (y, h) = (y + edge.pad[0], h - edge.pad[0] - edge.pad[1]);
         let x = x + dx;
         let baseline = y + if line.metrics.ascent > 0. {
             let natural = line.metrics.ascent + line.metrics.descent;
@@ -1030,7 +1210,10 @@ impl<'a> Pager<'a> {
             return Err("layout limit");
         }
         self.page_glyphs += line.glyphs.len();
-        let ink = para.format.color.unwrap_or([30, 38, 48]);
+        let ink = para
+            .format
+            .color
+            .unwrap_or_else(|| crate::theme::automatic(ground));
         for stop in para.format.tab_stops.as_deref().unwrap_or_default() {
             if stop.alignment == nosos_text::TabAlignment::Bar && stop.position <= column_width {
                 let bar = column_left
@@ -1074,10 +1257,13 @@ impl<'a> Pager<'a> {
         if final_line {
             page.text.push('\n')
         }
+        let mut shaded = None;
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {
             let run = &para.runs[group[0].span.ok_or("missing span")?];
             let f = &run.format;
-            let color = f.color.unwrap_or([30, 38, 48]);
+            let color = f
+                .color
+                .unwrap_or_else(|| crate::theme::automatic(f.shade.or(ground)));
             let w = group.iter().map(|g| g.advance).sum();
             let rect = Rect {
                 x: x + group[0].x,
@@ -1100,6 +1286,24 @@ impl<'a> Pager<'a> {
             }
             if let Some(bg) = f.highlight {
                 page.items.push(Item::Highlight(rect, bg))
+            } else if let Some(shade) = f.shade {
+                // One rectangle for neighbours of one colour, so that no seam
+                // shows between them.
+                let meets = |r: &Rect| {
+                    (r.x + r.w - rect.x).abs() < 0.05 || (rect.x + rect.w - r.x).abs() < 0.05
+                };
+                match shaded.and_then(|at: usize| page.items.get_mut(at)) {
+                    Some(Item::Rect(r, c)) if *c == shade && meets(r) => {
+                        r.x = r.x.min(rect.x);
+                        r.w += rect.w
+                    }
+                    _ => {
+                        shaded = Some(page.items.len());
+                        page.items.push(Item::Rect(rect, shade))
+                    }
+                }
+            } else {
+                shaded = None
             }
             if let Some(url) = &f.link {
                 page.items.push(Item::Link(rect, url.clone()))
@@ -1130,6 +1334,219 @@ impl<'a> Pager<'a> {
             start,
         });
         Ok(())
+    }
+    /// Fill the cells of a table row, each from where to how wide, for `h`
+    /// down from here. Neighbours of one colour, and the lines of one cell,
+    /// are one rectangle, so that no seam shows between them. `filled` has
+    /// the page and the rectangles of the line above in the same row.
+    fn fill_cells(
+        &mut self,
+        filled: &mut (usize, Vec<usize>),
+        cells: impl Iterator<Item = (f32, f32, Option<Color>)>,
+        h: f32,
+    ) {
+        let (y, number) = (self.y, self.pages.len());
+        let items = &mut self.page().items;
+        let mut fills: Vec<(Rect, Color)> = vec![];
+        for (x, w, color) in cells {
+            let Some(color) = color else { continue };
+            match fills.last_mut() {
+                Some((r, c))
+                    if *c == color
+                        && ((r.x + r.w - x).abs() < 0.05 || (x + w - r.x).abs() < 0.05) =>
+                {
+                    r.x = r.x.min(x);
+                    r.w += w
+                }
+                _ => fills.push((Rect { x, y, w, h }, color)),
+            }
+        }
+        let above = std::mem::replace(filled, (number, vec![]));
+        for (n, (rect, color)) in fills.into_iter().enumerate() {
+            let at = above.1.get(n).filter(|_| above.0 == number).copied();
+            if let Some((at, Item::Rect(r, _))) = at.and_then(|i| Some((i, items.get_mut(i)?))) {
+                r.h = y + h - r.y;
+                filled.1.push(at)
+            } else {
+                filled.1.push(items.len());
+                items.push(Item::Rect(rect, color))
+            }
+        }
+    }
+    /// Draw the shading and borders of `para` for one of its rows, `y` to
+    /// `y + h` with the room for the borders. What a row before left on this
+    /// page is carried on, over any space between two paragraphs in one box.
+    /// Nothing is charged: a row adds a few items at most, and has paid more.
+    fn enclosed(&mut self, para: &Paragraph, edge: Edge, text: [f32; 2], y: f32, h: f32) {
+        let Some(frame) = &para.format.frame else {
+            return;
+        };
+        let [top, right, bottom, left, between] = &frame.borders;
+        let reach = |b: &Option<Border>| b.as_ref().map_or(0., |b| b.space) + OUTSET;
+        let mut across = [text[0] - reach(left), text[1] + reach(right)];
+        let mut open = [left, right];
+        if let Some((sides, _)) = self.cell {
+            // A cell shows what fits between its own sides.
+            if across[0] < sides[0] {
+                (across[0], open[0]) = (sides[0], &None)
+            }
+            if across[1] > sides[1] {
+                (across[1], open[1]) = (sides[1], &None)
+            }
+        }
+        if across[1] <= across[0] {
+            return;
+        }
+        // Word leaves the room beside a left border unshaded when there is
+        // none on the right.
+        let shaded = if right.is_some() {
+            across[0]
+        } else {
+            across[0].max(text[0] - OUTSET)
+        };
+        let in_cell = self.cell.is_some();
+        let earlier = (!edge.ends[0] || edge.joined[0])
+            .then(|| {
+                self.boxes.iter().rposition(|b| {
+                    b.paragraph == edge.from && b.across == across && b.bottom <= y + 0.05
+                })
+            })
+            .flatten()
+            .map(|i| self.boxes.swap_remove(i));
+        let line = |x: [f32; 2], y: [f32; 2], b: &Border, items: &mut Vec<Item>| {
+            let at = items.len();
+            // The middle of the line, or of each of the two of a double one.
+            let shifts: &[f32] = if b.style == BorderStyle::Double {
+                &[-1., 1.]
+            } else {
+                &[0.]
+            };
+            for shift in shifts {
+                let by = shift * b.width;
+                let (dx, dy) = if x[0] == x[1] { (by, 0.) } else { (0., by) };
+                items.push(Item::Path {
+                    commands: vec![
+                        PathCommand::MoveTo([x[0] + dx, y[0] + dy]),
+                        PathCommand::LineTo([x[1] + dx, y[1] + dy]),
+                    ],
+                    fill: None,
+                    stroke: Some(StrokeStyle {
+                        color: b.color,
+                        width: b.width,
+                        dash: match b.style {
+                            BorderStyle::Dotted => vec![b.width, b.width],
+                            BorderStyle::Dashed => vec![b.width * 4., b.width * 2.],
+                            _ => vec![],
+                        },
+                    }),
+                })
+            }
+            at
+        };
+        let first = edge.ends[0] && !edge.joined[0];
+        let last = edge.ends[1] && !edge.joined[1];
+        let over = top.as_ref().filter(|_| first).map_or(0., thickness);
+        let under = bottom.as_ref().filter(|_| last).map_or(0., thickness);
+        let (start, end) = (y + over, y + h - under);
+        let from = earlier.as_ref().map_or(start, |b| b.bottom);
+        let items = &mut self.pages.last_mut().expect("first page initialized").items;
+        // The space after a paragraph takes its own shading, and the rest of
+        // the space before the next one takes that of the next.
+        let shared = earlier
+            .as_ref()
+            .filter(|_| frame.fill.is_some())
+            .map_or(start, |b| (from + b.after).min(start));
+        let mut fill = None;
+        let carried = earlier.as_ref().and_then(|b| b.fill);
+        if let Some(color) = frame.fill {
+            fill = Some(match carried {
+                Some((at, c)) if c == color && !in_cell => {
+                    if let Item::Rect(r, _) = &mut items[at] {
+                        r.h = end - r.y
+                    }
+                    (at, c)
+                }
+                _ => {
+                    let y = match carried {
+                        Some((_, c)) if c == color => from,
+                        Some(_) => shared,
+                        None => start,
+                    };
+                    let rect = Rect {
+                        x: shaded,
+                        y,
+                        w: across[1] - shaded,
+                        h: end - y,
+                    };
+                    items.push(Item::Rect(rect, color));
+                    (items.len() - 1, color)
+                }
+            })
+        }
+        if let Some((at, color)) = carried.filter(|c| Some(c.1) != frame.fill) {
+            if shared > from + 0.05 && !in_cell {
+                if let Item::Rect(r, _) = &mut items[at] {
+                    r.h = shared - r.y
+                }
+            } else if shared > from + 0.05 {
+                let rect = Rect {
+                    x: shaded,
+                    y: from,
+                    w: across[1] - shaded,
+                    h: shared - from,
+                };
+                items.push(Item::Rect(rect, color))
+            }
+        }
+        // Side borders run past the corners, so that no notch is left there.
+        let ends = [y.min(from), y + h];
+        let mut sides = [None; 2];
+        for (i, side) in open.into_iter().enumerate() {
+            let Some(b) = side else { continue };
+            let half = thickness(b) / 2.;
+            let x = if i == 0 {
+                across[0] - half
+            } else {
+                across[1] + half
+            };
+            let old = earlier.as_ref().and_then(|e| e.sides[i]);
+            sides[i] = Some(match old.filter(|_| !in_cell) {
+                Some(at) => {
+                    let lines = if b.style == BorderStyle::Double { 2 } else { 1 };
+                    for item in &mut items[at..at + lines] {
+                        if let Item::Path { commands, .. } = item {
+                            if let Some(PathCommand::LineTo(p)) = commands.last_mut() {
+                                p[1] = ends[1]
+                            }
+                        }
+                    }
+                    at
+                }
+                None => line([x; 2], ends, b, items),
+            })
+        }
+        let wide = [
+            across[0] - open[0].as_ref().map_or(0., thickness),
+            across[1] + open[1].as_ref().map_or(0., thickness),
+        ];
+        if let Some(b) = top.as_ref().filter(|_| first) {
+            line(wide, [y + thickness(b) / 2.; 2], b, items);
+        }
+        if let Some(b) = between.as_ref().filter(|_| edge.ends[0] && edge.joined[0]) {
+            let at = y + b.space + thickness(b) / 2.;
+            line(across, [at; 2], b, items);
+        }
+        if let Some(b) = bottom.as_ref().filter(|_| last) {
+            line(wide, [y + h - thickness(b) / 2.; 2], b, items);
+        }
+        self.boxes.push(Boxed {
+            paragraph: std::ptr::from_ref(para) as usize,
+            across,
+            bottom: end,
+            after: para.format.spacing[1].unwrap_or(0.),
+            fill,
+            sides,
+        });
     }
     // Charge all work before the caller can stop at the first clipped row.
     // A different section width may require shaping the entire header again.
@@ -1182,6 +1599,7 @@ impl<'a> Pager<'a> {
         self.points = 0;
         self.shaped = 0;
         self.exclusions.clear();
+        self.boxes.clear();
         self.last_style = None;
         self.last_contextual = false;
         self.last_after = 0.;
@@ -1239,12 +1657,19 @@ impl<'a> Pager<'a> {
                 let mut rows = vec![];
                 let mut height = 0.;
                 let mut glyphs = 0;
-                'running_dyn: for p in set {
+                'running_dyn: for (i, p) in set.iter().enumerate() {
                     if p.runs.is_empty() && p.format.graphics.is_some() {
                         continue;
                     }
                     let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                    for row in self.flow_running(p, bleed, fit, page)? {
+                    let mut flowed = self.flow_running(p, bleed, fit, page)?;
+                    enclose(
+                        &mut flowed,
+                        p,
+                        i.checked_sub(1).and_then(|i| set.get(i)),
+                        set.get(i + 1),
+                    );
+                    for row in flowed {
                         height += row.h;
                         glyphs += row.line.glyphs.len();
                         if height > limit || glyphs > PAGE_GLYPHS / 4 {
@@ -1268,13 +1693,20 @@ impl<'a> Pager<'a> {
                     let mut rows = vec![];
                     let mut height = 0.;
                     let mut glyphs = 0;
-                    'running: for p in set {
+                    'running: for (i, p) in set.iter().enumerate() {
                         if p.runs.is_empty() && p.format.graphics.is_some() {
                             continue;
                         }
                         // Shape no more rows than the remaining height can show.
                         let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                        for row in self.flow_running(p, bleed, fit, page)? {
+                        let mut flowed = self.flow_running(p, bleed, fit, page)?;
+                        enclose(
+                            &mut flowed,
+                            p,
+                            i.checked_sub(1).and_then(|i| set.get(i)),
+                            set.get(i + 1),
+                        );
+                        for row in flowed {
                             height += row.h;
                             glyphs += row.line.glyphs.len();
                             if height > limit || glyphs > PAGE_GLYPHS / 4 {
@@ -1340,7 +1772,9 @@ impl<'a> Pager<'a> {
                     for note in found {
                         let limit = self.section.height * 0.6;
                         let fit = ((limit - height).max(0.) / min_row(note)) as usize + 2;
-                        for line in self.flow(note, self.width, self.bleed(), fit)? {
+                        let mut flowed = self.flow(note, self.width, self.bleed(), fit)?;
+                        enclose(&mut flowed, note, None, None);
+                        for line in flowed {
                             height += line.h;
                             if height > limit {
                                 self.clipped = true;
@@ -1500,9 +1934,16 @@ impl<'a> Pager<'a> {
             let tx = origin_x + tb.rect.x;
             let tw = tb.rect.w.max(1.);
             let max_y = origin_y + tb.rect.y + tb.rect.h.max(1.);
-            for tp in &tb.paragraphs {
+            for (i, tp) in tb.paragraphs.iter().enumerate() {
                 ty += tp.format.spacing[0].unwrap_or(0.);
-                let rows = self.flow_with(tp, tw, [0.; 2], 64, false, Some(page_num))?;
+                let mut rows = self.flow_with(tp, tw, [0.; 2], 64, false, Some(page_num))?;
+                let set = &tb.paragraphs;
+                enclose(
+                    &mut rows,
+                    tp,
+                    i.checked_sub(1).and_then(|i| set.get(i)),
+                    set.get(i + 1),
+                );
                 for row in rows {
                     let rh = row.h;
                     self.draw(row, tp, tx, ty)?;
@@ -1598,6 +2039,16 @@ impl<'a> Pager<'a> {
                 .iter()
                 .any(|r| r.format.field == Some(PageField::Page));
         let mut rows = self.flow_body_cached(p, has_page_field)?;
+        let doc = self.doc;
+        let neighbour = |block: Option<usize>| match doc.blocks.get(block?) {
+            Some(Block::Paragraph(p)) => Some(&**p),
+            _ => None,
+        };
+        let around = [
+            neighbour(self.block.and_then(|b| b.checked_sub(1))),
+            neighbour(self.block.map(|b| b + 1)),
+        ];
+        enclose(&mut rows, p, around[0], around[1]);
         let default_after = if self.doc.directed_runs { 0. } else { 6. };
         let n = rows.len();
         if n == 0 {
@@ -1648,6 +2099,7 @@ impl<'a> Pager<'a> {
         if has_page_field && self.pages.len() != flowed_page {
             flowed_page = self.pages.len();
             rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+            enclose(&mut rows, p, around[0], around[1]);
         }
         let n = rows.len();
         let mut rows = rows.into_iter().peekable();
@@ -1667,7 +2119,8 @@ impl<'a> Pager<'a> {
             }
             if has_page_field && self.pages.len() != flowed_page {
                 flowed_page = self.pages.len();
-                let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                let mut reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                enclose(&mut reflowed, p, around[0], around[1]);
                 let mut it = reflowed.into_iter().peekable();
                 for _ in 0..i {
                     it.next();
@@ -1693,7 +2146,8 @@ impl<'a> Pager<'a> {
                 self.room(row.h)?;
                 if has_page_field && self.pages.len() != flowed_page {
                     flowed_page = self.pages.len();
-                    let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                    let mut reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                    enclose(&mut reflowed, p, around[0], around[1]);
                     let mut it = reflowed.into_iter().peekable();
                     for _ in 0..i {
                         it.next();
@@ -1793,7 +2247,14 @@ impl<'a> Pager<'a> {
                 let pad_x = mar_left + mar_right;
                 let mut content = vec![];
                 for (pi, p) in c.paragraphs.iter().enumerate() {
-                    let rows = self.flow(p, (w - pad_x).max(1.), [0.; 2], usize::MAX)?;
+                    let mut rows = self.flow(p, (w - pad_x).max(1.), [0.; 2], usize::MAX)?;
+                    let set = &c.paragraphs;
+                    enclose(
+                        &mut rows,
+                        p,
+                        pi.checked_sub(1).and_then(|i| set.get(i)),
+                        set.get(pi + 1),
+                    );
                     pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
                     if pending > PENDING_BUDGET {
                         return Err("table content limit");
@@ -1836,6 +2297,7 @@ impl<'a> Pager<'a> {
             }
             let row_height = first.row_height;
             let mut first_visual = true;
+            let mut filled = (0, vec![]);
             let mut row_used = 0f32;
             loop {
                 self.budget += parts.len() * 5;
@@ -1902,8 +2364,15 @@ impl<'a> Pager<'a> {
                         }
                         let mut content = vec![];
                         for (pi, p) in c.paragraphs.iter().enumerate() {
-                            let rows =
+                            let mut rows =
                                 self.flow(p, (*w - mar[1] - mar[3]).max(1.), [0.; 2], usize::MAX)?;
+                            let set = &c.paragraphs;
+                            enclose(
+                                &mut rows,
+                                p,
+                                pi.checked_sub(1).and_then(|i| set.get(i)),
+                                set.get(pi + 1),
+                            );
                             let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
                             if rows.is_empty() && !graphics.is_empty() {
                                 let inline_h: f32 = graphics
@@ -1938,6 +2407,7 @@ impl<'a> Pager<'a> {
                     }
                 }
                 let y = self.y;
+                self.fill_cells(&mut filled, parts.iter().map(|p| (p.0, p.1, p.2.fill)), h);
                 for (x, w, c, mar, it, _, consumed) in &mut parts {
                     let (x, w) = (*x, *w);
                     let entry = it.next();
@@ -1946,9 +2416,6 @@ impl<'a> Pager<'a> {
                     }
                     let last = it.peek().is_none();
                     let page = self.page();
-                    if let Some(fill) = c.fill {
-                        page.items.push(Item::Rect(Rect { x, y, w, h }, fill))
-                    }
                     for (i, enabled, a, b) in [
                         (0, first_visual && !c.continuation, [x, y], [x + w, y]),
                         (1, true, [x + w, y], [x + w, y + h]),
@@ -1964,7 +2431,10 @@ impl<'a> Pager<'a> {
                         let mut gy = top;
                         if let Some(r) = row {
                             let rh = r.h;
-                            self.draw(r, &c.paragraphs[pi], x + mar[3], gy)?;
+                            self.cell = Some(([x, x + w], c.fill));
+                            let drawn = self.draw(r, &c.paragraphs[pi], x + mar[3], gy);
+                            self.cell = None;
+                            drawn?;
                             self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
                             gy += rh;
                         }
@@ -2479,6 +2949,8 @@ impl DocumentLayout {
             clipped: self.frontier.clipped,
             pending: vec![],
             behind: vec![],
+            boxes: vec![],
+            cell: None,
             exclusions: vec![],
             total_pages: self.total_pages,
             saw_numpages: self.frontier.saw_numpages,

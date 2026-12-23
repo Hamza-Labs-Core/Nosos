@@ -208,6 +208,9 @@ pub struct Style {
     pub run: u32,
     /// Additional inter-character spacing for this span, in points.
     pub letter_spacing: f32,
+    /// The text is italic. A glyph from a face without an italic, as the
+    /// Arabic ones are, is then leaned over when it is drawn.
+    pub italic: bool,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -219,6 +222,7 @@ impl Default for Style {
             language: None,
             run: 0,
             letter_spacing: 0.,
+            italic: false,
         }
     }
 }
@@ -281,7 +285,11 @@ pub struct Glyph {
     pub y: f32,
     pub advance: f32,
     pub span: Option<usize>,
+    /// Draw this glyph leaned over by [`SLANT`] about the baseline.
+    pub slant: bool,
 }
+/// How far a leaned glyph moves to the right for its height, as in Word.
+pub const SLANT: f32 = 1. / 3.;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Caret {
     pub affinity: Affinity,
@@ -617,6 +625,7 @@ impl Paragraph<'_> {
                     y: -(pos.y_offset as f32) * scale,
                     advance,
                     span: part[i].span,
+                    slant: u.style.italic && !u.font.italic(),
                 });
                 line.width += advance;
             }
@@ -1246,6 +1255,7 @@ pub fn layout_with_stops(
                         y: 0.,
                         advance,
                         span: units[start].span,
+                        slant: units[start].style.italic && !font.italic(),
                     };
                     if rtl {
                         for g in &mut line.glyphs {

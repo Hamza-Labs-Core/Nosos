@@ -156,6 +156,7 @@ fn screenshots() {
         }
         slint::platform::update_timers_and_animations();
         CLOCK.set(CLOCK.get() + Duration::from_millis(250));
+        view.set_choice(if dark { 1 } else { -1 });
         let path = folder.join(format!("library-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
@@ -609,7 +610,13 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                     &stop,
                     p.page,
                     |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
-                    |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+                    |c, marked| {
+                        if marked {
+                            p.marker(c)
+                        } else {
+                            nosos_render::dark_shading(p.page, c)
+                        }
+                    },
                 ),
             }
             .unwrap();

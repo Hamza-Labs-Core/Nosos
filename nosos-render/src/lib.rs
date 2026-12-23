@@ -241,6 +241,61 @@ pub fn render_paper(page: &Page, scale: f32, cancel: &AtomicBool, _dark: bool) -
     render_display(page, scale, cancel, [255; 3], |c, _| c, |c, _| c)
 }
 
+/// The contrast of two colours, from 1 to 21.
+fn contrast(a: Color, b: Color) -> f32 {
+    let [a, b] = [a, b].map(|c| {
+        let [r, g, b] = c.map(|v| {
+            let x = f32::from(v) / 255.;
+            if x <= 0.04045 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    });
+    a.max(b) / a.min(b)
+}
+/// A fill on a dark `page`, in the hue of `c`. The more a colour stands out
+/// from white paper, the more it stands out from the dark page, up to twice
+/// the page, which leaves room for light text of 4.5:1 on it.
+pub fn dark_shading(page: Color, c: Color) -> Color {
+    let least = c[0].min(c[1]).min(c[2]);
+    let range = f32::from(c[0].max(c[1]).max(c[2]) - least);
+    // A little of the raise is the same for all channels.
+    let hue = c.map(|v| 4. + 20. * f32::from(v - least) / (range + 16.));
+    let strength = contrast(c, [255; 3]).ln() / 21f32.ln();
+    let target = 1.04 + 0.9 * strength.powf(0.6);
+    let raised = |t: f32| {
+        let mut out = page;
+        for i in 0..3 {
+            out[i] = (f32::from(page[i]) + hue[i] * t).min(255.).round() as u8
+        }
+        out
+    };
+    let (mut low, mut high) = (0f32, 64f32);
+    for _ in 0..16 {
+        let t = (low + high) / 2.;
+        if contrast(raised(t), page) < target {
+            low = t
+        } else {
+            high = t
+        }
+    }
+    raised(high)
+}
+/// `ink`, made lighter where it cannot be read on a dark `ground`.
+fn readable(ink: Color, ground: Color) -> Color {
+    let mut out = ink;
+    for step in 1..=16u16 {
+        if contrast(out, ground) >= 4.6 {
+            break;
+        }
+        out = ink.map(|v| (u16::from(v) + (255 - u16::from(v)) * step / 16) as u8);
+    }
+    out
+}
+
 /// Apply a display palette before rasterising glyphs and fills. Pictures,
 /// layout and the output entry points always retain their source values.
 pub fn render_display(
@@ -288,6 +343,8 @@ pub fn render_display(
     // The white output path must preserve exact RGB values, including ivory.
     let paper_colour = |c: Color| paper != [255; 3] && c.iter().all(|&v| v >= 248);
     let mut marked = false;
+    // The fills so far, to know the ground of a piece of text.
+    let mut grounds: Vec<(Rect, Color)> = vec![];
     for item in &page.items {
         if stopped() {
             return Err("cancelled");
@@ -298,7 +355,18 @@ pub fn render_display(
                 glyphs,
                 color,
             } => {
-                let p = paint(ink(*color, marked));
+                let mut color = ink(*color, marked);
+                let ground = glyphs.first().filter(|_| !marked).and_then(|g| {
+                    let (x, y) = (origin[0] + g.x + g.advance / 2., origin[1] - 1.);
+                    let under =
+                        |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
+                    // The nearest ones only: text comes soon after its fill.
+                    grounds.iter().rev().take(256).find(|(r, _)| under(r))
+                });
+                if let Some((_, ground)) = ground {
+                    color = readable(color, *ground)
+                }
+                let p = paint(color);
                 marked = false;
                 for g in glyphs {
                     drawn += 1;
@@ -314,12 +382,17 @@ pub fn render_display(
                     });
                     let Some(path) = outline else { continue };
                     let k = g.size * scale / face.units_per_em() as f32;
-                    let (x, y) = ((origin[0] + g.x) * scale, (origin[1] + g.y) * scale);
+                    let lean = if g.slant { nosos_text::SLANT } else { 0. };
+                    // A mark above the letters moves with them.
+                    let (x, y) = (
+                        (origin[0] + g.x - g.y * lean) * scale,
+                        (origin[1] + g.y) * scale,
+                    );
                     // Skip a glyph that cannot touch the pixmap before any
                     // path work, and charge the rest by the area they cover.
                     let b = path.bounds();
-                    let left = (x + b.left() * k).max(0.);
-                    let right = (x + b.right() * k).min(w as f32);
+                    let left = (x + (b.left() + b.top() * lean) * k).max(0.);
+                    let right = (x + (b.right() + b.bottom() * lean) * k).min(w as f32);
                     let top = (y - b.bottom() * k).max(0.);
                     let bottom = (y - b.top() * k).min(h as f32);
                     if !(right > left && bottom > top) {
@@ -330,7 +403,7 @@ pub fn render_display(
                         canvas.partial = true;
                         continue;
                     }
-                    let transform = Transform::from_row(k, 0., 0., -k, x, y);
+                    let transform = Transform::from_row(k, 0., k * lean, -k, x, y);
                     canvas
                         .map
                         .fill_path(path, &p, FillRule::Winding, transform, None)
@@ -369,16 +442,20 @@ pub fn render_display(
                 marked = true;
                 canvas.fill(*r, shade(*c, true));
             }
-            Item::Rect(r, c) => canvas.fill(
-                *r,
-                if paper_colour(*c) {
+            Item::Rect(r, c) => {
+                let rule = r.w.min(r.h) <= 1.5;
+                let color = if paper_colour(*c) {
                     paper
-                } else if r.w.min(r.h) <= 1.5 {
+                } else if rule {
                     ink(*c, false)
                 } else {
                     shade(*c, false)
-                },
-            ),
+                };
+                if !rule && paper != [255; 3] {
+                    grounds.push((*r, color))
+                }
+                canvas.fill(*r, color)
+            }
             Item::Image(r, Some(data)) => {
                 // A bitmap off the page is never decoded.
                 let Some(visible) = clip(*r, page.width, page.height) else {
@@ -685,4 +762,57 @@ fn black_ink_on_white_table_fill_has_contrast_in_both_themes() {
         assert!(map.pixels().iter().filter(|p| p.red() == 255).count() > map.pixels().len() / 2);
     }
     assert!(light.data() == dark.data());
+}
+
+#[cfg(test)]
+mod dark_page {
+    use super::{contrast, dark_shading, readable, Color};
+
+    const PAGES: [Color; 3] = [[57, 58, 60], [52, 61, 72], [64, 58, 55]];
+
+    #[test]
+    fn a_strong_fill_stays_stronger_than_a_light_one() {
+        let sets: [&[Color]; 4] = [
+            // A blue table: its bands, its lines, its header, and a deep one.
+            &[
+                [234, 241, 244],
+                [208, 227, 236],
+                [127, 175, 191],
+                [47, 111, 143],
+                [31, 59, 77],
+            ],
+            &[[216, 230, 234], [62, 124, 116]],
+            &[[255, 242, 204], [255, 192, 0], [197, 90, 17]],
+            &[[242; 3], [191; 3], [127; 3], [64; 3], [0; 3]],
+        ];
+        for page in PAGES {
+            for set in sets {
+                let out: Vec<f32> = set
+                    .iter()
+                    .map(|c| contrast(dark_shading(page, *c), page))
+                    .collect();
+                for w in out.windows(2) {
+                    assert!(w[1] > w[0] + 0.03, "{page:?} {set:?} {out:?}");
+                }
+                assert!(out[0] > 1.03 && out[out.len() - 1] < 2.05, "{out:?}");
+            }
+            let [band, header] =
+                [[208, 227, 236], [47, 111, 143]].map(|c| contrast(dark_shading(page, c), page));
+            assert!(header > band + 0.3);
+        }
+    }
+
+    #[test]
+    fn text_on_every_fill_can_be_read() {
+        for page in PAGES {
+            for i in 0..512u16 {
+                let part = |n: u16| ((i >> n & 7) * 36) as u8;
+                let ground = dark_shading(page, [part(0), part(3), part(6)]);
+                for ink in [[233, 230, 223], [160, 200, 230], [150, 120, 90]] {
+                    let out = readable(ink, ground);
+                    assert!(contrast(out, ground) >= 4.5, "{ground:?} {ink:?} {out:?}");
+                }
+            }
+        }
+    }
 }

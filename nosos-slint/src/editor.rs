@@ -833,6 +833,9 @@ impl EditorController {
         ) -> Option<crate::update::UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
+        if !page_view_chosen(settings_folder()) {
+            ui.global::<crate::PageView>().set_choice(1);
+        }
         ui.set_version(env!("CARGO_PKG_VERSION").into());
         self.sync_open_document_path();
         self.sync(ui, None);
@@ -1801,6 +1804,7 @@ impl EditorController {
                         || prev.strike != run.format.strike
                         || prev.color != run.format.color
                         || prev.highlight != run.format.highlight
+                        || prev.shade != run.format.shade
                         || prev.size != run.format.size
                         || prev.font != run.format.font
                         || prev.cs_font != run.format.cs_font
@@ -2909,6 +2913,21 @@ impl EditorController {
     }
 }
 
+/// The folder of the user's settings, where the Kit keeps the page view too.
+fn settings_folder() -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    if cfg!(windows) {
+        return var("APPDATA");
+    }
+    var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config")))
+}
+/// Whether a page view was ever chosen. Until then the page is dark in the dark
+/// theme; the Kit's own first choice is white, which it does not tell apart
+/// from white that was chosen.
+fn page_view_chosen(settings: Option<PathBuf>) -> bool {
+    settings.is_some_and(|f| f.join("Maktab/Nosos/page-view").is_file())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3599,6 +3618,18 @@ mod tests {
         let text: String = runs.iter().map(|r| r.text.as_str()).collect();
         assert_eq!(text, "Two bold runs");
         assert!(runs[0].format.bold && !runs.last().unwrap().format.bold);
+    }
+
+    #[test]
+    fn a_chosen_white_page_stays_white() {
+        let root = std::env::temp_dir().join(format!("nosos-page-view-{}", std::process::id()));
+        let folder = root.join("Maktab").join("Nosos");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!page_view_chosen(None));
+        assert!(!page_view_chosen(Some(root.clone())));
+        std::fs::write(folder.join("page-view"), "-1").unwrap();
+        assert!(page_view_chosen(Some(root.clone())));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

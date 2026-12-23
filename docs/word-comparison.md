@@ -37,7 +37,7 @@ or more.
 |---|---|---|---|---|---|
 | Ctrl+S | Opens Save As every time | Saving over the open file | High | M | T `safe_save_and_export` |
 | Save a file that has pictures, headers, footers, notes, comments or tracked changes | Refused, so that nothing is lost | Saving it with those parts kept | High | L | T `tracked_changes_even_without_text_cannot_be_flattened_on_save`; the other parts R |
-| Keep the file's styles, theme, fonts and settings | Not kept. Text is written with its look spelled out, and only the main text, a short style list and the lists are written | Keeping every part that was not edited | High | L | R |
+| Keep the file's styles, theme, fonts and settings | Kept. Only the paragraphs that were edited are written, and theme fonts and colours stay named by the theme unless they were changed | Nothing | High | L | T `a_save_keeps_theme_names_unless_the_property_was_changed`, `text_joined_to_another_paragraph_keeps_its_theme_names` |
 | Save As | A typed path. An existing file is never replaced | The system's own window | High | M | T `safe_save_and_export` |
 | Get work back after a crash | Nothing | Recovery copies | High | M | R |
 | Save when closing | The question offers Discard and Cancel only | Save as the first answer | High | S | R |
@@ -51,7 +51,7 @@ or more.
 | Bold, italic, underline, strikethrough | Buttons, with Ctrl+B, I and U | Other kinds of underline | Low | S | T `keyboard_and_shell` |
 | Font | Six fonts that come with the app | The fonts of the system, and typing a name | High | M | R |
 | Size | Fifteen sizes | Typing a size, larger and smaller with the keyboard | Medium | S | R |
-| Text colour | Five inks | More colours and the theme's own | Medium | S | R |
+| Text colour | Five inks. The file's own colours are drawn, with those of its theme | More colours to pick from, and the theme's own | Medium | S | T `text_takes_the_fonts_and_colours_of_the_theme` (drawing); the rest R |
 | Highlight | Drawn, and kept by the engine | A button | Medium | S | R |
 | Superscript and subscript | Nothing | Both, with their shortcuts | Medium | M | R |
 | Clear formatting, copy formatting | Nothing | Both | Medium | S | R |
@@ -67,7 +67,8 @@ or more.
 | Indents | Drawn as the file has them | Any way to change them | High | S | T `indentation_applied` (drawing); the rest R |
 | Headings | Levels 1 to 6. Enter after a heading starts body text | The text does not take the look of a heading until the file is opened again | High | M | T `heading_enter_resets_heading_and_table_and_page_break_work`; the look R |
 | The file's own styles | Drawn | A list to pick from, changing a style, making one from the selection | High | L | T `inheritance_review_and_links` (drawing); the rest R |
-| Borders and shading of a paragraph, tab stops | Nothing | Drawing them, then changing them | Medium | M | R |
+| Shading of words | Drawn. A pattern is drawn as one even colour | Changing it | Medium | S | T `run_shading_is_drawn_under_the_text_and_highlight_goes_before_it` (drawing); the rest R |
+| Borders and shading of a paragraph, tab stops | Drawn. Waves and art borders are drawn as plain lines | Changing them | Medium | M | T `paragraphs_with_the_same_borders_share_one_box`, `a_box_stays_open_where_the_page_ends` (drawing); the rest R |
 
 ## Lists
 
@@ -85,7 +86,7 @@ or more.
 | Type in cells | One plain line in each; Tab goes to the next, in reading order also in Arabic | Paragraphs, lists and pictures in a cell; Tab at the end adding a row | High | L | T `tab_visits_wrapped_cells_in_logical_order_in_both_directions` |
 | Add, delete and move rows and columns | Nothing | All of it | High | M | R |
 | Merge and split cells | Drawn | Doing it | Medium | M | T `merged_paginated_table` (drawing); the rest R |
-| Column widths, borders, shading | Drawn | Changing them, with the mouse too | High | M | T `table_without_borders_has_no_lines` (drawing); the rest R |
+| Column widths, borders, shading | Drawn, with the header row and bands of the table's style. Every line has one width | Changing them, with the mouse too, and lines of the file's width | High | M | T `table_without_borders_has_no_lines`, `a_table_style_shades_its_header_and_bands` (drawing); the rest R |
 | Right-to-left tables | Drawn mirrored | A button for the direction of the table | Medium | S | T `bidi_visual_table_is_mirrored` |
 
 ## Pictures and objects
