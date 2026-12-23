@@ -316,7 +316,7 @@ impl EditSession {
                 !self.doc.running.contains_key(name)
                     && !parts.keys().any(|part| part.eq_ignore_ascii_case(name))
             })
-            .ok_or("invalid location")
+            .ok_or("invalid entry name")
     }
 
     /// Open a header or footer to edit it. Its page fields show `page` and
