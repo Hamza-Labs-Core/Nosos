@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The editor owns the journal. Slint receives only a view of the current revision.
+use maktab_kit::print::session::{Outcome, Printers};
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
     store::{self, replace_file, FileStamp},
@@ -246,6 +247,11 @@ pub struct Desktop {
     pub window: fn(&Path, bool) -> bool,
     /// Opens a web or mail address the user confirmed. Whether it started.
     pub browse: fn(&str) -> bool,
+    /// Asks where to save a PDF, in Arabic or English, starting from this
+    /// path.
+    pub save_pdf: fn(&Path, bool) -> Option<PathBuf>,
+    /// The printers to offer.
+    pub printers: fn() -> Arc<dyn Printers>,
 }
 impl Default for Desktop {
     fn default() -> Self {
@@ -253,6 +259,8 @@ impl Default for Desktop {
             pick: None,
             window: super::desktop::window,
             browse: super::desktop::browse,
+            save_pdf: maktab_kit::print::ask_for_pdf,
+            printers: || Arc::new(maktab_kit::print::session::System),
         }
     }
 }
@@ -867,6 +875,12 @@ impl EditorController {
         let weak = ui.as_weak();
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
+                if cmd == "print" {
+                    if !c.borrow().is_update_installing(&ui) {
+                        crate::print::open(&ui, Rc::downgrade(&c));
+                    }
+                    return;
+                }
                 let mut cmd = cmd;
                 let mut picked = None;
                 if cmd == "open" && !c.borrow().is_update_installing(&ui) {
@@ -2246,6 +2260,42 @@ impl EditorController {
     }
 
     /// The kind of file this document can be saved as.
+    /// The name of the document without its ending.
+    pub(crate) fn title(&self, arabic: bool) -> String {
+        self.saved
+            .as_ref()
+            .or(self.source.as_ref())
+            .and_then(|p| p.file_stem())
+            .map_or_else(
+                || untitled(arabic).into(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+    }
+
+    pub(crate) fn desktop(&self) -> Desktop {
+        self.desktop
+    }
+
+    /// Where a PDF of the document would go: beside it, unless it is a copy
+    /// that is about to go or lies in the folder of the app.
+    pub(crate) fn pdf_path(&self, arabic: bool) -> PathBuf {
+        let name = format!("{}.pdf", self.title(arabic));
+        self.place()
+            .filter(|p| !passing(p) && !self.is_in_managed_install_dir(p))
+            .and_then(|p| Some(p.parent()?.to_path_buf()))
+            .or_else(documents)
+            .unwrap_or_default()
+            .join(name)
+    }
+
+    /// The print window closed.
+    pub(crate) fn printed(&mut self, ui: &EditorWindow, outcome: &Outcome) {
+        self.sync(ui, None);
+        if let Some(told) = crate::print::told(outcome, ui.get_ui_rtl()) {
+            ui.set_notice(told.into());
+        }
+    }
+
     fn extension(&self) -> &'static str {
         match self.edit.document().has_macros() {
             true => "docm",

@@ -5,7 +5,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
-    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
+    FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
@@ -295,6 +295,8 @@ export component DocumentEditor inherits Rectangle {
         else if name == "fit" {
             root.command("zoom-to", floor((stage.width - (stage.width < 850px ? 26px : 74px)) / 1px / max(1, root.state.w) / 0.0124) + "");
         }
+        // The print window takes the keyboard.
+        else if name == "print" { root.command(name,value); return; }
         else { root.command(name,value); }
         if root.dialog == "" { root.focus-editor(); }
         else if root.dialog == "save" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" { filename.focus(); }
@@ -365,6 +367,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
         { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
         { id: 54, ar: "حول نصوص", en: "About Nosos" },
+        { id: 55, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -423,6 +426,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "fit", value: "" },
         { id: "link", value: "" },
         { id: "about", value: "" },
+        { id: "print", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -571,7 +575,12 @@ export component DocumentEditor inherits Rectangle {
                 label: root.ar ? "المزيد" : "More"; active: root.more-open;
                 clicked => { root.more-open = !root.more-open; }
             }
-            IconLabelButton {
+            IconButton {
+                x: root.at(root.width - export-button.width - self.width - 18px,self.width); y: 9px;
+                icon: MailIcons.print; text: KitText.print; enabled: !root.update-installing;
+                clicked => { root.dispatch("print",""); }
+            }
+            export-button := IconLabelButton {
                 x: root.at(root.width - self.width - 14px,self.width); y: 8px; size: 30px;
                 icon: AppIcons.export; label: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
                 clicked => { root.dispatch("export",""); }
@@ -795,6 +804,7 @@ export component DocumentEditor inherits Rectangle {
                                     else if e.text == "v" || e.text == "V" { root.dispatch("paste",""); }
                                     else if e.text == "o" || e.text == "O" { root.dispatch("open",""); }
                                     else if e.text == "f" || e.text == "F" { root.dispatch("find",""); }
+                                    else if e.text == "p" || e.text == "P" || e.text == "ح" { root.dispatch("print",""); }
                                     else { return reject; }
                                 }
                                 else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {

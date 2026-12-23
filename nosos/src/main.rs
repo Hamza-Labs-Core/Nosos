@@ -25,7 +25,7 @@ use std::{
 const APP: &str = "Nosos · نصوص";
 const USAGE: &str = "usage: nosos [--lang=ar|en] [--attachment] [document.docx|document.odt]
        nosos new [--rtl|--ltr] [--force] <out.docx>
-       nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]
+       nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]
 
 With no document, a blank one opens. --attachment says that the file is a copy
 that does not last: it is not saved over.";
@@ -136,7 +136,7 @@ fn run_cli_new(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut format = ExportFormat::Markdown;
+    let mut format = Some(ExportFormat::Markdown);
     let mut force = false;
     let mut allow_partial = false;
     let mut input: Option<PathBuf> = None;
@@ -149,7 +149,7 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
                 let val = args
                     .get(i)
                     .and_then(|s| s.to_str())
-                    .ok_or("missing value for --format (md|html|txt)")?;
+                    .ok_or("missing value for --format (md|html|txt|pdf)")?;
                 format = parse_export_format(val)?;
             }
             Some(s) if s.strip_prefix("--format=").is_some() => {
@@ -166,14 +166,14 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(s) if s.starts_with('-') => {
                 return Err(
-                    "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]"
+                    "usage: nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]"
                         .into(),
                 );
             }
             _ if input.is_none() => input = Some(PathBuf::from(&args[i])),
             _ => {
                 return Err(
-                    "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]"
+                    "usage: nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]"
                         .into(),
                 )
             }
@@ -181,13 +181,25 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
         i += 1;
     }
     let input = input.ok_or(
-        "usage: nosos export [--format=md|html|txt] [--force] [--allow-partial] <in> [-o <out>]",
+        "usage: nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]",
     )?;
     if let Some(ref out) = output {
         reject_install_dir_output(out)?;
     }
     let bytes = desktop::read(&input)?;
     let doc = nosos_core::parse(&bytes).map_err(|e| e.to_string())?;
+    let Some(format) = format else {
+        // Pages are not text for a terminal.
+        let output = output.ok_or("a PDF needs a file: -o <out.pdf>")?;
+        let title = input.file_stem().unwrap_or_default().to_string_lossy();
+        let printout = nosos_slint::print::to_pdf(doc, &title)?;
+        if printout.partial && !allow_partial {
+            return Err("part of the document cannot be drawn; use --allow-partial".into());
+        }
+        write_bytes_atomic(&printout.pdf, &output, Some(&input), force)
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    };
     let exported =
         export_text_with_options(&doc, format, allow_partial).map_err(|e| e.to_string())?;
     if let Some(out) = output {
@@ -199,12 +211,14 @@ fn run_cli_export(args: &[OsString]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn parse_export_format(val: &str) -> Result<ExportFormat, Box<dyn std::error::Error>> {
+/// `None` is a PDF.
+fn parse_export_format(val: &str) -> Result<Option<ExportFormat>, Box<dyn std::error::Error>> {
     match val.to_ascii_lowercase().as_str() {
-        "txt" | "text" | "plain" => Ok(ExportFormat::PlainText),
-        "md" | "markdown" => Ok(ExportFormat::Markdown),
-        "html" | "htm" => Ok(ExportFormat::Html),
-        _ => Err("unsupported --format value (expected txt, md, or html)".into()),
+        "txt" | "text" | "plain" => Ok(Some(ExportFormat::PlainText)),
+        "md" | "markdown" => Ok(Some(ExportFormat::Markdown)),
+        "html" | "htm" => Ok(Some(ExportFormat::Html)),
+        "pdf" => Ok(None),
+        _ => Err("unsupported --format value (expected txt, md, html, or pdf)".into()),
     }
 }
 

@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Printing and "Save as PDF" from the editor. The printers only take notes.
+use maktab_kit::print::{
+    preview::Preview,
+    session::Printers,
+    setup::{Margins, Orientation},
+    system::{JobOptions, Printer},
+    Cancel, Error, Printout, Result, Setup, Source,
+};
+use nosos_core::{edit::EditSession, layout_for_editing};
+use nosos_slint::{
+    print::{to_pdf, Paper},
+    Desktop, EditorController, EditorWindow, PageView, PrintState,
+};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle,
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+const SAMPLES: [(&str, &[u8]); 2] = [
+    ("arabic", include_bytes!("../../docs/دار الخزف.docx")),
+    ("english", include_bytes!("../../docs/Loom Yard.docx")),
+];
+
+fn preview(job: &Printout) -> Preview {
+    Preview::open(Arc::new(job.pdf.clone())).unwrap()
+}
+
+/// The PDF of a designed document looks as its pages do on screen, and holds
+/// their text. With `NOSOS_PRINT_OUT` the files are kept for other readers.
+#[test]
+fn the_pages_are_those_on_screen() {
+    for (name, bytes) in SAMPLES {
+        let document = nosos_core::parse(bytes).unwrap();
+        let job = to_pdf(document.clone(), name).unwrap();
+        assert!(!job.partial, "{name}");
+        let (pages, _) = layout_for_editing(&document).unwrap();
+        assert_eq!(job.sheets.len(), pages.len());
+        let pdf = preview(&job);
+        for (i, page) in pages.iter().enumerate() {
+            assert_eq!(job.sheets[i], (page.width, page.height));
+            let printed = pdf.page(i, 1., &Cancel::default()).unwrap();
+            let shown = nosos_render::render_checked(page, 1., &AtomicBool::new(false))
+                .unwrap()
+                .pixmap;
+            let (w, h) = (
+                printed.width.min(shown.width()),
+                printed.height.min(shown.height()),
+            );
+            assert!(printed.width.abs_diff(shown.width()) <= 1);
+            assert!(printed.height.abs_diff(shown.height()) <= 1);
+            // Two renderers smooth edges differently; a letter or a picture
+            // that moved or is missing changes whole pixels around it.
+            let mut far = 0;
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let at = |x: u32, y: u32| {
+                        let i = ((y * printed.width + x) * 4) as usize;
+                        printed.rgba[i..i + 3]
+                            .iter()
+                            .map(|&v| i32::from(v))
+                            .sum::<i32>()
+                    };
+                    let here = shown.pixel(x, y).unwrap();
+                    let here =
+                        i32::from(here.red()) + i32::from(here.green()) + i32::from(here.blue());
+                    let near = (y - 1..=y + 1)
+                        .flat_map(|y| (x - 1..=x + 1).map(move |x| (x, y)))
+                        .map(|(x, y)| (at(x, y) - here).abs())
+                        .min()
+                        .unwrap();
+                    far += u32::from(near > 200);
+                }
+            }
+            assert!(far * 500 < w * h, "{name}, page {}: {far} pixels", i + 1);
+        }
+        if let Some(folder) = std::env::var_os("NOSOS_PRINT_OUT") {
+            let folder = PathBuf::from(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(name).with_extension("pdf"), &job.pdf).unwrap();
+            let text: Vec<String> = pages
+                .iter()
+                .map(|page| {
+                    let lines = page.lines.iter().map(|l| {
+                        let end = l.start + l.line.range.len();
+                        page.text[l.start..end].replace(['\u{fffc}', '\t'], " ")
+                    });
+                    lines.collect::<Vec<_>>().join("\n")
+                })
+                .collect();
+            std::fs::write(
+                folder.join(name).with_extension("txt"),
+                text.join("\n\u{c}\n"),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn margins_and_direction_lay_the_text_out_again() {
+    let document = nosos_core::parse(SAMPLES[1].1).unwrap();
+    let paper = Paper::new(document, "Loom Yard".into());
+    let build = |setup: &Setup| paper.build(setup, &Cancel::default()).unwrap();
+    let plain = build(&Setup::default());
+    let turned = build(&Setup {
+        orientation: Orientation::Landscape,
+        ..Setup::default()
+    });
+    assert!(turned.sheets.iter().all(|(w, h)| w > h));
+    assert!(turned.sheets.len() >= plain.sheets.len());
+    let wide = build(&Setup {
+        margins: Margins::Wide,
+        ..Setup::default()
+    });
+    assert_eq!(wide.sheets[0], plain.sheets[0]);
+    assert!(wide.pdf != plain.pdf);
+    let cancel = Cancel::default();
+    cancel.cancel();
+    assert_eq!(
+        paper.build(&Setup::default(), &cancel),
+        Err(Error::Cancelled)
+    );
+}
+
+static JOBS: Mutex<Vec<(usize, JobOptions)>> = Mutex::new(vec![]);
+struct Notes;
+impl Printers for Notes {
+    fn list(&self) -> Result<Vec<Printer>> {
+        Ok(vec![Printer {
+            name: "Office".into(),
+            title: "Office".into(),
+            default: true,
+            duplex: true,
+            color: true,
+        }])
+    }
+    fn print(&self, job: &Printout, options: &JobOptions, _: &Cancel) -> Result<()> {
+        JOBS.lock()
+            .unwrap()
+            .push((job.sheets.len(), options.clone()));
+        Ok(())
+    }
+}
+
+fn saved_to() -> PathBuf {
+    std::env::temp_dir().join(format!("nosos-print-{}.pdf", std::process::id()))
+}
+
+fn ctrl_p(ui: &EditorWindow) {
+    let send = |event| ui.window().dispatch_event(event);
+    send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    send(WindowEvent::KeyPressed { text: "p".into() });
+    send(WindowEvent::KeyReleased { text: "p".into() });
+    send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+fn wait(ui: &EditorWindow, ready: impl Fn(&PrintState<'_>) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    let state = ui.global::<PrintState>();
+    loop {
+        state.invoke_refresh();
+        if ready(&state) {
+            return;
+        }
+        assert!(Instant::now() < end, "never ready");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn ctrl_p_prints_and_saves() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let edit = EditSession::open(SAMPLES[1].1).unwrap();
+    let controller = EditorController::new(edit, Some(Path::new("Loom Yard.docx").into()))
+        .unwrap()
+        .with_desktop(Desktop {
+            save_pdf: |suggested, arabic| {
+                assert_eq!(suggested.file_name().unwrap(), "Loom Yard.pdf");
+                assert!(!arabic);
+                Some(saved_to())
+            },
+            printers: || Arc::new(Notes),
+            ..Desktop::default()
+        })
+        .attach(&ui);
+    ui.set_ui_rtl(false);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let state = ui.global::<PrintState>();
+    assert!(!state.get_open());
+    // The dark page is only for the screen.
+    ui.global::<PageView>().set_choice(1);
+    ctrl_p(&ui);
+    assert!(state.get_open());
+    wait(&ui, |s| {
+        !s.get_busy() && s.get_can_print() && s.get_preview().size().width > 0
+    });
+    let corner = state.get_preview().to_rgba8().unwrap().as_slice()[0];
+    assert_eq!((corner.r, corner.g, corner.b), (255, 255, 255));
+    // Typing goes to the window and not into the document.
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+    assert!(!controller.borrow().session().is_dirty());
+    state.invoke_write("copies".into(), "2".into());
+    state.invoke_print();
+    wait(&ui, |s| !s.get_open());
+    assert_eq!(ui.get_notice(), "Sent to the printer.");
+    let jobs = JOBS.lock().unwrap();
+    assert_eq!((jobs.len(), jobs[0].1.copies), (1, 2));
+    assert_eq!(jobs[0].1.title, "Loom Yard");
+    drop(jobs);
+    // The keyboard is in the document again.
+    assert!(ui.get_editor_has_focus());
+
+    ctrl_p(&ui);
+    wait(&ui, |s| s.get_can_save());
+    state.invoke_save();
+    wait(&ui, |s| !s.get_open());
+    let pdf = std::fs::read(saved_to()).unwrap();
+    std::fs::remove_file(saved_to()).unwrap();
+    assert!(pdf.starts_with(b"%PDF-"));
+    assert!(ui.get_notice().starts_with("Saved as "));
+    assert!(!controller.borrow().session().is_dirty());
+
+    ctrl_p(&ui);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Escape.into(),
+    });
+    assert!(!state.get_open());
+}

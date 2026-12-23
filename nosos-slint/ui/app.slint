@@ -3,12 +3,12 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, AppIcons, UpdatePhase, PrintState, PrintRow, PrintRowKind, PrintPanel } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
-export { PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+export { PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, PrintState, PrintRow, PrintRowKind, EditorState, PaperMark, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -93,6 +93,12 @@ export component EditorWindow inherits Window {
             // would hide the light ink.
             page-selection: PageView.active > 0 ? #8ab4f840 : #2686eb40;
         }
+    }
+    // Over the document and under the title bar, which still moves the window.
+    if PrintState.open: PrintPanel {
+        y: Tokens.titlebar-height;
+        width: parent.width;
+        height: parent.height - Tokens.titlebar-height;
     }
     if !root.maximized: Rectangle {
         border-width: 1px;

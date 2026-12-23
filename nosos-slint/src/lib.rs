@@ -6,6 +6,7 @@ mod chrome;
 pub mod desktop;
 mod editor;
 pub mod plural;
+pub mod print;
 mod recovery;
 mod settings;
 pub mod update;
@@ -21,6 +22,7 @@ use unicode_casefold::UnicodeCaseFold;
 
 // The window, compiled by the build script with the Maktab kit.
 slint::include_modules!();
+maktab_kit::print_window!(EditorWindow);
 pub use nosos_core;
 
 fn document_fonts() -> Result<()> {
