@@ -120,8 +120,9 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
 // Keep both variable instances stable for the lifetime of cached display lists.
 const ALEXANDRIA_BASE: u8 = 56;
 static ALEXANDRIA: std::sync::OnceLock<[Face<'static>; 2]> = std::sync::OnceLock::new();
-/// Signs no other font here has. It is small, and always there.
+/// Signs no other font here has: Nosos Symbols.
 const SIGNS_ID: u8 = 58;
+#[cfg(feature = "bundled-fonts")]
 static SIGNS: LazyLock<Option<Face<'static>>> =
     LazyLock::new(|| Face::from_slice(include_bytes!("../fonts/NososSymbols.ttf"), 0));
 

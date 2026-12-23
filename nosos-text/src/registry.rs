@@ -39,6 +39,9 @@ fn validate_font_data(data: &[u8], index: u32) -> Result<(), Error> {
 #[cfg(not(feature = "bundled-fonts"))]
 static PACK: [OnceLock<Font>; FIRST_EXTRA as usize] =
     [const { OnceLock::new() }; FIRST_EXTRA as usize];
+/// The font of `SIGNS_ID`, once the host gave it.
+#[cfg(not(feature = "bundled-fonts"))]
+static SIGNS_PACK: OnceLock<Font> = OnceLock::new();
 static EXTRA: [OnceLock<Face<'static>>; 32] = [const { OnceLock::new() }; 32];
 static REGISTERED: Mutex<Vec<(String, u16, bool, usize)>> = Mutex::new(Vec::new());
 /// Host-provided fonts retain stable IDs for outstanding display lists. Registration
@@ -94,6 +97,10 @@ impl FontRegistry {
         EXTRA[id].set(face).map_err(|_| Error::Font)?;
         reg.push((name.into(), weight, italic, data.len()));
         let font = Font(FIRST_EXTRA + id as u8);
+        #[cfg(not(feature = "bundled-fonts"))]
+        if name.eq_ignore_ascii_case("Nosos Symbols") {
+            SIGNS_PACK.get_or_init(|| font);
+        }
         #[cfg(not(feature = "bundled-fonts"))]
         if let Some(base) = Font::family(name) {
             let slot = Font::variant(base, weight >= 600, italic);
@@ -205,6 +212,10 @@ impl Font {
     pub(super) fn loaded(self) -> Option<Self> {
         let id = self.base_id();
         #[cfg(not(feature = "bundled-fonts"))]
+        if id == SIGNS_ID {
+            return SIGNS_PACK.get().copied();
+        }
+        #[cfg(not(feature = "bundled-fonts"))]
         if id < FIRST_EXTRA {
             // Prefer exact style, then same weight non-italic, then regular, then any loaded style in the family.
             let candidates: [u8; 4] = match id {
@@ -271,6 +282,7 @@ impl Font {
         }
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
+        #[cfg(feature = "bundled-fonts")]
         if self.base_id() == SIGNS_ID {
             return SIGNS.as_ref();
         }
