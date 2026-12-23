@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+license = "MPL-2.0"
+name="nosos-spell"
+version="0.1.20"
+edition="2021"
+rust-version="1.95"
+
+[dependencies]
+flate2={version="1",default-features=false,features=["zlib-rs"]}
+unicode-segmentation="1"
