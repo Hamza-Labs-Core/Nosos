@@ -48,7 +48,7 @@ jobs:
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -j 4
-      - run: cargo test --release --locked -j 4
+      - run: cargo test --release --locked -j 4 --no-fail-fast
       - name: Compare invoice tabs and line spacing with Word at 2x
         if: runner.os == 'Linux'
         env:

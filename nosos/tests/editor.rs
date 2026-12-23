@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exercise the real editor scene with the same software renderer as the desktop.
-use nosos_slint::{nosos_core::edit::EditSession, EditorController, EditorWindow};
+use nosos_slint::{nosos_core::edit::EditSession, EditorController, EditorWindow, PageView};
 use slint::{
     platform::{
         self,
@@ -21,6 +21,12 @@ impl platform::Platform for Headless {
 
 #[test]
 fn mirrored_maktab_shell_and_live_paper() {
+    // A start with no choice made before, and none of this test left behind.
+    let settings = std::env::temp_dir().join(format!("nosos-shell-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&settings);
+    for name in ["APPDATA", "XDG_CONFIG_HOME"] {
+        std::env::set_var(name, &settings);
+    }
     let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform::set_platform(Box::new(Headless(surface.clone()))).unwrap();
     let ui = EditorWindow::new().unwrap();
@@ -89,8 +95,20 @@ fn mirrored_maktab_shell_and_live_paper() {
     check(&dark, 700, 60, 0x21252d);
     check(&dark, 20, 500, 0x1b1e24);
     check(&dark, 234, 500, 0x191c22);
-    // The sheet stays white, like the viewer.
-    check(&dark, 650, 500, 0xffffff);
+    // The sheet is dark too, until white is chosen.
+    check(&dark, 650, 500, 0x393a3c);
     check(&dark, 1300, 500, 0x1c1f26);
+    ui.global::<PageView>().invoke_choose(0);
+    ui.invoke_command("paper-preview".into(), "".into());
+    let white = draw();
+    check(&white, 650, 500, 0xffffff);
+    check(&white, 1300, 500, 0x1c1f26);
     ui.hide().unwrap();
+    // The next window keeps the white sheet.
+    let next = EditorWindow::new().unwrap();
+    let _controller = EditorController::new(EditSession::new_blank(true), None)
+        .unwrap()
+        .attach(&next);
+    assert!(next.global::<PageView>().get_choice() < 0);
+    std::fs::remove_dir_all(&settings).unwrap();
 }
