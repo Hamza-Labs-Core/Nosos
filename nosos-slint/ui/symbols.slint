@@ -79,9 +79,9 @@ export component SymbolDialog inherits Rectangle {
     Rectangle {
         x: root.side(18px, self.width); y: 90px; width: 158px; height: 316px;
         border-radius: 6px; border-width: 1px;
-        border-color: list.has-focus ? Tokens.accent : transparent;
+        border-color: names.has-focus ? Tokens.accent : transparent;
         accessible-role: list; accessible-label: root.ar ? "المجموعات" : "Groups";
-        list := FocusScope {
+        names := FocusScope {
             enabled: root.open; focus-on-click: false;
             key-pressed(e) => {
                 if e.text == Key.DownArrow { root.pick(root.searching ? root.group : root.group + 1); return accept; }
@@ -103,7 +103,7 @@ export component SymbolDialog inherits Rectangle {
                 font-weight: parent.on ? 600 : 400; color: parent.on ? Tokens.accent-ink : Tokens.ink;
                 horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
             }
-            over := TouchArea { clicked => { root.pick(i); list.focus(); } }
+            over := TouchArea { clicked => { root.pick(i); names.focus(); } }
         }
     }
     // The characters.

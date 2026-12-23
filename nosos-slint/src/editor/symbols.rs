@@ -281,7 +281,12 @@ impl EditorController {
         }
         let text = self.text()?;
         let whole = !self.cursor.range.is_collapsed();
-        let from = if whole { start.offset } else { 0 };
+        // The number of a list is no text.
+        let from = if whole {
+            start.offset
+        } else {
+            self.marker_len(start.block)
+        };
         let piece = text.get(from..end.offset).ok_or(NO_CODE)?;
         let (at, with) = switched(piece, whole).ok_or(NO_CODE)?;
         let range = DocRange {

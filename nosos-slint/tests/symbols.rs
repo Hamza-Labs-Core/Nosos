@@ -206,6 +206,17 @@ fn alt_x_turns_a_code_into_its_character_and_back() {
     // One step to undo.
     send(&ui, "undo", "");
     assert_eq!(text(&editor), "tick ✓");
+    // The number of a list is no code.
+    let (list, items) = show(EditSession::new_blank(false));
+    send(&list, "text", "a");
+    send(&list, "decimal", "");
+    with_alt(&list, "x");
+    assert!(text(&items).ends_with("0061"), "{}", text(&items));
+    let before = text(&items);
+    send(&list, "home", "");
+    with_alt(&list, "x");
+    assert_eq!(text(&items), before);
+    list.hide().unwrap();
     // What is selected has to be the code or the character.
     ui.invoke_select_offsets(0, 4);
     with_alt(&ui, "x");
