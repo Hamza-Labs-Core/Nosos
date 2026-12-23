@@ -175,6 +175,8 @@ export component DocumentEditor inherits Rectangle {
     private property <bool> asks-picture: root.dialog == "picture" || root.dialog == "picture-replace" || root.dialog == "picture-describe";
     private property <bool> blink: true;
     private property <bool> composing: keys.preedit-text != "";
+    // Text of an input method is written at the caret, so it comes into view.
+    changed composing => { if root.composing { root.reveal(); } }
     private property <bool> ar: ui-rtl;
     private property <length> nav-width: nav-open ? 224px : 0px;
     private property <length> panel-width: inspector-open ? 244px : 0px;
@@ -437,7 +439,7 @@ export component DocumentEditor inherits Rectangle {
         // What moves the caret shows it, also when it is there already.
         if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
-            || name == "next" || name == "previous" || name == "spelling-next" { root.reveal(); }
+            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field of the page setup that was refused keeps the keyboard.
@@ -1316,7 +1318,7 @@ export component DocumentEditor inherits Rectangle {
                             accessible-role: text-input;
                             accessible-label: root.ar ? "بحث في المستند" : "Find in document";
                             edited => { root.find-status = ""; }
-                            accepted => { root.command("find-next",self.text); }
+                            accepted => { find-bar.run("find-next"); }
                             key-pressed(e) => {
                                 if e.text == Key.Return && e.modifiers.shift { find-bar.run("find-previous"); return accept; }
                                 return find-bar.keys-of(e);
