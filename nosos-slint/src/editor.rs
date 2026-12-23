@@ -1449,6 +1449,15 @@ impl EditorController {
     fn open(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         self.hint = None;
         let path = std::path::absolute(path).map_err(|_| FILE_UNREADABLE)?;
+        // It is open here already, and a second window on it could only get in
+        // the way of this one.
+        if self
+            .place()
+            .is_some_and(|own| same_file_identity(own, &path))
+        {
+            ui.set_dialog("".into());
+            return Ok(());
+        }
         if !self.untouched() {
             if !path.is_file() {
                 return Err(FILE_UNREADABLE);

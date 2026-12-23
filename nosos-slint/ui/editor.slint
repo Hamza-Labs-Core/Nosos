@@ -371,11 +371,15 @@ export component DocumentEditor inherits Rectangle {
         titlebar.open-palette();
     }
     // The letter on the same key of a Latin keyboard, for the shortcuts, when
-    // the keyboard writes Arabic.
+    // the keyboard writes Arabic: the letter of the key, then what it writes
+    // with Shift. A Latin keyboard has "~" and "{" on other keys, so these
+    // count only in the Arabic interface.
     pure function letter(key: string) -> string {
         return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f"
-            : key == "ا" ? "h" : key == "ه" ? "i" : key == "ى" ? "n" : key == "خ" ? "o" : key == "س" ? "s" : key == "ع" ? "u"
-            : key == "ر" ? "v" : key == "ء" ? "x" : key == "غ" ? "y" : key == "ئ" ? "z" : key.to-lowercase();
+            : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
+            : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "ع" || key == "‘" ? "u"
+            : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
+            : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
@@ -1371,10 +1375,6 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
-    if RecentFiles.missing != "": MissingFile {
-        y: 40px; width: root.width; height: root.height - 40px;
-        answered => { root.focus-editor(); }
-    }
     Rectangle {
         y: 40px; height: root.height - 40px;
         visible: root.dialog == "link-edit"; background: Tokens.scrim;
@@ -1387,5 +1387,10 @@ export component DocumentEditor inherits Rectangle {
             remove => { root.dispatch("link-remove",""); }
             cancel => { root.dispatch("cancel",""); }
         }
+    }
+    if RecentFiles.missing != "": MissingFile {
+        y: 40px; width: root.width; height: root.height - 40px;
+        // It may have come up over another dialog.
+        answered => { root.focus-dialog(); }
     }
 }

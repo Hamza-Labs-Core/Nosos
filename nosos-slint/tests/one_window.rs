@@ -5,7 +5,7 @@
 use maktab_kit::files::{self, Answer};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Cell, Document, Paragraph, Run},
-    Desktop, EditorController, EditorWindow,
+    Desktop, EditorController, EditorWindow, PageView, RecentFiles,
 };
 use slint::{
     platform::{Key, WindowEvent},
@@ -371,6 +371,11 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     send(&ui, "open", "");
     assert_eq!(ASKED.take(), ["odd.docx false"]);
     assert_eq!(ui.get_state().name, "report.docx");
+    // The one that is open here does not open again.
+    PICK.set(vec![report.clone()]);
+    send(&ui, "open", "");
+    assert!(ASKED.take().is_empty());
+    assert_eq!(ui.get_state().name, "report.docx");
     // Editing, saving and closing go on as for a file opened at the start.
     send(&ui, "text", "zero ");
     send(&ui, "save", "");
@@ -604,6 +609,65 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
     });
     hold_control(&ui, "خ");
     assert_eq!(ASKED.take(), ["فتح مستند"]);
+}
+
+#[test]
+fn shifted_shortcuts_work_on_an_arabic_keyboard() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = edit(document(vec![body("one")]));
+    ui.set_ui_rtl(true);
+    ui.set_dark(true);
+    ui.invoke_focus_editor();
+    send(&ui, "text", "zero ");
+    let typed = editor.borrow().session().full_text();
+    let shifted = |key: &str| {
+        let shift = SharedString::from(Key::Shift);
+        ui.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        hold_control(&ui, key);
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    };
+    send(&ui, "undo", "");
+    assert_ne!(editor.borrow().session().full_text(), typed);
+    shifted("~");
+    assert_eq!(editor.borrow().session().full_text(), typed);
+    // The white page and the dark one, with the 9.
+    let page = || ui.global::<PageView>().get_active();
+    let before = page();
+    shifted(")");
+    assert_ne!(page(), before);
+    shifted(")");
+    assert_eq!(page(), before);
+    shifted("\u{64d}");
+    assert_eq!(ui.get_dialog(), "save");
+}
+
+#[test]
+fn an_answer_about_a_missing_file_goes_back_to_the_dialog() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, editor) = edit(document(vec![body("one")]));
+    files::stand_in(|_| Answer::Unavailable);
+    send(&ui, "open", "");
+    assert_eq!(ui.get_dialog(), "open");
+    // A slow disk answers only now.
+    let recent = ui.global::<RecentFiles>();
+    recent.set_missing("gone.docx".into());
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+    let press = |key: SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    };
+    press(Key::Escape.into());
+    assert_eq!(recent.get_missing(), "");
+    // What is typed now goes into the field, not into the page behind it.
+    let before = editor.borrow().session().full_text();
+    press("x".into());
+    assert_eq!(ui.get_destination(), "x");
+    assert_eq!(editor.borrow().session().full_text(), before);
 }
 
 #[test]
