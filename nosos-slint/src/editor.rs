@@ -207,6 +207,8 @@ pub struct EditorController {
     /// caret in, or one with a match in its header, footer or notes. The range
     /// is that match in the text of the page.
     viewed: Option<(usize, Range<usize>)>,
+    /// The matches of the last search, for the next step through them.
+    found: Option<Found>,
     /// The page as drawn on the other paper, for switching back at once.
     preview: Option<(Frame, Image)>,
     /// The name of a file that could not be opened, and why.
@@ -226,6 +228,13 @@ type Place = (usize, Option<(usize, usize, usize)>, usize);
 /// body (1) or notes and footer (2). Outside the body the place holds the
 /// height on the page and the offset in the text of the page.
 type Spot = (usize, u8, Place);
+/// Where some words are in a revision of the document, in reading order, each
+/// with its end.
+struct Found {
+    revision: u64,
+    words: String,
+    hits: Vec<(Spot, usize)>,
+}
 
 /// What the editor asks of the desktop around it.
 #[derive(Clone, Copy)]
@@ -448,8 +457,8 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
 fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
     // job caps the raster at 15 million pixels and 8000 pixels per side.
     // If the extra detail exhausts a drawing budget, retry at the original zoom.
-    let base = super::job(0, page, scale).scale;
-    let target = super::job(0, page, scale * dpr).scale.max(base);
+    let target = super::job(0, page, scale * dpr).scale;
+    let base = target.min(super::part(scale * dpr, 1. / dpr));
     let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
     let rendered = if target > base {
         draw(target).ok().filter(|frame| !frame.partial)
@@ -534,6 +543,7 @@ impl EditorController {
             open_document_path,
             view_only,
             viewed: None,
+            found: None,
             preview: None,
             refused: None,
             link: None,
@@ -760,6 +770,7 @@ impl EditorController {
         let found = self.offers.remove(0);
         self.edit = edit;
         self.layout = layout;
+        self.found = None;
         self.outline_dirty = true;
         self.cursor = Cursor::default();
         self.typing = None;
@@ -1266,10 +1277,26 @@ impl EditorController {
             ui.set_find_status("".into());
             return Ok(());
         }
+        let revision = self.edit.revision();
+        let found = match self.found.take() {
+            Some(found) if found.revision == revision && found.words == needle => found,
+            _ => Found {
+                revision,
+                hits: self.search(&needle),
+                words: needle,
+            },
+        };
+        self.step(ui, &found.hits, back);
+        self.found = Some(found);
+        Ok(())
+    }
+
+    /// Every place these normalized words are at, in reading order.
+    fn search(&self, needle: &str) -> Vec<(Spot, usize)> {
         let matches = |text: &str| {
             let (text, map) = super::normalize(text);
             let mut found: Vec<Range<usize>> = text
-                .match_indices(&needle)
+                .match_indices(needle)
                 .map(|(i, _)| map[i].0..map[i + needle.len() - 1].1)
                 .collect();
             found.dedup();
@@ -1345,17 +1372,23 @@ impl EditorController {
                 _ => (),
             }
         }
+        hits.sort_unstable();
+        hits
+    }
+
+    /// Go from where the search is now to the match after it or before it.
+    fn step(&mut self, ui: &EditorWindow, hits: &[(Spot, usize)], back: bool) {
         if hits.is_empty() {
             ui.set_find_status("0 / 0".into());
-            return Ok(());
+            return;
         }
-        hits.sort_unstable();
         let start = self.cursor.range.ordered().0;
         let (here, on_match) = match &self.viewed {
             Some((page, found)) if !found.is_empty() => (self.aside(*page, found.start), true),
             _ => {
                 let place = (start.block, self.cursor.cell, start.offset);
-                let page = page_of(place.0, place.1, place.2).unwrap_or(0);
+                let line = self.layout.find_line_for_cursor(place.0, place.1, place.2);
+                let page = line.map_or(0, |(page, _)| page);
                 ((page, 1, place), !self.cursor.range.is_collapsed())
             }
         };
@@ -1385,7 +1418,6 @@ impl EditorController {
         self.typing = None;
         self.edit.break_typing_coalesce();
         ui.set_find_status(format!("{} / {}", at + 1, hits.len()).into());
-        Ok(())
     }
 
     fn line(&self, src: &BodyLine) -> &TextLine {
@@ -2895,12 +2927,12 @@ mod tests {
         let zoom = 250. * 0.0124;
         let (base, partial) = render(page, zoom, 1., 0).unwrap();
         assert!(!partial);
-        let size = base.size();
-        drop(base);
+        // As much detail as a raster may hold, less a step of its stretching.
+        let full = |image: Image| (3750..=3873).contains(&image.size().width);
+        assert!(full(base));
         let (dense, partial) = render(page, zoom, 3., 0).unwrap();
         assert!(!partial);
-        assert_eq!(dense.size(), size);
-        drop(dense);
+        assert!(full(dense));
         let thumb = |dpr| {
             render(page, 132. / page.width, dpr, 0)
                 .unwrap()

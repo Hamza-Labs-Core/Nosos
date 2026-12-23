@@ -87,17 +87,31 @@ fn display(
     }
 }
 
+/// The scale to draw a page at that is shown at `scale` pixels per point: the
+/// same, so that no pixel is stretched, or for a page too large for that a
+/// part of it in 1/256, the only steps the window stretches exactly.
 fn job(i: usize, p: &Page, scale: f32) -> Job {
-    let k = if scale.is_finite() {
-        scale.clamp(0.01, 8.)
+    let scale = if scale.is_finite() {
+        scale.max(0.01)
     } else {
         1.
     };
-    let scale = ((k * 128.).round() / 128.)
-        .max(0.01)
-        .min((15_000_000. / (p.width * p.height)).sqrt())
-        .min(8000. / p.width.max(p.height));
-    Job { page: i, scale }
+    let most = (15_000_000. / (p.width * p.height))
+        .sqrt()
+        .min(8000. / p.width.max(p.height))
+        .min(8.);
+    Job {
+        page: i,
+        scale: if scale <= most {
+            scale
+        } else {
+            part(scale, most / scale)
+        },
+    }
+}
+/// At most this part of a scale, in 1/256.
+fn part(scale: f32, of: f32) -> f32 {
+    scale * (of * 256.).floor().max(1.) / 256.
 }
 #[derive(Default)]
 struct Selection {

@@ -593,8 +593,7 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                     &folder.join(format!("{view_name}-{lang}-{theme}.png")),
                 );
                 assert_eq!(surface.size(), physical);
-                // The renderer rounds the scale to the nearest 1/128.
-                let scale = (1.24 * scale_factor * 128.).round() / 128.;
+                let scale = 1.24 * scale_factor;
                 assert_eq!(
                     ui.get_paper().size().width,
                     (pages[0].width * scale).ceil() as u32

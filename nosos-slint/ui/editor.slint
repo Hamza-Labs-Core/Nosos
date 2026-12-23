@@ -158,6 +158,13 @@ export component DocumentEditor inherits Rectangle {
     private property <length> nav-width: nav-open ? 224px : 0px;
     private property <length> panel-width: inspector-open ? 244px : 0px;
     private property <float> scale: state.zoom * 0.0124;
+    // A raster is stretched in steps of 1/256 of its pixels, rounded down. At
+    // any other size the page would drift away from the marks on it, more and
+    // more towards its right and lower edges.
+    pure function shown(pixels: int, room: length) -> length {
+        if pixels <= 0 { return room; }
+        return floor(pixels * 256 / max(1, floor(pixels * 256phx / room + 0.01))) * 1phx;
+    }
     private property <Palette> p: {
         page: Tokens.panel, subtle: Tokens.surface,
         stage: Tokens.canvas, hover: Tokens.control,
@@ -797,14 +804,18 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                         Image {
-                            x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                            x: 1px; y: 1px;
+                            width: root.shown(root.paper.width, parent.width - 2px);
+                            height: root.shown(root.paper.height, parent.height - 2px);
                             image-fit: fill; source: root.paper;
                             for mark in root.marks: Rectangle {
-                                x: mark.x * root.scale * 1px; y: mark.y * root.scale * 1px;
-                                width: mark.w * root.scale * 1px; height: mark.h * root.scale * 1px;
+                                // A match has an outline, to stand out on highlighted text
+                                // too. It goes around the letters, not over them.
+                                private property <length> line: root.finding && mark.label == "" ? 1px : 0px;
+                                x: mark.x * root.scale * 1px - self.line; y: mark.y * root.scale * 1px - self.line;
+                                width: mark.w * root.scale * 1px + 2 * self.line; height: mark.h * root.scale * 1px + 2 * self.line;
                                 background: mark.label == "" ? root.page-selection : transparent;
-                                // A match stands out on highlighted text too.
-                                border-width: root.finding && mark.label == "" ? 1px : 0px;
+                                border-width: self.line;
                                 border-color: Tokens.accent;
                                 if mark.label != "": Text {
                                     text: mark.label; color: root.page-ink; font-size: 12px * root.scale;

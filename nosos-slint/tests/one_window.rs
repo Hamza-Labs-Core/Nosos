@@ -107,6 +107,27 @@ fn search_goes_through_paragraphs_and_cells_and_comes_round() {
 }
 
 #[test]
+fn search_follows_edits_and_undo() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _editor) = edit(document(vec![body("word one"), body("word two")]));
+    let find = |status: &str| {
+        ui.set_find_text("word".into());
+        send(&ui, "find-next", "");
+        assert_eq!(ui.get_find_status(), status);
+    };
+    find("1 / 2");
+    find("2 / 2");
+    send(&ui, "text", "other");
+    find("1 / 1");
+    send(&ui, "undo", "");
+    // Undo selects the second match again, so the search comes round.
+    find("1 / 2");
+    ui.set_find_text("one".into());
+    send(&ui, "find-next", "");
+    assert_eq!(ui.get_find_status(), "1 / 1");
+}
+
+#[test]
 fn search_marks_headers_footers_notes_and_comments() {
     i_slint_backend_testing::init_no_event_loop();
     let noted = |text: &str, id: &str, mark: &str| {
