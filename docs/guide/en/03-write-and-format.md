@@ -42,7 +42,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - Right-click the word, or put the caret in it and press <kbd>Shift+F10</kbd>. Choose the word you meant.
 - **Ignore in this document** leaves the word alone until you close the document.
 - **Add to my dictionary** keeps the word for all documents. To take it out, right-click it and choose **Remove from my dictionary**.
-- Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next.
+- Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next. While a header or footer is open, only that one is checked.
 - Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
 - To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
 

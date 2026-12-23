@@ -29,7 +29,11 @@ pub fn letters(word: &str) -> Cow<'_, str> {
     let piece = |c| matches!(c, '\u{300}'..='\u{36f}' | '\u{653}'..='\u{655}');
     let mut out = Cow::Borrowed(word);
     if word.contains(is_silent) {
-        out = word.chars().filter(|c| !is_silent(*c)).collect::<String>().into()
+        out = word
+            .chars()
+            .filter(|c| !is_silent(*c))
+            .collect::<String>()
+            .into()
     }
     if out.contains(shaped) {
         out = ComposingNormalizerBorrowed::new_nfkc()

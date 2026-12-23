@@ -142,7 +142,11 @@ fn a_word_is_known_however_its_letters_are_stored() {
         "كتاب\u{200f} \u{200e}كتاب كت\u{200d}اب \u{fedb}\u{fe98}\u{fe8e}\u{fe8f} ا\u{654}ن",
         "",
     );
-    all(Language::American, "co\u{ad}lor col\u{200c}or", "co\u{ad}lour");
+    all(
+        Language::American,
+        "co\u{ad}lor col\u{200c}or",
+        "co\u{ad}lour",
+    );
     let words = Language::Arabic.suggest("المد\u{200d}رصة", 5);
     assert!(words.iter().any(|w| w == "المدرسة"), "{words:?}");
 }
