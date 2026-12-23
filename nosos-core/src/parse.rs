@@ -290,6 +290,14 @@ fn dimension(n: Node<'_>) -> (Option<f32>, Option<f32>) {
 fn properties(n: Node<'_>, f: &mut Format, theme: &Theme) {
     apply(n, f, None, theme)
 }
+/// The languages of the text in `f`, to change.
+fn proofing(f: &mut Format) -> &mut crate::Proofing {
+    Arc::make_mut(f.proofing.get_or_insert_default())
+}
+/// A language as a file names it. Real ones are short.
+fn tag_of(v: &str) -> Option<Arc<str>> {
+    (!v.is_empty() && v.len() <= 35).then(|| v.into())
+}
 /// The names of the theme in `f`, to change.
 fn names(f: &mut Format) -> &mut ThemeNames {
     Arc::make_mut(f.theme.get_or_insert_default())
@@ -338,8 +346,15 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 } else {
                     attr(prop, "bidi")
                 };
-                f.language = language(lang)
+                f.language = language(lang);
+                if let Some(latin) = tag_of(v) {
+                    proofing(f).latin = Some(latin)
+                }
+                if let Some(complex) = tag_of(attr(prop, "bidi")) {
+                    proofing(f).complex = Some(complex)
+                }
             }
+            "noProof" => proofing(f).off = on(v),
             "rFonts" => {
                 for (i, (key, theme_key)) in SCRIPTS.into_iter().enumerate() {
                     let Some((font, name)) = theme.font_of(prop, key, theme_key) else {
@@ -477,6 +492,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "outlineLvl" => f.heading = v.parse::<u8>().unwrap_or(9).min(9) + 1,
             "text-properties" | "paragraph-properties" => {
+                let named = |name, country| match (attr(prop, name), attr(prop, country)) {
+                    (name, "" | "none") => tag_of(name),
+                    ("", _) => None,
+                    (name, country) => tag_of(&format!("{name}-{country}")),
+                };
+                if let Some(latin) = named("language", "country") {
+                    proofing(f).latin = Some(latin)
+                }
+                if let Some(complex) = named("language-complex", "country-complex") {
+                    proofing(f).complex = Some(complex)
+                }
                 for a in prop.attributes() {
                     let v = a.value();
                     match a.name() {

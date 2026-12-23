@@ -15,6 +15,7 @@ use std::{
     io::Cursor,
     path::PathBuf,
     rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 
 fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
@@ -58,7 +59,10 @@ fn key(ui: &EditorWindow, text: impl Into<SharedString>) {
 struct File(PathBuf);
 impl File {
     fn new(name: &str, bytes: &[u8]) -> Self {
-        let path = std::env::temp_dir().join(format!("nosos-{}-{name}", std::process::id()));
+        // The tests run side by side: the same name in two of them is two files.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let (test, file) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let path = std::env::temp_dir().join(format!("nosos-{test}-{file}-{name}"));
         std::fs::write(&path, bytes).unwrap();
         Self(path)
     }

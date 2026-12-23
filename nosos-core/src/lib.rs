@@ -22,6 +22,17 @@ use std::sync::Arc;
 pub use theme::ThemeNames;
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+/// What a file says about checking the spelling of some text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Proofing {
+    /// The language of Latin text in it, such as `en-GB`.
+    pub latin: Option<Arc<str>>,
+    /// The language of Arabic and other complex text in it, such as `ar-SA`.
+    pub complex: Option<Arc<str>>,
+    /// It is not to be checked (`w:noProof`), such as a name or some code.
+    pub off: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
     pub cs_font: Arc<str>,
@@ -32,6 +43,8 @@ pub struct Format {
     pub bold_set: bool,
     pub hidden: bool,
     pub language: Option<&'static str>,
+    /// The languages to check the spelling in.
+    pub proofing: Option<Arc<Proofing>>,
     pub level: usize,
     pub indent: [f32; 3],
     pub spacing: [Option<f32>; 3],

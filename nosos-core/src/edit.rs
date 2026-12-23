@@ -2918,6 +2918,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         cs_italic: f.cs_italic,
         rtl: f.rtl,
         letter_spacing: f.letter_spacing,
+        proofing: f.proofing,
         ..paragraph.clone()
     }
 }
@@ -3031,6 +3032,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.change_author == b.change_author
         && a.hidden == b.hidden
         && a.language == b.language
+        && a.proofing == b.proofing
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control

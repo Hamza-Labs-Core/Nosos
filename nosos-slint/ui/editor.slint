@@ -11,6 +11,7 @@ import {
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
+import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { Field } from "field.slint";
 
@@ -190,6 +191,9 @@ export component DocumentEditor inherits Rectangle {
     in property <bool> link-exists <=> link-dialog.exists;
     // The picture that is chosen.
     in property <PictureState> picture;
+    // Lines under words that may be wrong, and the card about one of them.
+    in property <[SpellMark]> spelling-marks;
+    in property <SpellingState> spelling;
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
     in-out property <PageForm> page-form <=> page-dialog.form;
@@ -366,7 +370,7 @@ export component DocumentEditor inherits Rectangle {
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
-        if root.dialog == "" { root.focus-editor(); }
+        if root.dialog == "" { if root.spelling.shown { spell-card.start(); } else { root.focus-editor(); } }
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
@@ -466,6 +470,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 70, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
         { id: 71, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
         { id: 72, ar: "إعداد الصفحة…", en: "Page setup…" },
+        { id: 73, ar: "التدقيق الإملائي", en: "Check spelling" },
+        { id: 74, ar: "تسطير الأخطاء الإملائية أو إيقافه", en: "Turn the lines under misspelled words on or off" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -542,6 +548,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "margin-first", value: "" },
         { id: "margin-even", value: "" },
         { id: "page-setup", value: "" },
+        { id: "spelling-next", value: "" },
+        { id: "spelling", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -780,6 +788,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 for tool[i] in [
                     {id:"open",icon:NososIcons.open},
+                    {id:"spelling-next",icon:NososIcons.spelling},
                     {id:"find",icon:NososIcons.find},
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
@@ -787,7 +796,7 @@ export component DocumentEditor inherits Rectangle {
                     x: root.at(650px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
-                    text: root.ar ? ["فتح مستند","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Find in document","Fit width","About Nosos"][i];
+                    text: root.ar ? ["فتح مستند","التدقيق الإملائي","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Check spelling","Find in document","Fit width","About Nosos"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
             }
@@ -940,6 +949,8 @@ export component DocumentEditor inherits Rectangle {
                                 else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
                                 else if e.text == Key.Backspace { root.dispatch("backspace",""); }
                                 else if e.text == Key.Delete { root.dispatch("delete",""); }
+                                else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
+                                else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
                                 else if e.text == Key.F12 { root.dispatch("save-as",""); }
                                 else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
                                 else if ctrl {
@@ -973,6 +984,14 @@ export component DocumentEditor inherits Rectangle {
                             image-fit: fill; source: root.paper;
                             if root.margin.shown: MarginShade {
                                 margin: root.margin; scale: root.scale; page: root.page-color;
+                            }
+                            for mark in root.spelling-marks: Path {
+                                // Half of the stroke is outside the shape on each side.
+                                x: mark.x * root.scale * 1px - 0.5px; y: mark.y * root.scale * 1px - 0.5px;
+                                width: mark.w * root.scale * 1px + 1px; height: 3.2px * root.scale + 1px;
+                                viewbox-width: mark.w; viewbox-height: 3.2;
+                                commands: mark.wave;
+                                stroke: root.paper-mode > 0 ? #ff8a80 : #d32f2f; stroke-width: 1px;
                             }
                             for mark in root.marks: Rectangle {
                                 // A match has an outline, to stand out on highlighted text
@@ -1014,6 +1033,9 @@ export component DocumentEditor inherits Rectangle {
                                         root.hit(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale,false);
                                         if e.modifiers.control { root.link-at(self.mouse-x / 1px / root.scale,self.mouse-y / 1px / root.scale); }
                                     }
+                                    if !root.update-installing && e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                        root.dispatch("spelling-at", self.mouse-x / 1px / root.scale + " " + self.mouse-y / 1px / root.scale);
+                                    }
                                 }
                                 double-clicked => {
                                     if !root.update-installing && root.flush-composition() {
@@ -1052,6 +1074,17 @@ export component DocumentEditor inherits Rectangle {
                 if root.picture.shown && root.dialog == "": PictureBar {
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
                     picture: root.picture; enabled: !root.update-installing;
+                    run(name, value) => { root.dispatch(name, value); }
+                }
+                spell-card := SpellCard {
+                    // Under the word, or over it when there is no room.
+                    private property <length> left: page-image.absolute-position.x - stage.absolute-position.x + root.spelling.x * root.scale * 1px;
+                    private property <length> top: page-image.absolute-position.y - stage.absolute-position.y + root.spelling.y * root.scale * 1px;
+                    private property <length> under: self.top + root.spelling.h * root.scale * 1px + 4px;
+                    x: clamp(root.ar ? self.left + root.spelling.w * root.scale * 1px - self.width : self.left, 8px, max(8px, stage.width - self.width - 8px));
+                    y: self.under + self.height <= stage.height - 8px ? self.under : max(8px, self.top - self.height - 4px);
+                    visible: root.spelling.shown && root.dialog == "";
+                    spelling: root.spelling; enabled: self.visible && !root.update-installing;
                     run(name, value) => { root.dispatch(name, value); }
                 }
                 // The search of the document, over the top of the page.

@@ -40,6 +40,7 @@ mod links;
 mod pages;
 mod pictures;
 mod replace;
+mod spelling;
 use super::matching::Query;
 
 /// How often unsaved work is copied for recovery, when it changed.
@@ -241,6 +242,7 @@ pub struct EditorController {
     linking: Option<links::Linking>,
     photos: pictures::Photos,
     margins: pages::Margins,
+    spelling: spelling::Spelling,
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
@@ -396,6 +398,30 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         (
             "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
+        ),
+        spelling::NO_MISTAKES => (
+            "لا توجد كلمات أخرى تحتاج إلى مراجعة إملائية.",
+            "There are no more words to check for spelling.",
+        ),
+        spelling::NO_MISTAKES_IN_MARGIN => (
+            "انتهت مراجعة الترويسة أو التذييل المفتوح فقط. أغلقه لمراجعة نص المستند.",
+            "Only this header or footer was checked, and it has no more words to check. Close it to check the text of the document.",
+        ),
+        spelling::SEARCHING => (
+            "يجري البحث عن الكلمة التالية…",
+            "Looking for the next word…",
+        ),
+        spelling::FIXED_WORD => (
+            "لا يمكن تعديل هذه الكلمة هنا.",
+            "This word can't be changed here.",
+        ),
+        crate::settings::WORDS_NOT_KEPT => (
+            "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
+            "Your dictionary could not be saved. The change holds in this window only.",
+        ),
+        crate::settings::SPELLING_NOT_KEPT => (
+            "تعذّر حفظ هذا الاختيار. يسري في هذه النافذة فقط.",
+            "This choice could not be saved. It holds in this window only.",
         ),
         crate::settings::AUTHOR_NOT_KEPT => (
             "تعذّر حفظ اسم المؤلف. سيبقى الاسم السابق ظاهرًا مع التغييرات المتعقّبة.",
@@ -703,6 +729,7 @@ impl EditorController {
             linking: None,
             photos: Default::default(),
             margins: Default::default(),
+            spelling: Default::default(),
             resume: None,
             desktop: Desktop::default(),
             recent_folder: None,
@@ -1105,6 +1132,7 @@ impl EditorController {
             ui.global::<crate::PageView>().set_choice(1);
         }
         ui.set_version(env!("CARGO_PKG_VERSION").into());
+        ui.set_word_list_notices(nosos_spell::NOTICES.into());
         // A file the user opened is a recent one. A passing copy is not, and
         // neither is one an update closed: it is in the list already.
         let recent = self
@@ -1187,6 +1215,17 @@ impl EditorController {
                     }
                     return;
                 }
+                // A word list was read. The rest of the window is as it was.
+                if cmd == "spelling-ready" {
+                    editor.mark_spelling(&ui);
+                    return;
+                }
+                // The words to choose from came.
+                if cmd == "spelling-words" {
+                    editor.take_answers();
+                    ui.set_spelling(editor.spelling_state());
+                    return;
+                }
                 // Do not re-publish the editing state: that would scroll the
                 // viewport back to the caret, even when it is off screen.
                 if cmd == "paper-preview" {
@@ -1219,7 +1258,10 @@ impl EditorController {
                     }
                     return;
                 }
-                let error = match editor.page_command(&ui, &cmd, &arg) {
+                let apart = editor
+                    .page_command(&ui, &cmd, &arg)
+                    .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
+                let error = match apart {
                     Some(result) => result.err(),
                     None => editor
                         .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
@@ -1267,6 +1309,7 @@ impl EditorController {
                 let error = editor
                     .transact(|e| e.input_edited(text.as_str(), caret))
                     .err();
+                editor.spelling.typing = true;
                 editor.sync(&ui, error);
             }
         });
@@ -1282,6 +1325,7 @@ impl EditorController {
                     return;
                 }
                 let error = editor.select_offsets(anchor, caret).err();
+                editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
         });
@@ -1297,6 +1341,7 @@ impl EditorController {
                     return;
                 }
                 let error = editor.hit(x, y, extend).err();
+                editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
         });
@@ -3356,6 +3401,8 @@ impl EditorController {
         ui.set_state(state);
         ui.set_picture(self.picture_state());
         ui.set_margin(self.margin_state());
+        ui.set_spelling(self.spelling_state());
+        self.mark_spelling(ui);
         if let Ok(text) = self.text() {
             let anchor = self.input_anchor(text.len());
             ui.invoke_sync_input(

@@ -35,4 +35,4 @@ The command **Author name for tracked changes…** sets the name shown with the 
 
 ## About Nosos
 
-Click **About Nosos** in the **More** row to see the version. The box shows the licence and a notice about Slint. Click **Close**.
+Click **About Nosos** in the **More** row to see the version. The box shows the license and a notice about Slint. **Word list licenses** shows where the dictionaries come from. Click **Close**.
