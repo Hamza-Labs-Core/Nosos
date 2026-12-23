@@ -141,6 +141,8 @@ struct Boxed {
     /// Across the page, and down to where it is drawn.
     across: [f32; 2],
     bottom: f32,
+    /// The space after the paragraph, which takes its shade.
+    after: f32,
     fill: Option<(usize, Color)>,
     sides: [Option<usize>; 2],
 }
@@ -265,6 +267,8 @@ fn min_row(p: &Paragraph) -> f32 {
 /// `bleed` is the room outside the column that an outdent may use on the
 /// physical left and right, so text never leaves the page. `directed` says
 /// that the source records a direction for every run.
+/// Refused for its spans alone, so that fewer of them can still do.
+const SPANS: &str = "paragraph spans";
 #[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
@@ -277,6 +281,42 @@ fn lines(
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
+) -> Result<Vec<OwnedRow>> {
+    let lines = |plain| {
+        lines_with(
+            p,
+            width,
+            rtl,
+            bleed,
+            max_lines,
+            directed,
+            editing,
+            page_num,
+            default_tab_stop,
+            total_pages,
+            plain,
+        )
+    };
+    match lines(false) {
+        Err(SPANS) => lines(true).map_err(|e| if e == SPANS { "paragraph limit" } else { e }),
+        done => done,
+    }
+}
+/// `plain` keeps to one font for the text that is not Arabic, which takes
+/// fewer spans: a long paragraph then has less of its look, but is shown.
+#[allow(clippy::too_many_arguments)]
+fn lines_with(
+    p: &Paragraph,
+    width: f32,
+    rtl: Option<bool>,
+    bleed: [f32; 2],
+    max_lines: usize,
+    directed: bool,
+    editing: bool,
+    page_num: Option<usize>,
+    default_tab_stop: f32,
+    total_pages: Option<usize>,
+    plain: bool,
 ) -> Result<Vec<OwnedRow>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -387,6 +427,7 @@ fn lines(
                         letter_spacing: format.letter_spacing,
                         language: format.language,
                         run: source.1,
+                        italic: format.italic,
                     },
                 });
                 runs.push(idx);
@@ -400,6 +441,7 @@ fn lines(
                         letter_spacing: 0.,
                         language: format.language,
                         run: source.1,
+                        italic: format.italic,
                     },
                 });
                 runs.push(idx);
@@ -408,9 +450,9 @@ fn lines(
         }
         let mut prev = None;
         // Word draws the plain digits of a right-to-left run in the font for
-        // Latin text, unless they follow Latin letters. Half the spans of a
-        // paragraph at most go into this, so that none is refused for it.
+        // Latin text, unless they follow Latin letters.
         let numerals = directed
+            && !plain
             && format.rtl
             && !f.eastern
             && !format.font.is_empty()
@@ -422,7 +464,6 @@ fn lines(
             }
             let number = numerals
                 && !latin
-                && spans.len() < 8192
                 && (c.is_ascii_digit()
                     || (prev == Some(3)
                         && matches!(c, '.' | ',')
@@ -431,7 +472,7 @@ fn lines(
                 3
             } else if is_arabic(c) {
                 1
-            } else if !c.is_ascii() && !format.western_font.is_empty() {
+            } else if !c.is_ascii() && !plain && !format.western_font.is_empty() {
                 2
             } else {
                 0
@@ -450,13 +491,16 @@ fn lines(
             } else {
                 &format.font
             };
-            let bold = if cs {
-                format.cs_bold.unwrap_or(format.bold)
+            // Word goes by the direction of the run here, not by its letters,
+            // and never takes the bold and italic of Latin text for Arabic.
+            let arabic = if directed { format.rtl } else { cs };
+            let bold = if arabic {
+                format.cs_bold.unwrap_or(!directed && format.bold)
             } else {
                 format.bold
             };
-            let italic = if cs {
-                format.cs_italic.unwrap_or(format.italic)
+            let italic = if arabic {
+                format.cs_italic.unwrap_or(!directed && format.italic)
             } else {
                 format.italic
             };
@@ -481,11 +525,12 @@ fn lines(
                     // only the default for runs without one.
                     language: format.language,
                     run: source.1,
+                    italic,
                 },
             });
             runs.push(idx);
             if spans.len() > 16384 {
-                return Err("paragraph limit");
+                return Err(SPANS);
             }
         }
     }
@@ -1405,7 +1450,12 @@ impl<'a> Pager<'a> {
         let (start, end) = (y + over, y + h - under);
         let from = earlier.as_ref().map_or(start, |b| b.bottom);
         let items = &mut self.pages.last_mut().expect("first page initialized").items;
-        // Space between two paragraphs takes the shading of the one above.
+        // The space after a paragraph takes its own shading, and the rest of
+        // the space before the next one takes that of the next.
+        let shared = earlier
+            .as_ref()
+            .filter(|_| frame.fill.is_some())
+            .map_or(start, |b| (from + b.after).min(start));
         let mut fill = None;
         let carried = earlier.as_ref().and_then(|b| b.fill);
         if let Some(color) = frame.fill {
@@ -1417,10 +1467,10 @@ impl<'a> Pager<'a> {
                     (at, c)
                 }
                 _ => {
-                    let y = if carried.is_some_and(|c| c.1 == color) {
-                        from
-                    } else {
-                        start
+                    let y = match carried {
+                        Some((_, c)) if c == color => from,
+                        Some(_) => shared,
+                        None => start,
                     };
                     let rect = Rect {
                         x: shaded,
@@ -1434,16 +1484,16 @@ impl<'a> Pager<'a> {
             })
         }
         if let Some((at, color)) = carried.filter(|c| Some(c.1) != frame.fill) {
-            if start > from + 0.05 && !in_cell {
+            if shared > from + 0.05 && !in_cell {
                 if let Item::Rect(r, _) = &mut items[at] {
-                    r.h = start - r.y
+                    r.h = shared - r.y
                 }
-            } else if start > from + 0.05 {
+            } else if shared > from + 0.05 {
                 let rect = Rect {
                     x: shaded,
                     y: from,
                     w: across[1] - shaded,
-                    h: start - from,
+                    h: shared - from,
                 };
                 items.push(Item::Rect(rect, color))
             }
@@ -1493,6 +1543,7 @@ impl<'a> Pager<'a> {
             paragraph: std::ptr::from_ref(para) as usize,
             across,
             bottom: end,
+            after: para.format.spacing[1].unwrap_or(0.),
             fill,
             sides,
         });

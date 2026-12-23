@@ -524,8 +524,111 @@ struct CellStyle<'a> {
     table: usize,
     parts: Vec<Node<'a>>,
 }
+/// The borders of a table or a cell, in the order of [`SIDES`]: nothing said,
+/// no border, or its colour.
+type Sides = [Option<Option<Color>>; 6];
+const SIDES: [&str; 6] = ["top", "right", "bottom", "left", "insideH", "insideV"];
+/// Read all the borders of one element at once.
+fn sides(borders: Option<Node<'_>>, theme: &Theme) -> Sides {
+    let mut out = [None; 6];
+    // By reading direction, where the physical name is not there.
+    let mut read = [None; 6];
+    for n in borders.into_iter().flat_map(|b| b.children()) {
+        let slot = match tag(n) {
+            "end" => &mut read[1],
+            "start" => &mut read[3],
+            name => match SIDES.iter().position(|s| *s == name) {
+                Some(i) => &mut out[i],
+                None => continue,
+            },
+        };
+        slot.get_or_insert_with(|| theme.rule(n));
+    }
+    std::array::from_fn(|i| out[i].or(read[i]))
+}
+/// What a part of a table's style says of its cells.
+#[derive(Clone, Copy, Default)]
+struct Dress {
+    shade: Option<Option<Color>>,
+    sides: Sides,
+}
+impl Dress {
+    fn read(part: Node<'_>, theme: &Theme) -> Self {
+        let cell = child(part, "tcPr");
+        Self {
+            shade: cell.and_then(|c| child(c, "shd")).map(|s| theme.shading(s)),
+            sides: sides(cell.and_then(|c| child(c, "tcBorders")), theme),
+        }
+    }
+    /// What `self` says, and `base` where it says nothing.
+    fn over(self, base: Self) -> Self {
+        Self {
+            shade: self.shade.or(base.shade),
+            sides: std::array::from_fn(|i| self.sides[i].or(base.sides[i])),
+        }
+    }
+}
+/// The parts of a table that a style can treat specially.
+const PARTS: [&str; 12] = [
+    "band1Horz",
+    "band2Horz",
+    "band1Vert",
+    "band2Vert",
+    "firstCol",
+    "lastCol",
+    "firstRow",
+    "lastRow",
+    "nwCell",
+    "neCell",
+    "swCell",
+    "seCell",
+];
+/// What one table style says itself, read once however many tables and cells
+/// use it.
+struct TableStyle<'a> {
+    based_on: &'a str,
+    bands: [Option<usize>; 2],
+    borders: Sides,
+    whole: Dress,
+    /// The shading of the style's table, where its cells have none.
+    ground: Option<Option<Color>>,
+    parts: Vec<(&'static str, Node<'a>, Dress)>,
+}
+impl<'a> TableStyle<'a> {
+    fn read(style: Node<'a>, theme: &Theme) -> Self {
+        let props = child(style, "tblPr");
+        let band = |name: &str| {
+            props
+                .and_then(|p| child(p, name))
+                .map(|v| attr(v, "val").parse().unwrap_or(0))
+        };
+        let whole = Dress::read(style, theme);
+        let part = |n: Node<'a>| {
+            let kind = attr(n, "type");
+            let kind = PARTS.iter().find(|p| **p == kind)?;
+            Some((*kind, n, Dress::read(n, theme)))
+        };
+        Self {
+            based_on: value(style, "basedOn"),
+            bands: ["tblStyleRowBandSize", "tblStyleColBandSize"].map(band),
+            borders: sides(props.and_then(|p| child(p, "tblBorders")), theme),
+            ground: whole.shade.or_else(|| {
+                let shade = props.and_then(|p| child(p, "shd"));
+                shade.map(|s| theme.shading(s))
+            }),
+            whole,
+            parts: style
+                .children()
+                .filter(|c| tag(*c) == "tblStylePr")
+                .filter_map(part)
+                .take(64)
+                .collect(),
+        }
+    }
+}
 #[derive(Default)]
 struct Reader<'a> {
+    table_styles: HashMap<&'a str, Arc<TableStyle<'a>>>,
     doc: Document,
     theme: Arc<Theme>,
     cell: Option<CellStyle<'a>>,
@@ -1666,26 +1769,39 @@ impl<'a> Reader<'a> {
             .and_then(|v| child(v, "tblW"))
             .is_some_and(|w| attr(w, "type") == "auto");
         // The style of the table and the ones it is based on, nearest first.
-        let mut chain: Vec<Node<'a>> = vec![];
+        let theme = self.theme.clone();
+        let mut chain: Vec<Arc<TableStyle<'a>>> = vec![];
         let mut id = props.map_or("", |v| value(v, "tblStyle"));
-        while let Some(&style) = self.styles.get(id) {
-            if chain.len() == 24 || chain.contains(&style) {
+        let first_style = self.styles.get(id).copied();
+        while let Some((&key, &node)) = self.styles.get_key_value(id) {
+            let read = || Arc::new(TableStyle::read(node, &theme));
+            let style = self.table_styles.entry(key).or_insert_with(read).clone();
+            if chain.len() == 24 || chain.iter().any(|s| Arc::ptr_eq(s, &style)) {
                 break;
             }
+            id = style.based_on;
             chain.push(style);
-            id = value(style, "basedOn");
         }
-        let theme = self.theme.clone();
-        let look = Look::read(props, &chain);
-        // The parts of the table those styles treat specially, base first.
-        let special: Vec<(&str, Node<'a>)> = chain
-            .iter()
-            .rev()
-            .flat_map(|s| s.children())
-            .filter(|c| tag(*c) == "tblStylePr")
-            .map(|c| (attr(c, "type"), c))
-            .take(512)
-            .collect();
+        let look = Look::read(
+            props,
+            [0, 1].map(|i| chain.iter().find_map(|s| s.bands[i]).unwrap_or(0)),
+        );
+        // The whole table, and the parts those styles treat specially: what a
+        // style says goes before the one it is based on.
+        let mut whole = Dress::default();
+        let mut special: Vec<(&str, Vec<Node<'a>>, Dress)> = vec![];
+        for style in chain.iter().rev() {
+            whole = style.whole.over(whole);
+            for (kind, node, dress) in &style.parts {
+                match special.iter_mut().find(|s| s.0 == *kind) {
+                    Some((_, nodes, all)) => {
+                        nodes.push(*node);
+                        *all = dress.over(*all)
+                    }
+                    None => special.push((kind, vec![*node], *dress)),
+                }
+            }
+        }
         let row_count = n
             .descendants()
             .filter(|x| {
@@ -1694,15 +1810,10 @@ impl<'a> Reader<'a> {
             .count();
         let ground = props
             .and_then(|p| child(p, "shd"))
-            .or_else(|| {
-                chain.iter().find_map(|s| {
-                    child(*s, "tcPr")
-                        .and_then(|p| child(p, "shd"))
-                        .or_else(|| child(child(*s, "tblPr")?, "shd"))
-                })
-            })
-            .and_then(|s| theme.shading(s));
-        let style = chain.first().and_then(|style| child(*style, "tblPr"));
+            .map(|s| theme.shading(s))
+            .or_else(|| chain.iter().find_map(|s| s.ground))
+            .flatten();
+        let style = first_style.and_then(|style| child(style, "tblPr"));
         let default_tbl_style = self
             .styles
             .values()
@@ -1734,11 +1845,10 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
-        let borders: Vec<_> = props
-            .into_iter()
-            .chain(chain.iter().filter_map(|s| child(*s, "tblPr")))
-            .filter_map(|x| child(x, "tblBorders"))
-            .collect();
+        let mut borders = sides(props.and_then(|p| child(p, "tblBorders")), &theme);
+        for style in &chain {
+            borders = std::array::from_fn(|i| borders[i].or(style.borders[i]))
+        }
         let word_grid: Vec<_> = child(n, "tblGrid")
             .into_iter()
             .flat_map(|g| g.children())
@@ -1854,86 +1964,55 @@ impl<'a> Reader<'a> {
                 }
                 // The borders and shading of the parts of the table this cell
                 // is in, from the weakest to the strongest.
-                let mut parts: Vec<(Node<'a>, [bool; 4])> = vec![];
+                let mut styled: Vec<(Dress, [bool; 4])> = vec![];
+                let mut text = vec![];
                 if !chain.is_empty() {
                     let at = [rows.len(), row.len()];
                     for (name, sides) in look.parts(at, [row_count, cell_count]) {
                         if name.is_empty() {
-                            parts.extend(chain.iter().rev().map(|s| (*s, sides)))
-                        } else {
-                            let found = special.iter().filter(|(kind, _)| *kind == name);
-                            parts.extend(found.map(|(_, part)| (*part, sides)))
+                            // Its shading is the ground of the table.
+                            let shade = None;
+                            styled.push((Dress { shade, ..whole }, sides))
+                        } else if let Some(part) = special.iter().find(|s| s.0 == name) {
+                            styled.push((part.2, sides));
+                            text.extend_from_slice(&part.1)
                         }
                     }
                 }
-                let styled: Vec<_> = parts
-                    .iter()
-                    .filter_map(|(part, sides)| Some((child(*part, "tcPr")?, *sides)))
-                    .collect();
                 if self.word {
                     cell.fill = child(pr, "shd")
                         .map(|sh| theme.shading(sh))
-                        .or_else(|| {
-                            styled.iter().rev().find_map(|(p, _)| {
-                                let part = p.parent().filter(|p| tag(*p) == "tblStylePr");
-                                part.and_then(|_| child(*p, "shd"))
-                                    .map(|s| theme.shading(s))
-                            })
-                        })
+                        .or_else(|| styled.iter().rev().find_map(|(part, _)| part.shade))
                         .unwrap_or(ground);
                 }
-                self.cell = (!parts.is_empty()).then(|| CellStyle {
+                self.cell = (!text.is_empty()).then(|| CellStyle {
                     table: n.range().start,
-                    parts: parts
-                        .iter()
-                        .map(|(part, _)| *part)
-                        .filter(|p| tag(*p) == "tblStylePr")
-                        .collect(),
+                    parts: text,
                 });
-                let border = |side: &str| -> Option<Option<Color>> {
-                    borders
-                        .iter()
-                        .find_map(|b| edge(*b, side).map(|node| theme.rule(node)))
-                };
                 let odf = attr(pr, "border").split_whitespace().find_map(color);
                 cell.border = odf;
-                let local = child(pr, "tcBorders");
-                let local_color = |key: &str| {
-                    local
-                        .and_then(|v| edge(v, key))
-                        .map(|v| theme.rule(v))
-                        .or_else(|| {
-                            let i = ["top", "right", "bottom", "left"]
-                                .iter()
-                                .position(|k| *k == key)?;
-                            styled.iter().rev().find_map(|(part, sides)| {
-                                let side = match (sides[i], i) {
-                                    (true, _) => key,
-                                    (false, 0 | 2) => "insideH",
-                                    (false, _) => "insideV",
-                                };
-                                edge(child(*part, "tcBorders")?, side).map(|v| theme.rule(v))
-                            })
+                // Of the cell itself, or of its parts of the table. A side in
+                // the middle of a part has that part's inside border.
+                let direct = sides(child(pr, "tcBorders"), &theme);
+                let local: [_; 4] = std::array::from_fn(|i| {
+                    direct[i].or_else(|| {
+                        styled.iter().rev().find_map(|(part, outer)| {
+                            part.sides[if outer[i] { i } else { 4 + i % 2 }]
                         })
-                };
-                owned.push(
-                    ["top", "right", "bottom", "left"].map(|k| local_color(k).flatten().is_some()),
-                );
-                for (i, k) in ["top", "right", "bottom", "left"].iter().enumerate() {
-                    let side = match i {
-                        0 if !rows.is_empty() => "insideH",
-                        3 if col > 0 => "insideV",
-                        _ => k,
+                    })
+                });
+                owned.push(local.map(|side| side.flatten().is_some()));
+                for (i, side) in local.into_iter().enumerate() {
+                    let table = match i {
+                        0 if !rows.is_empty() => 4,
+                        3 if col > 0 => 5,
+                        _ => i,
                     };
-                    cell.sides[i] = local_color(k).or_else(|| border(side)).unwrap_or(odf);
+                    cell.sides[i] = side.or(borders[table]).unwrap_or(odf);
                 }
                 inner.push([
-                    local_color("right")
-                        .or_else(|| border("insideV"))
-                        .unwrap_or(odf),
-                    local_color("bottom")
-                        .or_else(|| border("insideH"))
-                        .unwrap_or(odf),
+                    local[1].or(borders[5]).unwrap_or(odf),
+                    local[2].or(borders[4]).unwrap_or(odf),
                 ]);
                 if child(pr, "vMerge").is_some_and(|v| attr(v, "val") != "restart") {
                     cell.continuation = true;
@@ -1942,7 +2021,10 @@ impl<'a> Reader<'a> {
                         if let Some(root) = prev.iter_mut().find(|x| x.column == col) {
                             root.continues = true;
                             if !root.continuation {
-                                if local_color("bottom").is_none() && root.sides[2].is_some() {
+                                // Merged cells are one, with the shade of
+                                // the first.
+                                cell.fill = root.fill;
+                                if local[2].is_none() && root.sides[2].is_some() {
                                     cell.sides[2] = root.sides[2];
                                     if let Some(edges) = inner.last_mut() {
                                         edges[1] = root.sides[2]

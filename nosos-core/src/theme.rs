@@ -344,7 +344,8 @@ fn lighter(color: Color, to: impl Fn(f32) -> f32) -> Color {
     })
 }
 
-/// Automatic text on a shaded ground: white where Word turns it white.
+/// Automatic text: white on a ground where Word turns it white, black on any
+/// other, and the soft black of the page where there is none.
 pub(crate) fn automatic(ground: Option<Color>) -> Color {
     match ground {
         Some([r, g, b])
@@ -352,7 +353,8 @@ pub(crate) fn automatic(ground: Option<Color>) -> Color {
         {
             [255; 3]
         }
-        _ => [30, 38, 48],
+        Some(_) => [0; 3],
+        None => [30, 38, 48],
     }
 }
 
@@ -390,8 +392,8 @@ pub(crate) struct Look {
     pub bands: [usize; 2],
 }
 impl Look {
-    /// `chain` is the table's style and the ones it is based on, nearest first.
-    pub(crate) fn read(table: Option<Node<'_>>, chain: &[Node<'_>]) -> Self {
+    /// `sizes` are the rows and the columns in one band, as the style says.
+    pub(crate) fn read(table: Option<Node<'_>>, sizes: [usize; 2]) -> Self {
         let look = table.and_then(|t| child(t, "tblLook"));
         let bits = look
             .map(|l| attr(l, "val"))
@@ -401,24 +403,13 @@ impl Look {
             "" => bits & bit != 0,
             v => !matches!(v, "0" | "false" | "off"),
         };
-        let band = |off: bool, name: &str| {
-            let size = chain
-                .iter()
-                .find_map(|s| child(child(*s, "tblPr")?, name))
-                .and_then(|v| attr(v, "val").parse().ok())
-                .unwrap_or(0);
-            if off {
-                0
-            } else {
-                size
-            }
-        };
+        let band = |off: bool, size: usize| if off { 0 } else { size };
         Self {
             rows: [flag("firstRow", 0x20), flag("lastRow", 0x40)],
             columns: [flag("firstColumn", 0x80), flag("lastColumn", 0x100)],
             bands: [
-                band(flag("noHBand", 0x200), "tblStyleRowBandSize"),
-                band(flag("noVBand", 0x400), "tblStyleColBandSize"),
+                band(flag("noHBand", 0x200), sizes[0]),
+                band(flag("noVBand", 0x400), sizes[1]),
             ],
         }
     }

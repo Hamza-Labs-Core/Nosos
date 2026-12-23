@@ -609,7 +609,13 @@ fn reports(surface: &MinimalSoftwareWindow, folder: &Path) {
                     &stop,
                     p.page,
                     |c, marked| if marked { p.marked_ink(c) } else { p.ink(c) },
-                    |c, marked| if marked { p.marker(c) } else { p.shading(c) },
+                    |c, marked| {
+                        if marked {
+                            p.marker(c)
+                        } else {
+                            nosos_render::dark_shading(p.page, c)
+                        }
+                    },
                 ),
             }
             .unwrap();

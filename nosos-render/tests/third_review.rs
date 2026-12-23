@@ -941,6 +941,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
                 y: 0.,
                 advance: 0.,
                 span: None,
+                slant: false,
             })
             .collect(),
         color: [0, 0, 0],
@@ -1280,6 +1281,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         y: 0.,
         advance: 0.,
         span: None,
+        slant: false,
     };
     let mut page = layout(&Document::default()).unwrap().remove(0);
     page.items.push(Item::Glyphs {
