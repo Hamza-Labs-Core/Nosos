@@ -803,6 +803,9 @@ export component DocumentEditor inherits Rectangle {
                                 x: mark.x * root.scale * 1px; y: mark.y * root.scale * 1px;
                                 width: mark.w * root.scale * 1px; height: mark.h * root.scale * 1px;
                                 background: mark.label == "" ? root.page-selection : transparent;
+                                // A match stands out on highlighted text too.
+                                border-width: root.finding && mark.label == "" ? 1px : 0px;
+                                border-color: Tokens.accent;
                                 if mark.label != "": Text {
                                     text: mark.label; color: root.page-ink; font-size: 12px * root.scale;
                                     horizontal-alignment: center; vertical-alignment: center;

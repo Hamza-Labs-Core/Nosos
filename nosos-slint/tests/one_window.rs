@@ -6,7 +6,7 @@ use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Cell, Document, Paragraph, Run},
     Desktop, EditorController, EditorWindow,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -104,6 +104,134 @@ fn search_goes_through_paragraphs_and_cells_and_comes_round() {
     assert_eq!(ui.get_find_status(), "0 / 0");
     send(&ui, "find-close", "");
     assert!(!ui.get_finding());
+}
+
+#[test]
+fn search_marks_headers_footers_notes_and_comments() {
+    i_slint_backend_testing::init_no_event_loop();
+    let noted = |text: &str, id: &str, mark: &str| {
+        let mut p = paragraph(text);
+        let mut reference = p.runs[0].clone();
+        reference.text = mark.into();
+        reference.format.note = Some(id.into());
+        p.runs.push(reference);
+        Block::Paragraph(Box::new(p))
+    };
+    let note = |text: &str, id: &str| {
+        let mut p = paragraph(text);
+        p.format.note = Some(id.into());
+        p
+    };
+    let mut item = paragraph("item");
+    item.format.list = "bullet".into();
+    let mut doc = document(vec![
+        noted("مدرسة first", "f1", "1"),
+        Block::Paragraph(Box::new(item)),
+        Block::Break,
+        noted("second مدرسة", "e1", "2"),
+    ]);
+    doc.header = vec![paragraph("ترويسة المَدْرَسة")];
+    doc.footer = vec![paragraph("تذييل المدرسه")];
+    doc.footnotes = vec![note("حاشية مدرسة", "f1")];
+    doc.endnotes = vec![note("ختام مدرسة", "e1")];
+    doc.comments = vec![paragraph("تعليق على المدرسة")];
+    let (ui, editor) = edit(doc);
+    let marks = || {
+        let marks = ui.get_marks();
+        (0..marks.row_count())
+            .filter_map(|i| marks.row_data(i))
+            .collect::<Vec<_>>()
+    };
+    let session = || format!("{:?}", editor.borrow().session().document());
+    let before = session();
+    ui.set_find_text("مدرسة".into());
+    // Header, body, note and footer of the first page, then of the second,
+    // which has the comments too.
+    // The caret starts in the body, so the header of its page comes last.
+    let mut heights = vec![];
+    for (status, page, in_body) in [
+        ("2 / 9", 0, true),
+        ("3 / 9", 0, false),
+        ("4 / 9", 0, false),
+        ("5 / 9", 1, false),
+        ("6 / 9", 1, true),
+        ("7 / 9", 1, false),
+        ("8 / 9", 1, false),
+        ("9 / 9", 1, false),
+        ("1 / 9", 0, false),
+        ("2 / 9", 0, true),
+    ] {
+        send(&ui, "find-next", "");
+        let state = ui.get_state();
+        assert_eq!((ui.get_find_status().as_str(), state.page), (status, page));
+        assert_eq!(state.caret_height > 0., in_body, "{status}");
+        let marks = marks();
+        let found: Vec<_> = marks.iter().filter(|m| m.label.is_empty()).collect();
+        assert_eq!(found.len(), 1, "{status}");
+        assert!(found[0].w > 5. && found[0].h > 5.);
+        // The page scrolls to the match, and its lists keep their bullets.
+        assert_eq!(state.y, found[0].y);
+        assert_eq!(marks.len() - found.len(), (page == 0) as usize, "{status}");
+        heights.push((page, state.y as i32));
+    }
+    let on = |page| {
+        let mut on: Vec<_> = heights
+            .iter()
+            .filter(|h| h.0 == page)
+            .map(|h| h.1)
+            .collect();
+        on.dedup();
+        on
+    };
+    assert!(on(1).is_sorted(), "{heights:?}");
+    assert!(on(0)[3] < on(0)[0], "{heights:?}");
+
+    // From the selected match in the body on to the note under it. Whatever is
+    // typed, pasted over or erased there changes nothing, seen or not.
+    send(&ui, "find-next", "");
+    assert_eq!(ui.get_find_status(), "3 / 9");
+    for (command, value) in [
+        ("text", "X"),
+        ("commit", "X"),
+        ("backspace", ""),
+        ("delete", ""),
+        ("enter", ""),
+        ("break", ""),
+        ("table", ""),
+    ] {
+        send(&ui, command, value);
+        assert!(session() == before, "{command}");
+        // There is nothing before the caret for Backspace to refuse.
+        let refused = ui.get_notice().contains("Click in the text");
+        assert_eq!(refused, command != "backspace", "{command}");
+        assert_eq!(ui.get_state().caret_height, 0., "{command}");
+        assert_eq!(marks().len(), 2, "{command}");
+    }
+    ui.invoke_input_edited("X".into(), 1);
+    assert!(session() == before);
+    // Back to the body and on again: the place in the search is kept.
+    send(&ui, "find-previous", "");
+    assert_eq!(ui.get_find_status(), "2 / 9");
+    assert!(ui.get_state().caret_height > 0.);
+    send(&ui, "find-previous", "");
+    assert_eq!(ui.get_find_status(), "1 / 9");
+
+    // A click brings the caret back with nothing selected, and typing works.
+    ui.invoke_hit(ui.get_state().w / 2., heights[0].1 as f32 + 4., false);
+    assert!(ui.get_state().caret_height > 0.);
+    assert_eq!(marks().len(), 1);
+    send(&ui, "text", "X");
+    assert_eq!(ui.get_notice(), "");
+    let text = editor.borrow().session().paragraph_text(0).unwrap();
+    assert_eq!(text.replacen('X', "", 1), "مدرسة first1");
+    // Undo is not refused: it goes to where it changed something.
+    send(&ui, "find-next", "");
+    send(&ui, "find-previous", "");
+    send(&ui, "find-previous", "");
+    assert_eq!(ui.get_state().caret_height, 0., "{}", ui.get_find_status());
+    send(&ui, "undo", "");
+    assert!(session() == before);
+    assert!(ui.get_state().caret_height > 0.);
 }
 
 #[test]
@@ -242,7 +370,7 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
 #[test]
 fn a_page_without_text_can_be_looked_at() {
     i_slint_backend_testing::init_no_event_loop();
-    let (ui, _editor) = edit(document(vec![
+    let (ui, editor) = edit(document(vec![
         body("first"),
         Block::Break,
         Block::Break,
@@ -260,6 +388,14 @@ fn a_page_without_text_can_be_looked_at() {
     // Typing goes where the caret is, and shows it.
     send(&ui, "text", "X");
     assert_eq!(ui.get_state().page, 2);
+    // It never replaces a selection on a page that is not shown.
+    send(&ui, "home", "extend");
+    send(&ui, "page", "1");
+    send(&ui, "text", "Y");
+    assert_eq!(ui.get_state().page, 1);
+    assert!(!ui.get_notice().is_empty());
+    let text = |block| editor.borrow().session().paragraph_text(block);
+    assert_eq!(text(3).unwrap(), "Xlast");
 }
 
 #[test]

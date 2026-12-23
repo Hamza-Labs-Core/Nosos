@@ -196,6 +196,175 @@ fn screenshots() {
     editor.hide().unwrap();
     reports(&surface, folder);
     samples(&surface, folder);
+    matches(&surface, folder);
+}
+
+/// A sample report with a header, a footnote on its introduction and a comment
+/// on its last paragraph, as Word stores them.
+fn annotated(report: &[u8], rtl: bool, [header, note, comment]: [&str; 3]) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    const MAIN: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const RELS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let paragraph = |text: &str| {
+        let (bidi, side) = if rtl {
+            ("<w:bidi/>", "start")
+        } else {
+            ("", "left")
+        };
+        format!(
+            r#"<w:p><w:pPr>{bidi}<w:spacing w:before="0" w:after="60"/><w:jc w:val="{side}"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Alexandria" w:hAnsi="Alexandria" w:cs="Alexandria"/><w:color w:val="304964"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let part = |root: &str, inside: String| {
+        format!(r#"<w:{root} xmlns:w="{MAIN}" xmlns:r="{RELS}">{inside}</w:{root}>"#)
+    };
+    let mut from = zip::ZipArchive::new(Cursor::new(report)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(vec![]));
+    let stored =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..from.len() {
+        let mut file = from.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut bytes = vec![];
+        file.read_to_end(&mut bytes).unwrap();
+        let edited = |edit: &dyn Fn(String) -> String| {
+            edit(String::from_utf8(bytes.clone()).unwrap()).into_bytes()
+        };
+        let bytes = match name.as_str() {
+            "[Content_Types].xml" => edited(&|xml| {
+                let kinds = ["header", "footnotes", "comments"].map(|kind| {
+                    format!(r#"<Override PartName="/word/{kind}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#)
+                });
+                xml.replace("</Types>", &(kinds.concat() + "</Types>"))
+            }),
+            "word/_rels/document.xml.rels" => {
+                edited(&|xml| {
+                    let rels = ["header", "footnotes", "comments"].map(|kind| {
+                    format!(r#"<Relationship Id="{kind}" Type="{RELS}/{kind}" Target="{kind}.xml"/>"#)
+                });
+                    xml.replace("</Relationships>", &(rels.concat() + "</Relationships>"))
+                })
+            }
+            "word/document.xml" => edited(&|xml| {
+                let mut xml = xml
+                    .replace(r#"w:h="12000""#, r#"w:h="15000""#)
+                    .replace(r#"w:top="460""#, r#"w:top="1300""#)
+                    .replace(r#"w:bottom="460""#, r#"w:bottom="800""#)
+                    .replace(r#"w:header="720""#, r#"w:header="600""#);
+                // The introduction is the third paragraph.
+                let third = xml.match_indices("</w:p>").nth(2).unwrap().0;
+                xml.insert_str(third, r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#);
+                let section = xml.rfind("<w:sectPr").unwrap();
+                let head = r#"<w:headerReference w:type="default" r:id="header"/>"#;
+                let inside = section + xml[section..].find('>').unwrap() + 1;
+                xml.insert_str(inside, head);
+                let last = xml[..section].rfind("</w:p>").unwrap();
+                xml.insert_str(last, r#"<w:r><w:commentReference w:id="1"/></w:r>"#);
+                xml
+            }),
+            _ => bytes,
+        };
+        to.start_file(name, stored).unwrap();
+        to.write_all(&bytes).unwrap();
+    }
+    for (name, xml) in [
+        ("header", part("hdr", paragraph(header))),
+        (
+            "footnotes",
+            part(
+                "footnotes",
+                format!(r#"<w:footnote w:id="1">{}</w:footnote>"#, paragraph(note)),
+            ),
+        ),
+        (
+            "comments",
+            part(
+                "comments",
+                format!(
+                    r#"<w:comment w:id="1" w:author="Studio">{}</w:comment>"#,
+                    paragraph(comment)
+                ),
+            ),
+        ),
+    ] {
+        to.start_file(format!("word/{name}.xml"), stored).unwrap();
+        to.write_all(xml.as_bytes()).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+/// Find, stopped at a match in a header, a footnote and a comment.
+fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
+    for (lang, name, bytes, word, texts) in [
+        (
+            "ar",
+            "دار الخزف.docx",
+            include_bytes!("../../docs/دار الخزف.docx").as_slice(),
+            "المطاعم",
+            [
+                "تقرير المبيعات وطلبات المطاعم",
+                "تشمل المبيعات طلبات المطاعم وما بيع في الفروع الثلاثة.",
+                "هل نضيف قائمة المطاعم إلى هذا التقرير؟",
+            ],
+        ),
+        (
+            "en",
+            "Loom Yard.docx",
+            include_bytes!("../../docs/Loom Yard.docx").as_slice(),
+            "Saturday",
+            [
+                "Saturday workshops report",
+                "A Saturday booking is one seat in one session.",
+                "Confirm the Saturday teachers before the Sunday class opens.",
+            ],
+        ),
+    ] {
+        let session = EditSession::open(&annotated(bytes, lang == "ar", texts)).unwrap();
+        let pages = nosos_core::layout(session.document()).unwrap();
+        assert_eq!(pages.len(), 1, "{name}");
+        let ui = EditorWindow::new().unwrap();
+        let _controller = EditorController::new(session, Some(name.into()))
+            .unwrap()
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        ui.show().unwrap();
+        if ui.get_ui_rtl() != (lang == "ar") {
+            ui.invoke_dispatch("language".into(), "".into());
+        }
+        let size = slint::LogicalSize::new(1280., 800.);
+        surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2. });
+        surface.set_size(size.to_physical(2.));
+        surface.dispatch_event(WindowEvent::Resized { size });
+        ui.invoke_dispatch("find".into(), "".into());
+        ui.set_find_text(word.into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            for (place, text) in ["header", "footnote", "comment"].iter().zip(texts) {
+                let there = (0..12).any(|_| {
+                    ui.invoke_dispatch("find-next".into(), "".into());
+                    let state = ui.get_state();
+                    let line = pages[0].lines.iter().find(|l| l.bounds.y == state.y);
+                    let end = line.map_or(0, |l| l.start);
+                    state.caret_height == 0.
+                        && pages[0].text[end..].lines().next().unwrap().contains(text)
+                });
+                assert!(there, "{lang} {place}");
+                ui.invoke_command("paper-preview".into(), "".into());
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("find-{place}-{lang}-{theme}.png")),
+                );
+            }
+        }
+        surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+        surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+        ui.hide().unwrap();
+    }
 }
 
 // The JPEG is an original, generated illustration for this fictional report.

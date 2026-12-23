@@ -89,7 +89,9 @@ export component EditorWindow inherits Window {
             paper-mode: PageView.active;
             page-color: PageView.active > 0 ? PageView.current.page : white;
             page-ink: PageView.active > 0 ? PageView.current.ink : #080808;
-            page-selection: PageView.active > 0 ? PageView.current.selection.with-alpha(0.7) : #2686eb40;
+            // Painted over the words, so it is light on a dark page: a dark one
+            // would hide the light ink.
+            page-selection: PageView.active > 0 ? #8ab4f840 : #2686eb40;
         }
     }
     if !root.maximized: Rectangle {
