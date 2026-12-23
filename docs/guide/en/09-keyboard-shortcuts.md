@@ -31,6 +31,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+Shift+=</kbd> | Superscript |
+| <kbd>Ctrl+=</kbd> | Subscript |
+| <kbd>Ctrl+Shift+A</kbd> | All capitals |
+| <kbd>Ctrl+Shift+K</kbd> | Small capitals |
 | <kbd>Ctrl+K</kbd> | Add or change a link |
 
 ## Files

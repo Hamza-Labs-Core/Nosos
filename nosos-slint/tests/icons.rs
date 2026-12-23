@@ -106,6 +106,10 @@ const EDITOR_EN: &[&str] = &[
     "Italic",
     "Underline",
     "Strikethrough",
+    "Superscript",
+    "Subscript",
+    "All capitals",
+    "Small capitals",
     "Align start",
     "Center",
     "Align end",
@@ -132,6 +136,10 @@ const EDITOR_AR: &[&str] = &[
     "مائل",
     "تسطير",
     "يتوسطه خط",
+    "مرتفع",
+    "منخفض",
+    "أحرف لاتينية كبيرة",
+    "أحرف لاتينية كبيرة مصغّرة",
     "محاذاة إلى البداية",
     "توسيط",
     "محاذاة إلى النهاية",
@@ -154,6 +162,7 @@ const EDITOR_AR: &[&str] = &[
 fn editor_buttons_are_named_by_their_tooltips_in_both_languages() {
     let ui = editor();
     ui.set_more_open(true);
+    ui.set_inspector_open(true);
     for (rtl, labels) in [(true, EDITOR_AR), (false, EDITOR_EN)] {
         ui.set_ui_rtl(rtl);
         for label in labels {
@@ -478,7 +487,11 @@ fn ribbon_preserves_quick_commands() {
                 "Different even page headers",
                 "Page setup…",
                 "Check spelling",
-                "Turn the lines under misspelled words on or off"
+                "Turn the lines under misspelled words on or off",
+                "Superscript",
+                "Subscript",
+                "All capitals",
+                "Small capitals"
             ]
         );
     }

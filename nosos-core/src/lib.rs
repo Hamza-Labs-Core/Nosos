@@ -16,6 +16,7 @@ mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
+pub use nosos_text::Script;
 pub use parse::parse;
 pub use patch::pages::Story;
 use std::sync::Arc;
@@ -67,6 +68,17 @@ pub struct Format {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
+    /// Struck through with two lines (`w:dstrike`), in place of one.
+    pub double_strike: bool,
+    /// Superscript or subscript (`w:vertAlign`).
+    pub script: Script,
+    /// How far the text is raised, or lowered below 0, in points
+    /// (`w:position`).
+    pub raised: f32,
+    /// Shown in capitals (`w:caps`). The text itself stays as it is written.
+    pub caps: bool,
+    /// Shown in small capitals (`w:smallCaps`). `caps` goes before it.
+    pub small_caps: bool,
     pub rtl: bool,
     pub bidi: Option<bool>,
     pub align: Arc<str>,

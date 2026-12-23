@@ -121,6 +121,12 @@ export component EditorWindow inherits Window {
                 view.open-palette();
                 return accept;
             }
+            // Small capitals. The kit takes K for itself, with Shift or not.
+            if view.editor-has-focus && e.modifiers.control && e.modifiers.shift && !e.modifiers.alt
+                && (e.text == "k" || e.text == "K" || e.text == "ن" || e.text == "،" || e.text == "\u{b}") {
+                view.dispatch("small-caps","");
+                return accept;
+            }
             return reject;
         }
         ChromeKeys {

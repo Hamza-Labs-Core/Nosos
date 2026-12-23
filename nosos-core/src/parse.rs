@@ -337,6 +337,21 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "u" => f.underline = on(v),
             "strike" => f.strike = on(v) && !toggle.is_some_and(|base| base.strike),
+            "dstrike" => f.double_strike = on(v) && !toggle.is_some_and(|base| base.double_strike),
+            "caps" => f.caps = on(v) && !toggle.is_some_and(|base| base.caps),
+            "smallCaps" => f.small_caps = on(v) && !toggle.is_some_and(|base| base.small_caps),
+            "vertAlign" => {
+                f.script = match v {
+                    "superscript" => Script::Above,
+                    "subscript" => Script::Below,
+                    _ => Script::None,
+                }
+            }
+            "position" => {
+                if let Some(x) = num(v) {
+                    f.raised = (x / 2.).clamp(-200., 200.)
+                }
+            }
             "vanish" => f.hidden = on(v) && !toggle.is_some_and(|base| base.hidden),
             "sz" => f.size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
             "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
@@ -511,7 +526,25 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-weight" => f.bold = v == "bold",
                         "font-style" => f.italic = v == "italic",
                         "text-underline-style" => f.underline = on(v),
-                        "text-line-through-style" => f.strike = on(v),
+                        "text-line-through-style" => {
+                            let twice = attr(prop, "text-line-through-type") == "double";
+                            f.strike = on(v) && !twice;
+                            f.double_strike = on(v) && twice
+                        }
+                        "text-transform" => f.caps = v == "uppercase",
+                        "font-variant" => f.small_caps = v == "small-caps",
+                        "text-position" => {
+                            // "super 58%", "-20% 58%": where, and how large.
+                            let place = v.split_whitespace().next().unwrap_or_default();
+                            let up = place.trim_end_matches('%').parse::<f32>().unwrap_or(0.);
+                            f.script = if place == "super" || up > 0. {
+                                Script::Above
+                            } else if place == "sub" || up < 0. {
+                                Script::Below
+                            } else {
+                                Script::None
+                            }
+                        }
                         "color" => f.color = color(v),
                         "background-color" => f.highlight = color(v),
                         "writing-mode" if v != "page" => f.bidi = Some(v.starts_with("rl")),
@@ -788,6 +821,9 @@ impl<'a> Reader<'a> {
             base.bold &= !d.bold;
             base.italic &= !d.italic;
             base.strike &= !d.strike;
+            base.double_strike &= !d.double_strike;
+            base.caps &= !d.caps;
+            base.small_caps &= !d.small_caps;
             base.hidden &= !d.hidden;
             if d.cs_bold == Some(true) {
                 base.cs_bold = Some(false)
@@ -1172,7 +1208,10 @@ impl<'a> Reader<'a> {
                         f.note = Some(format!("end:{}", attr(n, "id")).into())
                     }
                     text = format!("[{}]", attr(n, "id"));
-                    f.size = Some(9.)
+                    // One that is raised is small already.
+                    if f.script == Script::None {
+                        f.size = Some(9.)
+                    }
                 }
                 "annotation" | "note" => {
                     let comment = tag(n) == "annotation";

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use nosos_text::{Font, Glyph, Line, Options, Span, Style};
+use nosos_text::{Caps, Font, Glyph, Line, Options, Span, Style};
 use std::ops::Range;
 
 mod beside;
@@ -452,6 +452,22 @@ fn min_row(p: &Paragraph) -> f32 {
 /// that the source records a direction for every run.
 /// Refused for its spans alone, so that fewer of them can still do.
 const SPANS: &str = "paragraph spans";
+/// What the text asks for beyond its font: its height on the line, and its
+/// capitals.
+fn shown(f: &Format) -> Style {
+    Style {
+        script: f.script,
+        raised: f.raised,
+        caps: if f.caps {
+            Caps::All
+        } else if f.small_caps {
+            Caps::Small
+        } else {
+            Caps::None
+        },
+        ..Default::default()
+    }
+}
 #[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
@@ -594,15 +610,18 @@ fn lines_with(
                 format.italic,
             ));
             let sz = format.size.unwrap_or(12.);
+            let shown = shown(format);
             let prefix_end = run_text.len() - 1;
             let prefix_w = font.try_face().map_or(0., |face| {
                 let scale = sz / face.units_per_em() as f32;
                 run_text[..prefix_end]
                     .chars()
                     .map(|ch| {
-                        face.glyph_index(ch)
+                        let size = shown.scale(ch.encode_utf8(&mut [0; 4]));
+                        face.glyph_index(shown.letter(ch))
                             .and_then(|gid| face.glyph_hor_advance(gid))
                             .map_or(sz * 0.25, |adv| adv as f32 * scale)
+                            * size
                     })
                     .sum::<f32>()
             });
@@ -620,6 +639,7 @@ fn lines_with(
                         run: source.1,
                         italic: format.italic,
                         asked,
+                        ..shown
                     },
                 });
                 runs.push(idx);
@@ -635,6 +655,7 @@ fn lines_with(
                         run: source.1,
                         italic: format.italic,
                         asked,
+                        ..shown
                     },
                 });
                 runs.push(idx);
@@ -720,6 +741,7 @@ fn lines_with(
                     run: source.1,
                     italic,
                     asked: Some(Font::asked_line(font, bold, italic)),
+                    ..shown(format)
                 },
             });
             runs.push(idx);
@@ -1518,7 +1540,17 @@ impl<'a> Pager<'a> {
             if let Some(url) = &f.link {
                 page.items.push(Item::Link(rect, url.clone()))
             }
-            for (enabled, offset) in [(f.underline, 2.), (f.strike, -group[0].size * 0.3)] {
+            // The line under raised text goes up with it. That of a
+            // superscript stays, and that of a subscript makes room for it.
+            let size = group[0].size;
+            let under = 2. - f.raised - (f.script.lift() * size).min(0.);
+            let through = -f.raised - (f.script.lift() + f.script.scale() * 0.3) * size;
+            for (enabled, offset) in [
+                (f.underline, under),
+                (f.strike && !f.double_strike, through),
+                (f.double_strike, through - size * 0.05),
+                (f.double_strike, through + size * 0.05),
+            ] {
                 if enabled {
                     page.items.push(Item::Line(
                         [rect.x, baseline + offset],
