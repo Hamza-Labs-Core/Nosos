@@ -293,7 +293,20 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
         match tag(prop) {
-            "rPr" if tag(n) == "pPr" => (),
+            "rPr" if tag(n) == "pPr" => {
+                if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
+                    f.para_mark_size = Some((sz / 2.).clamp(0.5, 144.));
+                }
+                if let Some(rf) = child(prop, "rFonts") {
+                    for key in ["ascii", "hAnsi", "cs"] {
+                        let name = attr(rf, key);
+                        if !name.is_empty() {
+                            f.para_mark_font = name.into();
+                            break;
+                        }
+                    }
+                }
+            }
             "rPr" | "pPr" => apply(prop, f, toggle),
             "b" => {
                 f.bold_set = true;
@@ -341,21 +354,51 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>) {
                     ("hanging", 2, -1.),
                 ] {
                     if let Some(x) = num(attr(prop, k)) {
-                        f.indent[i] = sign * (x / 20.).clamp(-2000., 2000.)
+                        f.indent[i] = sign * (x / 20.).clamp(-2000., 2000.);
+                        f.indent_set[i] = true;
                     }
+                }
+            }
+            "spacing" if tag(n) == "rPr" => {
+                if let Some(x) = num(v) {
+                    f.letter_spacing = (x / 20.).clamp(-100., 100.);
                 }
             }
             "spacing" => {
                 for (i, key) in ["before", "after", "line"].iter().enumerate() {
                     if let Some(x) = num(attr(prop, key)) {
-                        f.spacing[i] =
-                            Some(if i == 2 && matches!(attr(prop, "lineRule"), "" | "auto") {
-                                -(x / 240.).clamp(0.1, 10.)
-                            } else {
-                                (x / 20.).clamp(0., 1000.)
-                            })
+                        let rule = attr(prop, "lineRule");
+                        f.spacing[i] = Some(if i == 2 && matches!(rule, "" | "auto") {
+                            -(x / 240.).clamp(0.1, 10.)
+                        } else {
+                            (x / 20.).clamp(0., 1000.)
+                        });
+                        if i == 2 {
+                            f.line_rule_at_least = rule == "atLeast";
+                        }
                     }
                 }
+            }
+            "widowControl" => f.widow_control = Some(on(v)),
+            "contextualSpacing" => f.contextual_spacing = on(v),
+            "tabs" => {
+                let mut stops: Vec<f32> = f
+                    .tab_stops
+                    .as_deref()
+                    .map_or_else(Vec::new, <[f32]>::to_vec);
+                for tab in prop.children().filter(|c| tag(*c) == "tab") {
+                    let Some(pos) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
+                    else {
+                        continue;
+                    };
+                    if attr(tab, "val") == "clear" {
+                        stops.retain(|s| (*s - pos).abs() > 0.1);
+                    } else if !stops.iter().any(|s| (*s - pos).abs() <= 0.1) {
+                        stops.push(pos);
+                    }
+                }
+                stops.sort_by(f32::total_cmp);
+                f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
             }
             "color" => f.color = color(v),
             "highlight" => f.highlight = color(v),
@@ -443,6 +486,10 @@ struct Reader<'a> {
     main: bool,
     /// An object was left out of the view.
     undrawn: bool,
+    /// Active VML shapetypes in the current XML part.
+    shapetypes: HashMap<String, crate::vml::Shapetype>,
+    /// Complex field stack inside the current paragraph: `(instruction, seen_separate, emitted)`.
+    fields: Vec<(String, bool, bool)>,
     trace: Trace,
 }
 /// Where the body text came from, for patching the source on save. Ranges are
@@ -455,6 +502,9 @@ pub(crate) struct Trace {
     pub runs: Vec<Format>,
     /// Each piece of text and the element it was read from.
     pub leaves: Vec<TextLeaf>,
+    /// XML owners represented by graphics, including explicit placeholders.
+    /// Objects without a representation must always be copied verbatim.
+    pub graphics: std::collections::HashSet<usize>,
     /// Each body paragraph and table, with the blocks it became.
     pub units: Vec<TraceUnit>,
     /// The paragraph that ends each of the sections but the last.
@@ -503,7 +553,6 @@ impl<'a> Reader<'a> {
         while !id.is_empty() {
             let Some(&n) = self.styles.get(id) else { break };
             if stack.len() == 24 || stack.contains(&n) {
-                self.doc.truncated = true;
                 break;
             }
             stack.push(n);
@@ -551,6 +600,9 @@ impl<'a> Reader<'a> {
             }
             "rPrDefault" | "pPrDefault" => properties(n, &mut self.default),
             "evenAndOddHeaders" => section.even = on(attr(n, "val")),
+            "defaultTabStop" => {
+                self.doc.default_tab_stop = num(attr(n, "val")).map(|x| (x / 20.).clamp(1., 1000.))
+            }
             "ins"
             | "del"
             | "delText"
@@ -642,6 +694,17 @@ impl<'a> Reader<'a> {
             _ => (),
         }
     }
+    fn note_undrawn(&mut self, kind: UndrawnKind) {
+        self.undrawn = true;
+        if !self.doc.undrawn_kinds.contains(&kind) {
+            self.doc.undrawn_kinds.push(kind);
+        }
+        if let Some((_, count)) = self.doc.undrawn_counts.iter_mut().find(|(k, _)| *k == kind) {
+            *count = count.saturating_add(1);
+        } else {
+            self.doc.undrawn_counts.push((kind, 1));
+        }
+    }
     fn branch<'b>(&mut self, n: Node<'b>) -> Option<Node<'b>> {
         let choice = n
             .children()
@@ -656,7 +719,9 @@ impl<'a> Reader<'a> {
                     })
             })
             .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
-        self.undrawn |= choice.is_none();
+        if choice.is_none() {
+            self.note_undrawn(classify_undrawn(n));
+        }
         choice
     }
     fn auxiliary<'b>(&mut self, n: Node<'b>, out: &mut Vec<Node<'b>>) {
@@ -673,6 +738,22 @@ impl<'a> Reader<'a> {
             }
         }
     }
+    fn graphic_source(&mut self, n: Node<'_>) -> usize {
+        if !self.main {
+            return 0;
+        }
+        // The selected branch and its fallback must move or disappear together.
+        let owner = n
+            .ancestors()
+            .take_while(|a| tag(*a) != "p")
+            .filter(|a| tag(*a) == "AlternateContent")
+            .last()
+            .unwrap_or(n);
+        let id = owner.range().start;
+        self.trace.graphics.insert(id);
+        id
+    }
+
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(8)?;
         let mut f = base.clone();
@@ -704,8 +785,48 @@ impl<'a> Reader<'a> {
             }
         } else {
             match tag(n) {
-                "pPr" | "rPr" | "instrText" | "object" | "oleObject" | "control" | "script"
-                | "scripts" | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
+                "object" | "oleObject" | "control" if self.word => {
+                    self.note_undrawn(UndrawnKind::EmbeddedObject);
+                    return Ok(());
+                }
+                "pPr" | "rPr" | "object" | "oleObject" | "control" | "script" | "scripts"
+                | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
+                "instrText" => {
+                    if let Some((instr, false, _)) = self.fields.last_mut() {
+                        let s = n.text().unwrap_or_default();
+                        if instr.len() + s.len() <= 256 {
+                            instr.push_str(s);
+                        }
+                    }
+                    return Ok(());
+                }
+                "fldChar" => {
+                    match attr(n, "fldCharType") {
+                        "begin" if self.fields.len() < 16 => {
+                            self.fields.push((String::new(), false, false));
+                        }
+                        "separate" => {
+                            if let Some((_, sep, _)) = self.fields.last_mut() {
+                                *sep = true;
+                            }
+                        }
+                        "end" => {
+                            if let Some((instr, _, false)) = self.fields.pop() {
+                                if let Some(kind) = page_field_kind(&instr) {
+                                    let mut rf = f.clone();
+                                    rf.field = Some(kind);
+                                    p.runs.push(Run {
+                                        text: "1".into(),
+                                        format: rf,
+                                        picture: None,
+                                    });
+                                }
+                            }
+                        }
+                        _ => (),
+                    }
+                    return Ok(());
+                }
                 "r" => {
                     // Everything inside one `w:r` is one run, however many
                     // text children it has.
@@ -760,7 +881,19 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "span" => self.style(attr(n, "style-name"), &mut f, true)?,
-                "t" | "delText" => text = n.text().unwrap_or_default().into(),
+                "t" | "delText" => {
+                    text = n.text().unwrap_or_default().into();
+                    if let ("t", Some((instr, true, emitted))) = (tag(n), self.fields.last_mut()) {
+                        if let Some(kind) = page_field_kind(instr) {
+                            f.field = Some(kind);
+                            if !*emitted {
+                                *emitted = true;
+                            } else {
+                                f.field_continuation = true;
+                            }
+                        }
+                    }
+                }
                 "tab" => text.push('\t'),
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
                 "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
@@ -814,6 +947,12 @@ impl<'a> Reader<'a> {
                 }
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
+                    let simple_field = (tag(n) == "fldSimple")
+                        .then(|| page_field_kind(attr(n, "instr")))
+                        .flatten();
+                    if let Some(kind) = simple_field {
+                        f.field = Some(kind);
+                    }
                     let lines = tag(n) == "fldSimple"
                         || child(n, "sdtPr").is_none_or(|pr| match child(pr, "text") {
                             Some(plain) => {
@@ -849,6 +988,30 @@ impl<'a> Reader<'a> {
                     } else {
                         f.control_lines &= lines
                     }
+                    if let Some(kind) = simple_field {
+                        let start = p.runs.len();
+                        for c in n.children() {
+                            self.inline(c, &f, p)?;
+                        }
+                        let mut seen = false;
+                        for r in &mut p.runs[start..] {
+                            if r.format.field == Some(kind) {
+                                if seen {
+                                    r.format.field_continuation = true;
+                                } else {
+                                    seen = true;
+                                }
+                            }
+                        }
+                        if !seen && !self.main {
+                            p.runs.push(Run {
+                                text: "1".into(),
+                                format: f,
+                                picture: None,
+                            });
+                        }
+                        return Ok(());
+                    }
                 }
                 "hyperlink" | "a" => {
                     let href = if self.word {
@@ -869,6 +1032,39 @@ impl<'a> Reader<'a> {
                     // The subtree is searched for text boxes, the picture,
                     // its extent and its anchor.
                     self.charge(4 * n.descendants().count())?;
+                    let has_raster = n
+                        .descendants()
+                        .any(|x| matches!(tag(x), "blip" | "imagedata"));
+                    if tag(n) == "pict" && !has_raster {
+                        let mut types = std::mem::take(&mut self.shapetypes);
+                        let parsed = crate::vml::parse_pict(n, &mut types, &mut |para_node| {
+                            let saved_main = self.main;
+                            let saved_fields = std::mem::take(&mut self.fields);
+                            self.main = false;
+                            let res = self.paragraph(para_node);
+                            self.main = saved_main;
+                            self.fields = saved_fields;
+                            res
+                        });
+                        self.shapetypes = types;
+                        if let Some((mut graphics, undrawn_count)) = parsed? {
+                            // A pict and any alternate branches are indivisible on save.
+                            // A drawable fallback does not represent the other branch.
+                            let source_id = self.graphic_source(n);
+                            if undrawn_count > 0 || (source_id != 0 && source_id != n.range().start)
+                            {
+                                for graphic in &mut graphics {
+                                    graphic.preserve_on_text_edit = true;
+                                }
+                            }
+                            for _ in 0..undrawn_count {
+                                self.note_undrawn(UndrawnKind::Shape);
+                            }
+                            let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
+                            push_graphics(&mut p.format, graphics, text_offset, source_id);
+                            return Ok(());
+                        }
+                    }
                     let mut boxes = false;
                     for boxed in n.descendants().filter(|a| {
                         tag(*a) == "txbxContent"
@@ -889,7 +1085,13 @@ impl<'a> Reader<'a> {
                             .descendants()
                             .find(|x| matches!(tag(*x), "blip" | "imagedata"))
                         else {
-                            self.undrawn = true;
+                            let kind = classify_undrawn(n);
+                            self.note_undrawn(kind);
+                            if let Some(ph) = undrawn_placeholder(n, kind) {
+                                let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
+                                let source_id = self.graphic_source(n);
+                                push_graphics(&mut p.format, vec![ph], text_offset, source_id);
+                            }
                             return Ok(());
                         };
                         let id = ["embed", "link", "id"]
@@ -913,6 +1115,9 @@ impl<'a> Reader<'a> {
                         )
                     };
                     let path = if external || target.len() > 512 {
+                        if external {
+                            self.note_undrawn(UndrawnKind::LinkedPicture);
+                        }
                         String::new()
                     } else if self.word && !target.starts_with('/') {
                         format!("{}{target}", self.directory)
@@ -1011,9 +1216,8 @@ impl<'a> Reader<'a> {
             .counters
             .entry(style.count_key(&f.list).to_string())
             .or_default();
-        let (label, absurd) = style.next_label(counts, i);
+        let (label, _absurd) = style.next_label(counts, i);
         // One absurd label costs its own marker, not the document.
-        self.doc.truncated |= absurd;
         self.charge(label.len())?;
         Ok(label)
     }
@@ -1099,6 +1303,39 @@ impl<'a> Reader<'a> {
                 .find(|f| !f.is_empty())
             };
             let font = font_of(custom).or_else(|| font_of(def)).unwrap_or("");
+            let mut lvl_indent = [None; 3];
+            for src in [def, custom].into_iter().flatten() {
+                if let Some(ind) = child(src, "pPr").and_then(|p| child(p, "ind")) {
+                    for (k, i, sign) in [
+                        ("left", 0, 1.),
+                        ("start", 0, 1.),
+                        ("right", 1, 1.),
+                        ("end", 1, 1.),
+                        ("firstLine", 2, 1.),
+                        ("hanging", 2, -1.),
+                    ] {
+                        if let Some(x) = self::num(attr(ind, k)) {
+                            lvl_indent[i] = Some(sign * (x / 20.).clamp(-2000., 2000.));
+                        }
+                    }
+                }
+            }
+            let mut lvl_color = None;
+            let mut lvl_size = None;
+            let mut lvl_bold = None;
+            for src in [def, custom].into_iter().flatten() {
+                if let Some(rpr) = child(src, "rPr") {
+                    if let Some(c) = child(rpr, "color").and_then(|c| color(attr(c, "val"))) {
+                        lvl_color = Some(c);
+                    }
+                    if let Some(sz) = child(rpr, "sz").and_then(|s| self::num(attr(s, "val"))) {
+                        lvl_size = Some((sz / 2.).clamp(4., 144.));
+                    }
+                    if let Some(b) = child(rpr, "b") {
+                        lvl_bold = Some(on(attr(b, "val")));
+                    }
+                }
+            }
             let levels: Vec<_> = [custom, def].into_iter().flatten().collect();
             let (before_text, after_text) = crate::numbering::level_xml(&levels);
             *slot = ListLevel {
@@ -1110,6 +1347,10 @@ impl<'a> Reader<'a> {
                 font: font.into(),
                 before_text: before_text.into(),
                 after_text: after_text.into(),
+                indent: lvl_indent,
+                color: lvl_color,
+                size: lvl_size,
+                bold: lvl_bold,
             };
         }
         Ok(style)
@@ -1128,6 +1369,7 @@ impl<'a> Reader<'a> {
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
+        section.continuous = child(n, "type").is_some_and(|v| attr(v, "val") == "continuous");
         for c in n
             .children()
             .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
@@ -1179,6 +1421,12 @@ impl<'a> Reader<'a> {
                         s.margins[i] = x.abs() / 20.
                     }
                 }
+                if let Some(x) = num(attr(c, "header")) {
+                    s.header_distance = x.abs() / 20.;
+                }
+                if let Some(x) = num(attr(c, "footer")) {
+                    s.footer_distance = x.abs() / 20.;
+                }
             }
         }
     }
@@ -1195,15 +1443,13 @@ impl<'a> Reader<'a> {
         }
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
-        self.style(
-            if id.is_empty() {
-                self.default_style
-            } else {
-                id
-            },
-            &mut f,
-            !table.is_empty(),
-        )?;
+        let effective_id = if id.is_empty() {
+            self.default_style
+        } else {
+            id
+        };
+        f.style_id = effective_id.into();
+        self.style(effective_id, &mut f, !table.is_empty())?;
         if let Some(a) = n
             .ancestors()
             .find(|a| matches!(tag(*a), "del" | "ins" | "moveTo" | "moveFrom"))
@@ -1218,6 +1464,7 @@ impl<'a> Reader<'a> {
                 f.color = Some([0, 115, 78])
             }
         }
+        f.indent_set = [false; 3];
         if let Some(pr) = prop {
             properties(pr, &mut f)
         }
@@ -1226,17 +1473,41 @@ impl<'a> Reader<'a> {
                 id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8
             })
         }
+        let style_defined = !id.is_empty() && self.styles.contains_key(id);
         if f.heading > 0 && f.heading <= 9 {
             f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);
-            if !f.bold_set {
-                f.bold = true;
+            if !style_defined {
+                if !f.bold_set {
+                    f.bold = true;
+                }
+                f.keep = true;
             }
-            f.keep = true
         }
         if let Some(list) = n.ancestors().find(|x| tag(*x) == "list") {
             f.list = attr(list, "style-name").into();
             if f.list.is_empty() {
                 f.list = "bullet".into()
+            }
+        }
+        let mut marker_text = None;
+        let mut marker_level: Option<ListLevel> = None;
+        if !f.list.is_empty() && &*f.list != "0" {
+            marker_text = Some(self.marker(&f, n)?);
+            if self.word {
+                if let Some(lvl) = self
+                    .doc
+                    .lists
+                    .get(&*f.list)
+                    .map(|s| s.levels[f.level.min(8)].clone())
+                {
+                    for ((dst, &set), src) in f.indent.iter_mut().zip(&f.indent_set).zip(lvl.indent)
+                    {
+                        if let (false, Some(val)) = (set, src) {
+                            *dst = val;
+                        }
+                    }
+                    marker_level = Some(lvl);
+                }
             }
         }
         if self.main {
@@ -1247,19 +1518,36 @@ impl<'a> Reader<'a> {
             format: f.clone(),
             runs: vec![],
         };
-        if !f.list.is_empty() && &*f.list != "0" {
-            let text = self.marker(&f, n)?;
+        if let Some(text) = marker_text {
             let mut marker_fmt = f.clone();
             marker_fmt.generated_marker = true;
+            if let Some(lvl) = marker_level {
+                if !lvl.font.is_empty() {
+                    marker_fmt.font = lvl.font.clone();
+                    marker_fmt.western_font = lvl.font.clone();
+                }
+                if let Some(c) = lvl.color {
+                    marker_fmt.color = Some(c);
+                }
+                if let Some(sz) = lvl.size {
+                    marker_fmt.size = Some(sz);
+                }
+                if let Some(b) = lvl.bold {
+                    marker_fmt.bold = b;
+                    marker_fmt.bold_set = true;
+                }
+            }
             p.runs.push(Run {
                 text,
                 format: marker_fmt,
                 picture: None,
             })
         }
+        self.fields.clear();
         for c in n.children() {
             self.inline(c, &f, &mut p)?
         }
+        self.fields.clear();
         Ok(p)
     }
     fn table(&mut self, n: Node<'_>) -> Result<Block> {
@@ -1271,9 +1559,43 @@ impl<'a> Reader<'a> {
         let (table_width, table_fraction) = props
             .and_then(|v| child(v, "tblW"))
             .map_or((None, None), dimension);
+        let auto_width = props
+            .and_then(|v| child(v, "tblW"))
+            .is_some_and(|w| attr(w, "type") == "auto");
         let style = props
             .and_then(|v| self.styles.get(value(v, "tblStyle")))
             .and_then(|style| child(*style, "tblPr"));
+        let default_tbl_style = self
+            .styles
+            .values()
+            .find(|s| attr(**s, "type") == "table" && attr(**s, "default") == "1")
+            .and_then(|s| child(*s, "tblPr"));
+        let table_indent = [props, style, default_tbl_style]
+            .into_iter()
+            .flatten()
+            .find_map(|pr| child(pr, "tblInd"))
+            .and_then(|ind| num(attr(ind, "w")))
+            .map_or(0., |x| (x / 20.).clamp(-2000., 2000.));
+        let mut cell_margins = [None; 4];
+        for pr in [default_tbl_style, style, props].into_iter().flatten() {
+            if let Some(mar) = child(pr, "tblCellMar") {
+                for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                    if let Some(w) = edge(mar, side).and_then(|e| num(attr(e, "w"))) {
+                        cell_margins[i] = Some((w / 20.).clamp(0., 200.));
+                    }
+                }
+            }
+        }
+        let cell_margins = if cell_margins.iter().any(Option::is_some) {
+            Some([
+                cell_margins[0].unwrap_or(0.),
+                cell_margins[1].unwrap_or(5.4),
+                cell_margins[2].unwrap_or(0.),
+                cell_margins[3].unwrap_or(5.4),
+            ])
+        } else {
+            None
+        };
         let borders = [props, style].map(|pr| pr.and_then(|x| child(x, "tblBorders")));
         let word_grid: Vec<_> = child(n, "tblGrid")
             .into_iter()
@@ -1310,6 +1632,12 @@ impl<'a> Reader<'a> {
                     == Some(n)
         }) {
             self.charge(128)?;
+            let row_height = child(tr, "trPr")
+                .and_then(|pr| child(pr, "trHeight"))
+                .and_then(|h| {
+                    let val = num(attr(h, "val")).filter(|v| *v > 0.)? / 20.;
+                    Some((val.clamp(1., 2000.), attr(h, "hRule") == "exact"))
+                });
             let mut row = vec![];
             let mut col: usize = 0;
             let mut covered = 0;
@@ -1359,6 +1687,10 @@ impl<'a> Reader<'a> {
                     width: grid.get(col).copied().flatten(),
                     fill: color(attr(pr, "background-color")),
                     border: None,
+                    row_height,
+                    table_indent,
+                    cell_margins,
+                    auto_width,
                     ..Default::default()
                 };
                 let grid_width = word_grid
@@ -1778,6 +2110,9 @@ pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
     };
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
+    if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
+        reader.default.spacing = crate::edit::NEW_DOCUMENT_SPACING;
+    }
     if word {
         inventory_fields(&main, &mut reader.doc.external);
     }
@@ -1903,6 +2238,7 @@ pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
         {
             reader.rels.clear();
             reader.insertions.clear();
+            reader.shapetypes.clear();
             reader.directory = directory(name);
             if let Some(data) = parts.get(&part_rels(name)) {
                 let mut allowance = spare;
@@ -2006,7 +2342,140 @@ pub(crate) fn parse_traced(bytes: &[u8]) -> Result<(Document, Trace)> {
     // One entry for each target, in the order first met.
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
-    reader.doc.undrawn = reader.undrawn && !reader.doc.truncated;
-    reader.doc.truncated |= reader.undrawn;
+    reader.doc.undrawn = reader.undrawn;
     Ok((reader.doc, reader.trace))
+}
+
+fn page_field_kind(instr: &str) -> Option<PageField> {
+    let first = instr.split_whitespace().next()?;
+    if first.eq_ignore_ascii_case("PAGE") {
+        Some(PageField::Page)
+    } else if first.eq_ignore_ascii_case("NUMPAGES") {
+        Some(PageField::NumPages)
+    } else {
+        None
+    }
+}
+
+fn classify_undrawn(n: Node<'_>) -> UndrawnKind {
+    for d in n.descendants().filter(|d| d.is_element()) {
+        let name = tag(d);
+        if name == "chart" || attr(d, "uri").contains("chart") {
+            return UndrawnKind::Chart;
+        }
+        if name == "relIds" || attr(d, "uri").contains("diagram") {
+            return UndrawnKind::SmartArt;
+        }
+        if matches!(name, "oleObject" | "object") {
+            return UndrawnKind::EmbeddedObject;
+        }
+    }
+    for d in n.descendants().filter(|d| d.is_element()) {
+        if matches!(
+            tag(d),
+            "wsp"
+                | "wgp"
+                | "shape"
+                | "group"
+                | "rect"
+                | "oval"
+                | "roundrect"
+                | "line"
+                | "polyline"
+                | "curve"
+                | "arc"
+        ) {
+            return UndrawnKind::Shape;
+        }
+    }
+    UndrawnKind::Drawing
+}
+
+fn push_graphics(format: &mut Format, mut new: Vec<Graphic>, text_offset: usize, source_id: usize) {
+    if new.is_empty() {
+        return;
+    }
+    for g in &mut new {
+        g.text_offset = text_offset;
+        g.source_id = source_id;
+    }
+    let mut all = format
+        .graphics
+        .as_deref()
+        .map_or_else(Vec::new, <[Graphic]>::to_vec);
+    all.append(&mut new);
+    format.graphics = Some(Arc::from(all));
+}
+
+/// Build a quiet placeholder for an undrawn `<w:drawing>` or `<w:pict>` when its extent is known.
+fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
+    let extent = n.descendants().find(|x| tag(*x) == "extent");
+    let (w, h) = if let Some(ext) = extent {
+        let cx = num(attr(ext, "cx")).map(|x| x / 12700.)?;
+        let cy = num(attr(ext, "cy")).map(|x| x / 12700.)?;
+        (cx.clamp(12., 1024.), cy.clamp(12., 1024.))
+    } else {
+        // Check VML style width/height on a direct child element.
+        let child_el = n.children().find(|c| c.is_element())?;
+        let style = attr(child_el, "style");
+        let mut w = None;
+        let mut h = None;
+        for part in style.split(';') {
+            if let Some((k, v)) = part.split_once(':') {
+                let k = k.trim();
+                if k.eq_ignore_ascii_case("width") {
+                    w = crate::vml::parse_css_length(v);
+                } else if k.eq_ignore_ascii_case("height") {
+                    h = crate::vml::parse_css_length(v);
+                }
+            }
+        }
+        (w?.clamp(12., 1024.), h?.clamp(12., 1024.))
+    };
+    let placement = if let Some(anchor) = n.descendants().find(|x| tag(*x) == "anchor") {
+        let pos = |dir: &str| {
+            child(anchor, dir)
+                .and_then(|v| child(v, "posOffset"))
+                .and_then(|v| v.text())
+                .and_then(num)
+                .unwrap_or(0.)
+                / 12700.
+        };
+        let ref_x = match child(anchor, "positionH").map_or("", |v| attr(v, "relativeFrom")) {
+            "page" => AnchorRef::Page,
+            _ => AnchorRef::Margin,
+        };
+        let ref_y = match child(anchor, "positionV").map_or("", |v| attr(v, "relativeFrom")) {
+            "page" => AnchorRef::Page,
+            "margin" => AnchorRef::Margin,
+            _ => AnchorRef::Paragraph,
+        };
+        GraphicPlacement::Anchored {
+            x: pos("positionH"),
+            y: pos("positionV"),
+            ref_x,
+            ref_y,
+            wrap: if child(anchor, "wrapTopAndBottom").is_some() {
+                WrapMode::TopAndBottom
+            } else {
+                WrapMode::None
+            },
+            wrap_top: 0.,
+            wrap_bottom: 0.,
+            behind: attr(anchor, "behindDoc") == "1",
+        }
+    } else {
+        GraphicPlacement::Inline
+    };
+    Some(Graphic {
+        width: w,
+        height: h,
+        placement,
+        paths: vec![],
+        textboxes: vec![],
+        preserve_on_text_edit: true,
+        placeholder: Some(kind),
+        text_offset: 0,
+        source_id: 0,
+    })
 }

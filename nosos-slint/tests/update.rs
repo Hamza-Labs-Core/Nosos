@@ -1743,6 +1743,7 @@ fn reopen_after_update() {
 
 #[test]
 fn bounded_restart_view() {
+    assert!(nosos_slint::update::RestartView::decode("").is_some());
     assert!(nosos_slint::update::RestartView::decode(r#"["editor",true,1,"[false]"]"#).is_none());
     use nosos_slint::update::RestartView;
     for (input, expected) in [(-2, -2), (0, -1), (4, -1), (i32::MIN, -1), (3, 3)] {

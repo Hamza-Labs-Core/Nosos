@@ -277,6 +277,15 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
 }
 pub struct Session {
     pub truncated: bool,
+    /// Specific reason the document or layout is incomplete (local omission,
+    /// early layout stop, or incomplete file read).
+    pub truncation: nosos_core::TruncationKind,
+    /// One or more objects in the document could not be drawn, while text is intact.
+    pub undrawn: bool,
+    /// Kinds of undrawn objects in the document, deduplicated in encounter order.
+    pub undrawn_kinds: Vec<nosos_core::UndrawnKind>,
+    /// Count of undrawn objects per kind, in encounter order.
+    pub undrawn_counts: Vec<(nosos_core::UndrawnKind, usize)>,
     pages: Arc<Vec<Page>>,
     cache: [Cache; 2],
     selection: Selection,
@@ -307,8 +316,13 @@ impl Session {
     pub fn from_document(doc: &nosos_core::Document) -> Result<Self> {
         document_fonts()?;
         let pages = Arc::new(nosos_core::layout(doc)?);
+        let truncation = resolve_truncation(doc.truncated, &pages);
         Ok(Self {
-            truncated: doc.truncated || pages.iter().any(|p| p.truncated),
+            truncated: truncation != nosos_core::TruncationKind::None,
+            truncation,
+            undrawn: doc.undrawn || pages.iter().any(|p| p.undrawn),
+            undrawn_kinds: doc.undrawn_kinds.clone(),
+            undrawn_counts: doc.undrawn_counts.clone(),
             pages,
             cache: Default::default(),
             selection: Selection::default(),
@@ -324,7 +338,12 @@ impl Session {
     /// Re-paginate after an edit, invalidating stale rasters, selection, and partial flags.
     pub fn reload_document(&mut self, doc: &nosos_core::Document) -> Result<()> {
         let pages = Arc::new(nosos_core::layout(doc)?);
-        self.truncated = doc.truncated || pages.iter().any(|p| p.truncated);
+        let truncation = resolve_truncation(doc.truncated, &pages);
+        self.truncated = truncation != nosos_core::TruncationKind::None;
+        self.truncation = truncation;
+        self.undrawn = doc.undrawn || pages.iter().any(|p| p.undrawn);
+        self.undrawn_kinds = doc.undrawn_kinds.clone();
+        self.undrawn_counts = doc.undrawn_counts.clone();
         self.pages = pages;
         self.cache = Default::default();
         self.selection = Selection::default();
@@ -692,10 +711,333 @@ fn open(
     bind(&win, session, probe);
     Ok(win)
 }
+fn resolve_truncation(doc_truncated: bool, pages: &[Page]) -> nosos_core::TruncationKind {
+    use nosos_core::TruncationKind;
+    if doc_truncated {
+        return TruncationKind::IncompleteRead;
+    }
+    let mut kind = TruncationKind::None;
+    for p in pages {
+        let pk = if p.truncation != TruncationKind::None {
+            p.truncation
+        } else if p.truncated {
+            TruncationKind::LayoutStopped
+        } else {
+            TruncationKind::None
+        };
+        kind = match (kind, pk) {
+            (TruncationKind::IncompleteRead, _) | (_, TruncationKind::IncompleteRead) => {
+                TruncationKind::IncompleteRead
+            }
+            (TruncationKind::LayoutStopped, _) | (_, TruncationKind::LayoutStopped) => {
+                TruncationKind::LayoutStopped
+            }
+            (TruncationKind::LocalOmission, _) | (_, TruncationKind::LocalOmission) => {
+                TruncationKind::LocalOmission
+            }
+            _ => TruncationKind::None,
+        };
+    }
+    kind
+}
+
+fn format_undrawn_item(kind: nosos_core::UndrawnKind, count: usize, arabic: bool) -> String {
+    use nosos_core::UndrawnKind;
+    if !arabic {
+        let (singular, plural) = match kind {
+            UndrawnKind::Chart => ("chart", "charts"),
+            UndrawnKind::SmartArt => ("SmartArt diagram", "SmartArt diagrams"),
+            UndrawnKind::Shape => ("shape", "shapes"),
+            UndrawnKind::Drawing => ("drawing", "drawings"),
+            UndrawnKind::EmbeddedObject => ("embedded object", "embedded objects"),
+            UndrawnKind::LinkedPicture => ("linked picture", "linked pictures"),
+            _ => ("object", "objects"),
+        };
+        return if count == 1 {
+            format!("1 {singular}")
+        } else {
+            format!("{count} {plural}")
+        };
+    }
+    const CHART: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 مخططات",
+        one: "مخطط واحد",
+        two: "مخططان",
+        few: "{n} مخططات",
+        many: "{n} مخططًا",
+        other: "{n} مخطط",
+    };
+    const SMARTART: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 رسوم SmartArt",
+        one: "رسم SmartArt واحد",
+        two: "رسما SmartArt",
+        few: "{n} رسوم SmartArt",
+        many: "{n} رسم SmartArt",
+        other: "{n} رسم SmartArt",
+    };
+    const SHAPE: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 أشكال",
+        one: "شكل واحد",
+        two: "شكلان",
+        few: "{n} أشكال",
+        many: "{n} شكلًا",
+        other: "{n} شكل",
+    };
+    const DRAWING: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 رسومات",
+        one: "رسم واحد",
+        two: "رسمان",
+        few: "{n} رسومات",
+        many: "{n} رسمًا",
+        other: "{n} رسم",
+    };
+    const EMBEDDED: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 عناصر مضمّنة",
+        one: "عنصر مضمّن واحد",
+        two: "عنصران مضمّنان",
+        few: "{n} عناصر مضمّنة",
+        many: "{n} عنصرًا مضمّنًا",
+        other: "{n} عنصر مضمّن",
+    };
+    const LINKED_PICTURE: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 صور مرتبطة",
+        one: "صورة مرتبطة واحدة",
+        two: "صورتان مرتبطتان",
+        few: "{n} صور مرتبطة",
+        many: "{n} صورة مرتبطة",
+        other: "{n} صورة مرتبطة",
+    };
+    const OBJECT: plural::ArabicForms<'static> = plural::ArabicForms {
+        zero: "0 عناصر",
+        one: "عنصر واحد",
+        two: "عنصران",
+        few: "{n} عناصر",
+        many: "{n} عنصرًا",
+        other: "{n} عنصر",
+    };
+    let forms = match kind {
+        UndrawnKind::Chart => &CHART,
+        UndrawnKind::SmartArt => &SMARTART,
+        UndrawnKind::Shape => &SHAPE,
+        UndrawnKind::Drawing => &DRAWING,
+        UndrawnKind::EmbeddedObject => &EMBEDDED,
+        UndrawnKind::LinkedPicture => &LINKED_PICTURE,
+        _ => &OBJECT,
+    };
+    forms.format(count as u64)
+}
+
+/// Format the compact info-bar notice for a document with undrawn objects,
+/// counting and naming what could not be shown, in one language only.
+pub fn undrawn_notice(
+    counts: &[(nosos_core::UndrawnKind, usize)],
+    editing: bool,
+    arabic: bool,
+) -> String {
+    let entries: Vec<(nosos_core::UndrawnKind, usize)> =
+        counts.iter().copied().filter(|(_, n)| *n > 0).collect();
+    if entries.is_empty() {
+        return if arabic {
+            if editing {
+                "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.".to_owned()
+            } else {
+                "لا تظهر بعض العناصر هنا، لكنها محفوظة في الملف كما هي.".to_owned()
+            }
+        } else if editing {
+            "Some objects aren't shown here. They stay in the file when you save.".to_owned()
+        } else {
+            "Some objects aren't shown here. They remain in the file.".to_owned()
+        };
+    }
+    // Only the link is stored. Keep the promise about embedded objects
+    // separate from the sentence about linked pictures.
+    if entries.len() > 1 {
+        if let Some(index) = entries
+            .iter()
+            .position(|(kind, _)| *kind == nosos_core::UndrawnKind::LinkedPicture)
+        {
+            let mut objects = entries;
+            let linked = objects.remove(index);
+            return format!(
+                "{} {}",
+                undrawn_notice(&objects, editing, arabic),
+                undrawn_notice(&[linked], editing, arabic)
+            );
+        }
+    }
+    let total: usize = entries.iter().map(|(_, n)| *n).sum();
+    let names: Vec<String> = entries
+        .iter()
+        .map(|&(k, n)| format_undrawn_item(k, n, arabic))
+        .collect();
+    let list = if arabic {
+        names.join(" و")
+    } else {
+        match names.as_slice() {
+            [only] => only.clone(),
+            [a, b] => format!("{a} and {b}"),
+            [init @ .., last] => format!("{}, and {last}", init.join(", ")),
+            [] => String::new(),
+        }
+    };
+    let only_linked = entries.len() == 1 && entries[0].0 == nosos_core::UndrawnKind::LinkedPicture;
+    if arabic {
+        if only_linked {
+            if total == 1 {
+                if editing {
+                    format!("{list} غير معروضة هنا، ويبقى رابطها في المستند عند الحفظ.")
+                } else {
+                    format!("{list} غير معروضة هنا، لكن رابطها يبقى في المستند كما هو.")
+                }
+            } else if total == 2 {
+                if editing {
+                    format!("{list} غير معروضتان هنا، ويبقى رابطاهما في المستند عند الحفظ.")
+                } else {
+                    format!("{list} غير معروضتان هنا، ورابطاهما يبقيان في المستند كما هما.")
+                }
+            } else if editing {
+                format!("{list} غير معروضة هنا، وتبقى روابطها في المستند عند الحفظ.")
+            } else {
+                format!("{list} غير معروضة هنا، لكن روابطها تبقى في المستند كما هي.")
+            }
+        } else if total == 1 {
+            if editing {
+                format!("لا يظهر {list} هنا، ويبقى محفوظًا في الملف عند الحفظ.")
+            } else {
+                format!("لا يظهر {list} هنا، لكنه محفوظ في الملف كما هو.")
+            }
+        } else if entries.len() == 1 && total == 2 {
+            if editing {
+                format!("لا يظهر {list} هنا، ويبقيان محفوظَين في الملف عند الحفظ.")
+            } else {
+                format!("لا يظهر {list} هنا، لكنهما محفوظان في الملف كما هما.")
+            }
+        } else if editing {
+            format!("لا تظهر {list} هنا، وتبقى محفوظة في الملف عند الحفظ.")
+        } else {
+            format!("لا تظهر {list} هنا، لكنها محفوظة في الملف كما هي.")
+        }
+    } else if only_linked {
+        if total == 1 {
+            if editing {
+                format!("{list} isn't shown here. Its link stays in the document when you save.")
+            } else {
+                format!("{list} isn't shown here. Its link stays in the document.")
+            }
+        } else if editing {
+            format!("{list} aren't shown here. Their links stay in the document when you save.")
+        } else {
+            format!("{list} aren't shown here. Their links stay in the document.")
+        }
+    } else if total == 1 {
+        if editing {
+            format!("{list} isn't shown here. It stays in the file when you save.")
+        } else {
+            format!("{list} isn't shown here. It remains in the file.")
+        }
+    } else if editing {
+        format!("{list} aren't shown here. They stay in the file when you save.")
+    } else {
+        format!("{list} aren't shown here. They remain in the file.")
+    }
+}
+
+/// Format the compact info-bar notice for an incomplete document or layout,
+/// separating local omissions, early layout stops, and incomplete file reads.
+pub fn truncation_notice(
+    kind: nosos_core::TruncationKind,
+    pages_shown: usize,
+    arabic: bool,
+) -> String {
+    use nosos_core::TruncationKind;
+    match kind {
+        TruncationKind::None => String::new(),
+        TruncationKind::LocalOmission => {
+            if arabic {
+                "تعذّر عرض جزء من المحتوى. لم يتغيّر ملفك.".to_owned()
+            } else {
+                "Some content couldn't be displayed. Your file hasn't been changed.".to_owned()
+            }
+        }
+        TruncationKind::LayoutStopped => {
+            if arabic {
+                match pages_shown {
+                    0 | 1 => "هذا المستند أكبر من أن يُعرض بالكامل؛ تُعرض الصفحة 1 فقط، ولم يتغيّر ملفك.".to_owned(),
+                    2 => "هذا المستند أكبر من أن يُعرض بالكامل؛ تُعرض الصفحتان 1 و2 فقط، ولم يتغيّر ملفك.".to_owned(),
+                    n => format!("هذا المستند أكبر من أن يُعرض بالكامل؛ تُعرض الصفحات 1–{n} فقط، ولم يتغيّر ملفك."),
+                }
+            } else if pages_shown <= 1 {
+                "This document is too large to display in full. You're seeing page 1 only. Your file hasn't been changed.".to_owned()
+            } else {
+                format!(
+                    "This document is too large to display in full. You're seeing pages 1–{pages_shown}. Your file hasn't been changed."
+                )
+            }
+        }
+        TruncationKind::IncompleteRead => {
+            if arabic {
+                match pages_shown {
+                    0 | 1 => "لم يُقرأ هذا المستند بالكامل؛ تُعرض الصفحة 1 فقط، وعُطّل الحفظ لحماية ملفك.".to_owned(),
+                    2 => "لم يُقرأ هذا المستند بالكامل؛ تُعرض الصفحتان 1 و2 فقط، وعُطّل الحفظ لحماية ملفك.".to_owned(),
+                    n => format!("لم يُقرأ هذا المستند بالكامل؛ تُعرض الصفحات 1–{n} فقط، وعُطّل الحفظ لحماية ملفك."),
+                }
+            } else if pages_shown <= 1 {
+                "This document wasn't read in full. You're seeing page 1 only, and saving is disabled to protect your file.".to_owned()
+            } else {
+                format!(
+                    "This document wasn't read in full. You're seeing pages 1–{pages_shown}, and saving is disabled to protect your file."
+                )
+            }
+        }
+        _ => {
+            if arabic {
+                "تعذّر عرض جزء من المحتوى. لم يتغيّر ملفك.".to_owned()
+            } else {
+                "Some content couldn't be displayed. Your file hasn't been changed.".to_owned()
+            }
+        }
+    }
+}
+
+/// Format the compact info-bar notice for a document whose layout stopped after `pages_shown`.
+pub fn truncated_notice(pages_shown: usize, arabic: bool) -> String {
+    truncation_notice(
+        nosos_core::TruncationKind::LayoutStopped,
+        pages_shown,
+        arabic,
+    )
+}
+
+/// Document-level notice text for the viewer's compact info bar, in one language.
+pub fn document_notice(session: &Session, arabic: bool) -> String {
+    let kind = if session.truncation != nosos_core::TruncationKind::None {
+        session.truncation
+    } else if session.truncated {
+        nosos_core::TruncationKind::LayoutStopped
+    } else {
+        nosos_core::TruncationKind::None
+    };
+    if kind != nosos_core::TruncationKind::None {
+        truncation_notice(kind, session.pages.len(), arabic)
+    } else if session.undrawn {
+        if !session.undrawn_counts.is_empty() {
+            undrawn_notice(&session.undrawn_counts, false, arabic)
+        } else {
+            let fallback: Vec<_> = session.undrawn_kinds.iter().map(|&k| (k, 1)).collect();
+            undrawn_notice(&fallback, false, arabic)
+        }
+    } else {
+        String::new()
+    }
+}
+
 /// Connects the pages of the document to the window, and starts the worker
 /// that draws them.
 fn bind(win: &ViewerWindow, session: Session, probe: Arc<Probe>) {
     win.set_welcome(false);
+    win.set_document_truncated(session.truncated);
+    win.set_document_notice_en(document_notice(&session, false).into());
+    win.set_document_notice_ar(document_notice(&session, true).into());
     win.set_pages(session.pages.len() as i32);
     win.set_paper_width(session.pages[0].width);
     win.set_paper_height(session.pages[0].height);
@@ -1134,6 +1476,10 @@ fn blank_session(pages: usize) -> Session {
     };
     Session {
         truncated: false,
+        truncation: nosos_core::TruncationKind::None,
+        undrawn: false,
+        undrawn_kinds: Vec::new(),
+        undrawn_counts: Vec::new(),
         pages: Arc::new((0..pages).map(|_| page()).collect()),
         cache: Default::default(),
         selection: Selection::default(),
@@ -1338,6 +1684,10 @@ fn partial_render_reaches_the_session() {
     assert!(raster_with(&page, 1., &stop).unwrap().1);
     let mut s = Session {
         truncated: false,
+        truncation: nosos_core::TruncationKind::None,
+        undrawn: false,
+        undrawn_kinds: Vec::new(),
+        undrawn_counts: Vec::new(),
         pages: Arc::new(vec![page]),
         cache: Default::default(),
         selection: Selection::default(),

@@ -74,6 +74,12 @@ export component DocumentViewer inherits Rectangle {
     // sets this from the rasters it handed out; the warning then stays above
     // the pages for as long as one of them is in view.
     in property <bool> partial-notice;
+    // Document-level notice shown in the compact info bar above the pages,
+    // strictly in the interface language (never inside a page).
+    in property <bool> document-truncated;
+    in property <string> document-notice-en;
+    in property <string> document-notice-ar;
+    out property <string> document-notice: root.rtl ? root.document-notice-ar : root.document-notice-en;
     // The warning, in the language of the interface. It speaks of a page in
     // view, not of one page: the small pages in the rail say which.
     out property <string> partial-text: root.rtl ? "تعذّر عرض جزء من إحدى الصفحات الظاهرة" : "Part of a page in view couldn't be shown";
@@ -331,6 +337,29 @@ export component DocumentViewer inherits Rectangle {
                 spacing: 8px;
                 StateIcon { state: StateKind.error; text: root.error-text; y: 2px; }
                 Text { text: root.error-text; color: Tokens.err-ink; wrap: word-wrap; accessible-role: none; }
+            }
+        }
+        if root.document-notice != "": Rectangle {
+            vertical-stretch: 0;
+            background: root.document-truncated
+                ? (root.standalone && Tokens.dark ? #352e20 : #fff1c2)
+                : (root.standalone && Tokens.dark ? #1e2a3a : #e8f1fd);
+            border-width: 1px;
+            border-color: root.document-truncated
+                ? (root.standalone && Tokens.dark ? #d49c32 : #b98900)
+                : (root.standalone && Tokens.dark ? #2f4d70 : #b8d4f4);
+            HorizontalLayout {
+                padding: 6px;
+                Text {
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    color: root.document-truncated
+                        ? (root.standalone && Tokens.dark ? #ffda84 : #4a3500)
+                        : (root.standalone && Tokens.dark ? #93c5fd : #174ea6);
+                    text: root.document-notice;
+                    accessible-label: root.document-notice;
+                }
             }
         }
         VerticalLayout {

@@ -1087,6 +1087,15 @@ pub enum RestartView {
 
 impl RestartView {
     pub fn decode(data: &str) -> Option<Self> {
+        // The kit keeps the path even when optional details exceed its budget.
+        if data.is_empty() {
+            return Some(Self::Viewer {
+                dark: false,
+                choice: -1,
+                zoom: 0.,
+                y: 0.,
+            });
+        }
         let (mode, dark, choice, payload): (String, bool, i32, String) =
             serde_json::from_str(data).ok()?;
         let choice = if choice

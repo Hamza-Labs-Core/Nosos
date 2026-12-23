@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: MPL-2.0
+#![cfg(feature = "bundled-fonts")]
+use nosos_core::{layout, parse};
+use std::io::Write;
+use zip::{write::SimpleFileOptions, ZipWriter};
+
+fn docx_parts(parts: &[(&str, &str)]) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(&mut buf);
+    let opts = SimpleFileOptions::default();
+    for (name, content) in parts {
+        zip.start_file(*name, opts).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    buf.into_inner()
+}
+
+fn docx(body: &str) -> Vec<u8> {
+    docx_parts(&[(
+        "word/document.xml",
+        &format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>{body}</w:body>
+</w:document>"#
+        ),
+    )])
+}
+
+#[test]
+fn font_metrics_and_default_zero_after_match_word_line_density() {
+    // 40 single-spaced 11pt Cambria (Caladea) paragraphs with no explicit w:after
+    // must fit on a single Letter page (11 * 1.15 * 40 = 506pt < 684pt), not spill
+    // onto 2 pages from hardcoded 1.65x line height + 6pt after spacing.
+    let mut body = String::new();
+    for i in 0..40 {
+        body.push_str(&format!(
+            r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:sz w:val="22"/></w:rPr><w:t>Line {i}</w:t></w:r></w:p>"#
+        ));
+    }
+    let bytes = docx(&body);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(
+        pages.len(),
+        1,
+        "40 single-spaced 11pt lines must fit on 1 page"
+    );
+    assert_eq!(pages[0].lines.len(), 40);
+    let dy = pages[0].lines[1].bounds.y - pages[0].lines[0].bounds.y;
+    assert!(
+        (11.5..=14.0).contains(&dy),
+        "11pt Caladea single-spaced line step should follow font metrics, got {dy}"
+    );
+}
+
+#[test]
+fn empty_spacer_paragraph_respects_para_mark_size_and_exact_line() {
+    let bytes = docx(
+        r#"<w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>First</w:t></w:r></w:p>
+        <w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr></w:pPr></w:p>
+        <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>Second</w:t></w:r></w:p>"#,
+    );
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages[0].lines.len(), 3);
+    let spacer_h = pages[0].lines[1].bounds.h;
+    assert!(
+        (0.9..=1.5).contains(&spacer_h),
+        "empty 1pt exact spacer paragraph should be ~1pt tall, got {spacer_h}"
+    );
+}
+
+#[test]
+fn natural_overflow_collapses_spacing_before_and_contextual_spacing_collapses_same_style() {
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:styleId="ListItem">
+    <w:pPr>
+      <w:spacing w:before="200" w:after="200"/>
+      <w:contextualSpacing/>
+    </w:pPr>
+  </w:style>
+</w:styles>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="ListItem"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="ListItem"/></w:pPr><w:r><w:t>Two</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Normal</w:t></w:r></w:p>"#;
+    let bytes = docx_parts(&[
+        (
+            "word/document.xml",
+            &format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+            ),
+        ),
+        ("word/styles.xml", styles),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages[0].lines.len(), 3);
+    // Page 1 keeps w:before (54pt margin + 10pt before = 64pt).
+    assert!(
+        (pages[0].lines[0].bounds.y - 64.0).abs() < 0.5,
+        "page 1 keeps w:before, got y={}",
+        pages[0].lines[0].bounds.y
+    );
+    // Contextual spacing collapses gap between One and Two (same style).
+    let gap_1_2 =
+        pages[0].lines[1].bounds.y - (pages[0].lines[0].bounds.y + pages[0].lines[0].bounds.h);
+    let gap_2_3 =
+        pages[0].lines[2].bounds.y - (pages[0].lines[1].bounds.y + pages[0].lines[1].bounds.h);
+    assert!(
+        gap_1_2 < 0.5,
+        "contextualSpacing should collapse gap, got {gap_1_2}"
+    );
+    assert!(
+        gap_2_3 >= 9.5,
+        "different style keeps after=10pt, got {gap_2_3}"
+    );
+
+    // Natural overflow to page 2 collapses w:before on the first line of page 2.
+    let mut overflow_body = String::new();
+    for i in 0..55 {
+        overflow_body.push_str(&format!(
+            r#"<w:p><w:pPr><w:spacing w:before="200"/></w:pPr><w:r><w:t>Overflow {i}</w:t></w:r></w:p>"#
+        ));
+    }
+    let odoc = parse(&docx(&overflow_body)).unwrap();
+    let opages = layout(&odoc).unwrap();
+    assert!(opages.len() >= 2);
+    assert!(
+        (opages[1].lines[0].bounds.y - 54.0).abs() < 0.5,
+        "natural page overflow should collapse w:before at top of page 2, got y={}",
+        opages[1].lines[0].bounds.y
+    );
+}
+
+#[test]
+fn run_character_spacing_and_custom_tab_stops_affect_line_width() {
+    let bytes = docx(
+        r#"<w:p><w:r><w:rPr><w:sz w:val="24"/><w:spacing w:val="-20"/></w:rPr><w:t>Tight spacing text</w:t></w:r></w:p>
+        <w:p><w:r><w:rPr><w:sz w:val="24"/><w:spacing w:val="40"/></w:rPr><w:t>Tight spacing text</w:t></w:r></w:p>
+        <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="2880"/></w:tabs></w:pPr><w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>"#,
+    );
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    let w_tight = pages[0].lines[0].bounds.w;
+    let w_wide = pages[0].lines[1].bounds.w;
+    assert!(
+        w_wide > w_tight + 30.0,
+        "positive letter spacing ({w_wide}) must be wider than negative ({w_tight})"
+    );
+    let tab_line = &pages[0].lines[2].line;
+    let b_glyph = tab_line.glyphs.last().unwrap();
+    assert!(
+        (b_glyph.x - 144.0).abs() < 2.0,
+        "custom tab stop at 2880 twips (144pt) should place 'B' near x=144, got {}",
+        b_glyph.x
+    );
+}
+
+#[test]
+fn numbering_level_indents_and_hanging_indent_width_work() {
+    let numbering = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0">
+      <w:start w:val="1"/>
+      <w:numFmt w:val="bullet"/>
+      <w:lvlText w:val="•"/>
+      <w:pPr><w:ind w:left="880" w:hanging="360"/></w:pPr>
+      <w:rPr><w:color w:val="636363"/></w:rPr>
+    </w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>"#;
+    let body = r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega</w:t></w:r></w:p>"#;
+    let bytes = docx_parts(&[
+        (
+            "word/document.xml",
+            &format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+            ),
+        ),
+        ("word/numbering.xml", numbering),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert!(pages[0].lines.len() >= 2, "bullet paragraph should wrap");
+    let margin = 54.0;
+    // Bullet starts at margin + 44 - 18 = 80pt; continuation line starts at margin + 44 = 98pt.
+    assert!(
+        (pages[0].lines[0].bounds.x - (margin + 26.0)).abs() < 1.0,
+        "line 0 should start at hanging indent {}, got {}",
+        margin + 26.0,
+        pages[0].lines[0].bounds.x
+    );
+    assert!(
+        (pages[0].lines[1].bounds.x - (margin + 44.0)).abs() < 1.0,
+        "line 1 should align to left indent {}, got {}",
+        margin + 44.0,
+        pages[0].lines[1].bounds.x
+    );
+}
+
+#[test]
+fn continuous_section_break_stays_on_same_page() {
+    let body = r#"<w:p>
+          <w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr></w:pPr>
+          <w:r><w:t>Section one</w:t></w:r>
+        </w:p>
+        <w:p><w:r><w:t>Section two continuous</w:t></w:r></w:p>
+        <w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720"/></w:sectPr>"#;
+    let bytes = docx(body);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(
+        pages.len(),
+        1,
+        "continuous section break must not force a new page"
+    );
+    assert!(pages[0].text.contains("Section one"));
+    assert!(pages[0].text.contains("Section two continuous"));
+}
+
+#[test]
+fn table_respects_row_height_and_cell_margins() {
+    let body = r#"<w:tbl>
+      <w:tblPr>
+        <w:tblW w:w="0" w:type="auto"/>
+        <w:tblInd w:w="200" w:type="dxa"/>
+        <w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>
+      </w:tblPr>
+      <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+      <w:tr>
+        <w:trPr><w:trHeight w:val="480"/></w:trPr>
+        <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:trPr><w:trHeight w:val="360"/></w:trPr>
+        <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>A2</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>B2</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>"#;
+    let bytes = docx(body);
+    let doc = parse(&bytes).unwrap();
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages.len(), 1);
+    let row0_y = pages[0].lines[0].bounds.y;
+    let row1_y = pages[0].lines[2].bounds.y;
+    assert!(
+        ((row1_y - row0_y) - 24.0).abs() < 1.0,
+        "row 0 height should respect trHeight=480 twips (24pt), got dy={}",
+        row1_y - row0_y
+    );
+    // tblInd=200 twips (10pt) + default margin 54pt = 64pt, with left cell margin 0pt.
+    assert!(
+        (pages[0].lines[0].bounds.x - 64.0).abs() < 1.0,
+        "table indent + zero left cell margin should start at 64pt, got {}",
+        pages[0].lines[0].bounds.x
+    );
+}
+
+#[test]
+fn new_documents_identify_the_writer_and_supply_explicit_spacing() {
+    use nosos_core::{edit::EditSession, write::write_docx, Block};
+    use std::io::{Cursor, Read};
+    let session = EditSession::new_blank(false);
+    let bytes = write_docx(session.document()).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut part = |name: &str| {
+        let mut text = String::new();
+        zip.by_name(name)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    };
+    let styles = part("word/styles.xml");
+    let root = part("_rels/.rels");
+    let types = part("[Content_Types].xml");
+    let app = part("docProps/app.xml");
+    assert!(app.contains("<Application>Nosos</Application>"));
+    assert!(root.contains(r#"Target="docProps/app.xml""#));
+    assert!(types.contains(r#"PartName="/docProps/app.xml""#));
+    assert!(styles.contains(r#"<w:spacing w:after="160" w:line="276" w:lineRule="auto"/>"#));
+
+    // Exercise the style cascade with no direct paragraph formatting.
+    let main = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>A</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r><w:t>B</w:t></w:r></w:p></w:body></w:document>"#;
+    let spacing = |parts: &[(&str, &str)]| {
+        let doc = parse(&docx_parts(parts)).unwrap();
+        let Block::Paragraph(first) = &doc.blocks[0] else {
+            panic!()
+        };
+        let Block::Paragraph(second) = &doc.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(second.format.spacing[1], Some(0.));
+        first.format.spacing
+    };
+    let comfortable = [None, Some(8.), Some(-1.15)];
+    let Block::Paragraph(blank) = &session.document().blocks[0] else {
+        panic!()
+    };
+    assert_eq!(blank.format.spacing, comfortable);
+    assert_eq!(
+        spacing(&[("word/document.xml", main), ("word/styles.xml", &styles)]),
+        comfortable
+    );
+    assert_eq!(
+        spacing(&[("word/document.xml", main), ("docProps/app.xml", &app)]),
+        [None; 3]
+    );
+
+    // Reconstruct the unmarked package produced before explicit defaults.
+    let remove = |xml: &str, start: &str, end: &str| {
+        let mut text = xml.to_owned();
+        let i = text.find(start).unwrap();
+        let j = i + text[i..].find(end).unwrap() + end.len();
+        text.replace_range(i..j, "");
+        text
+    };
+    let old_styles = remove(&styles, "<w:docDefaults>", "</w:docDefaults>");
+    let old_root = remove(&root, r#"<Relationship Id="rId2""#, "/>");
+    let old_types = remove(&types, r#"<Override PartName="/docProps/app.xml""#, "/>");
+    let legacy = [
+        ("word/document.xml", main),
+        ("word/styles.xml", old_styles.as_str()),
+        ("_rels/.rels", old_root.as_str()),
+        ("[Content_Types].xml", old_types.as_str()),
+    ];
+    assert_eq!(spacing(&legacy), comfortable);
+    for index in 1..legacy.len() {
+        let mut modified = legacy;
+        let changed = format!("{} ", legacy[index].1);
+        modified[index].1 = &changed;
+        assert_eq!(spacing(&modified), [None; 3], "{}", legacy[index].0);
+    }
+}
+
+#[test]
+fn omitted_spacing_matches_explicit_zero_after() {
+    let step = |properties: &str| {
+        let body = format!(
+            "<w:p>{properties}<w:r><w:t>A</w:t></w:r></w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>"
+        );
+        let pages = layout(&parse(&docx(&body)).unwrap()).unwrap();
+        pages[0].lines[1].bounds.y - pages[0].lines[0].bounds.y
+    };
+    assert_eq!(step(""), step(r#"<w:pPr><w:spacing w:after="0"/></w:pPr>"#));
+}

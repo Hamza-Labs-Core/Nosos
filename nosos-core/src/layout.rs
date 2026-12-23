@@ -27,6 +27,14 @@ pub enum Item {
     Line([f32; 2], [f32; 2], Color),
     Image(Rect, Option<Arc<[u8]>>),
     Link(Rect, Arc<str>),
+    /// A filled and/or stroked vector path (e.g. from VML), in page points.
+    Path {
+        commands: Vec<PathCommand>,
+        fill: Option<Color>,
+        stroke: Option<StrokeStyle>,
+    },
+    /// A quiet placeholder box for an object that could not be drawn.
+    Placeholder(Rect),
 }
 #[derive(Debug)]
 pub struct TextLine {
@@ -37,6 +45,11 @@ pub struct TextLine {
 #[derive(Debug)]
 pub struct Page {
     pub truncated: bool,
+    /// Specific reason the document or page is incomplete, separating a local
+    /// omission from an early layout stop and from an incomplete file read.
+    pub truncation: TruncationKind,
+    /// One or more objects on this page could not be drawn (kept in the file).
+    pub undrawn: bool,
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,
@@ -123,15 +136,19 @@ const MIN_LEADING: f32 = 0.8;
 
 /// Shortest row a paragraph can produce, to bound the rows that fit a height.
 fn min_row(p: &Paragraph) -> f32 {
+    if let Some(sz) = p.format.para_mark_size {
+        return sz.max(1.);
+    }
     match p.format.spacing[2] {
-        Some(s) if s < 0. => (16. * -s).max(1.),
+        Some(s) if s < 0. => (8. * -s).max(1.),
         Some(s) => s.max(1.),
-        None => 16.,
+        None => 8.,
     }
 }
 /// `bleed` is the room outside the column that an outdent may use on the
 /// physical left and right, so text never leaves the page. `directed` says
 /// that the source records a direction for every run.
+#[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
     width: f32,
@@ -140,6 +157,9 @@ fn lines(
     max_lines: usize,
     directed: bool,
     editing: bool,
+    page_num: Option<usize>,
+    default_tab_stop: f32,
+    total_pages: Option<usize>,
 ) -> Result<Vec<Row<'_>>> {
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
@@ -179,12 +199,95 @@ fn lines(
             source = (format.run, source.1 + 1)
         }
         let offset = text.len();
-        if offset + r.text.len() > 131072 {
+        let dynamic;
+        let run_text: &str = if !editing && r.format.field.is_some() {
+            if r.format.field_continuation {
+                ""
+            } else {
+                match r.format.field {
+                    Some(PageField::Page) => {
+                        if let Some(n) = page_num {
+                            dynamic = n.to_string();
+                            &dynamic
+                        } else {
+                            &r.text
+                        }
+                    }
+                    Some(PageField::NumPages) => {
+                        if let Some(n) = total_pages {
+                            dynamic = n.to_string();
+                            &dynamic
+                        } else {
+                            &r.text
+                        }
+                    }
+                    _ => &r.text,
+                }
+            }
+        } else {
+            &r.text
+        };
+        if offset + run_text.len() > 131072 {
             return Err("paragraph limit");
         }
-        text.push_str(&r.text);
+        text.push_str(run_text);
+        // Align a generated list marker on a hanging-indent paragraph to the
+        // hanging stop (matching Word's implicit tab after a list bullet/number)
+        // while keeping `Run::text` unchanged.
+        if format.generated_marker && first < -0.5 && run_text.ends_with(' ') && run_text.len() >= 2
+        {
+            let marker_font_name = if !format.font.is_empty() {
+                &format.font
+            } else {
+                &format.western_font
+            };
+            let font = Font::resolve(marker_font_name, format.bold, format.italic);
+            let sz = format.size.unwrap_or(12.);
+            let prefix_end = run_text.len() - 1;
+            let prefix_w = font.try_face().map_or(0., |face| {
+                let scale = sz / face.units_per_em() as f32;
+                run_text[..prefix_end]
+                    .chars()
+                    .map(|ch| {
+                        face.glyph_index(ch)
+                            .and_then(|gid| face.glyph_hor_advance(gid))
+                            .map_or(sz * 0.25, |adv| adv as f32 * scale)
+                    })
+                    .sum::<f32>()
+            });
+            let target = -first;
+            if target > prefix_w + 0.5 {
+                spans.push(Span {
+                    range: offset..offset + prefix_end,
+                    style: Style {
+                        font,
+                        size: sz,
+                        rtl: format.rtl,
+                        object_width: 0.,
+                        letter_spacing: format.letter_spacing,
+                        language: format.language,
+                        run: source.1,
+                    },
+                });
+                runs.push(idx);
+                spans.push(Span {
+                    range: offset + prefix_end..text.len(),
+                    style: Style {
+                        font,
+                        size: sz,
+                        rtl: format.rtl,
+                        object_width: (target - prefix_w).min(width),
+                        letter_spacing: 0.,
+                        language: format.language,
+                        run: source.1,
+                    },
+                });
+                runs.push(idx);
+                continue;
+            }
+        }
         let mut prev = None;
-        for (pos, c) in r.text.char_indices() {
+        for (pos, c) in run_text.char_indices() {
             let script = if matches!(c,'\u{600}'..='\u{8ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}')
             {
                 1
@@ -231,6 +334,7 @@ fn lines(
                     size: size.unwrap_or(12.),
                     rtl: format.rtl,
                     object_width: r.picture.as_ref().map_or(0., |i| i.width.min(width)),
+                    letter_spacing: format.letter_spacing,
                     // Each run keeps its own language. The paragraph's is
                     // only the default for runs without one.
                     language: format.language,
@@ -243,13 +347,18 @@ fn lines(
             }
         }
     }
-    // The caret needs a line to stand on beside a floating picture.
-    if text.is_empty() && !gaps.is_empty() && !editing {
+    let has_inline_graphic = p.format.graphics.as_deref().is_some_and(|gs| {
+        gs.iter()
+            .any(|g| matches!(g.placement, GraphicPlacement::Inline))
+    });
+    // The caret needs a line to stand on beside a floating picture or inline VML graphic.
+    if text.is_empty() && (!gaps.is_empty() || has_inline_graphic) && !editing {
         return Ok(vec![]);
     }
     let options = Options {
         first_line_indent: first,
         width,
+        tab_width: default_tab_stop.clamp(1., 4096.),
         max_lines: max_lines.max(1),
         rtl: direction,
         justify: matches!(&*f.align, "justify" | "both" | "distribute"),
@@ -264,28 +373,61 @@ fn lines(
         },
         ..Default::default()
     };
+    let line_origin = start + first;
+    let rel_tabs: Vec<f32> = f
+        .tab_stops
+        .as_deref()
+        .map(|stops| {
+            stops
+                .iter()
+                .filter_map(|&pos| {
+                    let rel = pos - line_origin;
+                    (rel > 0.5).then_some(rel)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut out = vec![];
     let mut page_break = false;
-    let lines = nosos_text::layout(&text, &spans, options).map_err(|error| match error {
-        nosos_text::Error::Font => "no fonts registered",
-        _ => "paragraph limit",
-    })?;
+    let lines = nosos_text::layout_with_tabs(&text, &spans, options, &rel_tabs).map_err(
+        |error| match error {
+            nosos_text::Error::Font => "no fonts registered",
+            _ => "paragraph limit",
+        },
+    )?;
     for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
         }
-        let mut h = 16.;
         let mut size = 0f32;
-        for g in &line.glyphs {
-            let r = &p.runs[g.span.ok_or("missing span")?];
-            size = size.max(g.size);
-            h = f32::max(
-                h,
-                r.picture
-                    .as_ref()
-                    .map_or(g.size * 1.65, |i| i.height * g.advance / i.width + 4.),
-            )
-        }
+        let mut h = if line.glyphs.is_empty() {
+            let empty_size = f.para_mark_size.or(f.size).unwrap_or(12.);
+            let empty_font_name = if !f.para_mark_font.is_empty() {
+                &f.para_mark_font
+            } else if !f.font.is_empty() {
+                &f.font
+            } else {
+                &f.western_font
+            };
+            let m = Font::resolve(empty_font_name, f.bold, f.italic).metrics(empty_size);
+            let nat = m.ascent + m.descent + m.line_gap;
+            if nat > 0. {
+                nat
+            } else {
+                empty_size * 1.2
+            }
+        } else {
+            let nat = line.metrics.ascent + line.metrics.descent + line.metrics.line_gap;
+            let mut h = if nat > 0. { nat } else { 14. };
+            for g in &line.glyphs {
+                let r = &p.runs[g.span.ok_or("missing span")?];
+                size = size.max(g.size);
+                if let Some(i) = r.picture.as_ref().filter(|i| i.width > 0.) {
+                    h = h.max(i.height * g.advance / i.width + 4.);
+                }
+            }
+            h
+        };
         // The first line is set in a box narrowed, or for a hanging indent
         // widened, at its starting edge. Alignment happens inside that box.
         let indent = if out.is_empty() { first } else { 0. };
@@ -305,13 +447,17 @@ fn lines(
         if let Some(spacing) = f.spacing[2] {
             h = if spacing < 0. {
                 h * (-spacing)
+            } else if f.line_rule_at_least {
+                h.max(spacing)
             } else {
                 spacing.max(1.)
             }
         }
-        h = h.max(size * MIN_LEADING);
-        if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
-            h = h.max(line.metrics.ascent + line.metrics.descent);
+        if !line.glyphs.is_empty() {
+            h = h.max(size * MIN_LEADING);
+            if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
+                h = h.max(line.metrics.ascent + line.metrics.descent);
+            }
         }
         let ends = text[line.range.clone()].ends_with('\u{c}');
         if ends {
@@ -393,6 +539,18 @@ struct Pager<'a> {
     clipped: bool,
     behind: Vec<Item>,
     pending: Vec<(Row<'a>, f32)>,
+    /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
+    exclusions: Vec<(f32, f32)>,
+    /// Previous paragraph's style & contextual spacing state for `w:contextualSpacing`.
+    last_style: Option<Arc<str>>,
+    last_contextual: bool,
+    last_after: f32,
+    /// Suppress `w:before` at the top of a page created by natural overflow (as Word does).
+    suppress_before: bool,
+    /// Final page count supplied on a second pass when any `NUMPAGES` field is present.
+    total_pages: Option<usize>,
+    /// `true` if any paragraph, header/footer, table cell, or textbox evaluated a `NUMPAGES` field.
+    saw_numpages: bool,
 }
 impl<'a> Pager<'a> {
     fn flow<'b>(
@@ -402,6 +560,26 @@ impl<'a> Pager<'a> {
         bleed: [f32; 2],
         max_lines: usize,
     ) -> Result<Vec<Row<'b>>> {
+        let editing = self.sources.is_some() && self.block.is_some();
+        let page = (!editing && !self.pages.is_empty()).then_some(self.pages.len());
+        self.flow_with(p, width, bleed, max_lines, editing, page)
+    }
+    fn flow_with<'b>(
+        &mut self,
+        p: &'b Paragraph,
+        width: f32,
+        bleed: [f32; 2],
+        max_lines: usize,
+        editing: bool,
+        page_num: Option<usize>,
+    ) -> Result<Vec<Row<'b>>> {
+        if !editing
+            && p.runs
+                .iter()
+                .any(|r| r.format.field == Some(PageField::NumPages))
+        {
+            self.saw_numpages = true;
+        }
         // Every row costs at least ten units to place, so the rest of the
         // budget bounds the rows worth shaping.
         let max = max_lines.min(BUDGET.saturating_sub(self.budget) / 10 + 1);
@@ -412,8 +590,10 @@ impl<'a> Pager<'a> {
             bleed,
             max,
             self.doc.directed_runs,
-            // Only body text has source positions.
-            self.sources.is_some() && self.block.is_some(),
+            editing,
+            page_num,
+            self.doc.default_tab_stop.unwrap_or(36.),
+            self.total_pages,
         ) {
             Err("paragraph limit") => {
                 self.clipped = true;
@@ -524,10 +704,15 @@ impl<'a> Pager<'a> {
             dx,
         } = row;
         let x = x + dx;
-        let baseline = y + if line.glyphs.iter().any(|g| g.font.is_alexandria()) {
-            (h * 0.69)
-                .min(h - line.metrics.descent)
-                .max(line.metrics.ascent)
+        let baseline = y + if line.metrics.ascent > 0. {
+            let natural = line.metrics.ascent + line.metrics.descent;
+            if h >= natural + line.metrics.line_gap {
+                line.metrics.ascent + line.metrics.line_gap * 0.5
+            } else if h >= natural {
+                line.metrics.ascent + (h - natural) * 0.5
+            } else {
+                (h - line.metrics.descent).max(h * 0.72).min(h)
+            }
         } else {
             h * 0.69
         };
@@ -618,12 +803,19 @@ impl<'a> Pager<'a> {
         let s = self.section;
         self.pages.push(Page {
             truncated: false,
+            truncation: TruncationKind::None,
+            undrawn: false,
             width: s.width,
             height: s.height,
             items: vec![],
             lines: vec![],
             text: String::new(),
         });
+        self.exclusions.clear();
+        self.last_style = None;
+        self.last_contextual = false;
+        self.last_after = 0.;
+        self.suppress_before = false;
         self.bottom = s.height - s.margins[2];
         self.top = s.margins[0];
         self.page_glyphs = 0;
@@ -666,52 +858,112 @@ impl<'a> Pager<'a> {
             for p in anchored {
                 self.floats(p)?;
             }
+            for p in set {
+                self.place_anchored_graphics(p, if header { self.top } else { self.bottom })?;
+            }
             let limit = if header {
                 self.bottom - 44.
             } else {
                 s.height - self.top - 44.
             };
             let limit = (s.height * 0.45).min(limit);
+            let dynamic = set
+                .iter()
+                .any(|p| p.runs.iter().any(|r| r.format.field.is_some()));
             // The flowed rows depend only on these, not on the section, so
             // sections that repeat a header do not shape it again.
             let bleed = self.bleed();
-            let key: Running = (
-                set.as_ptr() as usize,
-                set.len(),
-                self.width.to_bits(),
-                limit.to_bits(),
-                s.rtl,
-                [bleed[0].to_bits(), bleed[1].to_bits()],
-            );
-            if !self.running.contains_key(&key) {
+            let rows = if dynamic {
                 let mut rows = vec![];
                 let mut height = 0.;
                 let mut glyphs = 0;
-                'running: for p in set {
-                    // Shape no more rows than the remaining height can show.
+                'running_dyn: for p in set {
+                    if p.runs.is_empty() && p.format.graphics.is_some() {
+                        continue;
+                    }
                     let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
-                    for row in self.flow(p, self.width, bleed, fit)? {
+                    for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
                         height += row.h;
                         glyphs += row.line.glyphs.len();
                         if height > limit || glyphs > PAGE_GLYPHS / 4 {
                             self.clipped = true;
-                            break 'running;
+                            break 'running_dyn;
                         }
                         rows.push(row);
                     }
                 }
-                self.running.insert(key, rows);
-            }
-            let rows = self.running[&key].clone();
-            if rows.is_empty() {
+                rows
+            } else {
+                let key: Running = (
+                    set.as_ptr() as usize,
+                    set.len(),
+                    self.width.to_bits(),
+                    limit.to_bits(),
+                    s.rtl,
+                    [bleed[0].to_bits(), bleed[1].to_bits()],
+                );
+                if !self.running.contains_key(&key) {
+                    let mut rows = vec![];
+                    let mut height = 0.;
+                    let mut glyphs = 0;
+                    'running: for p in set {
+                        if p.runs.is_empty() && p.format.graphics.is_some() {
+                            continue;
+                        }
+                        // Shape no more rows than the remaining height can show.
+                        let fit = ((limit - height).max(0.) / min_row(p)) as usize + 2;
+                        for row in self.flow_with(p, self.width, bleed, fit, false, Some(page))? {
+                            height += row.h;
+                            glyphs += row.line.glyphs.len();
+                            if height > limit || glyphs > PAGE_GLYPHS / 4 {
+                                self.clipped = true;
+                                break 'running;
+                            }
+                            rows.push(row);
+                        }
+                    }
+                    self.running.insert(key, rows);
+                }
+                self.running[&key].clone()
+            };
+            let inline_graphics: Vec<(&Graphic, f32)> = set
+                .iter()
+                .flat_map(|p| {
+                    let indent = p.format.indent[0].max(0.);
+                    p.format
+                        .graphics
+                        .as_deref()
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                        .map(move |g| (g, indent))
+                })
+                .collect();
+            if rows.is_empty() && inline_graphics.is_empty() {
                 continue;
             }
-            let height = rows.iter().map(|r| r.h).sum::<f32>();
+            let text_height = rows.iter().map(|r| r.h).sum::<f32>();
+            let gfx_height: f32 = inline_graphics.iter().map(|(g, _)| g.height.max(1.)).sum();
+            let height = (text_height + gfx_height).min(limit);
             let mut pos = if header {
-                self.top = self.top.max(height + 12.);
-                8.
+                let start = if self.doc.directed_runs {
+                    s.header_distance.min((self.top - height).max(8.)).max(4.)
+                } else {
+                    8.
+                };
+                self.top = self.top.max(start + height + 4.);
+                start
             } else {
-                let start = s.height - height - 8.;
+                let start = if self.doc.directed_runs {
+                    let at = s.height - s.footer_distance - height;
+                    if at >= self.bottom {
+                        at.min(s.height - height - 4.)
+                    } else {
+                        s.height - height - 8.
+                    }
+                } else {
+                    s.height - height - 8.
+                };
                 self.bottom = self.bottom.min(start - 4.);
                 start
             };
@@ -719,6 +971,11 @@ impl<'a> Pager<'a> {
                 let h = row.h;
                 self.draw(row, self.left, pos)?;
                 pos += h
+            }
+            for (g, indent) in inline_graphics {
+                let gh = g.height.max(1.);
+                self.draw_graphic(g, self.left + indent, pos, false)?;
+                pos += gh;
             }
         }
         self.y = self.top;
@@ -769,7 +1026,8 @@ impl<'a> Pager<'a> {
     }
     fn room(&mut self, h: f32) -> Result<()> {
         if self.y + h > self.bottom && self.y > self.top {
-            self.new_page()?
+            self.new_page()?;
+            self.suppress_before = true;
         }
         Ok(())
     }
@@ -778,7 +1036,8 @@ impl<'a> Pager<'a> {
     /// glyphs that take no room.
     fn crowded(&mut self, glyphs: usize) -> Result<()> {
         if self.placed && self.page_glyphs + glyphs > PAGE_GLYPHS {
-            self.new_page()?
+            self.new_page()?;
+            self.suppress_before = true;
         }
         Ok(())
     }
@@ -793,26 +1052,259 @@ impl<'a> Pager<'a> {
             });
         }
     }
+    fn clear_exclusions(&mut self, h: f32) -> Result<()> {
+        let mut i = 0;
+        while i < self.exclusions.len() {
+            let (top, bottom) = self.exclusions[i];
+            if self.y < bottom - 0.01 && self.y + h > top + 0.01 {
+                let pages = self.pages.len();
+                self.y = bottom;
+                self.room(h)?;
+                if self.pages.len() != pages {
+                    return Ok(());
+                }
+                i = 0;
+                continue;
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+    fn draw_graphic(
+        &mut self,
+        g: &Graphic,
+        origin_x: f32,
+        origin_y: f32,
+        behind: bool,
+    ) -> Result<()> {
+        self.budget += g.paths.len() * 4 + 10;
+        if self.budget > BUDGET {
+            return Err("layout limit");
+        }
+        if g.placeholder.is_some() {
+            let rect = Rect {
+                x: origin_x,
+                y: origin_y,
+                w: g.width.max(12.),
+                h: g.height.max(12.),
+            };
+            self.page().undrawn = true;
+            if behind {
+                self.behind.push(Item::Placeholder(rect));
+            } else {
+                self.page().items.push(Item::Placeholder(rect));
+            }
+        }
+        for vp in &g.paths {
+            let commands = vp
+                .commands
+                .iter()
+                .map(|c| match *c {
+                    PathCommand::MoveTo([x, y]) => {
+                        PathCommand::MoveTo([origin_x + x, origin_y + y])
+                    }
+                    PathCommand::LineTo([x, y]) => {
+                        PathCommand::LineTo([origin_x + x, origin_y + y])
+                    }
+                    PathCommand::CubicTo([x1, y1], [x2, y2], [x3, y3]) => PathCommand::CubicTo(
+                        [origin_x + x1, origin_y + y1],
+                        [origin_x + x2, origin_y + y2],
+                        [origin_x + x3, origin_y + y3],
+                    ),
+                    PathCommand::Close => PathCommand::Close,
+                })
+                .collect();
+            let item = Item::Path {
+                commands,
+                fill: vp.fill,
+                stroke: vp.stroke.clone(),
+            };
+            if behind {
+                self.behind.push(item);
+            } else {
+                self.page().items.push(item);
+            }
+        }
+        let page_num = self.pages.len();
+        for tb in &g.textboxes {
+            let mut ty = origin_y + tb.rect.y;
+            let tx = origin_x + tb.rect.x;
+            let tw = tb.rect.w.max(1.);
+            let max_y = origin_y + tb.rect.y + tb.rect.h.max(1.);
+            for tp in &tb.paragraphs {
+                ty += tp.format.spacing[0].unwrap_or(0.);
+                let rows = self.flow_with(tp, tw, [0.; 2], 64, false, Some(page_num))?;
+                for row in rows {
+                    let rh = row.h;
+                    self.draw(row, tx, ty)?;
+                    ty += rh;
+                    if ty > max_y + rh {
+                        break;
+                    }
+                }
+                ty += tp.format.spacing[1].unwrap_or(0.);
+            }
+        }
+        Ok(())
+    }
+    fn place_anchored_graphics(&mut self, p: &Paragraph, para_y: f32) -> Result<()> {
+        let Some(graphics) = p.format.graphics.as_deref() else {
+            return Ok(());
+        };
+        for g in graphics {
+            if let GraphicPlacement::Anchored {
+                x,
+                y,
+                ref_x,
+                ref_y,
+                wrap,
+                wrap_top,
+                wrap_bottom,
+                behind,
+            } = g.placement
+            {
+                let gx = match ref_x {
+                    AnchorRef::Page => x,
+                    AnchorRef::Margin | AnchorRef::Paragraph => self.left + x,
+                };
+                let gy = match ref_y {
+                    AnchorRef::Page => y,
+                    AnchorRef::Margin => self.section.margins[0] + y,
+                    AnchorRef::Paragraph => para_y + y,
+                };
+                self.draw_graphic(g, gx, gy, behind)?;
+                if wrap == WrapMode::TopAndBottom {
+                    self.exclusions
+                        .push((gy - wrap_top, gy + g.height + wrap_bottom));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn place_inline_graphics(&mut self, p: &Paragraph) -> Result<()> {
+        let Some(graphics) = p.format.graphics.as_deref() else {
+            return Ok(());
+        };
+        for g in graphics {
+            if matches!(g.placement, GraphicPlacement::Inline) {
+                let h = g.height.max(1.);
+                self.clear_exclusions(h)?;
+                self.room(h)?;
+                let gx = self.left + p.format.indent[0].max(0.);
+                let gy = self.y;
+                self.draw_graphic(g, gx, gy, false)?;
+                self.y += h;
+                self.placed = true;
+            }
+        }
+        Ok(())
+    }
     fn paragraph(&mut self, p: &Paragraph) -> Result<()> {
         if p.format.page_break && self.y > self.top {
             self.new_page()?
         }
-        self.y += p.format.spacing[0].unwrap_or(0.);
-        let rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+        let contextual_collapse = self.placed
+            && p.format.contextual_spacing
+            && self.last_contextual
+            && !p.format.style_id.is_empty()
+            && self.last_style.as_deref() == Some(&*p.format.style_id);
+        let before = if contextual_collapse {
+            self.y = (self.y - self.last_after).max(self.top);
+            0.
+        } else if !(self.suppress_before && !self.placed && self.doc.directed_runs) {
+            p.format.spacing[0].unwrap_or(0.)
+        } else {
+            0.
+        };
+        self.suppress_before = false;
+        let mut flowed_page = self.pages.len();
+        let has_page_field = self.sources.is_none()
+            && p.runs
+                .iter()
+                .any(|r| r.format.field == Some(PageField::Page));
+        let mut rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
         self.floats(p)?;
+        let default_after = if self.doc.directed_runs { 0. } else { 6. };
         let n = rows.len();
+        if n == 0 {
+            let para_top = self.y;
+            self.y += before;
+            self.place_anchored_graphics(p, para_top)?;
+            self.place_inline_graphics(p)?;
+            let after = p.format.spacing[1].unwrap_or(0.);
+            self.y += after;
+            self.last_style = Some(p.format.style_id.clone());
+            self.last_contextual = p.format.contextual_spacing;
+            self.last_after = after;
+            if p.format.break_after {
+                self.new_page()?
+            }
+            return Ok(());
+        }
+        // Clear any prior paragraph's topAndBottom exclusion band before applying
+        // this paragraph's spacing-before, as Word does.
+        let first_h = rows[0].h;
+        self.clear_exclusions(first_h)?;
+        let pages_before_space = self.pages.len();
+        let para_top = self.y;
+        self.y += before;
+        let widow = p.format.widow_control.unwrap_or(true);
         if p.format.keep {
             self.room(rows.iter().map(|r| r.h).sum::<f32>() + 26.)?
         }
+        if has_page_field && self.pages.len() != flowed_page {
+            flowed_page = self.pages.len();
+            rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+        }
+        let n = rows.len();
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
-        while let Some(row) = rows.next() {
+        let mut anchored_placed = false;
+        while let Some(mut row) = rows.next() {
             let mut h = row.h;
-            if i == 0 || i + 2 == n {
+            if widow && (i == 0 || i + 2 == n) {
                 h += rows.peek().map_or(0., |r| r.h)
             }
             self.crowded(row.line.glyphs.len())?;
+            self.clear_exclusions(h)?;
             self.room(h)?;
+            if has_page_field && self.pages.len() != flowed_page {
+                flowed_page = self.pages.len();
+                let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                let mut it = reflowed.into_iter().peekable();
+                for _ in 0..i {
+                    it.next();
+                }
+                if let Some(updated) = it.next() {
+                    row = updated;
+                    rows = it;
+                }
+            }
+            if !anchored_placed {
+                let anchor_y = if self.pages.len() == pages_before_space {
+                    para_top
+                } else {
+                    self.y
+                };
+                self.place_anchored_graphics(p, anchor_y)?;
+                anchored_placed = true;
+                // Re-check exclusions so text of the same paragraph clears any
+                // topAndBottom drawing it owns itself.
+                self.clear_exclusions(row.h)?;
+                self.room(row.h)?;
+                if has_page_field && self.pages.len() != flowed_page {
+                    flowed_page = self.pages.len();
+                    let reflowed = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+                    let mut it = reflowed.into_iter().peekable();
+                    for _ in 0..i {
+                        it.next();
+                    }
+                    if let Some(updated) = it.next() {
+                        row = updated;
+                        rows = it;
+                    }
+                }
+            }
             self.reserve_notes(&row)?;
             let y = self.y;
             self.y += row.h;
@@ -821,21 +1313,39 @@ impl<'a> Pager<'a> {
             self.placed = true;
             i += 1
         }
-        self.y += p.format.spacing[1].unwrap_or(6.);
+        self.place_inline_graphics(p)?;
+        let after = p.format.spacing[1].unwrap_or(default_after);
+        self.y += after;
+        self.last_style = Some(p.format.style_id.clone());
+        self.last_contextual = p.format.contextual_spacing;
+        self.last_after = after;
         if p.format.break_after {
             self.new_page()?
         }
         Ok(())
     }
     fn table(&mut self, rows: &[Vec<Cell>]) -> Result<()> {
+        self.last_style = None;
+        self.last_contextual = false;
+        self.last_after = 0.;
         for (ri, cells) in rows.iter().enumerate() {
             let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
             let Some(first) = cells.first() else { continue };
-            let table = first
+            let tbl_left = self.left + first.table_indent;
+            let avail_w = (self.width - first.table_indent.max(0.)).max(1.);
+            let explicit_table = first
                 .table_width
-                .or_else(|| first.table_fraction.map(|x| x * self.width))
-                .unwrap_or(self.width)
-                .clamp(1., self.width);
+                .or_else(|| first.table_fraction.map(|x| x * avail_w));
+            let fixed_prelim = |c: &Cell| c.width;
+            let fixed_sum = cells.iter().filter_map(fixed_prelim).sum::<f32>();
+            let table = if let Some(tw) = explicit_table {
+                tw.clamp(1., avail_w)
+            } else if first.auto_width && fixed_sum > 0. && cells.iter().all(|c| c.width.is_some())
+            {
+                fixed_sum.clamp(1., avail_w)
+            } else {
+                avail_w
+            };
             let fixed = |c: &Cell| c.relative_width.map(|x| table * x).or(c.width);
             let occupied = cells.iter().filter_map(fixed).sum::<f32>();
             let auto = cells
@@ -860,20 +1370,51 @@ impl<'a> Pager<'a> {
             if self.budget > BUDGET {
                 return Err("table limit");
             }
+            let mut flowed_page = self.pages.len();
+            let row_has_page_field = self.sources.is_none()
+                && cells.iter().any(|c| {
+                    c.paragraphs.iter().any(|p| {
+                        p.runs
+                            .iter()
+                            .any(|r| r.format.field == Some(PageField::Page))
+                    })
+                });
             let mut parts = vec![];
             let mut pending = 0;
-            let mut x = self.left;
+            let mut x = tbl_left;
             for (ci, c) in cells.iter().enumerate() {
                 let w = table * natural(c) / total;
+                let [mar_top, mar_right, mar_bottom, mar_left] =
+                    c.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                let pad_x = mar_left + mar_right;
                 let mut content = vec![];
                 for (pi, p) in c.paragraphs.iter().enumerate() {
-                    let rows = self.flow(p, (w - 10.).max(1.), [0.; 2], usize::MAX)?;
+                    let rows = self.flow(p, (w - pad_x).max(1.), [0.; 2], usize::MAX)?;
                     self.floats(p)?;
                     pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
                     if pending + self.budget > BUDGET {
                         return Err("table content limit");
                     }
-                    content.extend(rows.into_iter().map(|r| (r, ci, pi)))
+                    let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
+                    if rows.is_empty() && !graphics.is_empty() {
+                        let inline_h: f32 = graphics
+                            .iter()
+                            .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                            .map(|g| g.height.max(1.))
+                            .sum();
+                        content.push((None, ci, pi, graphics, inline_h));
+                    } else {
+                        let last_idx = rows.len().saturating_sub(1);
+                        for (idx, r) in rows.into_iter().enumerate() {
+                            let attached = if idx == last_idx { graphics } else { &[] };
+                            let inline_h: f32 = attached
+                                .iter()
+                                .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                .map(|g| g.height.max(1.))
+                                .sum();
+                            content.push((Some(r), ci, pi, attached, inline_h));
+                        }
+                    }
                 }
                 parts.push((
                     if c.mirrored {
@@ -883,49 +1424,122 @@ impl<'a> Pager<'a> {
                     },
                     w,
                     c,
+                    [mar_top, mar_right, mar_bottom, mar_left],
                     content.into_iter().peekable(),
+                    ci,
+                    0usize,
                 ));
                 x += w;
             }
-            let mut first = true;
+            let row_height = first.row_height;
+            let mut first_visual = true;
+            let mut row_used = 0f32;
             loop {
                 self.budget += parts.len() * 5;
                 if self.budget > BUDGET {
                     return Err("table limit");
                 }
-                let h = parts
+                let mut h = parts
                     .iter_mut()
-                    .filter_map(|(_, _, _, it)| it.peek().map(|r| r.0.h))
-                    .fold(16., f32::max)
-                    + 6.;
-                if parts
-                    .iter_mut()
-                    .any(|p| p.3.peek().is_some_and(|r| r.0.page_break))
-                {
+                    .filter_map(|(_, _, _, mar, it, _, _)| {
+                        it.peek().map(|r| {
+                            let pad_y = if first_visual { mar[0] + mar[2] } else { 0. };
+                            r.0.as_ref().map_or(0., |row| row.h) + r.4 + pad_y
+                        })
+                    })
+                    .fold(0f32, f32::max);
+                if h == 0. {
+                    let mar = first.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                    h = 14. + mar[0] + mar[2];
+                }
+                let is_last_visual = parts.iter_mut().all(|p| p.4.len() <= 1);
+                if let (true, Some((rh, exact))) = (is_last_visual, row_height) {
+                    let rem = (rh - row_used).max(1.);
+                    if exact && first_visual {
+                        h = rh;
+                    } else {
+                        h = h.max(rem);
+                    }
+                }
+                if parts.iter_mut().any(|p| {
+                    p.4.peek()
+                        .is_some_and(|r| r.0.as_ref().is_some_and(|row| row.page_break))
+                }) {
                     self.new_page()?
                 }
                 let glyphs = parts
                     .iter_mut()
-                    .filter_map(|p| p.3.peek().map(|r| r.0.line.glyphs.len()))
+                    .filter_map(|p| {
+                        p.4.peek()
+                            .and_then(|e| e.0.as_ref())
+                            .map(|r| r.line.glyphs.len())
+                    })
                     .sum();
                 self.crowded(glyphs)?;
+                self.clear_exclusions(h)?;
                 self.room(h)?;
+                if row_has_page_field && self.pages.len() != flowed_page {
+                    flowed_page = self.pages.len();
+                    for (_, w, c, mar, it, ci, consumed) in &mut parts {
+                        let cell_has_page = c.paragraphs.iter().any(|p| {
+                            p.runs
+                                .iter()
+                                .any(|r| r.format.field == Some(PageField::Page))
+                        });
+                        if !cell_has_page {
+                            continue;
+                        }
+                        let mut content = vec![];
+                        for (pi, p) in c.paragraphs.iter().enumerate() {
+                            let rows =
+                                self.flow(p, (*w - mar[1] - mar[3]).max(1.), [0.; 2], usize::MAX)?;
+                            let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
+                            if rows.is_empty() && !graphics.is_empty() {
+                                let inline_h: f32 = graphics
+                                    .iter()
+                                    .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                    .map(|g| g.height.max(1.))
+                                    .sum();
+                                content.push((None, *ci, pi, graphics, inline_h));
+                            } else {
+                                let last_idx = rows.len().saturating_sub(1);
+                                for (idx, r) in rows.into_iter().enumerate() {
+                                    let attached = if idx == last_idx { graphics } else { &[] };
+                                    let inline_h: f32 = attached
+                                        .iter()
+                                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                                        .map(|g| g.height.max(1.))
+                                        .sum();
+                                    content.push((Some(r), *ci, pi, attached, inline_h));
+                                }
+                            }
+                        }
+                        let mut next_it = content.into_iter().peekable();
+                        for _ in 0..*consumed {
+                            next_it.next();
+                        }
+                        *it = next_it;
+                    }
+                }
                 for part in &mut parts {
-                    if let Some((row, _, _)) = part.3.peek() {
+                    if let Some((Some(row), _, _, _, _)) = part.4.peek() {
                         self.reserve_notes(row)?
                     }
                 }
                 let y = self.y;
-                for (x, w, c, it) in &mut parts {
+                for (x, w, c, mar, it, _, consumed) in &mut parts {
                     let (x, w) = (*x, *w);
-                    let row = it.next();
+                    let entry = it.next();
+                    if entry.is_some() {
+                        *consumed += 1;
+                    }
                     let last = it.peek().is_none();
                     let page = self.page();
                     if let Some(fill) = c.fill {
                         page.items.push(Item::Rect(Rect { x, y, w, h }, fill))
                     }
                     for (i, enabled, a, b) in [
-                        (0, first && !c.continuation, [x, y], [x + w, y]),
+                        (0, first_visual && !c.continuation, [x, y], [x + w, y]),
                         (1, true, [x + w, y], [x + w, y + h]),
                         (2, last && !c.continues, [x, y + h], [x + w, y + h]),
                         (3, true, [x, y], [x, y + h]),
@@ -934,20 +1548,57 @@ impl<'a> Pager<'a> {
                             page.items.push(Item::Line(a, b, color))
                         }
                     }
-                    if let Some((r, ci, pi)) = row {
-                        self.draw(r, x + 5., y + 3.)?;
-                        self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
+                    if let Some((row, ci, pi, graphics, _)) = entry {
+                        let top = y + if first_visual { mar[0] } else { 0. };
+                        let mut gy = top;
+                        if let Some(r) = row {
+                            let rh = r.h;
+                            self.draw(r, x + mar[3], gy)?;
+                            self.record(Some((ri, ci, pi, Rect { x, y, w, h })));
+                            gy += rh;
+                        }
+                        for g in graphics {
+                            match g.placement {
+                                GraphicPlacement::Inline => {
+                                    self.draw_graphic(g, x + mar[3], gy, false)?;
+                                    gy += g.height.max(1.);
+                                }
+                                GraphicPlacement::Anchored {
+                                    x: ax,
+                                    y: ay,
+                                    ref_x,
+                                    ref_y,
+                                    behind,
+                                    ..
+                                } => {
+                                    let gx = match ref_x {
+                                        AnchorRef::Page => ax,
+                                        AnchorRef::Margin => self.left + ax,
+                                        AnchorRef::Paragraph => x + mar[3] + ax,
+                                    };
+                                    let anchor_y = match ref_y {
+                                        AnchorRef::Page => ay,
+                                        AnchorRef::Margin => self.section.margins[0] + ay,
+                                        AnchorRef::Paragraph => top + ay,
+                                    };
+                                    self.draw_graphic(g, gx, anchor_y, behind)?;
+                                }
+                            }
+                        }
                     }
                 }
-                first = false;
+                first_visual = false;
                 self.placed = true;
                 self.y += h;
-                if parts.iter_mut().all(|p| p.3.peek().is_none()) {
+                row_used += h;
+                if parts.iter_mut().all(|p| p.4.peek().is_none()) {
                     break;
                 }
             }
         }
-        self.y += 6.;
+        if !self.doc.directed_runs {
+            self.y += 6.;
+        }
         Ok(())
     }
 }
@@ -961,6 +1612,25 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
 }
 
 fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)> {
+    let (pages, sources, saw_numpages) = paginate_once(doc, editing, None)?;
+    if !editing && saw_numpages {
+        let n1 = pages.len();
+        let (pages2, sources2, _) = paginate_once(doc, editing, Some(n1))?;
+        if pages2.len() != n1 {
+            let n2 = pages2.len();
+            let (pages3, sources3, _) = paginate_once(doc, editing, Some(n2))?;
+            return Ok((pages3, sources3));
+        }
+        return Ok((pages2, sources2));
+    }
+    Ok((pages, sources))
+}
+
+fn paginate_once(
+    doc: &Document,
+    editing: bool,
+    total_pages: Option<usize>,
+) -> Result<(Vec<Page>, Vec<BodyLine>, bool)> {
     let mut notes = std::collections::HashMap::<String, Vec<&Paragraph>>::new();
     for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
         let key = p
@@ -994,6 +1664,13 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         clipped: false,
         pending: vec![],
         behind: vec![],
+        exclusions: vec![],
+        last_style: None,
+        last_contextual: false,
+        last_after: 0.,
+        suppress_before: false,
+        total_pages,
+        saw_numpages: false,
     };
     let mut start = 0;
     let result = (|| -> Result<()> {
@@ -1019,8 +1696,12 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
             pager.section = s;
             pager.width = width;
             pager.left = left;
-            pager.first_page = pager.pages.len();
-            pager.new_page()?;
+            if s.continuous && !pager.pages.is_empty() {
+                pager.bottom = s.height - bottom;
+            } else {
+                pager.first_page = pager.pages.len();
+                pager.new_page()?;
+            }
             for (index, block) in doc
                 .blocks
                 .get(start..end)
@@ -1048,77 +1729,32 @@ fn paginate(doc: &Document, editing: bool) -> Result<(Vec<Page>, Vec<BodyLine>)>
         }
         pager.finish()
     })();
-    let truncated = match result {
-        // An editor says itself that objects are left out of the view.
-        Ok(()) => {
-            pager.clipped
-                || if editing {
-                    doc.incomplete()
-                } else {
-                    doc.truncated
-                }
-        }
-        Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => true,
-        Err(e) => return Err(e),
-    };
-    if truncated {
-        let f = Format {
-            bold: true,
-            color: Some([132, 42, 10]),
-            size: Some(11.),
-            ..Default::default()
-        };
-        let notice = Paragraph {
-            format: Format::default(),
-            runs: vec![Run {
-                format: f,
-                text: "Display limit reached · بلغ العرض حدّ الأمان".into(),
-                picture: None,
-            }],
-        };
-        pager.budget = 0;
-        pager.pages.reverse();
-        let page = pager.page();
-        page.truncated = true;
-        let y = 0.;
-        // Add a banner above the page, keeping text, links and hit geometry together.
-        page.height += 24.;
-        for item in &mut page.items {
-            match item {
-                Item::Glyphs { origin, .. } => origin[1] += 24.,
-                Item::Line(a, b, _) => {
-                    a[1] += 24.;
-                    b[1] += 24.
-                }
-                Item::Rect(r, _) | Item::Highlight(r, _) | Item::Image(r, _) | Item::Link(r, _) => {
-                    r.y += 24.
-                }
+    let truncation = match result {
+        // Keep three cases distinct: an incomplete file read (blocks saving),
+        // an early layout stop after page N, and a local omission (e.g. a tall
+        // header or footnote clipped while every page is still shown).
+        Ok(()) if doc.truncated => TruncationKind::IncompleteRead,
+        Ok(()) if pager.clipped => TruncationKind::LocalOmission,
+        Ok(()) => TruncationKind::None,
+        Err(e) if e.ends_with("limit") && !pager.pages.is_empty() => {
+            if doc.truncated {
+                TruncationKind::IncompleteRead
+            } else {
+                TruncationKind::LayoutStopped
             }
         }
-        for l in &mut page.lines {
-            l.bounds.y += 24.;
-        }
-        page.items.push(Item::Rect(
-            Rect {
-                x: 0.,
-                y,
-                w: page.width,
-                h: 24.,
-            },
-            [255, 232, 196],
-        ));
-        for row in lines(
-            &notice,
-            400.,
-            Some(false),
-            [0.; 2],
-            usize::MAX,
-            false,
-            false,
-        )? {
-            pager.draw(row, 8., y + 1.)?
-        }
-        pager.pages.reverse();
+        Err(e) => return Err(e),
+    };
+    if let (true, Some(first)) = (truncation != TruncationKind::None, pager.pages.first_mut()) {
+        first.truncated = true;
+        first.truncation = truncation;
     }
-    Ok((pager.pages, pager.sources.unwrap_or_default()))
+    if let (true, Some(first)) = (doc.undrawn, pager.pages.first_mut()) {
+        first.undrawn = true;
+    }
+    Ok((
+        pager.pages,
+        pager.sources.unwrap_or_default(),
+        pager.saw_numpages,
+    ))
 }

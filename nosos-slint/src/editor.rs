@@ -176,7 +176,7 @@ pub struct EditorController {
     typing: Option<Format>,
     history: HashMap<u64, Cursor>,
     zoom: i32,
-    frame: Option<(u64, usize, i32, i32)>,
+    frame: Option<(u64, usize, i32, i32, f32)>,
     partial: bool,
     clipboard: Option<arboard::Clipboard>,
     /// What the file being edited held when it was read or written last. A
@@ -224,6 +224,12 @@ const SIGN_FIRST: &str = "an edit removes the signature";
 const SIGNATURE_REMOVED: &str = "the signature was removed";
 /// Word's "Restrict editing" is on.
 const RESTRICTED: &str = "editing is restricted";
+/// Some objects in the document could not be drawn, while text is intact.
+const UNDRAWN: &str = "some objects are not shown";
+/// Layout did not complete for all content.
+const INCOMPLETE_LAYOUT: &str = "incomplete layout";
+/// Part of the page in view could not be rasterized within budget.
+const PARTIAL_RENDER: &str = "partial render";
 
 fn untitled(arabic: bool) -> &'static str {
     if arabic {
@@ -266,8 +272,16 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Couldn't save the author name. Tracked changes will still show the previous name.",
         ),
         "some objects are not shown" => (
-            "في المستند عناصر لا تظهر هنا، مثل المخططات والأشكال. تبقى في الملف عند الحفظ.",
-            "Some objects, such as charts and shapes, are not shown here. They stay in the file when you save.",
+            "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
+            "Some objects couldn't be shown here. They stay in the file when you save.",
+        ),
+        INCOMPLETE_LAYOUT => (
+            "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
+            "This document couldn't be laid out in full. Your file hasn't been changed.",
+        ),
+        PARTIAL_RENDER => (
+            nosos_render::PARTIAL_NOTICE[1],
+            nosos_render::PARTIAL_NOTICE[0],
         ),
         nosos_core::edit::PART_OF_LINKED_FIELD => (
             "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
@@ -341,12 +355,33 @@ fn model<T: 'static + Clone>(items: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(items)).into()
 }
 
-fn render(page: &Page, scale: f32, dark: i32) -> Result<(Image, bool)> {
-    let k = super::job(0, page, scale, false).scale;
-    let rendered = super::display(page, k, &AtomicBool::new(false), dark)?;
+fn render(page: &Page, scale: f32, dpr: f32, dark: i32) -> Result<(Image, bool)> {
+    // job caps the raster at 15 million pixels and 8000 pixels per side.
+    // If the extra detail exhausts a drawing budget, retry at the original zoom.
+    let base = super::job(0, page, scale, false).scale;
+    let target = super::job(0, page, scale * dpr, false).scale.max(base);
+    let draw = |k| super::display(page, k, &AtomicBool::new(false), dark);
+    let rendered = if target > base {
+        draw(target).ok().filter(|frame| !frame.partial)
+    } else {
+        None
+    };
+    let rendered = match rendered {
+        Some(frame) => frame,
+        None => draw(base)?,
+    };
     let map = rendered.pixmap;
     let pixels = super::Pixels::clone_from_slice(map.data(), map.width(), map.height());
     Ok((Image::from_rgba8_premultiplied(pixels), rendered.partial))
+}
+
+fn layout_stopped(pages: &[Page]) -> bool {
+    pages.iter().any(|p| {
+        matches!(
+            p.truncation,
+            nosos_core::TruncationKind::LayoutStopped | nosos_core::TruncationKind::IncompleteRead
+        )
+    })
 }
 
 impl EditorController {
@@ -354,7 +389,7 @@ impl EditorController {
         super::document_fonts()?;
         edit.ensure_editable()?;
         let (pages, lines) = layout_for_editing(edit.document())?;
-        if pages.iter().any(|p| p.truncated) {
+        if layout_stopped(&pages) {
             return Err("cannot edit incomplete layout");
         }
         let open_document_path = Arc::new(Mutex::new(source.clone()));
@@ -558,7 +593,7 @@ impl EditorController {
         let mut edit = EditSession::open(&bytes).map_err(|_| ERROR)?;
         edit.ensure_editable().map_err(|_| ERROR)?;
         let (pages, lines) = layout_for_editing(edit.document())?;
-        if pages.iter().any(|p| p.truncated) || lines.is_empty() {
+        if layout_stopped(&pages) || lines.is_empty() {
             return Err(ERROR);
         }
         edit.mark_unsaved();
@@ -696,16 +731,21 @@ impl EditorController {
                 if cmd == "paper-preview" {
                     if let Some(old) = editor.frame {
                         let mode = ui.global::<crate::PageView>().get_active();
-                        let key = (old.0, old.1, old.2, mode);
+                        let key = (old.0, old.1, old.2, mode, ui.window().scale_factor());
                         if key != old {
                             let cached = previous.take().filter(|(k, _)| *k == key);
                             let next = cached.map(|(_, image)| image).or_else(|| {
-                                render(editor.pages.get(old.1)?, old.2 as f32 * 0.0124, mode)
+                                render(editor.pages.get(old.1)?, old.2 as f32 * 0.0124, key.4, mode)
                                     .ok()
                                     .map(|v| v.0)
                             });
                             if let Some(image) = next {
-                                previous.replace(Some((old, ui.get_paper())));
+                                // Only retain a second palette at the same DPI, up to 16 MiB.
+                                let paper = ui.get_paper();
+                                let size = paper.size();
+                                if old.4 == key.4 && size.width * size.height <= 4 * 1024 * 1024 {
+                                    previous.replace(Some((old, paper)));
+                                }
                                 ui.set_paper(image);
                                 editor.frame = Some(key);
                             }
@@ -788,7 +828,8 @@ impl EditorController {
                 .ok()
                 .and_then(|e| {
                     let page = e.pages.get(i as usize)?;
-                    let (image, partial) = render(page, 132. / page.width, mode).ok()?;
+                    let dpr = viewer.upgrade()?.window().scale_factor();
+                    let (image, partial) = render(page, 132. / page.width, dpr, mode).ok()?;
                     (!partial).then_some(image)
                 })
                 .unwrap_or_default()
@@ -852,7 +893,7 @@ impl EditorController {
                 return Err(SIGN_FIRST);
             }
             let (pages, lines) = layout_for_editing(self.edit.document())?;
-            if pages.iter().any(|p| p.truncated) || !lines.iter().any(|s| self.cursor.matches(s)) {
+            if layout_stopped(&pages) || !lines.iter().any(|s| self.cursor.matches(s)) {
                 return Err("Edit exceeds layout limits. The document is unchanged.");
             }
             self.pages = pages;
@@ -1763,7 +1804,7 @@ impl EditorController {
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         let range = self.cursor.range;
         let pos = range.focus;
-        if cmd != "refresh" {
+        if !matches!(cmd, "refresh" | "language") {
             self.hint = None;
         }
         match cmd {
@@ -2027,9 +2068,9 @@ impl EditorController {
             );
         }
         let warning = if self.pages.iter().any(|p| p.truncated) || self.lines.is_empty() {
-            Some("Incomplete layout · تراجع عن آخر تعديل")
+            Some(INCOMPLETE_LAYOUT)
         } else if self.partial {
-            Some("Partial render · العرض غير مكتمل")
+            Some(PARTIAL_RENDER)
         } else {
             None
         };
@@ -2046,6 +2087,25 @@ impl EditorController {
         let message = match message {
             NO_COPY => {
                 told = self.no_copy(ar);
+                told.as_str()
+            }
+            UNDRAWN => {
+                told = super::undrawn_notice(&self.edit.document().undrawn_counts, true, ar);
+                told.as_str()
+            }
+            INCOMPLETE_LAYOUT => {
+                let kind = if self.edit.document().truncated {
+                    nosos_core::TruncationKind::IncompleteRead
+                } else if self
+                    .pages
+                    .iter()
+                    .any(|p| p.truncation == nosos_core::TruncationKind::LayoutStopped)
+                {
+                    nosos_core::TruncationKind::LayoutStopped
+                } else {
+                    nosos_core::TruncationKind::LocalOmission
+                };
+                told = super::truncation_notice(kind, self.pages.len(), ar);
                 told.as_str()
             }
             store::STRANDED_ERROR => {
@@ -2104,13 +2164,10 @@ impl EditorController {
             src.page,
             self.zoom,
             ui.global::<crate::PageView>().get_active(),
+            ui.window().scale_factor(),
         );
         if self.frame != Some(key) {
-            let (image, partial) = render(
-                page,
-                self.zoom as f32 * 0.0124,
-                ui.global::<crate::PageView>().get_active(),
-            )?;
+            let (image, partial) = render(page, self.zoom as f32 * 0.0124, key.4, key.3)?;
             self.partial = partial;
             ui.set_paper(image);
             if self.frame.is_none_or(|old| old.0 != key.0) {
@@ -2241,6 +2298,38 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn largest_page_stays_complete_at_maximum_zoom_on_a_triple_density_screen() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::default(), "Large page", None, false)
+            .unwrap();
+        let mut doc = edit.document().clone();
+        doc.section.width = 2400.;
+        doc.section.height = 2400.;
+        let editor = EditorController::new(EditSession::from_document(doc), None).unwrap();
+        let page = &editor.pages[0];
+        assert_eq!((page.width, page.height), (2400., 2400.));
+        let zoom = 250. * 0.0124;
+        let (base, partial) = render(page, zoom, 1., 0).unwrap();
+        assert!(!partial);
+        let size = base.size();
+        drop(base);
+        let (dense, partial) = render(page, zoom, 3., 0).unwrap();
+        assert!(!partial);
+        assert_eq!(dense.size(), size);
+        drop(dense);
+        let thumb = |dpr| {
+            render(page, 132. / page.width, dpr, 0)
+                .unwrap()
+                .0
+                .size()
+                .width
+        };
+        let small = thumb(1.);
+        assert!(thumb(3.) > small);
+        assert_eq!(thumb(1.), small);
+    }
 
     #[test]
     fn only_mail_programs_and_archives_hand_out_passing_copies() {

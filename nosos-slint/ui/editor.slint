@@ -214,6 +214,8 @@ export component DocumentEditor inherits Rectangle {
     in property <color> page-color: white;
     in property <color> page-ink: #080808;
     in property <color> page-selection: #2686eb40;
+    private property <float> dpr: 1px / 1phx;
+    changed dpr => { root.command("paper-preview",""); }
     changed paper-mode => { root.command("paper-preview",""); }
     pure callback thumbnail(int,bool,int) -> image;
     background: Tokens.panel;
@@ -637,7 +639,7 @@ export component DocumentEditor inherits Rectangle {
                         Rectangle {
                             x: 33px; y: 3px; width: 138px; height: 184px; border-radius: 8px;
                             border-width: 1.5px; border-color: i == root.state.page ? root.p.accent : root.p.inner;
-                            Image { x: 4px; y: 4px; width: 130px; height: 176px; image-fit: contain; source: root.thumbnail(i,root.paper-mode > 0,root.state.version + root.paper-mode); }
+                            Image { x: 4px; y: 4px; width: 130px; height: 176px; image-fit: contain; source: root.thumbnail(i,root.paper-mode > 0,root.state.version + root.paper-mode + round(root.dpr * 100)); }
                         }
                         Text { y: 188px; height: 22px; color: root.p.muted; font-size: 11.5px; text: i+1; horizontal-alignment: center; }
                         TouchArea { clicked => { root.dispatch("page",i + ""); } }
