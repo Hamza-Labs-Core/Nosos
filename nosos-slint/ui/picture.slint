@@ -2,6 +2,7 @@
 // The frame and the tools of the picture that is chosen.
 import { Tokens, IconButton, EditIcons } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
 
 export struct PictureState {
     shown: bool,
@@ -108,7 +109,7 @@ export component PictureBar inherits Rectangle {
             private property <string> now: root.picture.width;
             // Typing cuts the field off from the picture.
             changed now => { field.text = self.now; }
-            field := TextInput {
+            field := Field {
                 x: root.ar ? 26px : 8px; width: 32px; enabled: root.enabled;
                 text: root.picture.width; font-size: 12.5px; color: Tokens.ink; single-line: true;
                 vertical-alignment: center; horizontal-alignment: root.ar ? right : left;

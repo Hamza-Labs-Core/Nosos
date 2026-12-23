@@ -98,10 +98,10 @@ impl Open {
     }
 }
 
-/// Whether the page numbers of a header are in Arabic digits, if it has any.
-fn arabic_fields(doc: &Document) -> Option<bool> {
-    nosos_core::edit::paragraphs(doc)
-        .iter()
+/// Whether the page numbers in these paragraphs are in Arabic digits, if there
+/// are any.
+fn arabic_fields<'a>(paragraphs: impl Iterator<Item = &'a Paragraph>) -> Option<bool> {
+    paragraphs
         .flat_map(|p| &p.runs)
         .find(|r| r.format.field.is_some())
         .map(|r| r.text.chars().any(|c| matches!(c, '٠'..='٩' | '۰'..='۹')))
@@ -400,9 +400,15 @@ impl EditorController {
         }
     }
 
+    /// The digits of page numbers: those of the open header, those the user
+    /// chose, those the file uses in its other headers, or else 123, in Arabic
+    /// documents too.
     fn arabic_digits(&self) -> bool {
-        let used = || arabic_fields(self.edit.document()).filter(|_| self.in_margin());
-        used().or(self.margins.arabic).unwrap_or(false)
+        let open = nosos_core::edit::paragraphs(self.edit.document());
+        let open = arabic_fields(open.iter()).filter(|_| self.in_margin());
+        open.or(self.margins.arabic)
+            .or_else(|| arabic_fields(self.body().document().running.values().flatten()))
+            .unwrap_or(false)
     }
 
     /// Put the number of the page, or how many there are, at the caret of the
@@ -649,6 +655,34 @@ mod tests {
         assert_eq!([read.width, read.height], PAPERS[1]);
         form.top = "wide".into();
         assert_eq!(read_form(&form, &setup), Err(BAD_LENGTH));
+    }
+
+    #[test]
+    fn page_numbers_are_123_until_arabic_digits_are_chosen_or_used() {
+        let open = |edit: EditSession| {
+            let mut editor = EditorController::new(edit, None).unwrap();
+            editor.open_margin(0, false).unwrap();
+            editor
+        };
+        // An Arabic document starts with 123 as well.
+        for rtl in [false, true] {
+            let mut editor = open(EditSession::new_blank(rtl));
+            assert!(!editor.arabic_digits());
+            editor.put_number(PageField::Page).unwrap();
+            assert_eq!(editor.edit.paragraph_text(0).unwrap(), "1");
+            assert!(!editor.arabic_digits());
+        }
+        // A file that uses the others goes on with them in its other headers.
+        for arabic in [false, true] {
+            let mut editor = open(EditSession::new_blank(true));
+            editor.margins.arabic = Some(arabic);
+            editor.put_number(PageField::Page).unwrap();
+            editor.close_margin().unwrap();
+            let bytes = write_docx(editor.edit.document()).unwrap();
+            let mut editor = open(EditSession::open(&bytes).unwrap());
+            editor.open_margin(0, true).unwrap();
+            assert_eq!(editor.arabic_digits(), arabic);
+        }
     }
 
     #[test]

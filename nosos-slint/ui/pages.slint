@@ -2,6 +2,7 @@
 // Headers and footers that are open on the page, and the page setup.
 import { Tokens, IconButton, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
 
 // The header or footer that is open.
 export struct MarginState {
@@ -145,7 +146,7 @@ component Length inherits Rectangle {
     Rectangle {
         y: 20px; height: 32px; border-radius: 6px; border-width: 1px; background: Tokens.base;
         border-color: input.has-focus ? Tokens.accent : Tokens.border-control;
-        input := TextInput {
+        input := Field {
             x: Tokens.rtl ? 30px : 9px; width: parent.width - 39px; enabled: root.enabled;
             color: Tokens.ink; font-size: 12.5px; single-line: true; vertical-alignment: center;
             horizontal-alignment: Tokens.rtl ? right : left;
