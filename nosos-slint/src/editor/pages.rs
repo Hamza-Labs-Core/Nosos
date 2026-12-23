@@ -734,7 +734,7 @@ mod tests {
         assert_eq!(editor.body_cursor().range, caret);
         let ui = EditorWindow::new().unwrap();
         let editor = Rc::new(RefCell::new(editor));
-        let guards = EditorController::guards(&editor, &ui, Default::default());
+        let guards = EditorController::guards(&editor, &ui);
         assert!((guards.has_unsaved_changes)());
     }
 }
