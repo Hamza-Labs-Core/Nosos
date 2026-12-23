@@ -496,3 +496,91 @@ fn a_new_header_runs_the_way_the_text_does() {
     let header = part(&save(&edit), &name);
     assert!(header.contains("<w:bidi/>"), "{header}");
 }
+
+/// The report with some parts replaced.
+fn with_parts(parts: &[(&str, String)]) -> Vec<u8> {
+    let bytes = report();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let name = file.name().to_owned();
+        let mut data = String::new();
+        file.read_to_string(&mut data).unwrap();
+        if let Some((_, new)) = parts.iter().find(|(part, _)| *part == name) {
+            data = new.clone()
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(data.as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+fn story(tag: &str, inner: &str) -> String {
+    format!(r#"<w:{tag} xmlns:w="{W}" xmlns:r="{R}">{inner}</w:{tag}>"#)
+}
+
+/// B1. A Word page number in an inline content control.
+#[test]
+fn a_page_number_in_a_content_control_does_not_block_saving() {
+    let footer = r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:sdt><w:sdtPr><w:id w:val="5"/><w:docPartObj><w:docPartGallery w:val="Page Numbers (Bottom of Page)"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let bytes = with_parts(&[("word/footer1.xml", story("ftr", footer))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    // `change` opens it as page 3; the file has 7.
+    let name = change(&mut edit, at(0, false, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 0), "Draft ", None, false)
+            .unwrap();
+    });
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let read = EditSession::open(&saved.unwrap()).unwrap();
+    assert!(text(&read, &name).starts_with("Draft Page "));
+}
+
+/// B2. A header table with a cell-level content control, as in Word's galleries.
+#[test]
+fn a_header_table_with_a_cell_in_a_content_control_can_be_edited() {
+    let header = r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Company</w:t></w:r></w:p></w:tc><w:sdt><w:sdtPr><w:alias w:val="Title"/><w:text/></w:sdtPr><w:sdtContent><w:tc><w:p><w:r><w:t>Annual title</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt></w:tr></w:tbl><w:p><w:r><w:t>Below</w:t></w:r></w:p>"#;
+    let bytes = with_parts(&[("word/header1.xml", story("hdr", header))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(1, 0), "Text ", None, false)
+            .unwrap();
+    });
+    assert!(
+        text(&edit, &name).contains("Annual title"),
+        "still shown after the edit"
+    );
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    assert!(part(&saved.unwrap(), &name).contains("Annual title"));
+}
+
+/// B3a. "From here on" in text that follows a page break in its own paragraph.
+#[test]
+fn a_section_can_start_after_a_page_break_in_a_paragraph() {
+    let body = r#"<w:body><w:p><w:r><w:t>One</w:t></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r><w:r><w:t>Chapter 2</w:t></w:r></w:p><w:sectPr/></w:body>"#;
+    let bytes = with_parts(&[("word/document.xml", story("document", body))]);
+    let mut edit = EditSession::open(&bytes).unwrap();
+    // Blocks: "One", the break, "Chapter 2".
+    assert_eq!(edit.paragraph_text(2).unwrap(), "Chapter 2");
+    let wide = PageSetup::of(edit.section(0)).turned();
+    edit.set_page_setup_from(2, wide).unwrap();
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+    let read = parse(&saved.unwrap()).unwrap();
+    assert_eq!(read.sections.len(), 1);
+    assert!(read.section.width > read.section.height);
+}
+
+/// B3b. A new section whose only paragraph is deleted again.
+#[test]
+fn a_new_section_that_was_emptied_does_not_block_saving() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    assert_eq!(edit.start_section(3), Ok(2));
+    let end = |edit: &EditSession, b| DocPos::new(b, edit.paragraph_text(b).unwrap().len());
+    let range = DocRange::new(end(&edit, 1), end(&edit, 2));
+    edit.delete_range(range).unwrap();
+    let saved = nosos_core::write::write_docx(edit.document());
+    assert!(saved.is_ok(), "{:?}", saved.err());
+}

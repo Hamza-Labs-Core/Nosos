@@ -519,7 +519,7 @@ impl EditSession {
         if inside != 0 && inside == control(right.first()) {
             return Err("position is not inside a paragraph");
         }
-        let mut format = inherited([left.last(), right.first()], &para.format);
+        let mut format = inherited([left.last(), right.first()], (&left, &right), &para.format);
         format = links::unlinked(format, &para.format);
         format.object = pictures::next_object(&self.doc);
         format.run = 0;
