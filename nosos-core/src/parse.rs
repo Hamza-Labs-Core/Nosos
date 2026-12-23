@@ -82,6 +82,19 @@ pub(crate) fn color(s: &str) -> Option<Color> {
     };
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
+/// The character that looks like the one a `w:sym` names: a font, and the code
+/// the character has in it.
+fn symbol(font: &str, code: &str) -> char {
+    let code = u32::from_str_radix(code.trim(), 16).unwrap_or(0);
+    match SymbolFont::named(font) {
+        Some(font) => font.character(code),
+        // Nothing says what a private use character of another font is.
+        None => char::from_u32(code).filter(|c| {
+            !c.is_control() && !matches!(code, 0xe000..=0xf8ff | 0xfffe | 0xffff | 0xf0000..)
+        }),
+    }
+    .unwrap_or('□')
+}
 /// The character a bullet level draws. Symbol and Wingdings bullets are stored as
 /// characters of the font's own code page, often in the private use area: they are
 /// drawn as the Unicode characters they look like.
@@ -93,7 +106,7 @@ fn bullet_text(text: &str, font: &str) -> String {
             0x2D => '−',
             0xAE => '→',
             0xA8 => '♦',
-            _ => '•',
+            _ => '\0',
         },
         "wingdings 2" => |c| match c {
             0x50 => '✔',
@@ -101,14 +114,14 @@ fn bullet_text(text: &str, font: &str) -> String {
             0x52 => '☑',
             0x54 => '☒',
             0xA3 => '☐',
-            _ => '•',
+            _ => '\0',
         },
         "wingdings 3" => |c| match c {
             0x70 => '▲',
             0x71 => '▼',
             0x74 => '◀',
             0x75 => '▶',
-            _ => '•',
+            _ => '\0',
         },
         "wingdings" => |c| match c {
             0xA7 => '▪',
@@ -127,21 +140,22 @@ fn bullet_text(text: &str, font: &str) -> String {
             0xF0 => '⇨',
             0xFE => '☑',
             0xFD => '☒',
-            _ => '•',
+            _ => '\0',
         },
-        _ => |_| '•',
+        _ => |_| '\0',
     };
-    let symbolic = matches!(
-        font.as_str(),
-        "symbol" | "wingdings" | "wingdings 2" | "wingdings 3"
-    );
+    let signs = SymbolFont::named(&font);
     text.chars()
         .map(|c| {
             let code = c as u32;
             let private = (0xF000..=0xF0FF).contains(&code);
             let low = if private { code - 0xF000 } else { code };
-            if symbolic && (private || low < 0x100) {
-                table(low)
+            let sign = signs.filter(|_| private || low < 0x100);
+            if let Some(sign) = sign {
+                match table(low) {
+                    '\0' => sign.character(low).unwrap_or('•'),
+                    c => c,
+                }
             } else if private {
                 '•'
             } else {
@@ -743,6 +757,8 @@ struct Reader<'a> {
     work: usize,
     /// The number of the last `w:r` read.
     run: u32,
+    /// The fonts of the text around that run.
+    fonts: [Arc<str>; 3],
     /// The number of the last object met.
     object: u32,
     /// The number of the last form field met.
@@ -997,7 +1013,7 @@ impl<'a> Reader<'a> {
                     .split_whitespace()
                     .all(|s| matches!(s, "wps" | "wpg" | "w14" | "w15" | "a" | "v"))
                     && x.descendants().any(|v| {
-                        matches!(tag(v), "blip" | "imagedata" | "tbl" | "br" | "tab")
+                        matches!(tag(v), "blip" | "imagedata" | "tbl" | "br" | "tab" | "sym")
                             || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
                     })
             })
@@ -1119,6 +1135,7 @@ impl<'a> Reader<'a> {
                     // text children it has.
                     self.run += 1;
                     f.run = self.run;
+                    self.fonts = crate::edit::fonts(base).map(Arc::clone);
                     if let Some(r) = child(n, "rPr") {
                         let style = value(r, "rStyle");
                         if !self.misnamed(style, "character") {
@@ -1185,6 +1202,14 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "tab" => text.push('\t'),
+                "noBreakHyphen" => text.push('\u{2011}'),
+                "softHyphen" => text.push('\u{ad}'),
+                "sym" => {
+                    text.push(symbol(attr(n, "font"), attr(n, "char")));
+                    // It is what it looks like. A font of signs would make
+                    // another sign of it, and of the text typed beside it.
+                    crate::edit::readable_fonts(&mut f, self.fonts.each_ref());
+                }
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
                 "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
                     '\u{c}'

@@ -12,6 +12,7 @@ import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
+import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { Field } from "field.slint";
@@ -206,6 +207,11 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places <=> link-dialog.places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists <=> link-dialog.exists;
+    in-out property <string> symbol-query <=> symbol-dialog.query;
+    in property <[string]> symbol-groups <=> symbol-dialog.groups;
+    in-out property <int> symbol-group <=> symbol-dialog.group;
+    in property <[SymbolTile]> symbol-tiles <=> symbol-dialog.tiles;
+    in-out property <int> symbol-chosen <=> symbol-dialog.chosen;
     // The picture that is chosen.
     in property <PictureState> picture;
     // Lines under words that may be wrong, and the card about one of them.
@@ -445,6 +451,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
+        else if root.dialog == "symbols" { symbol-dialog.start(); }
     }
     // Opens the command palette (Alt+Q).
     public function open-palette() {
@@ -550,6 +557,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 79, ar: "صفحات متجاورة", en: "Pages side by side" },
         { id: 80, ar: "بداية المستند", en: "Start of the document", keys: "Ctrl+Home" },
         { id: 81, ar: "نهاية المستند", en: "End of the document", keys: "Ctrl+End" },
+        { id: 82, ar: "إدراج رمز…", en: "Insert a symbol…" },
+        { id: 83, ar: "محرف من رمزه الرقمي، أو العكس", en: "Character from its code, or the code", keys: "Alt+X" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -635,6 +644,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "side-by-side", value: "" },
         { id: "document-start", value: "" },
         { id: "document-end", value: "" },
+        { id: "symbols", value: "" },
+        { id: "symbol-code", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -810,14 +821,14 @@ export component DocumentEditor inherits Rectangle {
                 Pick {
                     before-open => { return !root.update-installing && root.flush-composition(); }
                     p: root.p; rtl: root.ar; chip: true;
-                    x: root.at(96px,self.width); y: 7px; width: 112px; height: 30px;
+                    x: root.at(86px,self.width); y: 7px; width: 106px; height: 30px;
                     choices: root.ar ? ["نص عادي","عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5","عنوان 6"] :
                         ["Body text","Heading 1","Heading 2","Heading 3","Heading 4","Heading 5","Heading 6"];
                     hint: root.ar ? "نمط الفقرة" : "Paragraph style";
                     value: self.choices[root.state.heading]; picked(i,v) => { root.dispatch("heading",i + ""); }
                 }
                 IconButton {
-                    x: root.at(226px,self.width); y: 8px; text: root.ar ? "يتوسطه خط" : "Strikethrough";
+                    x: root.at(202px,self.width); y: 8px; text: root.ar ? "يتوسطه خط" : "Strikethrough";
                     icon: FormatIcons.strikethrough; checked: root.state.strike; enabled: !root.update-installing;
                     clicked => { root.dispatch("strike",""); }
                 }
@@ -825,14 +836,14 @@ export component DocumentEditor inherits Rectangle {
                     {id:"superscript",on:root.state.superscript,icon:NososIcons.superscript},
                     {id:"subscript",on:root.state.subscript,icon:NososIcons.subscript}
                 ]: IconButton {
-                    x: root.at(260px + i * 34px,self.width); y: 8px;
+                    x: root.at(236px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon; checked: tool.on;
                     text: root.ar ? ["مرتفع","منخفض"][i] : ["Superscript","Subscript"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
                 for tool[i] in ["bullet","decimal"]: IconButton {
-                    x: root.at(338px + i * 34px,self.width); y: 8px;
+                    x: root.at(308px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: i == 0 ? FormatIcons.bullets : FormatIcons.numbering; directional: true;
                     checked: root.state.list == tool;
@@ -840,35 +851,41 @@ export component DocumentEditor inherits Rectangle {
                     clicked => { root.dispatch(tool,""); }
                 }
                 IconButton {
-                    x: root.at(416px,self.width); y: 8px;
+                    x: root.at(380px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: InsertIcons.table; text: root.ar ? "إدراج جدول" : "Insert table";
                     clicked => { root.dispatch("table",""); }
                 }
                 IconButton {
-                    x: root.at(450px,self.width); y: 8px;
+                    x: root.at(414px,self.width); y: 8px;
                     enabled: !root.update-installing && !root.margin.shown;
                     icon: NososIcons.page-break; text: root.ar ? "فاصل صفحة" : "Page break";
                     clicked => { root.dispatch("break",""); }
                 }
                 IconButton {
-                    x: root.at(484px,self.width); y: 8px;
+                    x: root.at(448px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: NososIcons.link; text: root.ar ? "رابط" : "Link";
                     clicked => { root.dispatch("link-edit",""); }
                 }
                 IconButton {
-                    x: root.at(518px,self.width); y: 8px;
+                    x: root.at(482px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: InsertIcons.image; text: root.ar ? "إدراج صورة" : "Insert picture";
                     clicked => { root.dispatch("picture",""); }
+                }
+                IconButton {
+                    x: root.at(516px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: NososIcons.symbol; text: root.ar ? "إدراج رمز" : "Insert symbol";
+                    clicked => { root.dispatch("symbols",""); }
                 }
                 for tool[i] in [
                     {id:"header",icon:NososIcons.header},
                     {id:"page-number",icon:NososIcons.page-number},
                     {id:"page-setup",icon:NososIcons.page-setup}
                 ]: IconButton {
-                    x: root.at(562px + i * 34px,self.width); y: 8px;
+                    x: root.at(556px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
@@ -876,7 +893,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
-                    x: root.at(674px,self.width); y: 8px;
+                    x: root.at(664px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.save-incremental; text: root.ar ? "حفظ باسم" : "Save as";
                     clicked => { root.dispatch("save-as",""); }
@@ -888,7 +905,7 @@ export component DocumentEditor inherits Rectangle {
                     {id:"fit",icon:NososIcons.fit-width},
                     {id:"about",icon:AppIcons.info}
                 ]: IconButton {
-                    x: root.at(718px + i * 34px,self.width); y: 8px;
+                    x: root.at(704px + i * 34px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: tool.icon;
                     text: root.ar ? ["فتح مستند","التدقيق الإملائي","بحث في المستند","ملاءمة العرض","حول نصوص"][i] : ["Open a document","Check spelling","Find in document","Fit width","About Nosos"][i];
@@ -1021,6 +1038,8 @@ export component DocumentEditor inherits Rectangle {
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        // Option+X writes a sign of its own on a Mac.
+                        else if e.modifiers.alt && !ctrl && (root.letter(e.text) == "x" || e.text == "≈") { root.dispatch("symbol-code",""); }
                         else if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
                         else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
                         else if e.text == Key.UpArrow { root.dispatch("up",extend); }
@@ -1546,7 +1565,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "symbols"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1674,6 +1693,19 @@ export component DocumentEditor inherits Rectangle {
             paper(row) => { root.command("page-paper", row + ""); }
             turn(wide) => { root.command("page-turn", wide ? "wide" : "tall"); }
             save => { root.dispatch("page-setup-save",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "symbols"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        symbol-dialog := SymbolDialog {
+            x: (parent.width - self.width)/2; y: max(0px, (parent.height - self.height)/2);
+            open: root.dialog == "symbols" && !root.update-installing;
+            notice: root.notice;
+            show => { root.command("symbols-show",""); }
+            insert(code) => { root.dispatch("symbol-insert",code); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

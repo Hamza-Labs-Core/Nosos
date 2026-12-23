@@ -42,6 +42,7 @@ mod pages;
 mod pictures;
 mod replace;
 mod spelling;
+mod symbols;
 use super::matching::Query;
 
 /// How often unsaved work is copied for recovery, when it changed.
@@ -245,6 +246,7 @@ pub struct EditorController {
     margins: pages::Margins,
     flow: flow::Flow,
     spelling: spelling::Spelling,
+    symbols: symbols::Symbols,
     /// The window an update closed: its language, its look and its place.
     resume: Option<View>,
     desktop: Desktop,
@@ -480,6 +482,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
+        ),
+        symbols::NO_CODE => (
+            "لا يوجد رمز رقمي لمحرف قبل المؤشر، مثل 2713.",
+            "There is no character code before the cursor, such as 2713.",
         ),
         links::NO_ADDRESS => (
             "اكتب عنوانًا، أو اختر موضعًا في المستند.",
@@ -733,6 +739,7 @@ impl EditorController {
             margins: Default::default(),
             flow: Default::default(),
             spelling: Default::default(),
+            symbols: Default::default(),
             resume: None,
             desktop: Desktop::default(),
             recent_folder: None,
@@ -1233,6 +1240,11 @@ impl EditorController {
                 // A word list was read. The rest of the window is as it was.
                 if cmd == "spelling-ready" {
                     editor.mark_spelling(&ui);
+                    return;
+                }
+                // Another group of characters, or words to find them by.
+                if cmd == "symbols-show" {
+                    editor.show_symbols(&ui);
                     return;
                 }
                 // The words to choose from came.
@@ -3192,7 +3204,10 @@ impl EditorController {
     }
 
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
-        if matches!(cmd, "commit" | "text" | "enter" | "paste") {
+        if matches!(
+            cmd,
+            "commit" | "text" | "enter" | "paste" | "symbol-insert" | "symbol-code"
+        ) {
             self.leave_picture();
         }
         let range = self.cursor.range;
@@ -3360,6 +3375,7 @@ impl EditorController {
                 self.follow(ui, link.to_string())?;
             }
             "link-edit" => self.edit_link(ui)?,
+            "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,
             "open-link" => {

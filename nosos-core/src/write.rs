@@ -328,7 +328,7 @@ fn markdown_words(r: &Run, out: &mut String) {
     if let Some(tag) = tag {
         out.push_str(&format!("<{tag}>"))
     }
-    escape_markdown_text(&r.text, out);
+    escape_markdown_text(&crate::layout::signs(r), out);
     if let Some(tag) = tag {
         out.push_str(&format!("</{tag}>"))
     }
@@ -858,6 +858,14 @@ fn write_para_xml(
                 '\t' => {
                     flush_seg(&mut seg, out);
                     out.push_str("<w:tab/>");
+                }
+                '\u{2011}' => {
+                    flush_seg(&mut seg, out);
+                    out.push_str("<w:noBreakHyphen/>");
+                }
+                '\u{ad}' => {
+                    flush_seg(&mut seg, out);
+                    out.push_str("<w:softHyphen/>");
                 }
                 '\n' => {
                     flush_seg(&mut seg, out);
@@ -1478,7 +1486,7 @@ pub fn export_text_with_options(
                 match block {
                     Block::Paragraph(p) => {
                         for r in &p.runs {
-                            out.push_str(&r.text);
+                            out.push_str(&crate::layout::signs(r));
                         }
                     }
                     Block::Break => out.push_str("---"),
@@ -1496,7 +1504,7 @@ pub fn export_text_with_options(
                                         out.push(' ');
                                     }
                                     for r in &p.runs {
-                                        out.push_str(&r.text);
+                                        out.push_str(&crate::layout::signs(r));
                                     }
                                 }
                             }
@@ -1706,7 +1714,7 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
         if !look.is_empty() {
             out.push_str(&format!("<span style=\"{look}\">"));
         }
-        escape_xml_text(&r.text, out);
+        escape_xml_text(&crate::layout::signs(r), out);
         if !look.is_empty() {
             out.push_str("</span>");
         }
@@ -2161,6 +2169,32 @@ mod tests {
             "<w:ind w:left=\"1440\" w:hanging=\"360\"/>",
         ] {
             assert!(xml.contains(kept), "{kept} in {xml}");
+        }
+    }
+
+    #[test]
+    fn text_typed_after_a_bullet_is_not_in_its_font() {
+        for font in ["Symbol", "Wingdings"] {
+            let numbering = format!(
+                "<w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/>\
+                 <w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0B7}\"/>\
+                 <w:rPr><w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/></w:rPr></w:lvl>\
+                 </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>"
+            );
+            let mut s = open(&numbering, &item("1", 0, ""));
+            let end = s.paragraph_text(0).unwrap().len();
+            let at = crate::edit::DocPos::new(0, end);
+            s.insert_text(at, "Joy", None, false).unwrap();
+            let saved = write_docx(s.document()).unwrap();
+            for s in [s, EditSession::open(&saved).unwrap()] {
+                let crate::Block::Paragraph(p) = &s.document().blocks[0] else {
+                    panic!()
+                };
+                let typed = p.runs.iter().find(|r| r.text == "Joy").unwrap();
+                for name in crate::edit::fonts(&typed.format) {
+                    assert_eq!(crate::SymbolFont::named(name), None, "{font}: {name}");
+                }
+            }
         }
     }
 

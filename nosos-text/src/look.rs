@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Text drawn in another size, height or case than it is written in:
-//! superscript and subscript, raised and lowered text, and capitals. The
+//! superscript and subscript, raised and lowered text, capitals and signs. The
 //! source text stays as it is, and so do the offsets into it.
 use crate::Style;
 
@@ -57,6 +57,12 @@ fn capital(c: char) -> char {
 impl Style {
     /// The letter that is drawn for `c`.
     pub fn letter(&self, c: char) -> char {
+        let c = match (self.symbols, c) {
+            // A fixed hyphen looks like any other. Fonts seldom have it.
+            (_, '\u{2011}') => return '-',
+            (Some(symbols), c) => symbols.sign(c),
+            (None, c) => c,
+        };
         match self.caps {
             Caps::None => c,
             _ => capital(c),
@@ -64,7 +70,7 @@ impl Style {
     }
     /// How large `text` is drawn, for the size of the style.
     pub fn scale(&self, text: &str) -> f32 {
-        let small = self.caps == Caps::Small && text.chars().any(|c| self.letter(c) != c);
+        let small = self.caps == Caps::Small && text.chars().any(|c| capital(c) != c);
         self.script.scale() * if small { SMALL } else { 1. }
     }
     /// How far the letters stand above the baseline, in caller units.

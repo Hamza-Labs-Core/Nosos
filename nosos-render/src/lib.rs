@@ -8,6 +8,8 @@ use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
 mod bitmaps;
+mod sign;
+pub use sign::sign;
 struct Outline(PathBuilder);
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {

@@ -119,6 +119,7 @@ const EDITOR_EN: &[&str] = &[
     "Bulleted list",
     "Numbered list",
     "Insert table",
+    "Insert symbol",
     "Page break",
     "Export",
     "Outline",
@@ -149,6 +150,7 @@ const EDITOR_AR: &[&str] = &[
     "قائمة نقطية",
     "قائمة مرقمة",
     "إدراج جدول",
+    "إدراج رمز",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -494,7 +496,9 @@ fn ribbon_preserves_quick_commands() {
                 "Small capitals",
                 "Pages side by side",
                 "Start of the document",
-                "End of the document"
+                "End of the document",
+                "Insert a symbol…",
+                "Character from its code, or the code",
             ]
         );
     }

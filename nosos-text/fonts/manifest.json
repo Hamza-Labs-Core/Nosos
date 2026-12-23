@@ -34,7 +34,8 @@
         {"file": "LiberationMono-Italic.ttf", "family": "Liberation Mono", "weight": 400, "italic": true, "byte_len": 281536, "sha256": "b35c3fc2f2d607782bcac01367f419a4a36d0fc48b2115ce6d17498343c3086e"},
         {"file": "LiberationMono-BoldItalic.ttf", "family": "Liberation Mono", "weight": 700, "italic": true, "byte_len": 284068, "sha256": "f9f61b3d7f06f2f3f79faa961d77395cf35ade72cdec8521d7e60397194774da"},
         {"file": "NotoSansSymbols2.ttf", "family": "Noto Sans Symbols 2", "weight": 400, "italic": false, "byte_len": 1233128, "sha256": "7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21"},
-        {"file": "NotoEmoji.ttf", "family": "Noto Emoji", "weight": 400, "italic": false, "byte_len": 1982596, "sha256": "de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551"}
+        {"file": "NotoEmoji.ttf", "family": "Noto Emoji", "weight": 400, "italic": false, "byte_len": 1982596, "sha256": "de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551"},
+        {"file": "NososSymbols.ttf", "family": "Nosos Symbols", "weight": 400, "italic": false, "byte_len": 43876, "sha256": "980dd9df21ab70dd6f744f73e53d8c1f78f19d37a9feb3ee2fb5bda350332f5e"}
       ]
     }
   ]

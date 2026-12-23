@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use nosos_text::{Caps, Font, Glyph, Line, Options, Span, Style};
+use nosos_text::{Caps, Font, Glyph, Line, Options, Span, Style, Symbols};
 use std::ops::Range;
 
 mod beside;
@@ -468,6 +468,38 @@ fn shown(f: &Format) -> Style {
         ..Default::default()
     }
 }
+/// The signs that text drawn in `font` stands for. The mark of a list is what
+/// it looks like already.
+fn symbols(font: &str, f: &Format) -> Option<Symbols> {
+    if f.generated_marker {
+        return None;
+    }
+    let set = |font: &str, letters| {
+        let font = SymbolFont::named(font)?;
+        Some(Symbols { font, letters })
+    };
+    // Private use characters mean the symbol font, whatever the direction.
+    set(font, true).or_else(|| {
+        let others = [&f.font, &f.western_font, &f.cs_font];
+        others.into_iter().find_map(|font| set(font, false))
+    })
+}
+/// The text as it is read, with signs in place of the letters of a font such
+/// as Wingdings.
+pub(crate) fn signs(r: &Run) -> std::borrow::Cow<'_, str> {
+    let name = [&r.format.font, &r.format.western_font];
+    let name = name.into_iter().find(|name| !name.is_empty());
+    let symbols = symbols(name.map_or("", |name| name), &r.format);
+    if symbols.is_none() {
+        return r.text.as_str().into();
+    }
+    let look = Style {
+        symbols,
+        ..Default::default()
+    };
+    let sign = |c| if c == '\u{2011}' { c } else { look.letter(c) };
+    r.text.chars().map(sign).collect::<String>().into()
+}
 #[allow(clippy::too_many_arguments)]
 fn lines(
     p: &Paragraph,
@@ -741,6 +773,7 @@ fn lines_with(
                     run: source.1,
                     italic,
                     asked: Some(Font::asked_line(font, bold, italic)),
+                    symbols: symbols(font, format),
                     ..shown(format)
                 },
             });
