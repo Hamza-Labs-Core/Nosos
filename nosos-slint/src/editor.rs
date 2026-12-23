@@ -361,6 +361,10 @@ fn untitled(arabic: bool) -> &'static str {
 /// What to tell the user about a save, and about what an edit may not do.
 fn explained(message: &str, arabic: bool) -> Option<&'static str> {
     let (ar, en) = match message {
+        nosos_core::write::REVISION_SAVE_ERROR => (
+            "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا.",
+            "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first.",
+        ),
         store::CHANGED_ERROR => (
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
@@ -3194,13 +3198,6 @@ impl EditorController {
             }
             m if explained(m, ar).is_some() => explained(m, ar).unwrap_or_default(),
             m if ar && m.contains("limit") => "تجاوز التعديل الحد المسموح به. حاول إدخال نص أقصر.",
-            nosos_core::write::REVISION_SAVE_ERROR => {
-                if ar {
-                    "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا."
-                } else {
-                    "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first."
-                }
-            }
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }

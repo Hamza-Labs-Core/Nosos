@@ -631,8 +631,9 @@ fn a_section_can_end_inside_a_paragraph_with_page_breaks() {
     assert_eq!(whole.block_count(), 5);
     for block in 1..5 {
         let mut edit = whole.clone();
-        let text = edit.full_text().replace('\n', "");
         edit.start_section(block).unwrap();
+        // The section takes the place of a page break right before it.
+        let text = edit.full_text().replace('\n', "");
         let saved = nosos_core::write::write_docx(edit.document());
         assert!(saved.is_ok(), "{block}: {:?}", saved.err());
         let read = EditSession::open(&saved.unwrap()).unwrap();

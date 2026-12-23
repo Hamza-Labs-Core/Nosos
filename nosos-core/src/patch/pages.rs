@@ -884,6 +884,20 @@ pub(crate) fn without_empty(doc: &Document) -> Option<Document> {
         last.added = false;
         out.section = last
     }
+    if out.origin.is_none() {
+        // Headers that only those sections had go with them.
+        let used: HashSet<String> = out
+            .sections
+            .iter()
+            .map(|(_, s)| s)
+            .chain([&out.section])
+            .flat_map(refs)
+            .flatten()
+            .cloned()
+            .collect();
+        out.running.retain(|name, _| used.contains(name));
+        out.stories.retain(|name, _| used.contains(name))
+    }
     Some(out)
 }
 
