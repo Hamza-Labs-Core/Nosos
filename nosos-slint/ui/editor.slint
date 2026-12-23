@@ -230,6 +230,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> asking-update;
     // How far the page of the caret is scrolled, and a place to scroll to when
     // the window opens again after an update.
+    out property <string> scroll-numbers: "y " + scroll.content-y / 1px + " all " + scroll.content-height / 1px + " view " + scroll.height / 1px + " above " + root.above / 1px + " canvas " + root.canvas.y + " " + root.canvas.h + " caret " + root.state.y + " touched " + (root.touched ? 1 : 0) + " resuming " + root.resuming;
     out property <float> reading-x: scroll.content-x / 1px;
     out property <float> reading-y: (scroll.content-y - root.page-start()) / 1px;
     // A check or an update that waits for the windows can still be left.

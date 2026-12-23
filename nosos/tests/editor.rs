@@ -64,7 +64,7 @@ fn mirrored_maktab_shell_and_live_paper() {
     check(&blank, 700, 60, 0xe8ecf2);
     // The outline pane on the right, the stage and the sheet.
     check(&blank, 1340, 500, 0xffffff);
-    check(&blank, 250, 500, 0xedf0f5);
+    check(&blank, 270, 500, 0xedf0f5);
     check(&blank, 650, 500, 0xffffff);
     // The first inspector field is pinned at the top, even on a tall window.
     check(&blank, 50, 145, 0xe8ecf2);

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reading a document by scrolling: its pages one after the other or side by
 //! side, the page the status bar names, and a selection over two pages.
-use i_slint_backend_testing::ElementHandle;
+use i_slint_core::{
+    accessibility::AccessibleStringProperty, item_tree::ItemRc, items::AccessibleRole,
+    window::WindowInner,
+};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Document, Paragraph, Run},
     EditorController, EditorWindow,
@@ -40,8 +43,25 @@ fn document(pages: usize, rtl: bool) -> Document {
         .collect();
     doc
 }
+/// Where the page beside that of the caret is in the window.
+fn beside(ui: &EditorWindow, label: &str) -> LogicalPosition {
+    use std::ops::ControlFlow;
+    let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    let found = root.visit_descendants(|item| {
+        let name = item.accessible_string_property(AccessibleStringProperty::Label);
+        if item.accessible_role() == AccessibleRole::Image && name.is_some_and(|n| n == label) {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    let item = found.unwrap_or_else(|| panic!("missing {label}"));
+    let at = item.map_to_window(item.geometry().origin);
+    LogicalPosition::new(at.x, at.y)
+}
 fn show(doc: Document) -> (EditorWindow, Rc<RefCell<EditorController>>) {
-    i_slint_backend_testing::init_no_event_loop();
+    thread_local!(static READY: () = i_slint_backend_testing::init_no_event_loop());
+    READY.with(|()| ());
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
     let editor = EditorController::new(EditSession::from_document(doc), None)
@@ -180,8 +200,7 @@ fn text_is_selected_over_two_pages() {
     let scale = state.zoom as f32 * 0.0124;
     let next = tiles(&ui).into_iter().find(|t| t.page == 1).unwrap();
     // Where the two pages are in the window.
-    let beside = ElementHandle::find_by_accessible_label(&ui, "Page 2").next();
-    let beside = beside.unwrap().absolute_position();
+    let beside = beside(&ui, "Page 2");
     let (window, button) = (ui.window(), PointerEventButton::Left);
     let line = |page: f32| {
         let left = beside.x + page - next.x + 1. + (state.x + 2.) * scale;
