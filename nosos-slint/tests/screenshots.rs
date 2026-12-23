@@ -160,6 +160,22 @@ fn screenshots() {
         let path = folder.join(format!("library-{name}.png"));
         save(&surface, &path);
         assert!(original == outputs());
+        // Every row and pane open, with the name of a title bar button.
+        editor.set_more_open(true);
+        editor.set_inspector_open(true);
+        for (button, ar, en) in [
+            ("appearance", "المظهر", "Appearance"),
+            ("language", "اللغة", "Language"),
+        ] {
+            hover(editor.window(), if rtl { ar } else { en });
+            save(
+                &surface,
+                &folder.join(format!("buttons-{button}-{name}.png")),
+            );
+            away(editor.window());
+        }
+        editor.set_more_open(false);
+        editor.set_inspector_open(false);
         if dark {
             let state = editor.get_state();
             for id in 1..=3 {
@@ -179,11 +195,19 @@ fn screenshots() {
         }
         if !dark {
             let tokens = editor.global::<nosos_slint::Tokens>();
+            let shipped = std::fs::read(&path).unwrap();
+            // Document windows have readable colours of their own for the app's
+            // accent. With the Kit's accent, nothing at all may differ.
+            let accent = tokens.get_accent();
+            tokens.set_accent(slint::Color::from_rgb_u8(0x6d, 0x8e, 0xf0));
+            save(&surface, &path);
             let actual = std::fs::read(&path).unwrap();
             tokens.set_document_chrome(false);
             save(&surface, &path);
             assert!(actual == std::fs::read(&path).unwrap());
             tokens.set_document_chrome(true);
+            tokens.set_accent(accent);
+            std::fs::write(&path, shipped).unwrap();
         }
     }
     hover(editor.window(), "Bold");
