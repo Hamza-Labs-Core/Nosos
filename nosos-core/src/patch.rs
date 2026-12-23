@@ -10,12 +10,12 @@
 use crate::{
     edit::{coalesce_runs, formats_match},
     package::{unpack, xml, Parts},
-    parse::{directory, main_part, parse_traced, part_rels, Trace},
+    parse::{directory, link_target, main_part, parse_traced, part_rels, Trace},
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
-        escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind,
-        is_safe_external_link, is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO,
-        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
+        escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind, is_safe_link,
+        is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
+        MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Result, Section,
 };
@@ -296,6 +296,8 @@ struct Saver<'a> {
     numbers: String,
     headings: [Option<String>; 7],
     styles: String,
+    /// The names of the bookmarks written here, in small letters.
+    bookmarked: HashSet<String>,
     /// The next free number for a tracked change; zero until it is needed.
     next_id: u64,
     /// The file asks that changes carry no name, as Word's "remove personal
@@ -357,6 +359,7 @@ fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.align == b.align
         && a.indent == b.indent
         && a.spacing == b.spacing
+        && a.bookmarks == b.bookmarks
 }
 fn is_no_list(list: &str) -> bool {
     list.is_empty() || is_zero_list_id(list)
@@ -1265,9 +1268,10 @@ impl<'a> Saver<'a> {
                     close: self.raw[end..range.end].to_owned(),
                     tag,
                     link: (tag == "hyperlink")
-                        .then(|| self.rels.get(attribute(n, "id")).cloned())
-                        .flatten()
-                        .filter(|l| !l.is_empty()),
+                        .then(|| {
+                            link_target(self.rels.get(attribute(n, "id")), attribute(n, "anchor"))
+                        })
+                        .flatten(),
                 });
                 debug_assert!(raw.starts_with('<'));
                 let mut inner_path = (**path).clone();
@@ -1956,6 +1960,13 @@ impl<'a> Saver<'a> {
             }
         };
         out.push_str(&properties);
+        for name in format.and_then(|f| f.bookmarks.as_deref()).unwrap_or(&[]) {
+            // Both halves of a split paragraph have its names.
+            if self.bookmarked.insert(name.to_lowercase()) {
+                let id = self.fresh_id();
+                crate::write::bookmark_xml(name, id, out)
+            }
+        }
         let mut stack: Vec<Around> = vec![];
         for group in
             content.chunk_by(|a, b| a.around == b.around && a.run.is_some() && a.run == b.run)
@@ -1994,8 +2005,8 @@ impl<'a> Saver<'a> {
                             }
                         }
                     }
-                    Around::Link(rel) => {
-                        let _ = write!(out, "<w:hyperlink r:id=\"{rel}\">");
+                    Around::Link(target) => {
+                        let _ = write!(out, "<w:hyperlink {target}>");
                     }
                     Around::Mine(who) => {
                         let id = self.fresh_id();
@@ -2186,7 +2197,17 @@ impl<'a> Saver<'a> {
         Ok(number)
     }
 
+    /// The attribute that says where a new link leads.
     fn link(&mut self, url: &str) -> String {
+        if let Some(name) = url.strip_prefix('#') {
+            let mut target = "w:anchor=\"".to_owned();
+            escape_xml_attr(name, &mut target);
+            return target + "\"";
+        }
+        format!("r:id=\"{}\"", self.link_id(url))
+    }
+
+    fn link_id(&mut self, url: &str) -> String {
         if let Some((id, _)) = self.links.iter().find(|(_, u)| u == url) {
             return id.clone();
         }
@@ -2271,9 +2292,24 @@ impl<'a> Placing<'_, 'a> {
         if has == link {
             return Self::source(path);
         }
-        let mut out = Self::source(&path[..linked.unwrap_or(path.len())]);
-        if let Some(url) = link.filter(|url| is_safe_external_link(url)) {
-            out.push(Around::Link(saver.link(url)))
+        let (before, inside) = path.split_at(linked.unwrap_or(path.len()));
+        // What was inside the old link stays around the text, but for a form
+        // field: that is written with the link it was in.
+        let mut kept = before.to_vec();
+        kept.extend(inside.iter().filter(|i| {
+            let tag = self.wrappers[**i].tag;
+            tag != "hyperlink" && reopens(tag)
+        }));
+        let mut out = Self::source(&kept);
+        if let Some(url) = link.filter(|url| is_safe_link(url)) {
+            // A tracked change holds text only: the link goes around it.
+            let at = kept
+                .iter()
+                .position(|i| {
+                    matches!(self.wrappers[*i].tag, "ins" | "del" | "moveFrom" | "moveTo")
+                })
+                .unwrap_or(kept.len());
+            out.insert(at, Around::Link(saver.link(url)))
         }
         out
     }
@@ -2899,6 +2935,11 @@ pub(crate) fn save(doc: &Document, origin: &Origin) -> Result<Vec<u8>> {
         numbers: String::new(),
         headings: Default::default(),
         styles: String::new(),
+        bookmarked: read
+            .bookmarks
+            .iter()
+            .map(|(name, _)| name.to_lowercase())
+            .collect(),
         next_id: 0,
         nameless: setting_on(&parts, "removePersonalInformation"),
         timeless: setting_on(&parts, "removeDateAndTime"),

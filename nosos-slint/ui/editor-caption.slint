@@ -162,7 +162,7 @@ component Button inherits Rectangle {
     }
 }
 
-/// A keyboard shortcut chip such as "Ctrl+K".
+/// A keyboard shortcut chip such as "Alt+Q".
 component Chip inherits Rectangle {
     in property <string> text;
     width: chip-text.preferred-width + 10px;
@@ -240,7 +240,7 @@ export component TitleBar inherits Rectangle {
     private property <SuiteApp> me: Suite.apps[root.app];
     private property <bool> editing;
 
-    /// Open the command palette with an empty query (the field and Ctrl+K).
+    /// Open the command palette with an empty query (the field and Alt+Q).
     public function open-palette() {
         root.query = "";
         root.chosen = 0;
@@ -408,7 +408,8 @@ export component TitleBar inherits Rectangle {
         background: Tokens.glass;
         border-color: field-area.has-hover || field-focus.has-focus ? Tokens.border-strong : Tokens.border-control;
         accessible-role: button;
-        accessible-label: KitText.command-field-label;
+        // The kit's own label names Ctrl+K, which is for links here, as in Word.
+        accessible-label: KitText.command-field;
         accessible-action-default => { root.open-palette(); }
         field-focus := FocusScope {
             focus-on-click: false;
@@ -429,13 +430,14 @@ export component TitleBar inherits Rectangle {
                 Glyph { width: 13px; height: 13px; stroke: Tokens.ink-body; commands: IconPaths.search; }
                 Text {
                     text: KitText.command-field;
+                    accessible-role: none;
                     color: field-area.has-hover ? Tokens.ink-secondary : Tokens.ink-body;
                     font-size: 13px;
                     vertical-alignment: center;
                     overflow: elide;
                 }
             }
-            shortcut := Chip { text: "Ctrl+K"; }
+            shortcut := Chip { text: "Alt+Q"; }
         }
         field-area := TouchArea {
             mouse-cursor: pointer;

@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Links: to an address, or to a heading or bookmark of the document. One
+//! change is one undo step, in the body and in table cells.
+use super::replace::{paragraph_at, paragraph_at_mut};
+use super::*;
+use std::ops::Range;
+
+/// The colour of a link to an address, as a new link is written.
+const LINK_COLOR: Color = [23, 95, 174];
+
+/// Nothing selected can hold a link: a picture, a note mark, a list number.
+pub const NOT_LINKABLE: &str = "only text can be a link";
+
+/// Word keeps the names of bookmarks to forty characters.
+const NAME_LEN: usize = 40;
+
+/// Somewhere in the document that a link can lead to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkPlace {
+    pub title: String,
+    /// The level of a heading. Zero for a bookmark.
+    pub level: u8,
+    pub at: ParagraphAt,
+    /// The name of its bookmark, if it has one already.
+    pub name: Option<Arc<str>>,
+}
+
+/// The format without its link, and without the look of one.
+pub(super) fn unlinked(mut f: Format, paragraph: &Format) -> Format {
+    f.link = None;
+    // Underlined and in a colour of its own: that is how links look.
+    if f.underline && f.color != paragraph.color {
+        f.underline = paragraph.underline;
+        f.color = paragraph.color;
+    }
+    f
+}
+
+fn relinked(f: &Format, paragraph: &Format, link: Option<&Arc<str>>) -> Format {
+    let Some(link) = link else {
+        return unlinked(f.clone(), paragraph);
+    };
+    let mut new = f.clone();
+    if f.link.is_none() || !link.starts_with('#') {
+        new.underline = true;
+        new.color = Some(LINK_COLOR);
+    }
+    new.link = Some(link.clone());
+    new
+}
+
+/// Whether a link can start or end around this text.
+fn linkable(run: &Run) -> bool {
+    let f = &run.format;
+    f.object == 0 && f.note.is_none() && !f.generated_marker && run.picture.is_none()
+}
+
+/// The paragraph with this link on a piece of its text, or none on it. None
+/// when the text cannot be a link.
+fn with_link(
+    para: &Paragraph,
+    range: Range<usize>,
+    link: Option<&Arc<str>>,
+) -> Result<Option<Paragraph>> {
+    let (mut covered, mut left) = (vec![], vec![]);
+    let mut runs = Vec::with_capacity(para.runs.len() + 2);
+    let mut any = false;
+    let mut at = 0;
+    for run in &para.runs {
+        let (start, end) = (at, at + run.text.len());
+        at = end;
+        let f = &run.format;
+        let (from, to) = (range.start.max(start), range.end.min(end));
+        // The file writes a link around all of a form field that is in one,
+        // and a tracked change around all of a form field that is in that.
+        if f.control != 0 && (f.control_in_link || f.change.is_some()) {
+            if from < to {
+                covered.push(f.control)
+            }
+            if start < range.start || end > range.end {
+                left.push(f.control)
+            }
+        }
+        if from >= to || !linkable(run) {
+            runs.push(run.clone());
+            continue;
+        }
+        any = true;
+        for (piece, inside) in [(start..from, false), (from..to, true), (to..end, false)] {
+            if piece.is_empty() {
+                continue;
+            }
+            runs.push(Run {
+                text: run.text[piece.start - start..piece.end - start].to_owned(),
+                format: if inside {
+                    relinked(f, &para.format, link)
+                } else {
+                    f.clone()
+                },
+                picture: None,
+            })
+        }
+    }
+    if covered.iter().any(|c| left.contains(c)) {
+        return Err(PART_OF_LINKED_FIELD);
+    }
+    Ok(any.then(|| Paragraph {
+        format: para.format.clone(),
+        runs: coalesce_runs(runs),
+    }))
+}
+
+fn paragraphs(doc: &Document) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
+    doc.blocks.iter().enumerate().flat_map(|(b, block)| {
+        let (one, rows) = match block {
+            Block::Paragraph(p) => (Some(((b, None), p.as_ref())), None),
+            Block::Table(rows) => (None, Some(rows)),
+            Block::Break => (None, None),
+        };
+        let cells = rows.into_iter().flatten().enumerate();
+        one.into_iter().chain(cells.flat_map(move |(r, row)| {
+            row.iter().enumerate().flat_map(move |(c, cell)| {
+                let paragraphs = cell.paragraphs.iter().enumerate();
+                paragraphs.map(move |(p, para)| ((b, Some((r, c, p))), para))
+            })
+        }))
+    })
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+/// A name the program that wrote the file may take away again, as Word does
+/// with those of a table of contents.
+fn passing(name: &str) -> bool {
+    ["_toc", "_goback", "_hlk"]
+        .iter()
+        .any(|start| name.to_lowercase().starts_with(start))
+}
+
+impl EditSession {
+    /// The link at a place in a paragraph, and all of the text that has it.
+    pub fn link_at(&self, at: ParagraphAt, offset: usize) -> Option<(Range<usize>, Arc<str>)> {
+        let mut found: Option<(Range<usize>, Arc<str>)> = None;
+        let mut pos = 0;
+        for run in &paragraph_at(&self.doc, at)?.runs {
+            let next = pos + run.text.len();
+            match (&mut found, &run.format.link) {
+                (Some((range, link)), Some(new)) if link == new => range.end = next,
+                // A mark between two parts of one link belongs to it.
+                (Some(_), None) if !linkable(run) => (),
+                (Some((range, _)), _) if range.end > offset => break,
+                (_, Some(new)) if pos <= offset => found = Some((pos..next, new.clone())),
+                (Some((range, _)), _) if range.end == offset => break,
+                _ => found = None,
+            }
+            pos = next;
+        }
+        found.filter(|(range, _)| range.start <= offset && offset <= range.end)
+    }
+
+    /// The headings of the document in reading order, then its bookmarks.
+    pub fn link_places(&self) -> Vec<LinkPlace> {
+        let mut places = vec![];
+        let mut marks = vec![];
+        let mut starts = std::collections::HashMap::new();
+        for (at, para) in paragraphs(&self.doc) {
+            if para.format.source != 0 {
+                starts.entry(para.format.source).or_insert(at);
+            }
+            for name in para.format.bookmarks.as_deref().unwrap_or(&[]) {
+                marks.push((name.clone(), at));
+            }
+            if para.format.heading > 0 {
+                let title: String = para
+                    .runs
+                    .iter()
+                    .filter(|r| r.format.change != Some(crate::Change::Deletion))
+                    .flat_map(|r| r.text.chars())
+                    .take(120)
+                    .collect();
+                if !title.trim().is_empty() {
+                    places.push(LinkPlace {
+                        title: title.trim().to_owned(),
+                        level: para.format.heading,
+                        at,
+                        name: None,
+                    })
+                }
+            }
+        }
+        for (name, source) in &self.doc.bookmarks {
+            if let Some(at) = starts.get(source) {
+                marks.push((name.clone(), *at))
+            }
+        }
+        for place in &mut places {
+            place.name = marks
+                .iter()
+                .find(|(name, at)| *at == place.at && !passing(name))
+                .map(|(name, _)| name.clone());
+        }
+        marks.sort_by_key(|(_, at)| *at);
+        places.extend(
+            marks
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with('_'))
+                .map(|(name, at)| LinkPlace {
+                    title: name.to_string(),
+                    level: 0,
+                    at,
+                    name: Some(name),
+                }),
+        );
+        places
+    }
+
+    /// The paragraph a link to `#name` leads to.
+    pub fn link_target(&self, name: &str) -> Option<ParagraphAt> {
+        let source = self
+            .doc
+            .bookmarks
+            .iter()
+            .find(|(n, _)| same_name(n, name))
+            .map(|(_, source)| *source);
+        paragraphs(&self.doc)
+            .find(|(_, p)| {
+                source == Some(p.format.source)
+                    || p.format
+                        .bookmarks
+                        .iter()
+                        .any(|names| names.iter().any(|n| same_name(n, name)))
+            })
+            .map(|(at, _)| at)
+            // Word's name for the start of the document needs no bookmark.
+            .or_else(|| {
+                same_name(name, "_top")
+                    .then(|| paragraphs(&self.doc).next().map(|(at, _)| at))
+                    .flatten()
+            })
+    }
+
+    /// A bookmark name for this title that nothing in the document has.
+    fn fresh_name(&self, title: &str) -> Arc<str> {
+        let mut base = "_".to_owned();
+        for word in title.split(|c: char| c.is_whitespace() || c == '_') {
+            let word: String = word.chars().filter(|c| c.is_alphanumeric()).collect();
+            if !word.is_empty() && base.len() > 1 {
+                base.push('_')
+            }
+            base += &word;
+        }
+        let used: std::collections::HashSet<String> = self
+            .doc
+            .bookmarks
+            .iter()
+            .map(|(name, _)| name)
+            .chain(
+                paragraphs(&self.doc)
+                    .filter_map(|(_, p)| p.format.bookmarks.as_deref())
+                    .flatten(),
+            )
+            .map(|name| name.to_lowercase())
+            .collect();
+        (1..)
+            .map(|n| {
+                let end = if n == 1 {
+                    String::new()
+                } else {
+                    format!("_{n}")
+                };
+                let mut name = String::new();
+                let mut len = end.len();
+                for c in base.chars() {
+                    len += c.len_utf16();
+                    if len > NAME_LEN {
+                        break;
+                    }
+                    name.push(c)
+                }
+                name + &end
+            })
+            .find(|name| name.len() > 1 && !used.contains(&name.to_lowercase()))
+            .unwrap_or_else(|| "_1".to_owned())
+            .into()
+    }
+
+    /// Put a link on these pieces of text, or take it off with `None`. With
+    /// `text`, that text takes the place of the one piece there is, which may
+    /// be empty. The link leads to `link`, or to the heading or bookmark
+    /// `place` when that is given. Gives the range of the linked text.
+    pub fn set_link(
+        &mut self,
+        pieces: &[TextMatch],
+        text: Option<&str>,
+        link: Option<&str>,
+        place: Option<&LinkPlace>,
+    ) -> Result<Vec<TextMatch>> {
+        self.ensure_editable()?;
+        let named = place.map(|p| p.name.clone().unwrap_or_else(|| self.fresh_name(&p.title)));
+        let link: Option<Arc<str>> = match &named {
+            Some(name) => Some(format!("#{name}").into()),
+            None => link.map(Into::into),
+        };
+        let mut text_bytes = self.text_bytes;
+        let mut word_count = self.word_count;
+        let mut fresh: Vec<(ParagraphAt, Paragraph)> = vec![];
+        let mut done = vec![];
+        for piece in pieces {
+            let para = paragraph_at(&self.doc, piece.at).ok_or("invalid selection")?;
+            let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+            let under = old.get(piece.start..piece.end).ok_or("invalid selection")?;
+            let mut piece = piece.clone();
+            let mut next = None;
+            if let Some(new) = text.filter(|t| *t != under) {
+                if pieces.len() != 1 || new.is_empty() || new.contains(['\n', '\r', '\u{c}']) {
+                    return Err("invalid selection");
+                }
+                let mut changed = para.clone();
+                if piece.start == piece.end {
+                    insert_into_paragraph(&mut changed, piece.start, new, None);
+                } else if self.can_replace(&piece) {
+                    changed = super::replace::with_text(para, piece.start..piece.end, under, new);
+                } else {
+                    return Err(NOT_LINKABLE);
+                }
+                piece.end = piece.start + new.len();
+                let grown = paragraph_text_bytes(&changed);
+                if grown > MAX_PARAGRAPH_BYTES {
+                    return Err("paragraph text exceeds 128 KiB layout limit");
+                }
+                text_bytes = (text_bytes + grown).saturating_sub(old.len());
+                if text_bytes > MAX_DOC_BYTES {
+                    return Err("document text exceeds size limit");
+                }
+                word_count = (word_count + paragraph_word_count(&changed))
+                    .saturating_sub(paragraph_word_count(para));
+                next = Some(changed);
+            }
+            let changed = with_link(
+                next.as_ref().unwrap_or(para),
+                piece.start..piece.end,
+                link.as_ref(),
+            )?;
+            if let Some(changed) = changed {
+                fresh.push((piece.at, changed));
+                done.push(piece);
+            }
+        }
+        if done.is_empty() {
+            return Err(NOT_LINKABLE);
+        }
+        if let (Some(place), Some(name)) = (place.filter(|p| p.name.is_none()), named) {
+            let i = match fresh.iter().position(|(at, _)| *at == place.at) {
+                Some(i) => i,
+                None => {
+                    let para = paragraph_at(&self.doc, place.at).ok_or("invalid selection")?;
+                    fresh.push((place.at, para.clone()));
+                    fresh.len() - 1
+                }
+            };
+            let format = &mut fresh[i].1.format;
+            let mut names = format.bookmarks.as_deref().unwrap_or(&[]).to_vec();
+            names.push(name);
+            format.bookmarks = Some(names.into());
+        }
+        self.put_paragraphs(fresh, text_bytes, word_count);
+        Ok(done)
+    }
+
+    /// Put these in the place of the paragraphs that are there, as one step.
+    pub(super) fn put_paragraphs(
+        &mut self,
+        fresh: Vec<(ParagraphAt, Paragraph)>,
+        text_bytes: usize,
+        word_count: usize,
+    ) {
+        debug_assert!(fresh
+            .iter()
+            .all(|(at, _)| paragraph_at_mut(&mut self.doc, *at).is_some()));
+        self.break_typing_coalesce();
+        let undo = UndoPayload::Paragraphs {
+            old: fresh,
+            old_text_bytes: text_bytes,
+            old_word_count: word_count,
+        };
+        let (undo, _) = apply_undo_payload(
+            &mut self.doc,
+            &mut self.text_bytes,
+            &mut self.word_count,
+            undo,
+        );
+        self.record_change(undo, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(lines: &[(&str, u8)]) -> EditSession {
+        let mut doc = EditSession::new_blank(false).document().clone();
+        doc.blocks = lines
+            .iter()
+            .map(|(text, heading)| {
+                Block::Paragraph(Box::new(Paragraph {
+                    format: Format {
+                        heading: *heading,
+                        ..Default::default()
+                    },
+                    runs: vec![Run {
+                        text: (*text).into(),
+                        format: Format::default(),
+                        picture: None,
+                    }],
+                }))
+            })
+            .collect();
+        EditSession::from_document(doc)
+    }
+    fn piece(block: usize, start: usize, end: usize) -> TextMatch {
+        TextMatch {
+            at: (block, None),
+            start,
+            end,
+        }
+    }
+    fn links(s: &EditSession, block: usize) -> Vec<(String, Option<String>)> {
+        let para = paragraph_at(&s.doc, (block, None)).unwrap();
+        para.runs
+            .iter()
+            .map(|r| {
+                (
+                    r.text.clone(),
+                    r.format.link.as_ref().map(|l| l.to_string()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn add_change_and_remove_are_one_step_each() {
+        let mut s = session(&[("see the site now", 0)]);
+        let url = "https://example.com/";
+        s.set_link(&[piece(0, 8, 12)], None, Some(url), None)
+            .unwrap();
+        assert_eq!(s.link_at((0, None), 9), Some((8..12, url.into())));
+        assert_eq!(s.link_at((0, None), 12), Some((8..12, url.into())));
+        assert_eq!(s.link_at((0, None), 13), None);
+        assert_eq!(s.link_at((0, None), 7), None);
+        // Typing right after a link, or right before it, does not grow it.
+        s.insert_text(DocPos::new(0, 12), "s", None, false).unwrap();
+        s.insert_text(DocPos::new(0, 8), "x", None, false).unwrap();
+        assert_eq!(links(&s, 0)[1], ("site".into(), Some(url.into())));
+        s.undo();
+        s.undo();
+        s.set_link(&[piece(0, 8, 12)], Some("page"), Some("mailto:a@b.c"), None)
+            .unwrap();
+        assert_eq!(s.full_text(), "see the page now");
+        assert_eq!(links(&s, 0)[1].1.as_deref(), Some("mailto:a@b.c"));
+        s.set_link(&[piece(0, 8, 12)], None, None, None).unwrap();
+        let Block::Paragraph(p) = &s.document().blocks[0] else {
+            panic!()
+        };
+        assert!(p
+            .runs
+            .iter()
+            .all(|r| r.format.link.is_none() && !r.format.underline && r.format.color.is_none()));
+        for _ in 0..3 {
+            s.undo();
+        }
+        assert!(!s.can_undo());
+        assert_eq!(s.full_text(), "see the site now");
+        assert_eq!(links(&s, 0).len(), 1);
+    }
+
+    #[test]
+    fn a_new_link_can_bring_its_own_text() {
+        let mut s = session(&[("", 0)]);
+        let done = s
+            .set_link(
+                &[piece(0, 0, 0)],
+                Some("موقعنا"),
+                Some("https://e.com/"),
+                None,
+            )
+            .unwrap();
+        assert_eq!((done[0].start, done[0].end), (0, "موقعنا".len()));
+        assert_eq!(s.full_text(), "موقعنا");
+        assert!(links(&s, 0)[0].1.is_some());
+        assert!(s
+            .set_link(&[piece(0, 0, 0)], None, Some("https://e.com/"), None)
+            .is_err());
+    }
+
+    #[test]
+    fn a_heading_gets_one_name_for_all_links_to_it() {
+        let long = "A very long heading that goes on and on, far past forty letters";
+        let mut s = session(&[("مُقدِّمة العمل", 1), (long, 2), ("go there", 0), (long, 2)]);
+        let places = s.link_places();
+        assert_eq!(places.len(), 3);
+        s.set_link(&[piece(2, 0, 2)], None, None, Some(&places[0]))
+            .unwrap();
+        assert_eq!(links(&s, 2)[0].1.as_deref(), Some("#_مقدمة_العمل"));
+        assert_eq!(s.link_target("_مقدمة_العمل"), Some((0, None)));
+        let again = s.link_places();
+        assert_eq!(again[0].name.as_deref(), Some("_مقدمة_العمل"));
+        s.set_link(&[piece(2, 3, 8)], None, None, Some(&again[1]))
+            .unwrap();
+        let first = s.link_places()[1].name.clone().unwrap();
+        assert!(first.encode_utf16().count() <= NAME_LEN);
+        s.set_link(&[piece(2, 3, 8)], None, None, Some(&again[2]))
+            .unwrap();
+        let second = s.link_places()[2].name.clone().unwrap();
+        assert_ne!(first, second);
+        assert_eq!(s.link_target(&second), Some((3, None)));
+        // A heading can hold a link to itself.
+        let own = &s.link_places()[1];
+        s.set_link(&[piece(1, 0, 1)], None, None, Some(own))
+            .unwrap();
+        assert_eq!(s.link_target("nowhere"), None);
+        assert_eq!(s.link_target("_top"), Some((0, None)));
+    }
+}

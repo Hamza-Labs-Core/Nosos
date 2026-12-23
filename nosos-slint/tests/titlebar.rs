@@ -81,13 +81,13 @@ fn type_text(window: &slint::Window, text: &str) {
     }
 }
 
-fn ctrl_k(window: &slint::Window) {
+fn alt_q(window: &slint::Window) {
     window.dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Control.into(),
+        text: Key::Alt.into(),
     });
-    key(window, "k");
+    key(window, "q");
     window.dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Control.into(),
+        text: Key::Alt.into(),
     });
 }
 
@@ -154,7 +154,7 @@ fn switcher(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
 
 /// Two quick clicks on empty bar space maximize, two more restore.
 fn empty_bar(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
-    let (x, _, width) = bounds(window, &t.get_command_field_label()).expect("the command field");
+    let (x, _, width) = bounds(window, &t.get_command_field()).expect("the command field");
     // Beside the command field, on the start side, where nothing else is.
     let half = width / 2.;
     let at = (if rtl { x + half + 6. } else { x - half - 6. }, 20.);
@@ -217,7 +217,7 @@ fn every_editor_title_bar_control_answers_the_pointer() {
 
         // The command field opens the palette; typing filters; Return runs.
         let zoom = ui.get_state().zoom;
-        click(window, &t.get_command_field_label());
+        click(window, &t.get_command_field());
         assert!(
             find(window, &t.get_type_command()).is_some(),
             "palette, rtl={rtl}"
@@ -237,12 +237,12 @@ fn every_editor_title_bar_control_answers_the_pointer() {
             "palette closed"
         );
 
-        // Ctrl+K from the document opens it too, but not over a dialog.
+        // Alt+Q from the document opens it too, but not over a dialog.
         ui.invoke_focus_editor();
-        ctrl_k(window);
+        alt_q(window);
         assert!(
             find(window, &t.get_type_command()).is_some(),
-            "Ctrl+K, rtl={rtl}"
+            "Alt+Q, rtl={rtl}"
         );
         key(window, Key::Escape);
         assert!(
@@ -250,16 +250,16 @@ fn every_editor_title_bar_control_answers_the_pointer() {
             "Escape, rtl={rtl}"
         );
         ui.invoke_dispatch("save".into(), "".into());
-        ctrl_k(window);
+        alt_q(window);
         assert!(
             find(window, &t.get_type_command()).is_none(),
-            "Ctrl+K over a dialog"
+            "Alt+Q over a dialog"
         );
         ui.invoke_dispatch("cancel".into(), "".into());
 
         // The palette also reaches the window and the suite.
         ui.invoke_focus_editor();
-        ctrl_k(window);
+        alt_q(window);
         type_text(
             window,
             if rtl {

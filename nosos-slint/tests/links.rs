@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Links in the window: added, changed, removed and followed, and in the file
+//! that is saved.
+use nosos_slint::{
+    nosos_core::{edit::EditSession, write::write_docx, Block, Document, Format, Paragraph, Run},
+    EditorController, EditorWindow,
+};
+use slint::{
+    platform::{Key, WindowEvent},
+    ComponentHandle, Model, SharedString,
+};
+use std::{
+    cell::RefCell,
+    io::{Cursor, Read, Write},
+    rc::Rc,
+};
+
+fn document(lines: &[(&str, u8)]) -> Document {
+    let mut doc = EditSession::new_blank(false).document().clone();
+    doc.blocks = lines
+        .iter()
+        .map(|(text, heading)| {
+            Block::Paragraph(Box::new(Paragraph {
+                format: Format {
+                    heading: *heading,
+                    ..Default::default()
+                },
+                runs: vec![Run {
+                    text: (*text).into(),
+                    format: Format::default(),
+                    picture: None,
+                }],
+            }))
+        })
+        .collect();
+    doc
+}
+fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let controller = EditorController::new(edit, None).unwrap().attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    (ui, controller)
+}
+fn send(ui: &EditorWindow, command: &str) {
+    ui.invoke_dispatch(command.into(), "".into());
+}
+fn key(ui: &EditorWindow, text: impl Into<SharedString>) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+fn with_control(ui: &EditorWindow, text: &str) {
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(ui, text);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+/// The text of a paragraph, piece by piece, with the link of each.
+fn pieces(editor: &Rc<RefCell<EditorController>>, block: usize) -> Vec<(String, String)> {
+    let editor = editor.borrow();
+    let Block::Paragraph(p) = &editor.session().document().blocks[block] else {
+        panic!("not a paragraph")
+    };
+    p.runs
+        .iter()
+        .map(|r| {
+            let link = r.format.link.as_deref().unwrap_or_default();
+            (r.text.clone(), link.to_owned())
+        })
+        .collect()
+}
+fn piece(text: &str, link: &str) -> (String, String) {
+    (text.into(), link.into())
+}
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut out = String::new();
+    zip::ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+/// Leave a saved file for the check with the Open XML SDK, where CI asks.
+fn keep(name: &str, bytes: &[u8]) {
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = std::path::Path::new(&folder).join(name);
+        std::fs::write(path.with_extension("docx"), bytes).unwrap();
+    }
+}
+
+#[test]
+fn a_link_is_added_changed_and_removed_by_keyboard() {
+    let (ui, editor) = show(EditSession::from_document(document(&[("Read more", 0)])));
+    ui.invoke_select_offsets(5, 9);
+    with_control(&ui, "k");
+    assert_eq!(ui.get_dialog(), "link-edit");
+    assert_eq!(ui.get_link_text(), "more");
+    assert!(!ui.get_link_exists());
+    // Nothing typed, then something that is no address: the dialog stays.
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_dialog(), "link-edit");
+    assert!(ui.get_notice().contains("Type an address"));
+    for bad in ["not an address", "file:///c:/x.txt", "javascript:alert(1)"] {
+        ui.set_link_address(bad.into());
+        send(&ui, "link-save");
+        assert_eq!(ui.get_dialog(), "link-edit", "{bad}");
+        assert!(!ui.get_state().dirty);
+    }
+    ui.set_link_address("".into());
+    send(&ui, "refresh");
+    key(&ui, "example.com");
+    assert_eq!(ui.get_link_address(), "example.com");
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_dialog(), "");
+    let url = "https://example.com/";
+    assert_eq!(pieces(&editor, 0), [piece("Read ", ""), piece("more", url)]);
+    // What is typed after it is not in it.
+    key(&ui, "!");
+    assert_eq!(
+        pieces(&editor, 0)[1..],
+        [piece("more", url), piece("!", "")]
+    );
+
+    // The caret in it is enough to change all of it.
+    ui.invoke_select_offsets(6, 6);
+    with_control(&ui, "k");
+    assert!(ui.get_link_exists());
+    assert_eq!(ui.get_link_text(), "more");
+    assert_eq!(ui.get_link_address(), url);
+    ui.set_link_text("on".into());
+    ui.set_link_address("someone@example.com".into());
+    send(&ui, "link-save");
+    let mail = "mailto:someone@example.com";
+    assert_eq!(
+        pieces(&editor, 0),
+        [piece("Read ", ""), piece("on", mail), piece("!", "")]
+    );
+    send(&ui, "undo");
+    assert_eq!(pieces(&editor, 0)[1], piece("more", url));
+    ui.invoke_select_offsets(6, 6);
+    send(&ui, "link-remove");
+    assert_eq!(pieces(&editor, 0), [piece("Read more!", "")]);
+    send(&ui, "link-remove");
+    assert!(ui.get_notice().contains("no link"));
+    send(&ui, "link-edit");
+    key(&ui, Key::Escape);
+    assert_eq!(ui.get_dialog(), "");
+}
+
+#[test]
+fn a_link_leads_to_a_heading_and_survives_the_file() {
+    let doc = document(&[
+        ("Go to the end", 0),
+        ("First part", 1),
+        ("Text", 0),
+        ("الجزء الأخير", 2),
+    ]);
+    // Through a file first, so that the save goes into its package.
+    let source = write_docx(&doc).unwrap();
+    let (ui, editor) = show(EditSession::open(&source).unwrap());
+    ui.invoke_select_offsets(10, 13);
+    send(&ui, "link-edit");
+    let rows: Vec<_> = ui
+        .get_link_places()
+        .iter()
+        .map(|row| (row.title.to_string(), row.level))
+        .collect();
+    assert_eq!(rows, [("First part".into(), 1), ("الجزء الأخير".into(), 2)]);
+    ui.set_link_place(1);
+    send(&ui, "link-save");
+    assert_eq!(pieces(&editor, 0)[1], piece("end", "#_الجزء_الأخير"));
+    ui.invoke_select_offsets(0, 2);
+    send(&ui, "link-edit");
+    ui.set_link_address("https://example.com/?a=1&b=2".into());
+    send(&ui, "link-save");
+
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    keep("links", &saved);
+    let xml = part(&saved, "word/document.xml");
+    assert!(
+        xml.contains(r#"<w:hyperlink w:anchor="_الجزء_الأخير">"#),
+        "{xml}"
+    );
+    assert_eq!(xml.matches(r#"w:name="_الجزء_الأخير""#).count(), 1);
+    assert!(part(&saved, "word/_rels/document.xml.rels")
+        .contains(r#"Target="https://example.com/?a=1&amp;b=2" TargetMode="External""#));
+
+    // Opened again, the link still leads there, without a question.
+    let (ui, editor) = show(EditSession::open(&saved).unwrap());
+    assert_eq!(
+        pieces(&editor, 0).last(),
+        Some(&piece("end", "#_الجزء_الأخير"))
+    );
+    ui.invoke_select_offsets(11, 11);
+    send(&ui, "link");
+    assert_eq!(ui.get_dialog(), "");
+    assert_eq!(ui.get_state().block, 3);
+    // The one to an address is shown and asked about first.
+    send(&ui, "undo");
+    ui.invoke_dispatch("block".into(), "0".into());
+    ui.invoke_select_offsets(1, 1);
+    send(&ui, "link");
+    assert_eq!(ui.get_dialog(), "link");
+    assert_eq!(ui.get_destination(), "https://example.com/?a=1&b=2");
+    send(&ui, "cancel");
+
+    // The same heading keeps its name, and a removed link leaves no trace.
+    ui.invoke_select_offsets(11, 11);
+    send(&ui, "link-edit");
+    assert_eq!(ui.get_link_place(), 1);
+    send(&ui, "link-remove");
+    ui.invoke_select_offsets(1, 1);
+    send(&ui, "link-remove");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    keep("links-removed", &saved);
+    let xml = part(&saved, "word/document.xml");
+    assert!(!xml.contains("hyperlink"), "{xml}");
+    assert!(xml.contains(r#"w:name="_الجزء_الأخير""#));
+}
+
+/// The package of a blank document with another body.
+fn package(body: &str) -> Vec<u8> {
+    let blank = write_docx(&document(&[("x", 0)])).unwrap();
+    let mut source = zip::ZipArchive::new(Cursor::new(blank)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut data = vec![];
+        entry.read_to_end(&mut data).unwrap();
+        if name == "word/document.xml" {
+            data = format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+            )
+            .into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn bookmarks_tables_and_tracked_text_of_a_word_file() {
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let body = [
+        r#"<w:bookmarkStart w:id="7" w:name="Between"/><w:bookmarkEnd w:id="7"/><w:p>"#,
+        &run("plain "),
+        r#"<w:ins w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z">"#,
+        &run("added words"),
+        r#"</w:ins></w:p><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:bookmarkStart w:id="8" w:name="Cell"/>"#,
+        &run("in a cell"),
+        r#"<w:bookmarkEnd w:id="8"/></w:p></w:tc></w:tr></w:tbl><w:p><w:hyperlink w:anchor="cell" w:tooltip="Tip"><w:r><w:t>to the cell</w:t></w:r></w:hyperlink></w:p>"#,
+    ]
+    .concat();
+    let source = package(&body);
+    let (ui, editor) = show(EditSession::open(&source).unwrap());
+    // Following a link changes nothing in the file.
+    ui.invoke_dispatch("block".into(), "2".into());
+    assert_eq!(pieces(&editor, 2), [piece("to the cell", "#cell")]);
+    send(&ui, "link");
+    assert_eq!(ui.get_notice(), "");
+    assert_eq!(ui.get_state().block, 1);
+    assert!(!ui.get_state().dirty);
+    // The caret is in the cell now: a link goes there too.
+    ui.invoke_select_offsets(5, 9);
+    send(&ui, "link-edit");
+    assert_eq!(ui.get_link_text(), "cell");
+    assert_eq!(ui.get_link_places().row_count(), 2);
+    ui.set_link_place(0);
+    send(&ui, "link-save");
+    assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+    // A link on tracked text goes around the tracked change.
+    ui.invoke_dispatch("block".into(), "0".into());
+    ui.invoke_select_offsets(3, 11);
+    send(&ui, "link-edit");
+    ui.set_link_address("example.com".into());
+    send(&ui, "link-save");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    keep("links-tracked", &saved);
+    let xml = part(&saved, "word/document.xml");
+    let tree = xml.split("<w:ins ").count() - 1;
+    assert_eq!(tree, 2, "{xml}");
+    for inside in xml.split("<w:ins ").skip(1) {
+        assert!(!inside
+            .split("</w:ins>")
+            .next()
+            .unwrap()
+            .contains("hyperlink"));
+    }
+    assert_eq!(xml.matches("w:author=\"A\"").count(), 2, "{xml}");
+    assert!(xml.contains(r#"<w:hyperlink w:anchor="cell" w:tooltip="Tip">"#));
+    assert!(xml.contains(r#"<w:hyperlink w:anchor="Between">"#), "{xml}");
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(
+        again.full_text(),
+        editor.borrow().session().full_text(),
+        "the text is the same"
+    );
+}

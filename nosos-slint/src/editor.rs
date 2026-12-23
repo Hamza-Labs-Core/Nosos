@@ -27,6 +27,7 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod links;
 mod replace;
 use super::matching::Query;
 
@@ -220,6 +221,8 @@ pub struct EditorController {
     refused: Option<(String, &'static str)>,
     /// The link that waits for the user to confirm it.
     link: Option<String>,
+    /// What the open link dialog is about.
+    linking: Option<links::Linking>,
     desktop: Desktop,
 }
 
@@ -382,6 +385,22 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
+        ),
+        links::NO_ADDRESS => (
+            "اكتب عنوانًا، أو اختر موضعًا في المستند.",
+            "Type an address, or choose a place in the document.",
+        ),
+        links::BAD_ADDRESS => (
+            "لا يصلح هذا عنوانًا لرابط. اكتب عنوان ويب مثل example.com أو عنوان بريد.",
+            "This can't be used as a link. Type a web address such as example.com, or a mail address.",
+        ),
+        links::GONE => (
+            "لم يعد الموضع الذي يشير إليه هذا الرابط في المستند.",
+            "The place this link leads to is no longer in the document.",
+        ),
+        nosos_core::edit::NOT_LINKABLE => (
+            "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
+            "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
             "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق.",
@@ -557,6 +576,7 @@ impl EditorController {
             preview: None,
             refused: None,
             link: None,
+            linking: None,
             desktop: Desktop::default(),
         };
         if let Some((page, line)) = first {
@@ -1261,7 +1281,7 @@ impl EditorController {
             .page(self.shown())
             .and_then(|page| page.link(x, y))
             .map(str::to_owned);
-        link.map_or(Ok(()), |url| self.ask_link(ui, url))
+        link.map_or(Ok(()), |url| self.follow(ui, url))
     }
 
     fn ask_link(&mut self, ui: &EditorWindow, url: String) -> Result<()> {
@@ -2523,8 +2543,11 @@ impl EditorController {
             "replace-all" => self.replace_all(ui)?,
             "link" => {
                 let link = self.run()?.link.ok_or(NO_LINK)?;
-                self.ask_link(ui, link.to_string())?;
+                self.follow(ui, link.to_string())?;
             }
+            "link-edit" => self.edit_link(ui)?,
+            "link-save" => self.save_link(ui)?,
+            "link-remove" => self.remove_link(ui)?,
             "open-link" => {
                 ui.set_dialog("".into());
                 if let Some(url) = self.link.take() {

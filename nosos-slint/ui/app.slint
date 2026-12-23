@@ -8,7 +8,8 @@ import { DocumentEditor, EditorState, PaperMark, OutlineItem } from "editor.slin
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
-export { PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
+import { LinkRow } from "link-dialog.slint";
+export { LinkRow, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -71,6 +72,12 @@ export component EditorWindow inherits Window {
     in-out property <string> replace-text <=> view.replace-text;
     in-out property <bool> find-exact <=> view.find-exact;
     in-out property <bool> find-whole <=> view.find-whole;
+    in-out property <string> link-text <=> view.link-text;
+    in property <bool> link-text-fixed <=> view.link-text-fixed;
+    in-out property <string> link-address <=> view.link-address;
+    in property <[LinkRow]> link-places <=> view.link-places;
+    in-out property <int> link-place <=> view.link-place;
+    in property <bool> link-exists <=> view.link-exists;
     // The version of the app, for the About box.
     in property <string> version;
     callback hit <=> view.hit;
@@ -85,17 +92,30 @@ export component EditorWindow inherits Window {
     public function open-about() { about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
     forward-focus: view;
-    ChromeKeys {
-        open-palette => { view.open-palette(); }
-        view := DocumentEditor {
-            about => { root.open-about(); }
-            maximized: root.maximized;
-            paper-mode: PageView.active;
-            page-color: PageView.active > 0 ? PageView.current.page : white;
-            page-ink: PageView.active > 0 ? PageView.current.ink : #080808;
-            // Painted over the words, so it is light on a dark page: a dark one
-            // would hide the light ink.
-            page-selection: PageView.active > 0 ? #8ab4f840 : #2686eb40;
+    // The kit opens the command list on Ctrl+K. In a word processor that is for
+    // links, so the list opens on Alt+Q, both as in Word.
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if e.modifiers.alt && !e.modifiers.control && (e.text == "q" || e.text == "Q" || e.text == "ض" || e.text == "œ") {
+                view.open-palette();
+                return accept;
+            }
+            return reject;
+        }
+        ChromeKeys {
+            open-palette => { if view.dialog == "" { view.dispatch("link-edit",""); } }
+            view := DocumentEditor {
+                about => { root.open-about(); }
+                maximized: root.maximized;
+                paper-mode: PageView.active;
+                page-color: PageView.active > 0 ? PageView.current.page : white;
+                page-ink: PageView.active > 0 ? PageView.current.ink : #080808;
+                // Painted over the words, so it is light on a dark page: a dark one
+                // would hide the light ink.
+                page-selection: PageView.active > 0 ? #8ab4f840 : #2686eb40;
+            }
         }
     }
     if !root.maximized: Rectangle {

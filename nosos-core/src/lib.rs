@@ -58,6 +58,7 @@ pub struct Format {
     pub hyphenate: bool,
     pub eastern: bool,
     pub list: Arc<str>,
+    /// The address a link leads to, or `#` and the name of a bookmark.
     pub link: Option<Arc<str>>,
     pub change: Option<Change>,
     /// Author active when this run was typed or inserted, so later author
@@ -123,6 +124,9 @@ pub struct Format {
     pub para_mark_font: Arc<str>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
+    /// Names a link inside the document can lead to, given to this paragraph
+    /// since it was read. A save writes them as bookmarks.
+    pub bookmarks: Option<Arc<[Arc<str>]>>,
 }
 
 /// How the line of a paragraph border is drawn.
@@ -400,6 +404,9 @@ pub struct Document {
     pub default_tab_stop: Option<f32>,
     /// Count of undrawn objects per kind, in encounter order.
     pub undrawn_counts: Vec<(UndrawnKind, usize)>,
+    /// The bookmarks of a DOCX body: the name of each and the number of the
+    /// paragraph it starts in ([`Format::source`]).
+    pub bookmarks: Vec<(Arc<str>, u32)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,

@@ -82,6 +82,18 @@ pub(crate) fn escape_xml_attr(s: &str, out: &mut String) {
     }
 }
 
+/// A link that is written: to a web or mail address, or to a bookmark.
+pub(crate) fn is_safe_link(url: &str) -> bool {
+    is_safe_external_link(url) || url.len() > 1 && url.starts_with('#')
+}
+
+/// A bookmark at one place, with nothing in it.
+pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String) {
+    out.push_str(&format!("<w:bookmarkStart w:id=\"{id}\" w:name=\""));
+    escape_xml_attr(name, out);
+    out.push_str(&format!("\"/><w:bookmarkEnd w:id=\"{id}\"/>"));
+}
+
 fn hex_color(c: Color) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
@@ -372,6 +384,8 @@ struct Numbering<'d> {
     /// Lists built by hand with levels of their own, by the instance each was
     /// given, so each keeps its own numbering.
     named: Vec<(&'d str, String)>,
+    /// The names of the bookmarks written so far, which are numbered too.
+    bookmarks: std::collections::HashSet<String>,
 }
 impl Numbering<'_> {
     fn unused_id(&self, preferred: &str) -> String {
@@ -689,23 +703,30 @@ fn write_para_xml(
         out.push_str(&ppr);
         out.push_str("</w:pPr>");
     }
+    for name in p.format.bookmarks.as_deref().unwrap_or(&[]) {
+        // Both halves of a split paragraph have its names.
+        if num.bookmarks.insert(name.to_lowercase()) {
+            bookmark_xml(name, num.bookmarks.len() as u64, out)
+        }
+    }
 
     for run in &p.runs {
         if run.format.generated_marker {
             continue;
         }
-        let safe_link = run
-            .format
-            .link
-            .as_deref()
-            .filter(|u| is_safe_external_link(u));
-        let rid = safe_link.map(|url| {
-            let id = format!("rId{}", hyperlinks.len() + 3);
-            hyperlinks.push((id.clone(), url.to_string()));
-            id
-        });
-        if let Some(ref rid) = rid {
-            out.push_str(&format!("<w:hyperlink r:id=\"{rid}\">"));
+        let safe_link = run.format.link.as_deref().filter(|u| is_safe_link(u));
+        match safe_link.map(|url| (url, url.strip_prefix('#'))) {
+            Some((_, Some(name))) => {
+                out.push_str("<w:hyperlink w:anchor=\"");
+                escape_xml_attr(name, out);
+                out.push_str("\">");
+            }
+            Some((url, None)) => {
+                let id = format!("rId{}", hyperlinks.len() + 3);
+                out.push_str(&format!("<w:hyperlink r:id=\"{id}\">"));
+                hyperlinks.push((id, url.to_string()));
+            }
+            None => {}
         }
         out.push_str("<w:r>");
         write_run_props(&run.format, out);
@@ -738,7 +759,7 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
-        if rid.is_some() {
+        if safe_link.is_some() {
             out.push_str("</w:hyperlink>");
         }
     }
@@ -912,6 +933,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
         defs: Vec::new(),
         authored: [None, None, None],
         named: Vec::new(),
+        bookmarks: Default::default(),
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.

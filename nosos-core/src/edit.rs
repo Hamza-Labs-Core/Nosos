@@ -4,7 +4,9 @@ use crate::{Block, Cell, Color, Document, Format, Paragraph, Result, Run, Sectio
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod links;
 mod replace;
+pub use links::{LinkPlace, NOT_LINKABLE};
 pub use replace::{ParagraphAt, TextMatch};
 
 /// Floating pictures used to keep a document out of the editor. They no longer
@@ -2728,7 +2730,17 @@ fn insert_into_paragraph(
     let (mut left, right) = split_runs_at(para, offset);
     let fmt = match explicit_fmt {
         Some(f) => authored(f.clone(), &para.format),
-        None => inherited([left.last(), right.first()], &para.format),
+        None => {
+            let f = inherited([left.last(), right.first()], &para.format);
+            // Text typed beside a link is not in it: only text between two
+            // parts of one is.
+            let link = |r: Option<&Run>| r.and_then(|r| r.format.link.clone());
+            if f.link.is_some() && link(left.last()) != link(right.first()) {
+                links::unlinked(f, &para.format)
+            } else {
+                f
+            }
+        }
     };
     left.push(Run {
         text: text.to_string(),

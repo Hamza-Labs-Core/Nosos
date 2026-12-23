@@ -261,7 +261,7 @@ fn directional_icons_mirror_in_arabic_only() {
 }
 
 // Original command IDs and labels, before the ribbon was split into two rows.
-// Both states must expose the same ordered actions to Ctrl+K.
+// Both states must expose the same ordered actions to Alt+Q.
 #[test]
 fn ribbon_preserves_quick_commands() {
     use slint::Model;
@@ -345,7 +345,9 @@ fn ribbon_preserves_quick_commands() {
                 "Fit width",
                 "Open the link at the cursor…",
                 "About Nosos",
-                "Replace…"
+                "Replace…",
+                "Add or edit a link…",
+                "Remove link"
             ]
         );
     }
