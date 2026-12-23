@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Superscript, subscript, raised text, capitals and double strikethrough:
+//! read, drawn, exported, and kept by a save.
+#![cfg(feature = "bundled-fonts")]
+use nosos_core::{
+    edit::{DocPos, DocRange, EditSession, RunFormatPatch},
+    layout, parse,
+    write::{export_text, write_docx, ExportFormat},
+    Block, Format, Item, Page, Script,
+};
+use nosos_text::{ttf_parser::GlyphId, Glyph};
+use std::io::{Cursor, Read, Write};
+
+fn package(parts: &[(&str, String)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, content) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn docx(body: &str) -> Vec<u8> {
+    package(&[(
+        "word/document.xml",
+        format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        ),
+    )])
+}
+fn run(look: &str, text: &str) -> String {
+    format!(r#"<w:r><w:rPr>{look}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+}
+fn line(runs: &[(&str, &str)]) -> Page {
+    let runs: String = runs.iter().map(|(look, text)| run(look, text)).collect();
+    let doc = parse(&docx(&format!("<w:p>{runs}</w:p>"))).unwrap();
+    layout(&doc).unwrap().remove(0)
+}
+/// Each piece of text on the page: its baseline and its glyphs.
+fn pieces(page: &Page) -> Vec<(f32, Vec<Glyph>)> {
+    page.items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Glyphs { origin, glyphs, .. } => Some((origin[1], glyphs.clone())),
+            _ => None,
+        })
+        .collect()
+}
+fn glyph(g: &Glyph, c: char) -> bool {
+    g.font.try_face().unwrap().glyph_index(c) == Some(GlyphId(g.id))
+}
+fn xml(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    zip::ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+fn formats(bytes: &[u8]) -> Vec<(String, Format)> {
+    let doc = parse(bytes).unwrap();
+    let Block::Paragraph(p) = &doc.blocks[0] else {
+        panic!()
+    };
+    p.runs
+        .iter()
+        .map(|r| (r.text.clone(), r.format.clone()))
+        .collect()
+}
+
+#[test]
+fn superscript_and_subscript_are_small_and_off_the_line() {
+    let plain = line(&[("", "m2")]);
+    let page = line(&[
+        ("", "m"),
+        (r#"<w:vertAlign w:val="superscript"/>"#, "2"),
+        (r#"<w:vertAlign w:val="subscript"/>"#, "2"),
+        (r#"<w:vertAlign w:val="baseline"/>"#, "2"),
+    ]);
+    let pieces = pieces(&page);
+    let two = |i: usize| &pieces[i].1[0];
+    assert_eq!(two(0).fit, 1.);
+    assert!(two(1).fit < 0.7 && two(1).y < -2.);
+    assert!(two(2).fit < 0.7 && two(2).y > 1.);
+    assert!(two(3).fit == 1. && two(3).y == 0.);
+    assert!(two(1).advance < two(3).advance * 0.7);
+    // The line stays as high as without them.
+    assert_eq!(page.lines[0].bounds.h, plain.lines[0].bounds.h);
+    assert_eq!(page.text, "m222\n");
+}
+
+#[test]
+fn raised_text_moves_and_its_line_makes_room() {
+    let height = |look: &str| line(&[("", "a"), (look, "b")]).lines[0].bounds.h;
+    let page = line(&[("", "a"), (r#"<w:position w:val="12"/>"#, "b")]);
+    let moved = &pieces(&page)[1].1[0];
+    assert!((moved.y + 6.).abs() < 0.01 && moved.fit == 1.);
+    let plain = height("");
+    assert!((height(r#"<w:position w:val="12"/>"#) - plain - 6.).abs() < 0.1);
+    assert!((height(r#"<w:position w:val="-12"/>"#) - plain - 6.).abs() < 0.1);
+}
+
+#[test]
+fn capitals_are_drawn_and_the_text_stays() {
+    let page = line(&[("<w:caps/>", "aß é1")]);
+    let glyphs = &pieces(&page)[0].1;
+    assert!(glyph(&glyphs[0], 'A') && glyph(&glyphs[1], 'ß') && glyph(&glyphs[3], 'É'));
+    assert!(glyphs.iter().all(|g| g.fit == 1.));
+    assert_eq!(page.text, "aß é1\n");
+    let page = line(&[("<w:smallCaps/>", "Ab1")]);
+    let glyphs: Vec<Glyph> = pieces(&page).into_iter().flat_map(|p| p.1).collect();
+    assert!(glyph(&glyphs[0], 'A') && glyph(&glyphs[1], 'B') && glyph(&glyphs[2], '1'));
+    let sizes: Vec<f32> = glyphs.iter().map(|g| g.fit).collect();
+    assert_eq!(sizes, [1., 0.8, 1.]);
+    // Both at once are capitals, as in Word.
+    let page = line(&[("<w:caps/><w:smallCaps/>", "ab")]);
+    assert!(pieces(&page)[0].1.iter().all(|g| g.fit == 1.));
+}
+
+#[test]
+fn arabic_stays_joined_and_in_order_in_small_letters() {
+    let shape = |look: &str| {
+        let page = line(&[(&format!("{look}<w:rtl/>"), "سلام")]);
+        let glyphs = pieces(&page).remove(0).1;
+        let bytes: Vec<usize> = glyphs.iter().map(|g| g.byte).collect();
+        let ids: Vec<u16> = glyphs.iter().map(|g| g.id).collect();
+        (ids, bytes, page.lines[0].line.width)
+    };
+    let plain = shape("");
+    for look in [
+        r#"<w:vertAlign w:val="superscript"/>"#,
+        r#"<w:vertAlign w:val="subscript"/>"#,
+    ] {
+        let small = shape(look);
+        assert_eq!((&small.0, &small.1), (&plain.0, &plain.1));
+        assert!((small.2 / plain.2 - 0.65).abs() < 0.01);
+    }
+    // Arabic has no capitals.
+    assert_eq!(shape("<w:caps/><w:smallCaps/>"), plain);
+}
+
+#[test]
+fn two_lines_go_through_the_letters_where_they_stand() {
+    let strokes = |look: &str| -> Vec<f32> {
+        let page = line(&[(look, "word")]);
+        let base = pieces(&page)[0].0;
+        page.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Line(a, _, _) => Some(a[1] - base),
+                _ => None,
+            })
+            .collect()
+    };
+    let one = strokes("<w:strike/>");
+    let two = strokes("<w:dstrike/>");
+    assert_eq!((one.len(), two.len()), (1, 2));
+    assert!(two[0] < one[0] && one[0] < two[1]);
+    let up = strokes(r#"<w:strike/><w:vertAlign w:val="superscript"/>"#);
+    assert!(up[0] < one[0] - 1.);
+    let raised = strokes(r#"<w:position w:val="12"/><w:u w:val="single"/>"#);
+    assert_eq!(raised, [2. - 6.]);
+}
+
+#[test]
+fn they_work_in_cells_and_through_styles() {
+    let up = r#"<w:vertAlign w:val="superscript"/>"#;
+    let doc = package(&[
+        (
+            "word/styles.xml",
+            format!(
+                r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="character" w:styleId="Up"><w:rPr>{up}<w:caps/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Loud"><w:rPr><w:caps/></w:rPr></w:style></w:styles>"#
+            ),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>{}</w:p><w:p><w:pPr><w:pStyle w:val="Loud"/></w:pPr>{}</w:p><w:tbl><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl><w:p/></w:body></w:document>"#,
+                run(r#"<w:rStyle w:val="Up"/>"#, "a"),
+                run(r#"<w:rStyle w:val="Up"/>"#, "a"),
+                run(up, "2"),
+            ),
+        ),
+    ]);
+    let page = layout(&parse(&doc).unwrap()).unwrap().remove(0);
+    let drawn = pieces(&page);
+    assert!(glyph(&drawn[0].1[0], 'A') && drawn[0].1[0].y < 0.);
+    // Capitals asked for by the style of the paragraph and by that of the
+    // text cancel out, as bold does.
+    assert!(glyph(&drawn[1].1[0], 'a'));
+    assert!(drawn[2].1[0].y < 0. && drawn[2].1[0].fit < 0.7);
+}
+
+#[test]
+fn an_edit_writes_them_and_leaves_the_rest_of_the_file() {
+    let kept = r#"<w:dstrike/><w:emboss/><w:position w:val="7"/><w:vertAlign w:val="subscript"/>"#;
+    let source = docx(&format!(
+        "<w:p>{}{}</w:p>",
+        run("", "area m2 "),
+        run(kept, "x")
+    ));
+    let mut edit = EditSession::open(&source).unwrap();
+    let mut set = |from: usize, to: usize, patch: RunFormatPatch| {
+        let range = DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+        edit.apply_run_format(range, &patch).unwrap()
+    };
+    set(
+        6,
+        7,
+        RunFormatPatch {
+            script: Some(Script::Above),
+            ..Default::default()
+        },
+    );
+    set(
+        0,
+        4,
+        RunFormatPatch {
+            caps: Some(true),
+            ..Default::default()
+        },
+    );
+    set(
+        0,
+        4,
+        RunFormatPatch {
+            small_caps: Some(true),
+            ..Default::default()
+        },
+    );
+    let saved = write_docx(edit.document()).unwrap();
+    let body = xml(&saved);
+    assert!(body.contains(kept), "{body}");
+    let read = formats(&saved);
+    let find = |text: &str| &read.iter().find(|r| r.0 == text).unwrap().1;
+    assert!(find("area").small_caps && !find("area").caps);
+    assert_eq!(find("2").script, Script::Above);
+    let last = find("x");
+    assert!(last.double_strike && !last.strike && last.script == Script::Below);
+    assert_eq!(last.raised, 3.5);
+    // Back to the line again.
+    let mut edit = EditSession::open(&saved).unwrap();
+    edit.apply_run_format(
+        DocRange::new(DocPos::new(0, 0), DocPos::new(0, 9)),
+        &RunFormatPatch {
+            script: Some(Script::None),
+            strike: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let read = formats(&write_docx(edit.document()).unwrap());
+    assert!(read
+        .iter()
+        .all(|(_, f)| f.script == Script::None && !f.double_strike));
+}
+
+#[test]
+fn an_opendocument_text_keeps_them_when_saved_as_word() {
+    let odt = package(&[(
+        "content.xml",
+        r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"><office:automatic-styles><style:style style:name="u" style:family="text"><style:text-properties style:text-position="super 58%"/></style:style><style:style style:name="d" style:family="text"><style:text-properties style:text-position="-25% 58%"/></style:style><style:style style:name="c" style:family="text"><style:text-properties fo:text-transform="uppercase"/></style:style><style:style style:name="s" style:family="text"><style:text-properties fo:font-variant="small-caps" style:text-line-through-style="solid" style:text-line-through-type="double"/></style:style></office:automatic-styles><office:body><office:text><text:p>m<text:span text:style-name="u">2</text:span><text:span text:style-name="d">3</text:span><text:span text:style-name="c">big</text:span><text:span text:style-name="s">small</text:span></text:p></office:text></office:body></office:document-content>"#
+            .to_owned(),
+    )]);
+    let check = |read: Vec<(String, Format)>| {
+        let find = |text: &str| read.iter().find(|r| r.0 == text).unwrap().1.clone();
+        assert_eq!(find("2").script, Script::Above);
+        assert_eq!(find("3").script, Script::Below);
+        assert!(find("big").caps);
+        let small = find("small");
+        assert!(small.small_caps && small.double_strike && !small.strike);
+    };
+    check(formats(&odt));
+    let edit = EditSession::open(&odt).unwrap();
+    check(formats(&write_docx(edit.document()).unwrap()));
+}
+
+#[test]
+fn exported_text_says_what_is_above_and_below() {
+    let body = format!(
+        "<w:p>{}{}{}</w:p>",
+        run("", "m"),
+        run(r#"<w:vertAlign w:val="superscript"/>"#, "2"),
+        run("<w:smallCaps/><w:dstrike/>", "old"),
+    );
+    let doc = parse(&docx(&body)).unwrap();
+    let html = export_text(&doc, ExportFormat::Html).unwrap();
+    assert!(html.contains("m<sup>2</sup>"), "{html}");
+    assert!(html.contains("font-variant:small-caps"), "{html}");
+    let markdown = export_text(&doc, ExportFormat::Markdown).unwrap();
+    assert!(markdown.contains("m<sup>2</sup>~~old~~"), "{markdown}");
+}

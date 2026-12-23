@@ -10,7 +10,9 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
 | <kbd>Home</kbd>, <kbd>End</kbd> | Start or end of the paragraph |
+| <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
+| <kbd>Shift</kbd> + click | Select from the caret to there |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next page, previous page |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
 | <kbd>Enter</kbd> | New paragraph |
@@ -31,6 +33,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |
+| <kbd>Ctrl+Shift+=</kbd> | Superscript |
+| <kbd>Ctrl+=</kbd> | Subscript |
+| <kbd>Ctrl+Shift+A</kbd> | All capitals |
+| <kbd>Ctrl+Shift+K</kbd> | Small capitals |
 | <kbd>Ctrl+K</kbd> | Add or change a link |
 
 ## Files

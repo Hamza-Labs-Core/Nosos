@@ -250,7 +250,12 @@ fn search_marks_headers_footers_notes_and_comments() {
     assert_eq!(ui.get_find_status(), "1 / 9");
 
     // A click brings the caret back with nothing selected, and typing works.
-    ui.invoke_hit(ui.get_state().w / 2., heights[0].1 as f32 + 4., false);
+    ui.invoke_hit(
+        ui.get_state().page,
+        ui.get_state().w / 2.,
+        heights[0].1 as f32 + 4.,
+        false,
+    );
     assert!(ui.get_state().caret_height > 0.);
     assert_eq!(marks().len(), 1);
     send(&ui, "text", "X");
@@ -303,7 +308,7 @@ fn a_link_opens_only_after_it_is_confirmed() {
     ]));
     let click = || {
         let state = ui.get_state();
-        ui.invoke_link_at(state.x + 3., state.y + state.caret_height / 2.);
+        ui.invoke_link_at(state.page, state.x + 3., state.y + state.caret_height / 2.);
     };
     click();
     assert_eq!(ui.get_dialog(), "link");
@@ -721,7 +726,7 @@ fn a_page_without_text_can_be_looked_at() {
     send(&ui, "page", "1");
     assert_eq!((ui.get_state().page, ui.get_notice().as_str()), (1, ""));
     assert_eq!(ui.get_state().caret_height, 0.);
-    ui.invoke_hit(100., 100., false);
+    ui.invoke_hit(ui.get_state().page, 100., 100., false);
     assert_eq!((ui.get_state().page, ui.get_notice().as_str()), (1, ""));
     send(&ui, "page", "2");
     assert_eq!(ui.get_state().page, 2);

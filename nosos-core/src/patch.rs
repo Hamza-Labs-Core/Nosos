@@ -13,9 +13,9 @@ use crate::{
     parse::{directory, link_target, main_part, parse_traced, part_rels, Trace},
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
-        escape_xml_text, heading_style_xml, highlight_name, infer_list_abstract_kind, is_safe_link,
-        is_zero_list_id, shading_xml, table_xml, MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES,
-        MAX_XML_NODES,
+        escape_xml_text, half_points, heading_style_xml, highlight_name, infer_list_abstract_kind,
+        is_safe_link, is_zero_list_id, script_name, shading_xml, table_xml, MAX_SAFE_RATIO,
+        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section,
 };
@@ -1901,6 +1901,9 @@ impl<'a> Saver<'a> {
             (set!(bold), want.bold, "b"),
             (set!(italic), want.italic, "i"),
             (set!(strike), want.strike, "strike"),
+            (set!(double_strike), want.double_strike, "dstrike"),
+            (set!(caps), want.caps, "caps"),
+            (set!(small_caps), want.small_caps, "smallCaps"),
             (set!(hidden), want.hidden, "vanish"),
             (set!(rtl), want.rtl, "rtl"),
         ] {
@@ -1915,6 +1918,12 @@ impl<'a> Saver<'a> {
             if changed {
                 ops.push(on.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)))
             }
+        }
+        if set!(script) {
+            ops.push(Op::val("vertAlign", script_name(want.script)))
+        }
+        if set!(raised) {
+            ops.push(Op::val("position", &half_points(want.raised)))
         }
         if set!(underline) {
             ops.push(Op::val("u", if want.underline { "single" } else { "none" }))

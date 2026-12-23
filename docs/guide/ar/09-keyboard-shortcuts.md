@@ -10,7 +10,9 @@
 | <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة |
 | <kbd>↑</kbd>، <kbd>↓</kbd> | سطر واحد |
 | <kbd>Home</kbd>، <kbd>End</kbd> | بداية الفقرة أو نهايتها |
+| <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | بداية المستند أو نهايته |
 | <kbd>Shift</kbd> مع سهم اتجاه | التحديد أثناء التنقل |
+| <kbd>Shift</kbd> مع النقر | التحديد من المؤشر إلى موضع النقر |
 | <kbd>Page Down</kbd>، <kbd>Page Up</kbd> | الصفحة التالية، الصفحة السابقة |
 | <kbd>Tab</kbd>، <kbd>Shift+Tab</kbd> | خلية الجدول التالية أو السابقة، أو الفقرة خارج الجدول |
 | <kbd>Enter</kbd> | فقرة جديدة |
@@ -31,6 +33,10 @@
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |
+| <kbd>Ctrl+Shift+=</kbd> | مرتفع |
+| <kbd>Ctrl+=</kbd> | منخفض |
+| <kbd>Ctrl+Shift+A</kbd> | أحرف لاتينية كبيرة |
+| <kbd>Ctrl+Shift+K</kbd> | أحرف لاتينية كبيرة مصغّرة |
 | <kbd>Ctrl+K</kbd> | إضافة رابط أو تعديله |
 
 ## الملفات

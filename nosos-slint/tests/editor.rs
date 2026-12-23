@@ -170,11 +170,11 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
     send("text", "abc");
     let y = ui.get_state().y + 3.;
-    ui.invoke_hit(0., y, false);
+    ui.invoke_hit(ui.get_state().page, 0., y, false);
     send("delete", "");
     assert_eq!(c.borrow().session().full_text(), "bc");
-    ui.invoke_hit(0., y, false);
-    ui.invoke_hit(580., y, true);
+    ui.invoke_hit(ui.get_state().page, 0., y, false);
+    ui.invoke_hit(ui.get_state().page, 580., y, true);
     send("font", "Caladea");
     send("size", "16");
     send("ink", "2686eb");

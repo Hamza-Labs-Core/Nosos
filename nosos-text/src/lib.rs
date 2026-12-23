@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Paragraph layout in caller units. Offsets are UTF-8 bytes in the original string.
+mod look;
 mod registry;
+pub use look::{Caps, Script};
 pub use registry::{FontRegistry, Metrics};
 pub use rustybuzz::Feature;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +218,11 @@ pub struct Style {
     /// is drawn in its place, for text or for Arabic letters, the line keeps
     /// the height of the one asked for. `None` takes the font that is drawn.
     pub asked: Option<[f32; 3]>,
+    /// Superscript or subscript. The line keeps its height.
+    pub script: Script,
+    /// How far the text is raised, or lowered below 0. The line makes room.
+    pub raised: f32,
+    pub caps: Caps,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -229,6 +236,9 @@ impl Default for Style {
             letter_spacing: 0.,
             italic: false,
             asked: None,
+            script: Script::None,
+            raised: 0.,
+            caps: Caps::None,
         }
     }
 }
@@ -286,8 +296,9 @@ pub struct Glyph {
     pub font: Font,
     /// The size of the text, as the file has it.
     pub size: f32,
-    /// How much of that size the letter is drawn at. Below 1 only for a
-    /// replacement font whose letters are too high for the line.
+    /// How much of that size the letter is drawn at. Below 1 for a
+    /// replacement font whose letters are too high for the line, for
+    /// superscript and subscript, and for small capitals.
     pub fit: f32,
     pub id: u16,
     pub byte: usize,
@@ -406,6 +417,8 @@ struct Unit {
     end: usize,
     span: Option<usize>,
     style: Style,
+    /// How large it is drawn, for the size of its style.
+    scale: f32,
     level: Level,
     font: Font,
 }
@@ -523,7 +536,8 @@ impl Paragraph<'_> {
             if i > 0
                 && u.level == units[i - 1].level
                 && u.font == units[i - 1].font
-                && u.style.size == units[i - 1].style.size
+                && u.style.level_with(&units[i - 1].style)
+                && u.scale == units[i - 1].scale
                 && self.language(u) == self.language(&units[i - 1])
                 && u.style.object_width == 0.
                 && units[i - 1].style.object_width == 0.
@@ -556,7 +570,7 @@ impl Paragraph<'_> {
                     let c = match c {
                         '\u{ad}' if hyphen && v.end == last.end => '-',
                         '\t' | '\n' | '\r' | '\u{c}' => ' ',
-                        _ => digit(c, v.digit_base),
+                        _ => v.style.letter(digit(c, v.digit_base)),
                     };
                     buf.add(c, v.start as u32);
                 }
@@ -586,6 +600,8 @@ impl Paragraph<'_> {
             };
             grow(&mut line.metrics, line_metrics(&u.style, u.font));
             let (fit, rise) = fitted(&u.style, u.font);
+            let fit = fit * u.scale;
+            let lift = rise * u.scale * u.style.size + u.style.lift();
             let scale = u.style.size * fit / face.units_per_em() as f32;
             let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
             let mut advances = vec![0.; part.len()];
@@ -614,8 +630,8 @@ impl Paragraph<'_> {
                     if let Some(b) =
                         face.glyph_bounding_box(ttf_parser::GlyphId(info.glyph_id as u16))
                     {
-                        let top = (f32::from(b.y_max) + pos.y_offset as f32) * scale;
-                        let bottom = -(f32::from(b.y_min) + pos.y_offset as f32) * scale;
+                        let top = (f32::from(b.y_max) + pos.y_offset as f32) * scale + lift;
+                        let bottom = -(f32::from(b.y_min) + pos.y_offset as f32) * scale - lift;
                         line.metrics.ascent = line.metrics.ascent.max(top);
                         line.metrics.baseline = line.metrics.ascent;
                         line.metrics.descent = line.metrics.descent.max(bottom);
@@ -634,7 +650,7 @@ impl Paragraph<'_> {
                     id: info.glyph_id as u16,
                     byte,
                     x: line.width + pos.x_offset as f32 * scale,
-                    y: -(pos.y_offset as f32) * scale - rise * u.style.size,
+                    y: -(pos.y_offset as f32) * scale - lift,
                     advance,
                     span: part[i].span,
                     slant: u.style.italic && !u.font.italic(),
@@ -710,7 +726,7 @@ impl Paragraph<'_> {
                     let (c, d) = (letter(a), letter(b));
                     if a.font != b.font
                         || a.level != b.level
-                        || a.style.size != b.style.size
+                        || !a.style.level_with(&b.style)
                         || !('\u{600}'..='\u{6ff}').contains(&c)
                         || !('\u{600}'..='\u{6ff}').contains(&d)
                         || source(a).contains('\u{200c}')
@@ -753,7 +769,7 @@ impl Paragraph<'_> {
             let Some(w) = f.glyph_index('ـ').and_then(|id| f.glyph_hor_advance(id)) else {
                 continue;
             };
-            let size = a.style.size * fitted(&a.style, a.font).0;
+            let size = a.style.size * fitted(&a.style, a.font).0 * a.scale;
             let width = w as f32 * size / f.units_per_em() as f32;
             if width <= remaining {
                 stretch.insert(a.start);
@@ -798,7 +814,7 @@ impl Paragraph<'_> {
 /// their own keep the height of that one.
 fn line_metrics(style: &Style, font: Font) -> Metrics {
     let own = font.metrics(style.size);
-    match style.asked {
+    let mut line = match style.asked {
         Some([ascent, descent, gap]) if font.is_arabic() || Some(font) == style.font.primary() => {
             Metrics {
                 ascent: ascent * style.size,
@@ -809,7 +825,14 @@ fn line_metrics(style: &Style, font: Font) -> Metrics {
             }
         }
         _ => own,
+    };
+    // A picture stands on the line.
+    if style.object_width == 0. {
+        line.ascent += style.raised.max(0.);
+        line.baseline = line.ascent;
+        line.descent += (-style.raised).max(0.);
     }
+    line
 }
 /// How Arabic letters drawn in place of another font fit its line: their size
 /// and how far they stand above the baseline, in ems.
@@ -997,6 +1020,7 @@ pub fn layout_beside(
             || text.get(s.range.clone()).is_none()
             || !(1.0..=512.).contains(&s.style.size)
             || !(0.0..=4096.).contains(&s.style.object_width)
+            || !(-512.0..=512.).contains(&s.style.raised)
         {
             return Err(Error::InvalidSpan);
         }
@@ -1128,8 +1152,14 @@ pub fn layout_beside(
             digit_base,
             span: matched.map(|_| index),
             style,
+            scale: style.scale(g),
             level: Level::ltr(),
-            font: style.font.fallback(&display[offset..])?,
+            font: if style.caps == Caps::None {
+                style.font.fallback(&display[offset..])?
+            } else {
+                let shown: String = display[offset..].chars().map(|c| style.letter(c)).collect();
+                style.font.fallback(&shown)?
+            },
         });
     }
     close(&mut display, &mut literal);
