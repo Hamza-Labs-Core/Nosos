@@ -4,10 +4,11 @@
 use i_slint_core::{
     accessibility::AccessibleStringProperty,
     input::{InternalKeyEvent, KeyEventType},
-    items::ItemRc,
+    items::{AccessibleRole, ItemRc},
     window::WindowInner,
 };
 use maktab_kit::update::{
+    peers::{Handoff, Initiator, Progress, Stopped},
     AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, TransferCause, TransferError,
     UpdateConfig, UpdateError,
 };
@@ -33,6 +34,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Enough for an answer of the windows on a busy computer.
+const LONG: Duration = Duration::from_secs(20);
+
 type UiJob = Box<dyn FnOnce() + Send>;
 
 /// Runs a test body on a single dedicated Slint UI thread where
@@ -41,10 +45,21 @@ type UiJob = Box<dyn FnOnce() + Send>;
 /// even under `--test-threads=2`.
 fn run_on_ui_thread(f: impl FnOnce() + Send + 'static) {
     static UI_TX: OnceLock<mpsc::Sender<UiJob>> = OnceLock::new();
+    // The text of a panic on the UI thread goes to the output of whichever test
+    // started that thread. Keep it for the test that failed.
+    static PANIC: Mutex<String> = Mutex::new(String::new());
+    const UI: &str = "slint-update-test-ui";
     let tx = UI_TX.get_or_init(|| {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some(UI) {
+                *PANIC.lock().unwrap() = info.to_string();
+            }
+            print(info);
+        }));
         let (tx, rx) = mpsc::channel::<UiJob>();
         std::thread::Builder::new()
-            .name("slint-update-test-ui".into())
+            .name(UI.into())
             .spawn(move || {
                 i_slint_backend_testing::init_integration_test_with_system_time();
                 while let Ok(job) = rx.recv() {
@@ -61,6 +76,7 @@ fn run_on_ui_thread(f: impl FnOnce() + Send + 'static) {
     }))
     .expect("Slint test UI thread exited unexpectedly");
     if let Err(payload) = done_rx.recv().expect("Slint test UI thread panicked") {
+        eprintln!("{}", PANIC.lock().unwrap());
         resume_unwind(payload);
     }
 }
@@ -80,6 +96,13 @@ fn wait_until(timeout: Duration, mut pred: impl FnMut() -> bool) {
         pump();
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Wait until the installer runs. Every window has agreed by then.
+fn wait_for_installer(ui: &EditorWindow, entered: &mpsc::Receiver<()>) {
+    wait_until(LONG, || entered.try_recv().is_ok());
+    wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Closing);
+    assert!(ui.get_update_installing());
 }
 
 fn find(window: &slint::Window, label: &str) -> Option<(f32, f32)> {
@@ -126,6 +149,28 @@ fn tap(window: &slint::Window, (x, y): (f32, f32)) {
 fn click(window: &slint::Window, label: &str) {
     let at = find(window, label).unwrap_or_else(|| panic!("no control labelled {label:?}"));
     tap(window, at);
+}
+
+/// Press the button with this name, and not a text that reads the same. The
+/// last one drawn is on top: a dialog covers the button of the toolbar.
+fn press(window: &slint::Window, label: &str) {
+    let inner = WindowInner::from_pub(window);
+    let root = ItemRc::new_root(inner.component());
+    let mut at = None;
+    root.visit_descendants(|item| {
+        let named = item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|s| s == label);
+        if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
+            let middle = item.map_to_native_window(item.geometry().center());
+            at = Some((middle.x, middle.y));
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    tap(
+        window,
+        at.unwrap_or_else(|| panic!("no button named {label:?}")),
+    );
 }
 
 fn key(window: &slint::Window, text: impl Into<SharedString>) {
@@ -209,8 +254,7 @@ type CheckFn = Box<
         ) -> Result<Option<StagedUpdate>, TransferError>
         + Send,
 >;
-type HandoffFn =
-    Box<dyn FnMut(&UpdateConfig, &StagedUpdate, Lang) -> Result<(), UpdateError> + Send>;
+type HandoffFn = Box<dyn FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send>;
 
 struct ScriptedBackend {
     check_calls: AtomicUsize,
@@ -229,9 +273,7 @@ impl ScriptedBackend {
             ) -> Result<Option<StagedUpdate>, TransferError>
             + Send
             + 'static,
-        handoff_fn: impl FnMut(&UpdateConfig, &StagedUpdate, Lang) -> Result<(), UpdateError>
-            + Send
-            + 'static,
+        handoff_fn: impl FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send + 'static,
     ) -> Arc<Self> {
         Self::with_in_place(false, check_fn, handoff_fn)
     }
@@ -245,9 +287,7 @@ impl ScriptedBackend {
             ) -> Result<Option<StagedUpdate>, TransferError>
             + Send
             + 'static,
-        handoff_fn: impl FnMut(&UpdateConfig, &StagedUpdate, Lang) -> Result<(), UpdateError>
-            + Send
-            + 'static,
+        handoff_fn: impl FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             check_calls: AtomicUsize::new(0),
@@ -271,15 +311,29 @@ impl UpdateBackend for ScriptedBackend {
         f(config, asked, cancelled)
     }
 
-    fn handoff(
+    /// The windows are asked for real. Only the installer is scripted.
+    fn install(
         &self,
-        config: &UpdateConfig,
+        initiator: &Initiator,
         staged: &StagedUpdate,
         lang: Lang,
-    ) -> Result<(), UpdateError> {
-        self.handoff_calls.fetch_add(1, Ordering::SeqCst);
-        let mut f = self.handoff_fn.lock().unwrap();
-        f(config, staged, lang)
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+        check: &dyn Fn() -> Result<(), UpdateError>,
+    ) -> Result<Handoff<()>, Stopped> {
+        check()?;
+        let run = || {
+            self.handoff_calls.fetch_add(1, Ordering::SeqCst);
+            (self.handoff_fn.lock().unwrap())(staged, lang)
+        };
+        let in_place = self.replaces_in_place;
+        initiator.update(
+            &staged.version,
+            cancel,
+            progress,
+            || if in_place { Ok(()) } else { run() },
+            |()| if in_place { run() } else { Ok(()) },
+        )
     }
 
     fn handoff_replaces_in_place(&self) -> bool {
@@ -367,7 +421,7 @@ fn delayed_handoff_freezes_typing_ime_and_rejects_palette_check() {
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
+            move |_staged, _lang| {
                 if let Some(tx) = entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -388,16 +442,12 @@ fn delayed_handoff_freezes_typing_ime_and_rejects_palette_check() {
         click(ui.window(), &t.get_command_field());
         type_text(ui.window(), &t.get_check_for_updates());
         key(ui.window(), Key::Return);
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
         assert_eq!(backend.check_calls.load(Ordering::SeqCst), 1);
 
         // 2. Click "Update now" on clean document -> enters Closing & freezes editor.
         click(ui.window(), &t.get_update_now());
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("handoff worker should start");
+        wait_for_installer(&ui, &entered_rx);
         assert_eq!(ui.get_update_phase(), UpdatePhase::Closing);
         assert!(ui.get_update_busy());
         assert!(ui.get_update_installing());
@@ -440,7 +490,7 @@ fn delayed_handoff_freezes_typing_ime_and_rejects_palette_check() {
 
         // 4. Release handoff with Ok(()) -> window hides cleanly.
         release_tx.send(Ok(())).unwrap();
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        wait_until(LONG, || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
 
         // Log file was written inside staging_dir/update.log.
@@ -470,7 +520,7 @@ fn handoff_failure_unfreezes_editor_and_restores_editing() {
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
+            move |_staged, _lang| {
                 if let Some(tx) = entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -486,12 +536,10 @@ fn handoff_failure_unfreezes_editor_and_restores_editing() {
         ui.window().set_size(LogicalSize::new(1360., 840.));
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         ui.invoke_install_update();
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        wait_for_installer(&ui, &entered_rx);
         assert!(ui.get_update_installing());
         assert_eq!(ui.get_update_phase(), UpdatePhase::Closing);
 
@@ -499,8 +547,8 @@ fn handoff_failure_unfreezes_editor_and_restores_editing() {
         release_tx
             .send(Err(UpdateError::LaunchFailed("spawn failed".into())))
             .unwrap();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::RelaunchFailed
+        wait_until(LONG, || {
+            ui.get_update_phase() == UpdatePhase::RelaunchFailed && !ui.get_update_installing()
         });
         assert!(!ui.get_update_installing());
         assert!(!ui.get_update_busy());
@@ -520,66 +568,7 @@ fn handoff_failure_unfreezes_editor_and_restores_editing() {
 }
 
 #[test]
-fn handoff_pre_exit_revalidation_aborts_exit_when_dirty() {
-    run_on_ui_thread(|| {
-        let dir = unique_test_dir("revalidation-abort");
-        let cfg = test_config(&dir);
-
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (release_tx, release_rx) = mpsc::channel::<Result<(), UpdateError>>();
-        let release_rx = Mutex::new(release_rx);
-        let entered_tx = Mutex::new(Some(entered_tx));
-
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                release_rx.lock().unwrap().recv().unwrap()
-            },
-        );
-
-        let ui = EditorWindow::new().unwrap();
-        let editor = EditorController::new(EditSession::new_blank(false), None)
-            .unwrap()
-            .attach_with_updater(&ui, cfg, false, backend.clone());
-        ui.show().unwrap();
-        ui.window().set_size(LogicalSize::new(1360., 840.));
-
-        ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
-
-        ui.invoke_install_update();
-        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(ui.get_update_installing());
-
-        // Simulate an unexpected dirty state right before handoff completes.
-        let mut state = ui.get_state();
-        state.dirty = true;
-        ui.set_state(state);
-
-        release_tx.send(Ok(())).unwrap();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Blocked
-        });
-        assert!(
-            ui.window().is_visible(),
-            "window must NOT close when pre-exit revalidation sees unsaved edits"
-        );
-        assert!(!ui.get_update_installing());
-        assert!(!ui.get_update_busy());
-
-        editor.borrow_mut().closed();
-        let _ = ui.hide();
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() {
+fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("dirty-save-palette");
         let cfg = test_config(&dir);
@@ -587,10 +576,11 @@ fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() 
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
             .attach_with_updater(&ui, cfg, false, backend.clone());
@@ -600,23 +590,39 @@ fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() 
 
         // 1. Stage an available update.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
-        // 2. Make an unsaved edit and click "Update now" -> must block safely.
+        // 2. Make an unsaved edit and click "Update now": the window asks, and stays usable when the user cancels.
         type_text(ui.window(), "unsaved draft");
         assert!(ui.get_state().dirty);
         let t = ui.global::<KitText>();
         click(ui.window(), &t.get_update_now());
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        wait_until(LONG, || ui.get_asking_update());
+        assert_eq!(ui.get_dialog(), "close");
+        assert!(find(ui.window(), "Save your changes before Nosos updates?").is_some());
+        // The question covers the button of the banner.
+        press(ui.window(), "Cancel update");
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Blocked);
+        assert!(!ui.get_asking_update());
+        assert_eq!(ui.get_dialog(), "");
+        assert!(!ui.get_update_installing());
+        assert!(ui.get_state().dirty);
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        ui.invoke_focus_editor();
+        type_text(ui.window(), " goes on");
+        assert_eq!(
+            editor.borrow().session().full_text(),
+            "unsaved draft goes on"
+        );
 
-        // 3. Save the document cleanly.
-        ui.set_dialog("save".into());
-        ui.invoke_dispatch("write".into(), doc_path.to_string_lossy().as_ref().into());
-        assert!(!ui.get_state().dirty);
-        assert!(doc_path.is_file());
+        // 3. The banner has the button while the windows are asked. It does the same.
+        ui.invoke_retry_update();
+        wait_until(LONG, || ui.get_asking_update());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Waiting);
+        ui.invoke_dismiss_update();
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Blocked);
+        wait_until(LONG, || !ui.get_asking_update());
+        assert_eq!(ui.get_dialog(), "");
 
         // 4. Select "Check for updates" from the command palette: MUST NOT auto-install/exit!
         click(ui.window(), &t.get_command_field());
@@ -627,7 +633,7 @@ fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() 
         assert_eq!(
             ui.get_update_phase(),
             UpdatePhase::Available,
-            "palette Check for updates after saving must restore Available, never auto-install"
+            "palette Check for updates must restore Available, never auto-install"
         );
         assert_eq!(ui.get_update_version(), "0.2.0");
         assert_eq!(
@@ -637,9 +643,20 @@ fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() 
         );
         assert!(ui.window().is_visible());
 
-        // 5. Explicit "Update now" click now proceeds cleanly.
+        // 5. "Update now", and Save in the question. A new document needs a name first.
         click(ui.window(), &t.get_update_now());
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        wait_until(LONG, || ui.get_asking_update());
+        press(ui.window(), "Save");
+        assert_eq!(ui.get_dialog(), "save");
+        for _ in 0..30 {
+            pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ui.get_asking_update(), "it waits for the name");
+        ui.invoke_dispatch("write".into(), doc_path.to_string_lossy().as_ref().into());
+        assert!(doc_path.is_file());
+        assert!(!ui.get_state().dirty);
+        wait_until(LONG, || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
 
         editor.borrow_mut().closed();
@@ -648,17 +665,18 @@ fn dirty_blocked_then_save_then_palette_check_stays_available_without_handoff() 
 }
 
 #[test]
-fn active_ime_composition_flushes_and_blocks_handoff_without_data_loss() {
+fn text_that_is_still_composed_joins_the_document_before_the_question() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("ime-flush-block");
         let cfg = test_config(&dir);
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
             .attach_with_updater(&ui, cfg, false, backend.clone());
@@ -667,9 +685,7 @@ fn active_ime_composition_flushes_and_blocks_handoff_without_data_loss() {
         ui.invoke_focus_editor();
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         // Document is clean until uncommitted IME composition is flushed.
         assert!(!ui.get_state().dirty);
@@ -679,12 +695,17 @@ fn active_ime_composition_flushes_and_blocks_handoff_without_data_loss() {
         let t = ui.global::<KitText>();
         click(ui.window(), &t.get_update_now());
 
-        // Composition must have been flushed into the document, marking it dirty and blocking handoff.
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
+        // Composition must have been flushed into the document, and the window asks about it.
+        wait_until(LONG, || ui.get_asking_update());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
         assert_eq!(editor.borrow().session().full_text(), "漢");
         assert!(ui.get_state().dirty);
         assert!(ui.window().is_visible());
+
+        // Letting the changes go closes the window for the update.
+        press(ui.window(), "Discard changes");
+        wait_until(LONG, || !ui.window().is_visible());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
 
         editor.borrow_mut().closed();
         let _ = ui.hide();
@@ -720,7 +741,7 @@ fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close(
                     cause: TransferCause::Stalled,
                 })
             },
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
@@ -733,7 +754,7 @@ fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close(
 
         // 1. User starts a manual check and cancels cooperatively via F6 -> Escape on the banner.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
+        wait_until(LONG, || {
             entered.load(Ordering::SeqCst) == 1 && ui.get_update_phase() == UpdatePhase::Checking
         });
         key(ui.window(), Key::F6);
@@ -741,7 +762,7 @@ fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close(
         key(ui.window(), Key::Escape);
         assert!(ui.get_editor_has_focus());
 
-        wait_until(Duration::from_secs(5), || {
+        wait_until(LONG, || {
             cancelled_observed.load(Ordering::SeqCst) == 1
                 && ui.get_update_phase() == UpdatePhase::Idle
         });
@@ -753,13 +774,11 @@ fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close(
 
         // 2. Starting a second check and closing the editor also signals cooperative cancellation.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
+        wait_until(LONG, || {
             entered.load(Ordering::SeqCst) == 2 && ui.get_update_phase() == UpdatePhase::Checking
         });
         editor.borrow_mut().closed();
-        wait_until(Duration::from_secs(5), || {
-            cancelled_observed.load(Ordering::SeqCst) == 2
-        });
+        wait_until(LONG, || cancelled_observed.load(Ordering::SeqCst) == 2);
 
         let _ = ui.hide();
         let _ = std::fs::remove_dir_all(&dir);
@@ -774,7 +793,7 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let mut session = EditSession::new_blank(false);
@@ -793,9 +812,7 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
 
         // Stage a real Available update through the production controller.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         // 1. Tab inside document keeps focus in the editor (navigates into table cell).
         assert!(ui.get_editor_has_focus());
@@ -833,14 +850,12 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
 
         // 4. Re-check -> Available -> F6 -> Tab onto Update now -> Return triggers real install handoff.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
         key(ui.window(), Key::F6);
         assert!(ui.get_update_banner_has_focus());
         key(ui.window(), Key::Tab);
         key(ui.window(), Key::Return);
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        wait_until(LONG, || !ui.window().is_visible());
         assert_eq!(
             backend.handoff_calls.load(Ordering::SeqCst),
             1,
@@ -853,7 +868,7 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
 }
 
 #[test]
-fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_elsewhere() {
+fn a_document_in_the_install_dir_is_not_saved_there_and_does_not_block_the_update() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("install-dir-protect");
         let cfg = test_config(&dir);
@@ -868,7 +883,7 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
@@ -887,35 +902,7 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
 
         // 1. Stage an available update.
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
-
-        // 2. Even while clean, handoff MUST block because the open document is inside install_dir.
-        assert!(!ui.get_state().dirty);
-        let t = ui.global::<KitText>();
-        click(ui.window(), &t.get_update_now());
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
-        assert!(
-            ui.get_update_message().contains("installation folder"),
-            "expected EN install-dir block notice, got: {}",
-            ui.get_update_message()
-        );
-        assert!(ui.get_update_message().contains("existing.docx"));
-        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui.window().is_visible());
-
-        // Switching to Arabic localizes the install-dir blocked banner notice.
-        ui.invoke_dispatch("language".into(), "".into());
-        assert!(ui.get_ui_rtl());
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
-        assert!(
-            ui.get_update_message().contains("مجلد تثبيت «نصوص»"),
-            "expected AR install-dir block notice, got: {}",
-            ui.get_update_message()
-        );
-        ui.invoke_dispatch("language".into(), "".into());
-        assert!(!ui.get_ui_rtl());
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         // 3. Edit document, then attempt in-place Save -> refused, stays dirty, original untouched.
         type_text(ui.window(), "important user work");
@@ -965,15 +952,11 @@ fn install_dir_save_refused_and_open_install_dir_doc_blocks_handoff_until_saved_
         assert!(safe_doc.is_file());
 
         assert!(install_doc.exists());
-        ui.invoke_retry_update();
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        ui.invoke_install_update();
+        wait_until(LONG, || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
 
         let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
-        assert!(
-            log_text.contains("handoff_blocked_install_dir"),
-            "log: {log_text}"
-        );
         assert!(!log_text.contains("existing.docx"));
 
         editor.borrow_mut().closed();
@@ -995,7 +978,7 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
 
         let backend1 = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
+            move |_staged, _lang| {
                 if let Some(tx) = entered1_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -1011,14 +994,10 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         ui1.window().set_size(LogicalSize::new(1360., 840.));
 
         ui1.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui1.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui1.get_update_phase() == UpdatePhase::Available);
 
         ui1.invoke_install_update();
-        entered1_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("handoff worker should start");
+        wait_for_installer(&ui1, &entered1_rx);
         assert!(ui1.get_update_installing());
         assert_eq!(ui1.get_update_phase(), UpdatePhase::Closing);
 
@@ -1036,8 +1015,8 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         release1_tx
             .send(Err(UpdateError::LaunchFailed("spawn failed".into())))
             .unwrap();
-        wait_until(Duration::from_secs(5), || {
-            ui1.get_update_phase() == UpdatePhase::RelaunchFailed
+        wait_until(LONG, || {
+            ui1.get_update_phase() == UpdatePhase::RelaunchFailed && !ui1.get_update_installing()
         });
         assert!(!ui1.get_update_installing());
         assert!(ui1.window().is_visible());
@@ -1064,7 +1043,7 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
 
         let backend2 = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
+            move |_staged, _lang| {
                 if let Some(tx) = entered2_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -1080,14 +1059,10 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         ui2.window().set_size(LogicalSize::new(1360., 840.));
 
         ui2.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui2.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui2.get_update_phase() == UpdatePhase::Available);
 
         ui2.invoke_install_update();
-        entered2_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("second handoff worker should start");
+        wait_for_installer(&ui2, &entered2_rx);
         assert!(ui2.get_update_installing());
 
         ui2.window().dispatch_event(WindowEvent::CloseRequested);
@@ -1099,7 +1074,7 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         assert!(ui2.get_update_installing());
 
         release2_tx.send(Ok(())).unwrap();
-        wait_until(Duration::from_secs(5), || !ui2.window().is_visible());
+        wait_until(LONG, || !ui2.window().is_visible());
         assert_eq!(backend2.handoff_calls.load(Ordering::SeqCst), 1);
         editor2.borrow_mut().closed();
         let _ = std::fs::remove_dir_all(&dir2);
@@ -1123,7 +1098,7 @@ fn dismiss_invalidates_queued_successful_check_completion() {
                 }
                 Ok(Some(sample_staged("0.2.0")))
             },
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
@@ -1155,7 +1130,7 @@ fn dismiss_invalidates_queued_successful_check_completion() {
         assert!(!ui.get_update_busy());
 
         // 3. Pump the event loop so the already-queued Ok(Some(staged)) callback executes.
-        wait_until(Duration::from_secs(5), || {
+        wait_until(LONG, || {
             std::fs::read_to_string(&log_file)
                 .unwrap_or_default()
                 .contains("check_stale_discarded")
@@ -1210,7 +1185,7 @@ fn nested_documents_do_not_block_handoff_for_an_outside_document() {
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
 
         let ui = EditorWindow::new().unwrap();
@@ -1227,12 +1202,10 @@ fn nested_documents_do_not_block_handoff_for_an_outside_document() {
         ui.window().set_size(LogicalSize::new(1360., 840.));
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         ui.invoke_install_update();
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        wait_until(LONG, || !ui.window().is_visible());
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
         assert!(nested_doc.exists());
         editor.borrow_mut().closed();
@@ -1241,75 +1214,10 @@ fn nested_documents_do_not_block_handoff_for_an_outside_document() {
 }
 
 #[test]
-fn late_document_is_left_for_setup_at_the_replacement_boundary() {
-    run_on_ui_thread(|| {
-        let dir = unique_test_dir("pre-replacement-guard");
-        let cfg = test_config(&dir);
-        let install_dir = cfg.install_dir.clone();
-        std::fs::create_dir_all(&install_dir).unwrap();
-
-        let (entered_tx, entered_rx) = mpsc::channel::<()>();
-        let (proceed_tx, proceed_rx) = mpsc::channel::<()>();
-        let entered_tx = Mutex::new(Some(entered_tx));
-        let proceed_rx = Mutex::new(proceed_rx);
-        let replacement_calls = Arc::new(AtomicUsize::new(0));
-        let replacement_calls_c = replacement_calls.clone();
-
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |cfg, _staged, _lang| {
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                let _ = proceed_rx.lock().unwrap().recv();
-                // Runs the exact production pre-replacement boundary guard before replacement.
-                nosos_slint::update::guard_install_dir_before_replacement(&cfg.install_dir)?;
-                replacement_calls_c.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            },
-        );
-
-        let ui = EditorWindow::new().unwrap();
-        ui.set_ui_rtl(false);
-        let editor = EditorController::new(EditSession::new_blank(false), None)
-            .unwrap()
-            .attach_with_updater(&ui, cfg, false, backend.clone());
-        ui.show().unwrap();
-        ui.window().set_size(LogicalSize::new(1360., 840.));
-
-        ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
-
-        // Install dir is clean at click time -> handoff starts and freezes editor.
-        ui.invoke_install_update();
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("handoff worker should enter verification phase");
-        assert!(ui.get_update_installing());
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Closing);
-
-        // A user document appears inside install_dir right before the replacement boundary!
-        let late_doc = install_dir.join("appeared-during-verify.docx");
-        std::fs::write(&late_doc, b"late doc").unwrap();
-        proceed_tx.send(()).unwrap();
-
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
-        assert_eq!(replacement_calls.load(Ordering::SeqCst), 1);
-        assert!(late_doc.is_file());
-
-        editor.borrow_mut().closed();
-        let _ = ui.hide();
-        let _ = std::fs::remove_dir_all(&dir);
-    });
-}
-
-#[test]
-fn a_document_opened_later_from_the_install_dir_blocks_handoff() {
+fn a_document_opened_later_from_the_install_dir_does_not_block_the_update() {
     run_on_ui_thread(|| {
         // The window starts blank and stages an update. Then a document of the
-        // installation folder takes its place: the handoff must block.
+        // installation folder takes its place. Setup keeps it.
         let dir = unique_test_dir("install-doc-opened-later");
         let cfg = test_config(&dir);
         std::fs::create_dir_all(&cfg.install_dir).unwrap();
@@ -1320,7 +1228,7 @@ fn a_document_opened_later_from_the_install_dir_blocks_handoff() {
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Ok(()),
+            move |_staged, _lang| Ok(()),
         );
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -1331,21 +1239,16 @@ fn a_document_opened_later_from_the_install_dir_blocks_handoff() {
         ui.window().set_size(LogicalSize::new(1360., 840.));
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
         ui.invoke_dispatch("open".into(), "".into());
         assert_eq!(ui.get_dialog(), "open");
         ui.invoke_dispatch("write".into(), document.to_string_lossy().as_ref().into());
         assert_eq!(ui.get_state().name, "opened-later.docx");
 
         ui.invoke_install_update();
-        pump();
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Blocked);
-        assert!(ui.get_update_message().contains("installation folder"));
-        assert!(!ui.get_update_installing());
-        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
-        assert!(ui.window().is_visible());
+        wait_until(LONG, || !ui.window().is_visible());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(std::fs::read(&document).unwrap(), bytes);
 
         editor.borrow_mut().closed();
         let _ = ui.hide();
@@ -1368,7 +1271,7 @@ fn late_document_does_not_block_exit() {
 
         let backend = ScriptedBackend::new(
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| {
+            move |_staged, _lang| {
                 if let Some(tx) = entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
@@ -1386,14 +1289,10 @@ fn late_document_does_not_block_exit() {
         ui.window().set_size(LogicalSize::new(1360., 840.));
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         ui.invoke_install_update();
-        entered_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("handoff worker should enter");
+        wait_for_installer(&ui, &entered_rx);
         assert!(ui.get_update_installing());
 
         // Drop a user document into install_dir while handoff is returning Ok(()).
@@ -1401,7 +1300,7 @@ fn late_document_does_not_block_exit() {
         std::fs::write(&late_doc, b"precious").unwrap();
         proceed_tx.send(()).unwrap();
 
-        wait_until(Duration::from_secs(5), || !ui.window().is_visible());
+        wait_until(LONG, || !ui.window().is_visible());
         assert!(late_doc.is_file());
 
         editor.borrow_mut().closed();
@@ -1419,7 +1318,7 @@ fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks
         let backend = ScriptedBackend::with_in_place(
             true,
             move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_cfg, _staged, _lang| Err(UpdateError::LaunchFailed("exec failed".into())),
+            move |_staged, _lang| Err(UpdateError::LaunchFailed("exec failed".into())),
         );
 
         let ui = EditorWindow::new().unwrap();
@@ -1431,15 +1330,12 @@ fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks
         ui.window().set_size(LogicalSize::new(1360., 840.));
 
         ui.invoke_check_updates();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Available
-        });
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
         ui.invoke_install_update();
-        wait_until(Duration::from_secs(5), || {
-            ui.get_update_phase() == UpdatePhase::Latest
+        wait_until(LONG, || {
+            ui.get_update_phase() == UpdatePhase::Latest && !ui.get_update_installing()
         });
-        assert!(!ui.get_update_installing());
         assert!(!ui.get_update_busy());
         assert!(ui.window().is_visible());
         assert!(

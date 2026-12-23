@@ -448,7 +448,7 @@ impl EditSession {
             Block::Paragraph(p) if p.runs.iter().any(|r| !r.text.trim().is_empty()) => Some(p),
             _ => None,
         });
-        texts.next().is_some_and(|p| p.format.rtl)
+        texts.next().is_some_and(|p| p.format.bidi == Some(true))
     }
 
     /// Put an edited header or footer back, as one step. `name` and `story`

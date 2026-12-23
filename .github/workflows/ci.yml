@@ -111,5 +111,6 @@ jobs:
             ${{ runner.temp }}/website/paper-*.png
             ${{ runner.temp }}/website/report-*.png
             ${{ runner.temp }}/website/feature-*.png
+            ${{ runner.temp }}/website/update-*.png
           if-no-files-found: error
       - run: cargo clippy --release --locked -j 4 --workspace --all-targets -- -D warnings
