@@ -466,17 +466,18 @@ fn every_window_agrees_and_comes_back_once_where_it_was() {
     app.tell("a", "zoom 150");
     app.tell("a", "block 90");
     app.until("a", &["zoom=150 block=90"]);
-    // The caret and the part of the page on screen are kept apart.
-    app.tell("a", "scroll 100");
+    // The caret and the part of the page on screen are kept apart. Both carets
+    // are near the top of their page, where the page is not scrolled yet.
+    app.tell("a", "scroll -150");
+    app.until("a", &["y=-150 "]);
     app.tell("b", "dark");
-    app.tell("b", "block 20");
+    app.tell("b", "block 5");
     app.tell("b", "scroll -200");
-    app.until("b", &["block=20", "y=-200 dark=true"]);
+    app.until("b", &["block=5 ", "y=-200 dark=true"]);
     app.tell("unsaved", "type new words");
     app.until("unsaved", &["dirty=true"]);
     std::thread::sleep(Duration::from_millis(200));
     let places = ["a", "b"].map(|name| place(&app.state(name)).to_owned());
-    assert!(!places[0].contains("y=0 "), "{places:?}");
 
     // Nothing closes while one window still asks its user.
     app.update_from("a");

@@ -45,10 +45,21 @@ type UiJob = Box<dyn FnOnce() + Send>;
 /// even under `--test-threads=2`.
 fn run_on_ui_thread(f: impl FnOnce() + Send + 'static) {
     static UI_TX: OnceLock<mpsc::Sender<UiJob>> = OnceLock::new();
+    // The text of a panic on the UI thread goes to the output of whichever test
+    // started that thread. Keep it for the test that failed.
+    static PANIC: Mutex<String> = Mutex::new(String::new());
+    const UI: &str = "slint-update-test-ui";
     let tx = UI_TX.get_or_init(|| {
+        let print = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() == Some(UI) {
+                *PANIC.lock().unwrap() = info.to_string();
+            }
+            print(info);
+        }));
         let (tx, rx) = mpsc::channel::<UiJob>();
         std::thread::Builder::new()
-            .name("slint-update-test-ui".into())
+            .name(UI.into())
             .spawn(move || {
                 i_slint_backend_testing::init_integration_test_with_system_time();
                 while let Ok(job) = rx.recv() {
@@ -65,6 +76,7 @@ fn run_on_ui_thread(f: impl FnOnce() + Send + 'static) {
     }))
     .expect("Slint test UI thread exited unexpectedly");
     if let Err(payload) = done_rx.recv().expect("Slint test UI thread panicked") {
+        eprintln!("{}", PANIC.lock().unwrap());
         resume_unwind(payload);
     }
 }
@@ -139,20 +151,21 @@ fn click(window: &slint::Window, label: &str) {
     tap(window, at);
 }
 
-/// Press the button with this name, and not a text that reads the same.
+/// Press the button with this name, and not a text that reads the same. The
+/// last one drawn is on top: a dialog covers the button of the toolbar.
 fn press(window: &slint::Window, label: &str) {
     let inner = WindowInner::from_pub(window);
     let root = ItemRc::new_root(inner.component());
-    let at = root.visit_descendants(|item| {
+    let mut at = None;
+    root.visit_descendants(|item| {
         let named = item
             .accessible_string_property(AccessibleStringProperty::Label)
             .is_some_and(|s| s == label);
         if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
-            let at = item.map_to_native_window(item.geometry().center());
-            ControlFlow::Break((at.x, at.y))
-        } else {
-            ControlFlow::Continue(())
+            let middle = item.map_to_native_window(item.geometry().center());
+            at = Some((middle.x, middle.y));
         }
+        ControlFlow::<()>::Continue(())
     });
     tap(
         window,
@@ -567,6 +580,7 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         );
 
         let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
             .attach_with_updater(&ui, cfg, false, backend.clone());
@@ -662,6 +676,7 @@ fn text_that_is_still_composed_joins_the_document_before_the_question() {
         );
 
         let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
             .attach_with_updater(&ui, cfg, false, backend.clone());
