@@ -520,6 +520,48 @@ fn lines(
 /// height it may take and the margin room on each side, which decides how far
 /// an outdent may reach. Sections that agree on all of these share it.
 type Running = (usize, usize, u32, u32, Option<bool>, [u32; 2]);
+/// Properties shared by every use of one header or footer, across section widths.
+/// Even a clipped header can contain thousands of paragraphs after its visible rows.
+#[derive(Default)]
+struct RunningContent<'a> {
+    dynamic: bool,
+    floats: Vec<&'a Paragraph>,
+    anchored: Vec<&'a Paragraph>,
+    inline: Vec<(&'a Graphic, f32)>,
+}
+
+impl<'a> RunningContent<'a> {
+    fn collect(set: &'a [Paragraph]) -> Self {
+        let mut content = Self::default();
+        for p in set {
+            content.dynamic |= p.runs.iter().any(|r| r.format.field.is_some());
+            if content.floats.len() < PAGE_FLOATS
+                && p.runs
+                    .iter()
+                    .any(|r| r.picture.as_ref().is_some_and(|i| i.anchor.is_some()))
+            {
+                content.floats.push(p);
+            }
+            if let Some(graphics) = &p.format.graphics {
+                if graphics
+                    .iter()
+                    .any(|g| matches!(g.placement, GraphicPlacement::Anchored { .. }))
+                {
+                    content.anchored.push(p);
+                }
+                let indent = p.format.indent[0].max(0.);
+                content.inline.extend(
+                    graphics
+                        .iter()
+                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                        .map(|g| (g, indent)),
+                );
+            }
+        }
+        content
+    }
+}
+
 /// Cached shaped rows for a single body paragraph block.
 #[derive(Clone)]
 struct CachedPara {
@@ -602,7 +644,7 @@ struct Pager<'a> {
     first_page: usize,
     top: f32,
     running: std::collections::HashMap<Running, Vec<(OwnedRow, &'a Paragraph)>>,
-    floating: std::collections::HashMap<usize, Vec<&'a Paragraph>>,
+    running_content: std::collections::HashMap<usize, Arc<RunningContent<'a>>>,
     notes: std::collections::BTreeMap<String, Vec<&'a Paragraph>>,
     completed_cost: usize,
     budget: usize,
@@ -1126,24 +1168,15 @@ impl<'a> Pager<'a> {
             if set.is_empty() {
                 continue;
             }
-            // A long header is walked once for its floating drawings, not
-            // once a page.
-            let anchored = self
-                .floating
+            let content = self
+                .running_content
                 .entry(set.as_ptr() as usize)
-                .or_insert_with(|| {
-                    let floats = |p: &&Paragraph| {
-                        p.runs
-                            .iter()
-                            .any(|r| r.picture.as_ref().is_some_and(|i| i.anchor.is_some()))
-                    };
-                    set.iter().filter(floats).take(PAGE_FLOATS).collect()
-                })
+                .or_insert_with(|| Arc::new(RunningContent::collect(set)))
                 .clone();
-            for p in anchored {
+            for &p in &content.floats {
                 self.floats(p)?;
             }
-            for p in set {
+            for &p in &content.anchored {
                 self.place_anchored_graphics(p, if header { self.top } else { self.bottom })?;
             }
             let limit = if header {
@@ -1152,13 +1185,10 @@ impl<'a> Pager<'a> {
                 s.height - self.top - 44.
             };
             let limit = (s.height * 0.45).min(limit);
-            let dynamic = set
-                .iter()
-                .any(|p| p.runs.iter().any(|r| r.format.field.is_some()));
             // The flowed rows depend only on these, not on the section, so
             // sections that repeat a header do not shape it again.
             let bleed = self.bleed();
-            let rows: Vec<(OwnedRow, &'a Paragraph)> = if dynamic {
+            let rows: Vec<(OwnedRow, &'a Paragraph)> = if content.dynamic {
                 let mut rows = vec![];
                 let mut height = 0.;
                 let mut glyphs = 0;
@@ -1211,19 +1241,7 @@ impl<'a> Pager<'a> {
                 }
                 self.running[&key].clone()
             };
-            let inline_graphics: Vec<(&Graphic, f32)> = set
-                .iter()
-                .flat_map(|p| {
-                    let indent = p.format.indent[0].max(0.);
-                    p.format
-                        .graphics
-                        .as_deref()
-                        .unwrap_or(&[])
-                        .iter()
-                        .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
-                        .map(move |g| (g, indent))
-                })
-                .collect();
+            let inline_graphics = &content.inline;
             if rows.is_empty() && inline_graphics.is_empty() {
                 continue;
             }
@@ -1257,7 +1275,7 @@ impl<'a> Pager<'a> {
                 self.draw(row, p, self.left, pos)?;
                 pos += h
             }
-            for (g, indent) in inline_graphics {
+            for &(g, indent) in inline_graphics {
                 let gh = g.height.max(1.);
                 self.draw_graphic(g, self.left + indent, pos, false)?;
                 pos += gh;
@@ -2429,7 +2447,7 @@ impl DocumentLayout {
             left: 0.,
             width: 0.,
             running: Default::default(),
-            floating: Default::default(),
+            running_content: Default::default(),
             notes,
             completed_cost,
             budget: 0,
