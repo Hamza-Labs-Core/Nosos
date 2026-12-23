@@ -11,7 +11,10 @@ use nosos_core::{
     edit::{ParagraphAt, NO_PICTURE_HERE, PICTURE_LOCKED},
     Item, Picture, Rect, Side,
 };
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Mutex,
+};
 
 /// The picture is large and is made ready while the window goes on.
 pub(super) const PREPARING: &str = "the picture is being prepared";

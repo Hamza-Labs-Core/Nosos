@@ -12,7 +12,7 @@ component PaperMenu inherits Rectangle {
     height: 28px;
     IconButton {
         x: Tokens.rtl ? 32px : 0px;
-        icon: PageView.active > 0 ? AppIcons.sun : AppIcons.moon;
+        icon: PageView.active > 0 ? NososIcons.white-page : NososIcons.dark-page;
         text: PageView.action;
         accessible-checkable: true;
         accessible-checked: PageView.active > 0;
@@ -95,7 +95,6 @@ component Row inherits Rectangle {
 /// does not move keyboard focus away from the document.
 component Button inherits Rectangle {
     in property <string> label;
-    in property <bool> pill;
     in property <bool> danger;
     in property <bool> enabled: true;
     /// Hover and press reported from outside, for the native maximize button.
@@ -104,12 +103,9 @@ component Button inherits Rectangle {
     out property <bool> hovered: area.has-hover || root.outside-hover;
     out property <bool> pressed: area.pressed || root.outside-press;
     callback trigger();
-    height: pill ? 24px : 28px;
+    height: 28px;
     border-radius: 5px;
-    border-width: pill ? 1px : 0px;
-    border-color: root.hovered ? Tokens.border-strong : Tokens.border-card;
     background: root.danger && root.hovered ? Tokens.close-hover
-        : root.pill ? Tokens.surface
         : root.pressed ? Tokens.control
         : root.hovered ? Tokens.surface : transparent;
     opacity: root.enabled ? 1 : 0.4;
@@ -446,19 +442,15 @@ export component TitleBar inherits Rectangle {
         gap: 4px;
         pack: end;
         if PageView.available: PaperMenu { }
-        Button {
-            label: KitText.theme-hint; pill: true;
-            width: root.width < 1200px ? 78px : 120px; height: 28px;
-            trigger => { root.toggle-theme(); }
-            Text { text: Tokens.rtl ? "المظهر" : root.width < 1200px ? "Theme" : "Appearance";
-                font-size: 13px; color: Tokens.ink; horizontal-alignment: center; vertical-alignment: center; }
+        IconButton {
+            icon: Tokens.dark ? AppIcons.sun : AppIcons.moon;
+            text: Tokens.rtl ? "المظهر" : "Appearance";
+            clicked => { root.toggle-theme(); }
         }
-        if root.show-language: Button {
-            label: KitText.language-hint; pill: true;
-            width: 80px; height: 28px;
-            trigger => { root.toggle-language(); }
-            Text { text: Tokens.rtl ? "عربي" : "English"; font-size: 13px; color: Tokens.ink;
-                horizontal-alignment: center; vertical-alignment: center; }
+        if root.show-language: IconButton {
+            icon: AppIcons.language;
+            text: Tokens.rtl ? "اللغة" : "Language";
+            clicked => { root.toggle-language(); }
         }
         // The window buttons, 32×28 with 2px between them.
         Row {
