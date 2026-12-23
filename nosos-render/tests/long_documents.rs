@@ -504,10 +504,13 @@ fn random_edits_preserve_exact_spacing_leaders_and_adjacent_paragraph_properties
     // of rule.
     assert_eq!(pages[0].lines[1].bounds.y, 64.);
     // The rule between two paragraphs is there at the top of a page too.
-    assert_eq!(pages[1].lines[0].bounds.y, 41.);
     assert!(pages
         .iter()
-        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 47.));
+        .any(|p| p.text.starts_with("A41\t") && p.lines[0].bounds.y == 41.));
+    // Below a forced break Word keeps what is left of the space above, 2 pt.
+    assert!(pages
+        .iter()
+        .any(|p| p.text.starts_with("A30\t") && p.lines[0].bounds.y == 43.));
     assert!(pages[0]
         .items
         .iter()
@@ -526,7 +529,8 @@ fn editing_between_matching_paragraph_borders_preserves_the_join_rules() {
     let mut engine = DocumentLayout::new(session.document(), true).unwrap();
     engine.ensure_all(session.document()).unwrap();
     // The middle paragraph of a group straddling a natural page boundary.
-    let block = engine.page_lines(1)[0].block;
+    let block = engine.page_lines(4)[0].block;
+    assert_eq!(block, 41);
     let middle = block - block % 4 + 1;
     session
         .insert_text(DocPos::new(middle, 0), "new words ", None, false)

@@ -194,6 +194,8 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
     let ui = editor();
     ui.set_more_open(true);
     ui.set_dark(true);
+    // Something to undo: a disabled button takes no focus.
+    ui.invoke_dispatch("text".into(), "a".into());
     for rtl in [false, true] {
         ui.set_ui_rtl(rtl);
         for (en, ar) in [
