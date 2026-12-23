@@ -474,3 +474,25 @@ fn a_document_that_was_never_saved_keeps_its_pages() {
         std::fs::write(folder.join("pages-report.docx"), save(&edit)).unwrap();
     }
 }
+
+#[test]
+fn a_new_header_runs_the_way_the_text_does() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "نص", None, false)
+        .unwrap();
+    let mut doc = edit.document().clone();
+    let Block::Paragraph(p) = &mut doc.blocks[0] else {
+        panic!("no paragraph")
+    };
+    p.format.bidi = Some(true);
+    // The paragraph says so, and the section does not.
+    let bytes = nosos_core::write::write_docx(&doc).unwrap();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    assert_ne!(edit.document().section.rtl, Some(true));
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 0), "تقرير", None, false)
+            .unwrap();
+    });
+    let header = part(&save(&edit), &name);
+    assert!(header.contains("<w:bidi/>"), "{header}");
+}
