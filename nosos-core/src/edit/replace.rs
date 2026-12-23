@@ -77,6 +77,7 @@ fn rewritten(para: &Paragraph, pieces: &[Piece]) -> Paragraph {
     let typed = |text: &str, like: &Format| {
         let mut format = like.clone();
         format.change_author = Some(author());
+        format.stands_in = true;
         Run {
             text: text.to_owned(),
             format,

@@ -1314,8 +1314,21 @@ impl<'a> Saver<'a> {
     /// Which marks go with the text that was removed: a field whose whole
     /// result is gone, a bookmark around nothing, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
-    fn dropped(&self, items: &[Item<'_>], old: &[Token], removed: &[bool]) -> Vec<bool> {
+    fn dropped(
+        &self,
+        items: &[Item<'_>],
+        old: &[Token],
+        removed: &[bool],
+        replaced: &HashSet<u32>,
+    ) -> Vec<bool> {
         let mut out = vec![false; items.len()];
+        let refilled = |between: &[Item<'_>]| {
+            !replaced.is_empty()
+                && between.iter().any(|i| {
+                    matches!(i.kind, Kind::Text)
+                        && replaced.contains(&self.trace.leaves[i.leaf].format.run)
+                })
+        };
         let all_gone =
             |from: usize, to: usize| from < to && removed[from..to].iter().all(|gone| *gone);
         let mut fields: Vec<usize> = vec![];
@@ -1332,7 +1345,7 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Begin) => fields.push(i),
                 Kind::Mark(Mark::End) => {
                     if let Some(begin) = fields.pop() {
-                        if all_gone(items[begin].at, item.at) {
+                        if all_gone(items[begin].at, item.at) && !refilled(&items[begin..i]) {
                             for (j, inner) in items.iter().enumerate().take(i + 1).skip(begin) {
                                 out[j] |= matches!(
                                     inner.kind,
@@ -1355,7 +1368,7 @@ impl<'a> Saver<'a> {
                 }
                 Kind::Mark(Mark::Stop(kind)) => {
                     if let Some(start) = open.remove(&(kind, id)) {
-                        if all_gone(items[start].at, item.at) {
+                        if all_gone(items[start].at, item.at) && !refilled(&items[start..i]) {
                             out[start] = true;
                             out[i] = true
                         }
@@ -1396,7 +1409,17 @@ impl<'a> Saver<'a> {
         for m in matched.iter().flatten() {
             removed[*m] = false
         }
-        let dropped = self.dropped(items, old, &removed);
+        // The runs whose text was replaced where it stood.
+        let replaced: HashSet<u32> = new
+            .iter()
+            .zip(&matched)
+            .filter(|(t, m)| m.is_none() && t.format.stands_in)
+            .filter_map(|(t, _)| match t.token {
+                Token::Char(_, run) if run != 0 => Some(run),
+                _ => None,
+            })
+            .collect();
+        let dropped = self.dropped(items, old, &removed, &replaced);
         // The item of each source token, and the runs by number.
         let mut item_of = vec![usize::MAX; old.len()];
         let mut runs: HashMap<u32, usize> = HashMap::new();
@@ -1492,7 +1515,21 @@ impl<'a> Saver<'a> {
             };
             let lead = gap.iter().take_while(|i| bound(**i, &open)).count();
             let trail = gap.iter().rev().take_while(|i| bound(**i, next)).count();
-            let spot = spot.min(gap.len() - trail).max(lead);
+            let mut spot = spot.min(gap.len() - trail).max(lead);
+            // Text that replaced other text goes between the marks that text
+            // was between.
+            let home = |state: &Placing<'_, 'a>, t: &NewToken<'_>| match t.token {
+                Token::Char(_, run) if replaced.contains(&run) => state.runs.get(&run).copied(),
+                _ => None,
+            };
+            let first = new[j..k].iter().find_map(|t| home(&state, t));
+            if let Some(first) = first {
+                let before = gap.iter().take_while(|i| **i < first).count();
+                spot = match home(&state, &new[j]) {
+                    Some(_) => before,
+                    None => spot.min(before),
+                };
+            }
             for i in &gap[..spot] {
                 state.keep(self, *i)
             }
@@ -1502,6 +1539,15 @@ impl<'a> Saver<'a> {
                     .copied()
                     .or_else(|| item_of.get(to).copied().filter(|i| *i != usize::MAX));
                 for token in &new[j..k] {
+                    if first.is_some() {
+                        while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
+                            if *i > own {
+                                break;
+                            }
+                            state.keep(self, *i);
+                            spot += 1;
+                        }
+                    }
                     state.insert(self, token, after)?
                 }
             }

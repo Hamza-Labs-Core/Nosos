@@ -205,15 +205,64 @@ fn links_bookmarks_fields_and_cells_survive_in_the_saved_file() {
         r#"w:anchor="place""#,
         r#"w:tooltip="Go""#,
         "<w:emboss/>",
-        " REF place ",
+        " REF place </w:instrText>",
         r#"w:fldCharType="separate""#,
     ] {
         assert!(xml.contains(kept), "{kept} in {xml}");
     }
+    // The new words are the result of the field, as the old ones were.
+    let field = xml.split(r#""separate""#).nth(1).unwrap();
+    assert!(
+        field.split(r#""end""#).next().unwrap().contains("lion"),
+        "{xml}"
+    );
     let again = EditSession::open(&saved).unwrap();
     assert_eq!(again.full_text(), text(&editor));
     // Undone, the file is the one it was.
     send(&ui, "undo");
     let back = write_docx(editor.borrow().session().document()).unwrap();
     assert_eq!(body_of(&back), body_of(&source));
+}
+
+#[test]
+fn a_field_and_a_bookmark_around_a_whole_match_stay() {
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let body = [
+        "<w:p>",
+        &run("cat"),
+        r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> REF Name </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>"#,
+        &run("cat"),
+        r#"<w:r><w:fldChar w:fldCharType="end"/></w:r><w:bookmarkStart w:id="1" w:name="Name"/>"#,
+        &run("cat"),
+        r#"<w:bookmarkEnd w:id="1"/></w:p>"#,
+    ]
+    .concat();
+    let (ui, editor) = show(EditSession::open(&package(&body)).unwrap());
+    ui.set_finding(true);
+    ui.set_find_text("cat".into());
+    ui.set_replace_text("lion".into());
+    send(&ui, "replace-all");
+    assert_eq!(text(&editor), "lionlionlion");
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    keep("replace-whole-field", &saved);
+    let xml = body_of(&saved);
+    let order: Vec<usize> = [
+        ">lion<",
+        r#""begin""#,
+        "REF Name",
+        r#""separate""#,
+        ">lion<",
+        r#""end""#,
+        "bookmarkStart",
+        ">lion<",
+        "bookmarkEnd",
+    ]
+    .iter()
+    .scan(0, |from, what| {
+        let at = *from + xml[*from..].find(what)?;
+        *from = at + 1;
+        Some(at)
+    })
+    .collect();
+    assert_eq!(order.len(), 9, "{xml}");
 }

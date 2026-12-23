@@ -2790,6 +2790,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
         };
     }
     f.generated_marker = false;
+    f.stands_in = false;
     f.change_author = Some(author());
     f
 }
@@ -2805,6 +2806,7 @@ fn inherited<const N: usize>(neighbours: [Option<&Run>; N], paragraph: &Format) 
         .unwrap_or(paragraph)
         .clone();
     f.generated_marker = false;
+    f.stands_in = false;
     f.change_author = Some(author());
     f
 }
