@@ -14,7 +14,7 @@ use nosos_core::edit::EditSession;
 use nosos_slint::{EditorController, EditorWindow, TooltipState};
 use slint::{
     platform::{Key, WindowEvent},
-    ComponentHandle, LogicalPosition, LogicalSize, Rgb8Pixel, SharedPixelBuffer,
+    ComponentHandle, LogicalPosition, LogicalSize,
 };
 use std::{ops::ControlFlow, time::Duration};
 
