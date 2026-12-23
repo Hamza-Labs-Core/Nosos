@@ -278,13 +278,15 @@ enum UndoPayload {
     },
     /// The page setup, the headers and the footers.
     Pages(Box<pages::Pages>),
+    /// Several changes that are one step, in the order they were made.
+    Group(Vec<UndoPayload>),
 }
 
 impl UndoPayload {
     fn markers(&self) -> Option<&[MarkerDelta]> {
         match self {
             UndoPayload::Blocks { markers, .. } => Some(markers),
-            UndoPayload::Paragraphs { .. } | UndoPayload::Pages(_) => None,
+            UndoPayload::Paragraphs { .. } | UndoPayload::Pages(_) | UndoPayload::Group(_) => None,
         }
     }
 
@@ -318,6 +320,10 @@ impl UndoPayload {
                 .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
                 .min(MAX_HISTORY_BYTES / 2),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
+            UndoPayload::Group(group) => group
+                .iter()
+                .map(UndoPayload::approx_bytes)
+                .fold(0, usize::saturating_add),
         }
     }
 }
@@ -764,6 +770,29 @@ impl EditSession {
             }
             self.revision = self.alloc_revision();
         }
+    }
+
+    /// Make one step of the last two.
+    fn join_steps(&mut self) {
+        // Neither was too large to keep, or there is nothing to join.
+        if self.undo_stack.len() < 2 {
+            return;
+        }
+        let (Some(second), Some(first)) = (self.undo_stack.pop_back(), self.undo_stack.pop_back())
+        else {
+            return;
+        };
+        self.undo_stack.push_back(UndoEntry {
+            payload: UndoPayload::Group(vec![first.payload, second.payload]),
+            revision: first.revision,
+            approx_bytes: first.approx_bytes.saturating_add(second.approx_bytes),
+        });
+        if let Some(txn) = &mut self.txn {
+            if txn.saved_undo.is_none() {
+                txn.undo_pushed = txn.undo_pushed.saturating_sub(1)
+            }
+        }
+        self.last_change = None;
     }
 
     /// Return the flat UTF-8 text of paragraph `block`, or `None` if `block` is not a paragraph.
@@ -2509,7 +2538,7 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Pages(_) => return None,
+        UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
@@ -2551,6 +2580,13 @@ fn apply_undo_payload(
         UndoPayload::Pages(mut pages) => {
             pages.swap(doc);
             (UndoPayload::Pages(pages), None)
+        }
+        UndoPayload::Group(group) => {
+            let undone = group.into_iter().rev();
+            let inverse = undone
+                .map(|payload| apply_undo_payload(doc, text_bytes, word_count, payload).0)
+                .collect();
+            (UndoPayload::Group(inverse), None)
         }
         UndoPayload::Paragraphs {
             mut old,

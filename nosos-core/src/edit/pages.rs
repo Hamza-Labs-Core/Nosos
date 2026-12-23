@@ -184,6 +184,73 @@ impl EditSession {
         self.last_change = None;
     }
 
+    /// Replace text in the body, as [`replace_matches`](Self::replace_matches)
+    /// does, and in the headers and footers that are shown, all in one step.
+    /// `find` gives the matches in a header. Also gives how many matches there
+    /// were in headers, and how many of them were replaced.
+    pub fn replace_everywhere(
+        &mut self,
+        found: &[TextMatch],
+        find: impl Fn(&Document) -> Vec<TextMatch>,
+        with: impl Fn(&str) -> String,
+    ) -> Result<(Vec<(TextMatch, std::ops::Range<usize>)>, [usize; 2])> {
+        let body = self.replace_matches(found, &with)?;
+        let mut now = Pages::of(&self.doc);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut counts = [0; 2];
+        for section in 0..=self.doc.sections.len() {
+            for (header, which) in [true, false]
+                .into_iter()
+                .flat_map(|header| [EVERY, FIRST, EVEN].map(|which| (header, which)))
+            {
+                let s = self.section(section);
+                if which == FIRST && !s.first || which == EVEN && !s.even {
+                    continue;
+                }
+                let Some(name) = part(s, header, which).cloned() else {
+                    continue;
+                };
+                // Reading a header takes longer than looking at its text.
+                let mut text = Document::default();
+                let shown = self.doc.running.get(&name).into_iter().flatten();
+                text.blocks = shown
+                    .map(|p| Block::Paragraph(Box::new(p.clone())))
+                    .collect();
+                if !seen.insert(name.clone()) || find(&text).is_empty() {
+                    continue;
+                }
+                let at = StoryAt {
+                    section,
+                    header,
+                    which,
+                };
+                let (name, story) = self.open_story(at, 1, 1)?;
+                let mut own = Self::from_document(story.doc.clone());
+                let matches = find(own.document());
+                counts[0] += matches.len();
+                if own.ensure_editable().is_err() {
+                    continue;
+                }
+                let done = own.replace_matches(&matches, &with)?;
+                if done.is_empty() {
+                    continue;
+                }
+                counts[1] += done.len();
+                let doc = own.document().clone();
+                now.running.insert(name.clone(), paragraphs(&doc));
+                let base = story.base.clone();
+                now.stories.insert(name, Arc::new(Story { base, doc }));
+            }
+        }
+        if counts[1] > 0 {
+            self.change_pages(now);
+            if !body.is_empty() {
+                self.join_steps()
+            }
+        }
+        Ok((body, counts))
+    }
+
     /// Set the paper and the margins of some sections.
     pub fn set_page_setup(
         &mut self,

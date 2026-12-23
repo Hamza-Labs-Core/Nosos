@@ -305,3 +305,31 @@ fn a_document_that_is_only_shown_keeps_its_margins() {
     assert!(!ui.get_margin().shown);
     assert_eq!(ui.get_state().page, ui.get_state().pages - 1);
 }
+
+#[test]
+fn replace_all_goes_over_the_headers_in_the_same_step() {
+    let (ui, editor) = show(report());
+    send(&ui, "header", "");
+    send(&ui, "text", "The room, and the room again");
+    send(&ui, "margin-close", "");
+    ui.set_finding(true);
+    ui.set_find_text("room".into());
+    ui.set_replace_text("hall".into());
+    send(&ui, "replace-all", "");
+    assert_eq!(ui.get_notice(), "482 matches were replaced.");
+    assert_eq!(now(&editor, true)[0], "The hall, and the hall again");
+    let doc = reopened(&editor, "window-header-replaced");
+    assert_eq!(margins(&doc, true)[0], "The hall, and the hall again");
+    let first = |editor: &Editor| editor.borrow().session().paragraph_text(0).unwrap();
+    assert!(first(&editor).contains("The hall opens"));
+    // All of it is one step.
+    send(&ui, "undo", "");
+    assert_eq!(now(&editor, true)[0], "The room, and the room again");
+    assert!(first(&editor).contains("The room opens"));
+    send(&ui, "redo", "");
+    assert_eq!(now(&editor, true)[0], "The hall, and the hall again");
+    assert!(first(&editor).contains("The hall opens"));
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    assert_eq!(now(&editor, true)[0], "");
+}

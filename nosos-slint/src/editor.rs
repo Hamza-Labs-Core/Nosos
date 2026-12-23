@@ -462,8 +462,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "A link can't go here. Only text can be a link.",
         ),
         replace::KEPT => (
-            "لا يمكن تعديل هذه النتيجة هنا، كنص في رأس الصفحة أو حاشية أو تعليق.",
-            "This match can't be edited here, such as text in a header, a note or a comment.",
+            "لا يمكن تعديل هذه النتيجة هنا. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
+            "This match can't be edited here. To change a header or footer, double-click it, or use Replace all.",
         ),
         PARTIAL_RENDER => (
             nosos_render::PARTIAL_NOTICE[1],
