@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: MPL-2.0
+// The frame and the tools of the picture that is chosen.
+import { Tokens, IconButton, EditIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+
+export struct PictureState {
+    shown: bool,
+    // It stays as it is in the file, except that it can be deleted.
+    locked: bool,
+    // It is in the body, where text can go beside it, and not in a table.
+    body: bool,
+    // "inline", "left" or "right".
+    side: string,
+    description: string,
+    // In centimetres.
+    width: string,
+    // Where it is on the page, in points.
+    x: float, y: float, w: float, h: float,
+}
+
+// The outline of the picture and its corners. Dragging a corner sizes it, in
+// proportion, from the corner across.
+export component PictureFrame inherits Rectangle {
+    in property <bool> locked;
+    // The new size, as a part of the size it has.
+    callback resized(float);
+    private property <float> factor: 1;
+    private property <int> corner: -1;
+    out property <bool> dragging: corner >= 0;
+
+    Rectangle {
+        width: parent.width * root.factor; height: parent.height * root.factor;
+        x: root.corner == 0 || root.corner == 2 ? parent.width - self.width : 0px;
+        y: root.corner == 0 || root.corner == 1 ? parent.height - self.height : 0px;
+        border-width: root.corner >= 0 ? 2px : 1.5px; border-color: Tokens.accent;
+        background: root.corner >= 0 ? Tokens.accent.with-alpha(0.12) : transparent;
+    }
+    for i in root.locked ? 0 : 4: Rectangle {
+        private property <int> across: mod(i, 2) == 0 ? -1 : 1;
+        private property <int> down: i < 2 ? -1 : 1;
+        width: 12px; height: 12px; border-radius: 6px;
+        x: (self.across < 0 ? 0px : parent.width) - 6px;
+        y: (self.down < 0 ? 0px : parent.height) - 6px;
+        visible: root.corner < 0 || root.corner == i;
+        background: white; border-width: 2px; border-color: Tokens.accent;
+        touch := TouchArea {
+            x: -4px; y: -4px; width: 20px; height: 20px;
+            mouse-cursor: parent.across == parent.down ? nwse-resize : nesw-resize;
+            moved => {
+                if self.pressed {
+                    root.corner = i;
+                    let wide = (self.mouse-x - self.pressed-x) / 1px * parent.across / max(1, root.width / 1px);
+                    let tall = (self.mouse-y - self.pressed-y) / 1px * parent.down / max(1, root.height / 1px);
+                    root.factor = clamp(1 + (abs(wide) > abs(tall) ? wide : tall), 0.05, 40);
+                }
+            }
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.up && root.corner >= 0 {
+                    let factor = root.factor;
+                    root.corner = -1;
+                    root.factor = 1;
+                    if factor != 1 { root.resized(factor); }
+                } else if e.kind == PointerEventKind.cancel {
+                    root.corner = -1;
+                    root.factor = 1;
+                }
+            }
+        }
+    }
+}
+
+// What can be done with it, in a bar over the page.
+export component PictureBar inherits Rectangle {
+    in property <PictureState> picture;
+    in property <bool> enabled: true;
+    callback run(string, string);
+    private property <bool> ar: Tokens.rtl;
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? self.width - offset - span : offset;
+    }
+    width: picture.locked ? 420px : 334px; height: 42px;
+    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox;
+    accessible-label: root.ar ? "أدوات الصورة" : "Picture tools";
+    TouchArea {}
+    if !root.picture.locked: Rectangle {
+        for tool[i] in [
+            {id: "inline", icon: NososIcons.picture-inline},
+            {id: "left", icon: NososIcons.picture-left},
+            {id: "right", icon: NososIcons.picture-right}
+        ]: IconButton {
+            x: root.place(8px + i * 32px, self.width); y: 7px;
+            enabled: root.enabled && (i == 0 || root.picture.body);
+            icon: tool.icon; checked: root.picture.side == tool.id;
+            text: root.ar ? ["في السطر","يسارًا والنص بجانبها","يمينًا والنص بجانبها"][i] : ["In line with text","Left, text beside it","Right, text beside it"][i];
+            clicked => { root.run("picture-" + tool.id, ""); }
+        }
+        Rectangle { x: root.place(110px, self.width); y: 10px; width: 1px; height: 22px; background: Tokens.border-card; }
+        Text {
+            x: root.place(118px, self.width); y: 6px; width: 38px; height: 30px;
+            text: root.ar ? "العرض" : "Width"; font-size: 12px; color: Tokens.ink-body;
+            horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+        }
+        Rectangle {
+            x: root.place(158px, self.width); y: 7px; width: 66px; height: 28px; border-radius: 6px;
+            background: Tokens.base; border-width: 1px; border-color: field.has-focus ? Tokens.accent : Tokens.border-control;
+            private property <string> now: root.picture.width;
+            // Typing cuts the field off from the picture.
+            changed now => { field.text = self.now; }
+            field := TextInput {
+                x: root.ar ? 26px : 8px; width: 32px; enabled: root.enabled;
+                text: root.picture.width; font-size: 12.5px; color: Tokens.ink; single-line: true;
+                vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
+                accessible-role: text-input; accessible-label: root.ar ? "عرض الصورة بالسنتيمتر" : "Picture width in centimetres";
+                accepted => { root.run("picture-centimetres", self.text); self.text = root.picture.width; }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { self.text = root.picture.width; root.run("refresh", ""); return accept; }
+                    return reject;
+                }
+            }
+            Text {
+                x: root.ar ? 6px : 42px; width: 20px; text: root.ar ? "سم" : "cm"; font-size: 11.5px;
+                color: Tokens.ink-body; vertical-alignment: center; accessible-role: none;
+            }
+        }
+        for tool[i] in [
+            {id: "picture-describe", icon: NososIcons.picture-describe},
+            {id: "picture-replace", icon: NososIcons.replace}
+        ]: IconButton {
+            x: root.place(232px + i * 32px, self.width); y: 7px; enabled: root.enabled;
+            icon: tool.icon;
+            text: root.ar ? ["وصف الصورة","استبدال الصورة"][i] : ["Describe the picture","Replace the picture"][i];
+            clicked => { root.run(tool.id, ""); }
+        }
+    }
+    if root.picture.locked: Text {
+        x: root.place(14px, self.width); width: 360px; height: parent.height; wrap: word-wrap;
+        text: root.ar ? "لا يمكن تغيير هذه الصورة هنا، وتبقى كما هي في الملف." : "This picture can't be changed here. It stays as it is in the file.";
+        font-size: 12px; color: Tokens.ink-body;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    IconButton {
+        x: root.place(root.width - 38px, self.width); y: 7px; enabled: root.enabled;
+        icon: EditIcons.delete; text: root.ar ? "حذف الصورة" : "Delete the picture";
+        clicked => { root.run("picture-delete", ""); }
+    }
+}

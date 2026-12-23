@@ -415,6 +415,35 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             );
             ui.invoke_dispatch("undo".into(), "".into());
         }
+        // A picture beside the introduction, chosen.
+        let photo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/library.jpg");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            ui.invoke_dispatch("block".into(), "2".into());
+            ui.invoke_dispatch("drop".into(), photo.to_str().unwrap().into());
+            assert!(ui.get_picture().shown, "{}", ui.get_notice());
+            let side = if lang == "ar" { "left" } else { "right" };
+            ui.invoke_dispatch(format!("picture-{side}").into(), "".into());
+            ui.invoke_dispatch("picture-centimetres".into(), "4.5".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("picture-describe".into(), "".into());
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-picture-words-{lang}-{theme}.png")),
+            );
+            ui.invoke_dispatch("cancel".into(), "".into());
+            for _ in 0..3 {
+                ui.invoke_dispatch("undo".into(), "".into());
+            }
+        }
         surface.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
         surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
         ui.hide().unwrap();

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The file picker of the system, for the Open command.
+//! The file picker of the system, for a document or a picture.
 use std::path::PathBuf;
 
-/// Whether [`pick`] has a picker to show here. Without one the user types
-/// the path of the document.
+/// Whether there is a picker to show here. Without one the user types the
+/// path of the file.
 pub const AVAILABLE: bool = cfg!(windows);
 
 /// Asks the user for a document, in Arabic or English. `None` when they
@@ -11,7 +11,39 @@ pub const AVAILABLE: bool = cfg!(windows);
 pub fn pick(arabic: bool) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        windows::pick(arabic)
+        // Pairs of a name and its pattern, each ended by a NUL.
+        if arabic {
+            windows::pick(
+                "فتح مستند",
+                "المستندات (*.docx، *.odt)\0*.docx;*.odt\0كل الملفات\0*.*\0",
+            )
+        } else {
+            windows::pick(
+                "Open a document",
+                "Documents (*.docx, *.odt)\0*.docx;*.odt\0All files\0*.*\0",
+            )
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = arabic;
+        None
+    }
+}
+
+/// Asks the user for a picture, in the same way.
+pub fn pick_picture(arabic: bool) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        const KINDS: &str = "*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp";
+        if arabic {
+            windows::pick("اختيار صورة", &format!("الصور\0{KINDS}\0كل الملفات\0*.*\0"))
+        } else {
+            windows::pick(
+                "Choose a picture",
+                &format!("Pictures\0{KINDS}\0All files\0*.*\0"),
+            )
+        }
     }
     #[cfg(not(windows))]
     {
@@ -75,18 +107,8 @@ mod windows {
         text.encode_utf16().chain([0]).collect()
     }
 
-    pub fn pick(arabic: bool) -> Option<PathBuf> {
-        // Pairs of a name and its pattern, each ended by a NUL.
-        let filter = wide(if arabic {
-            "المستندات (*.docx، *.odt)\0*.docx;*.odt\0كل الملفات\0*.*\0"
-        } else {
-            "Documents (*.docx, *.odt)\0*.docx;*.odt\0All files\0*.*\0"
-        });
-        let title = wide(if arabic {
-            "فتح مستند"
-        } else {
-            "Open a document"
-        });
+    pub fn pick(title: &str, filter: &str) -> Option<PathBuf> {
+        let (title, filter) = (wide(title), wide(filter));
         let mut file = vec![0u16; 4096];
         let mut dialog = OpenFileName {
             size: size_of::<OpenFileName>() as u32,

@@ -20,6 +20,7 @@ thread_local! {
 fn desktop() -> Desktop {
     Desktop {
         pick: Some(|_| PICK.take()),
+        pick_picture: None,
         window: |path, arabic| {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             ASKED.with_borrow_mut(|asked| asked.push(format!("{name} {arabic}")));

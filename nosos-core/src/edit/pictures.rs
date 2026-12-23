@@ -217,7 +217,7 @@ mod tests {
     }
     fn session() -> EditSession {
         let mut s = EditSession::new_blank(true);
-        s.insert_text(DocPos::new(0, 0), "ab", None).unwrap();
+        s.insert_text(DocPos::new(0, 0), "ab", None, false).unwrap();
         s
     }
     fn pictures(s: &EditSession) -> Vec<Picture> {
