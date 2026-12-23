@@ -567,6 +567,11 @@ fn lines_with(
                 &format.western_font
             };
             let font = Font::resolve(marker_font_name, format.bold, format.italic);
+            let asked = Some(Font::asked_line(
+                marker_font_name,
+                format.bold,
+                format.italic,
+            ));
             let sz = format.size.unwrap_or(12.);
             let prefix_end = run_text.len() - 1;
             let prefix_w = font.try_face().map_or(0., |face| {
@@ -593,6 +598,7 @@ fn lines_with(
                         language: format.language,
                         run: source.1,
                         italic: format.italic,
+                        asked,
                     },
                 });
                 runs.push(idx);
@@ -607,6 +613,7 @@ fn lines_with(
                         language: format.language,
                         run: source.1,
                         italic: format.italic,
+                        asked,
                     },
                 });
                 runs.push(idx);
@@ -691,6 +698,7 @@ fn lines_with(
                     language: format.language,
                     run: source.1,
                     italic,
+                    asked: Some(Font::asked_line(font, bold, italic)),
                 },
             });
             runs.push(idx);
@@ -772,8 +780,8 @@ fn lines_with(
             } else {
                 &f.western_font
             };
-            let m = Font::resolve(empty_font_name, f.bold, f.italic).metrics(empty_size);
-            let nat = m.ascent + m.descent + m.line_gap;
+            let asked = Font::asked_line(empty_font_name, f.bold, f.italic);
+            let nat = asked.iter().sum::<f32>() * empty_size;
             if nat > 0. {
                 nat
             } else {

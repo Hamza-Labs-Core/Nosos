@@ -382,7 +382,7 @@ pub fn render_display(
                         outline.0.finish()
                     });
                     let Some(path) = outline else { continue };
-                    let k = g.size * scale / face.units_per_em() as f32;
+                    let k = g.size * g.fit * scale / face.units_per_em() as f32;
                     let lean = if g.slant { nosos_text::SLANT } else { 0. };
                     // A mark above the letters moves with them.
                     let (x, y) = (
