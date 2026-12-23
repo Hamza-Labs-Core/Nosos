@@ -1218,7 +1218,12 @@ impl<'a> Saver<'a> {
                 leaf: from,
                 paragraph,
             };
-            if from < to && leaves[from].format.object != 0 {
+            // The run in a simple field has the format of the page number.
+            let field = run.is_none() && tag == "fldSimple";
+            if from < to
+                && leaves[from].format.object != 0
+                && !(field && leaves[from].format.field.is_some())
+            {
                 item.kind = Kind::Object;
                 item.len = 1;
                 tokens.push(Token::Object(leaves[from].format.object));
@@ -2428,6 +2433,16 @@ impl<'a> Placing<'_, 'a> {
                     was.map(|was| saver.changed_drawing(item.node, was, now))
                         .transpose()?
                 }
+                (Token::Object(_), None) => new
+                    .field
+                    .filter(|_| have.field.is_some() && name(item.node) == "t")
+                    .filter(|text| **text != saver.trace.leaves[item.leaf].text)
+                    .map(|text| {
+                        let raw = saver.slice(item.node);
+                        let mut xml = start_tag(raw);
+                        escape_xml_text(text, &mut xml);
+                        xml + &end_tag(raw)
+                    }),
                 _ => None,
             };
             self.line.push(Out {

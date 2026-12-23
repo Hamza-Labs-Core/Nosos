@@ -856,10 +856,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             }
             None if p.has_children() => {
                 let place = p.range().start + element_head(own);
-                edits.push((
-                    place..place,
-                    format!("<{prefix}:pPr>{xml}</{prefix}:pPr>"),
-                ))
+                edits.push((place..place, format!("<{prefix}:pPr>{xml}</{prefix}:pPr>")))
             }
             None => edits.push((
                 p.range(),

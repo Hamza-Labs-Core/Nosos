@@ -4,7 +4,9 @@ use nosos_text::{Font, Glyph, Line, Options, Span, Style};
 use std::ops::Range;
 
 mod beside;
+mod story;
 use beside::{sided, Band};
+pub use story::{story_layout, STORY_TOO_TALL};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -61,6 +63,9 @@ pub struct Page {
     pub items: Vec<Item>,
     pub lines: Vec<TextLine>,
     pub text: String,
+    /// The items that draw the header (first) and the footer: those behind
+    /// the text, and the others.
+    aside: [[Range<usize>; 2]; 2],
 }
 impl Page {
     pub fn hit(&self, x: f32, y: f32) -> nosos_text::Caret {
@@ -374,7 +379,7 @@ fn lines_with(
                 match r.format.field {
                     Some(PageField::Page) => {
                         if let Some(n) = page_num {
-                            dynamic = n.to_string();
+                            dynamic = crate::edit::like(n, &r.text);
                             &dynamic
                         } else {
                             &r.text
@@ -382,7 +387,7 @@ fn lines_with(
                     }
                     Some(PageField::NumPages) => {
                         if let Some(n) = total_pages {
-                            dynamic = n.to_string();
+                            dynamic = crate::edit::like(n, &r.text);
                             &dynamic
                         } else {
                             &r.text
@@ -1178,6 +1183,10 @@ impl<'a> Pager<'a> {
             self.draw(note, para, self.left, y)?;
         }
         if !self.behind.is_empty() {
+            let moved = self.behind.len();
+            for [_, front] in &mut self.page().aside {
+                *front = front.start + moved..front.end + moved
+            }
             let mut items = std::mem::take(&mut self.behind);
             items.append(&mut self.page().items);
             self.page().items = items;
@@ -1610,6 +1619,7 @@ impl<'a> Pager<'a> {
             items: vec![],
             lines: vec![],
             text: String::new(),
+            aside: Default::default(),
         });
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
@@ -1661,6 +1671,7 @@ impl<'a> Pager<'a> {
             if set.is_empty() {
                 continue;
             }
+            let first = [self.behind.len(), self.page().items.len()];
             let content = self
                 .running_content
                 .entry(set.as_ptr() as usize)
@@ -1749,6 +1760,8 @@ impl<'a> Pager<'a> {
                 self.running[&key].clone()
             };
             let inline_graphics = &content.inline;
+            let floats = [self.behind.len(), self.page().items.len()];
+            self.page().aside[usize::from(!header)] = [first[0]..floats[0], first[1]..floats[1]];
             if rows.is_empty() && inline_graphics.is_empty() {
                 continue;
             }
@@ -1787,6 +1800,8 @@ impl<'a> Pager<'a> {
                 self.draw_graphic(g, self.left + indent, pos, false)?;
                 pos += gh;
             }
+            let last = [self.behind.len(), self.page().items.len()];
+            self.page().aside[usize::from(!header)] = [first[0]..last[0], first[1]..last[1]];
         }
         self.y = self.top;
         Ok(())
@@ -2534,7 +2549,7 @@ pub struct DocumentLayout {
     total_pages: Option<usize>,
 }
 
-fn validate_section(s: &Section) -> Result<f32> {
+pub(crate) fn validate_section(s: &Section) -> Result<f32> {
     let [top, right, bottom, left] = s.margins;
     let width = s.width - left - right;
     if !(72.0..=2400.).contains(&s.width)

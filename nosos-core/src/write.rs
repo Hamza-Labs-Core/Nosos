@@ -970,7 +970,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
             || s.headers.iter().chain(&s.footers).any(Option::is_some)
             || (s.header_distance, s.footer_distance) != (36., 36.)
     };
-    if doc.running.keys().all(|part| doc.stories.contains_key(part))
+    if doc
+        .running
+        .keys()
+        .all(|part| doc.stories.contains_key(part))
         && doc
             .sections
             .iter()

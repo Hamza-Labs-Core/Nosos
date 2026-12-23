@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Page setup, headers, footers and page numbers: edited, undone, saved and
+//! read again.
+use nosos_core::{
+    edit::{
+        digits, DocPos, DocRange, EditSession, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM,
+    },
+    parse, story_layout, Block, DocumentLayout, PageField,
+};
+use std::io::{Cursor, Read, Write};
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const TYPE: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+
+fn zip(parts: &[(&str, String)]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, data) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = String::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    out
+}
+
+const HEADER: &str = r#"<w:p><w:pPr><w:pStyle w:val="Header"/><w:tabs><w:tab w:val="center" w:pos="4513"/></w:tabs></w:pPr><w:r><w:rPr><w:kern w:val="20"/></w:rPr><w:t>Annual report</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p>"#;
+const FOOTER: &str = r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/><w:noProof/></w:rPr><w:t>7</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple></w:p>"#;
+
+/// Two sections. The second says nothing of headers, so it shows those of the
+/// first, and it is on its side.
+fn report() -> Vec<u8> {
+    let first = r#"<w:sectPr w:rsidR="00B2"><w:headerReference w:type="default" r:id="rId3"/><w:footerReference w:type="default" r:id="rId4"/><w:pgSz w:w="11906" w:h="16838" w:code="9"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1300" w:header="708" w:footer="708" w:gutter="140"/><w:cols w:space="708"/><w:docGrid w:linePitch="360"/></w:sectPr>"#;
+    let last = r#"<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/><w:lnNumType w:countBy="5"/></w:sectPr>"#;
+    let body = format!(
+        r#"<w:p><w:r><w:t>Part one</w:t></w:r></w:p><w:p><w:pPr>{first}</w:pPr><w:r><w:t>Its end</w:t></w:r></w:p><w:p><w:r><w:t>Part two</w:t></w:r></w:p><w:p><w:r><w:t>More of it</w:t></w:r></w:p>{last}"#
+    );
+    let rel = |id: &str, kind: &str, target: &str| {
+        format!(r#"<Relationship Id="{id}" Type="{R}/{kind}" Target="{target}"/>"#)
+    };
+    let rels = |inner: String| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{inner}</Relationships>"#
+        )
+    };
+    let xml = |tag: &str, inner: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{tag} xmlns:w="{W}" xmlns:r="{R}">{inner}</w:{tag}>"#
+        )
+    };
+    let over = |name: &str, kind: &str| {
+        format!(r#"<Override PartName="/word/{name}" ContentType="{TYPE}.{kind}+xml"/>"#)
+    };
+    zip(&[
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>{}{}{}{}{}</Types>"#,
+                over("document.xml", "document.main"),
+                over("styles.xml", "styles"),
+                over("settings.xml", "settings"),
+                over("header1.xml", "header"),
+                over("footer1.xml", "footer"),
+            ),
+        ),
+        (
+            "_rels/.rels",
+            rels(rel("rId1", "officeDocument", "word/document.xml")),
+        ),
+        (
+            "word/document.xml",
+            xml("document", &format!("<w:body>{body}</w:body>")),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            rels(
+                rel("rId1", "styles", "styles.xml")
+                    + &rel("rId2", "settings", "settings.xml")
+                    + &rel("rId3", "header", "header1.xml")
+                    + &rel("rId4", "footer", "footer1.xml"),
+            ),
+        ),
+        (
+            "word/styles.xml",
+            xml(
+                "styles",
+                r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Header"><w:name w:val="header"/></w:style>"#,
+            ),
+        ),
+        (
+            "word/settings.xml",
+            xml(
+                "settings",
+                r#"<w:zoom w:percent="100"/><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/>"#,
+            ),
+        ),
+        ("word/header1.xml", xml("hdr", HEADER)),
+        ("word/footer1.xml", xml("ftr", FOOTER)),
+    ])
+}
+
+fn at(section: usize, header: bool, which: usize) -> StoryAt {
+    StoryAt {
+        section,
+        header,
+        which,
+    }
+}
+fn save(edit: &EditSession) -> Vec<u8> {
+    nosos_core::write::write_docx(edit.document()).unwrap()
+}
+/// Open a header, change it, and put it back.
+fn change(edit: &mut EditSession, at: StoryAt, change: impl FnOnce(&mut EditSession)) -> String {
+    let (name, story) = edit.open_story(at, 3, 12).unwrap();
+    let mut own = EditSession::from_document(story.doc.clone());
+    change(&mut own);
+    edit.put_story(at, name.clone(), &story, own.document().clone())
+        .unwrap();
+    name
+}
+fn text(edit: &EditSession, name: &str) -> String {
+    edit.document().running[name]
+        .iter()
+        .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()).chain(["|"]))
+        .collect()
+}
+
+#[test]
+fn a_header_is_edited_in_its_own_markup() {
+    let bytes = report();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 6), " financial", None)
+            .unwrap();
+    });
+    assert_eq!(name, "word/header1.xml");
+    let saved = save(&edit);
+    let header = part(&saved, "word/header1.xml");
+    assert!(
+        header.contains("Annual financial report"),
+        "one run stays one: {header}"
+    );
+    assert!(header.contains(r#"<w:kern w:val="20"/>"#) && header.contains(r#"w:pos="4513""#));
+    assert!(header.contains("<w:hdr ") && header.ends_with("</w:hdr>"));
+    // Everything else is as it was.
+    for name in [
+        "word/document.xml",
+        "word/footer1.xml",
+        "word/settings.xml",
+        "word/styles.xml",
+        "[Content_Types].xml",
+        "word/_rels/document.xml.rels",
+    ] {
+        assert_eq!(part(&saved, name), part(&bytes, name), "{name}");
+    }
+    let read = EditSession::open(&saved).unwrap();
+    assert_eq!(text(&read, &name), "Annual financial report|Second line|");
+    // Undone, the file is written as it was.
+    assert!(edit.undo());
+    assert_eq!(save(&edit), bytes);
+    assert!(edit.redo());
+    assert_eq!(save(&edit), saved);
+}
+
+#[test]
+fn page_numbers_show_the_page_and_are_kept_whole() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    let name = change(&mut edit, at(1, false, EVERY), |own| {
+        assert_eq!(own.paragraph_text(0).unwrap(), "Page 3 of 12");
+        // Half of a number cannot go.
+        own.delete_range(DocRange::new(DocPos::new(0, 11), DocPos::new(0, 12)))
+            .unwrap();
+        assert_eq!(own.paragraph_text(0).unwrap(), "Page 3 of ");
+        assert!(own.undo());
+        assert!(own.set_field_digits(true).unwrap());
+        assert_eq!(own.paragraph_text(0).unwrap(), "Page ٣ of ١٢");
+    });
+    assert_eq!(
+        name, "word/footer1.xml",
+        "the section shows the first one's"
+    );
+    let saved = save(&edit);
+    let footer = part(&saved, "word/footer1.xml");
+    assert!(footer.contains(r#"<w:instrText xml:space="preserve"> PAGE </w:instrText>"#));
+    assert!(footer.contains(r#"<w:fldSimple w:instr=" NUMPAGES ">"#));
+    assert!(footer.contains("<w:b/><w:noProof/>") && footer.contains("<w:t>٣</w:t>"));
+    // Each page shows its own number, in the same digits.
+    let doc = parse(&saved).unwrap();
+    let mut layout = DocumentLayout::new(&doc, true).unwrap();
+    layout.ensure_all(&doc).unwrap();
+    assert!(layout.pages()[0].text.contains("Page ١ of ٢"));
+    assert!(layout.pages()[1].text.contains("Page ٢ of ٢"));
+}
+
+#[test]
+fn a_new_page_number_is_a_field() {
+    for rtl in [false, true] {
+        let mut edit = EditSession::new_blank(rtl);
+        edit.insert_text(DocPos::new(0, 0), "Text", None).unwrap();
+        let name = change(&mut edit, at(0, false, EVERY), |own| {
+            let end = own.insert_text(DocPos::new(0, 0), "– ", None).unwrap();
+            let end = own
+                .insert_page_field(end, PageField::Page, &digits("3", rtl))
+                .unwrap();
+            own.insert_text(end, " –", None).unwrap();
+        });
+        assert_eq!(name, "word/footer1.xml");
+        let saved = save(&edit);
+        let footer = part(&saved, &name);
+        assert!(footer.contains(" PAGE </w:instrText>"), "{footer}");
+        let number = if rtl { "٣" } else { "3" };
+        let mut read = EditSession::open(&saved).unwrap();
+        assert_eq!(text(&read, &name), format!("– {number} –|"));
+        let shown = read.document().running[&name][0]
+            .runs
+            .iter()
+            .find(|r| r.format.field == Some(PageField::Page));
+        assert_eq!(shown.unwrap().text, number);
+        // The page number goes with one Backspace.
+        change(&mut read, at(0, false, EVERY), |own| {
+            let end = 4 + number.len();
+            own.delete_range(DocRange::new(DocPos::new(0, end - 1), DocPos::new(0, end)))
+                .unwrap();
+        });
+        let footer = part(&save(&read), &name);
+        assert!(
+            !footer.contains("fldChar") && !footer.contains("PAGE"),
+            "{footer}"
+        );
+    }
+}
+
+#[test]
+fn the_first_page_and_even_pages_have_their_own() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    edit.set_first_page(0, true).unwrap();
+    edit.set_even_pages(true).unwrap();
+    let cover = change(&mut edit, at(0, true, FIRST), |own| {
+        own.insert_text(DocPos::new(0, 0), "Cover", None).unwrap();
+    });
+    let even = change(&mut edit, at(1, true, EVEN), |own| {
+        own.insert_text(DocPos::new(0, 0), "Even", None).unwrap();
+    });
+    assert_eq!((&*cover, &*even), ("word/header2.xml", "word/header3.xml"));
+    let saved = save(&edit);
+    let settings = part(&saved, "word/settings.xml");
+    let place = |s: &str| settings.find(s).unwrap();
+    assert!(
+        place("defaultTabStop") < place("evenAndOddHeaders")
+            && place("evenAndOddHeaders") < place("characterSpacingControl")
+    );
+    let main = part(&saved, "word/document.xml");
+    assert_eq!(main.matches("<w:titlePg/>").count(), 1);
+    assert!(main.contains(r#"<w:cols w:space="708"/><w:titlePg/><w:docGrid"#));
+    assert_eq!(main.matches(r#"w:type="even""#).count(), 1, "{main}");
+    assert!(part(&saved, "[Content_Types].xml").contains(r#"PartName="/word/header2.xml""#));
+
+    let doc = parse(&saved).unwrap();
+    let mut layout = DocumentLayout::new(&doc, true).unwrap();
+    layout.ensure_all(&doc).unwrap();
+    assert!(layout.pages()[0].text.contains("Cover"));
+    assert!(!layout.pages()[0].text.contains("Annual"));
+    assert!(layout.pages()[1].text.contains("Even"));
+    assert_eq!(layout.story_on(&doc, 0, true), Some(at(0, true, FIRST)));
+    assert_eq!(layout.story_on(&doc, 1, false), Some(at(1, false, EVEN)));
+    // Each step is undone, and the last one leaves the file as it was.
+    for _ in 0..4 {
+        assert!(edit.undo());
+    }
+    assert!(!edit.undo());
+    assert_eq!(save(&edit), report());
+}
+
+#[test]
+fn a_section_can_leave_the_header_of_the_one_before() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    let place = at(1, true, EVERY);
+    assert!(edit.linked(place));
+    edit.set_linked(place, false).unwrap();
+    assert!(!edit.linked(place));
+    let own = change(&mut edit, place, |own| {
+        assert_eq!(own.paragraph_text(0).unwrap(), "Annual report");
+        own.insert_text(DocPos::new(0, 0), "Annex. ", None).unwrap();
+    });
+    let saved = save(&edit);
+    let read = EditSession::open(&saved).unwrap();
+    assert_eq!(
+        text(&read, "word/header1.xml"),
+        "Annual report|Second line|"
+    );
+    assert_eq!(text(&read, &own), "Annex. Annual report|Second line|");
+    assert!(!read.linked(place));
+    // And go back to it.
+    let mut read = read;
+    read.set_linked(place, true).unwrap();
+    assert!(read.linked(place));
+    let read = EditSession::open(&save(&read)).unwrap();
+    assert!(read.linked(place));
+}
+
+#[test]
+fn paper_and_margins_are_set_by_section() {
+    let bytes = report();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    let old = PageSetup::of(edit.section(0));
+    let turned = old.turned();
+    assert!(turned.width > turned.height);
+    let back = turned.turned();
+    assert_eq!(back, old);
+    edit.set_page_setup(0..=0, turned).unwrap();
+    let saved = save(&edit);
+    let main = part(&saved, "word/document.xml");
+    assert!(
+        main.contains(r#"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#),
+        "{main}"
+    );
+    // The last section, with what the engine does not know, is as it was.
+    let last = |s: &str| s[s.rfind("<w:sectPr").unwrap()..].to_owned();
+    assert_eq!(last(&main), last(&part(&bytes, "word/document.xml")));
+    assert!(main.contains(r#"<w:cols w:space="708"/>"#) && main.contains(r#"w:rsidR="00B2""#));
+    let read = parse(&saved).unwrap();
+    for (a, b) in read.sections[0].1.margins.iter().zip(turned.margins) {
+        assert!((a - b).abs() < 0.06, "{:?}", read.sections[0].1.margins);
+    }
+
+    let narrow = PageSetup {
+        margins: [72., 300., 72., 300.],
+        ..old
+    };
+    assert_eq!(edit.set_page_setup(0..=1, narrow), Err(NO_ROOM));
+    let even = PageSetup {
+        margins: [36.; 4],
+        width: 612.,
+        height: 792.,
+        ..old
+    };
+    edit.set_page_setup(0..=1, even).unwrap();
+    let read = parse(&save(&edit)).unwrap();
+    assert_eq!(read.section.margins, [36.; 4]);
+    assert_eq!((read.section.width, read.section.height), (612., 792.));
+}
+
+#[test]
+fn a_new_section_starts_at_a_paragraph() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    assert_eq!(edit.start_section(2), Ok(1), "one starts there already");
+    assert_eq!(edit.start_section(3), Ok(2));
+    let wide = PageSetup::of(edit.section(2)).turned();
+    edit.set_page_setup(2..=2, wide).unwrap();
+    let saved = save(&edit);
+    let main = part(&saved, "word/document.xml");
+    assert_eq!(main.matches("<w:sectPr").count(), 3, "{main}");
+    let read = EditSession::open(&saved).unwrap();
+    let doc = read.document();
+    assert_eq!(
+        doc.sections.iter().map(|(end, _)| *end).collect::<Vec<_>>(),
+        [2, 3]
+    );
+    assert!(doc.section.width < doc.section.height);
+    assert!(read.linked(at(2, true, EVERY)) && read.linked(at(1, true, EVERY)));
+    // Another change to the file that was saved.
+    let mut read = read;
+    read.set_first_page(1, true).unwrap();
+    let again = parse(&save(&read)).unwrap();
+    assert!(again.sections[1].1.first && !again.section.first);
+
+    // After a table, a paragraph has to carry the end of the section.
+    let mut edit = EditSession::new_blank(true);
+    edit.insert_text(DocPos::new(0, 0), "أول", None).unwrap();
+    edit.insert_table(0, 1, 2).unwrap();
+    let blocks = edit.block_count();
+    let table = edit
+        .document()
+        .blocks
+        .iter()
+        .position(|b| matches!(b, Block::Table(_)))
+        .unwrap();
+    let mut edit = EditSession::open(&save(&edit)).unwrap();
+    if table + 1 < blocks {
+        edit.start_section(table + 1).unwrap();
+        let read = parse(&save(&edit)).unwrap();
+        assert_eq!(read.sections.len(), 1);
+        assert_eq!(read.sections[0].1.rtl, Some(true));
+    }
+}
+
+#[test]
+fn the_open_header_stands_where_the_page_has_it() {
+    let doc = parse(&report()).unwrap();
+    let edit = EditSession::from_document(doc.clone());
+    let mut layout = DocumentLayout::new(&doc, true).unwrap();
+    layout.ensure_all(&doc).unwrap();
+    for (page, header) in [(0, true), (0, false), (1, true), (1, false)] {
+        let place = layout.story_on(&doc, page, header).unwrap();
+        let (_, story) = edit.open_story(place, page + 1, 2).unwrap();
+        let under = &layout.pages()[page];
+        let open = story_layout(under, edit.section(place.section), header, &story.doc).unwrap();
+        assert_eq!(open.pages().len(), 1);
+        let lines = &open.pages()[0].lines;
+        let words = if header { "Annual" } else { "Page" };
+        let shown = under
+            .lines
+            .iter()
+            .find(|l| under.text[l.start..].starts_with(words))
+            .unwrap();
+        assert!(
+            (lines[0].bounds.y - shown.bounds.y).abs() < 1.
+                && (lines[0].bounds.x - shown.bounds.x).abs() < 1.,
+            "page {page}: {:?} {:?}",
+            lines[0].bounds,
+            shown.bounds
+        );
+        // The rest of the page is drawn around it, once.
+        assert_eq!(open.pages()[0].items.len(), under.items.len());
+        let [top, bottom] = under.story_band(header).unwrap();
+        assert!(top < shown.bounds.y + shown.bounds.h && bottom > shown.bounds.y);
+    }
+}
+
+#[test]
+fn a_document_that_was_never_saved_keeps_its_pages() {
+    let mut edit = EditSession::new_blank(true);
+    edit.insert_text(DocPos::new(0, 0), "غلاف", None).unwrap();
+    edit.split_paragraph(DocPos::new(0, 8)).unwrap();
+    edit.insert_text(DocPos::new(1, 0), "متن", None).unwrap();
+    edit.set_first_page(0, true).unwrap();
+    assert_eq!(edit.start_section(1), Ok(1));
+    let wide = PageSetup::of(edit.section(1)).turned();
+    edit.set_page_setup(1..=1, wide).unwrap();
+    let name = change(&mut edit, at(0, true, EVERY), |own| {
+        own.insert_text(DocPos::new(0, 0), "تقرير", None).unwrap();
+    });
+    let saved = save(&edit);
+    let read = EditSession::open(&saved).unwrap();
+    assert_eq!(text(&read, &name), "تقرير|");
+    let doc = read.document();
+    assert_eq!(doc.sections.len(), 1);
+    assert!(doc.sections[0].1.first && doc.section.width > doc.section.height);
+    assert!(read.linked(at(1, true, EVERY)));
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        let folder = std::path::PathBuf::from(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("pages-new.docx"), &saved).unwrap();
+        let mut edit = EditSession::open(&report()).unwrap();
+        edit.set_first_page(0, true).unwrap();
+        edit.set_even_pages(true).unwrap();
+        change(&mut edit, at(0, false, FIRST), |own| {
+            own.insert_page_field(DocPos::new(0, 0), PageField::Page, "1")
+                .unwrap();
+        });
+        edit.start_section(3).unwrap();
+        edit.set_linked(at(2, true, EVERY), false).unwrap();
+        std::fs::write(folder.join("pages-report.docx"), save(&edit)).unwrap();
+    }
+}

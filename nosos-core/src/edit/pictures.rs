@@ -35,6 +35,16 @@ fn runs(doc: &Document) -> impl Iterator<Item = &Run> {
         .flat_map(|p| &p.runs)
 }
 
+/// A number no object of the document has.
+pub(super) fn next_object(doc: &Document) -> u32 {
+    runs(doc)
+        .map(|r| r.format.object)
+        .max()
+        .unwrap_or(0)
+        .max(FIRST_OBJECT)
+        + 1
+}
+
 impl EditSession {
     fn check_picture(&self, picture: &Picture, but: Option<&Picture>) -> Result<()> {
         let data = picture.data.as_ref().ok_or(NOT_A_PICTURE)?;
@@ -94,12 +104,7 @@ impl EditSession {
         }
         let mut format = inherited([left.last(), right.first()], &para.format);
         format = links::unlinked(format, &para.format);
-        format.object = runs(&self.doc)
-            .map(|r| r.format.object)
-            .max()
-            .unwrap_or(0)
-            .max(FIRST_OBJECT)
-            + 1;
+        format.object = next_object(&self.doc);
         format.run = 0;
         format.control = 0;
         format.field = None;

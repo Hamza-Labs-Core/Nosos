@@ -1375,6 +1375,11 @@ impl<'a> Reader<'a> {
         }
         if !text.is_empty() {
             self.charge(text.len())?;
+            // A page number is kept or deleted whole.
+            if self.word && self.main && f.field.is_some() && f.object == 0 {
+                self.object += 1;
+                f.object = self.object
+            }
             if !self.insertions.is_empty() && f.change.is_none() {
                 f.change = Some(Change::Insertion);
                 f.color = Some([0, 115, 78]);
