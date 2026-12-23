@@ -121,12 +121,6 @@ export component EditorWindow inherits Window {
                 view.open-palette();
                 return accept;
             }
-            // The 9 of an Arabic keyboard writes ")" with Shift. The kit knows
-            // the other ways to write it.
-            if PageView.available && Tokens.rtl && e.modifiers.control && !e.modifiers.alt && e.modifiers.shift && e.text == ")" {
-                PageView.choose(0);
-                return accept;
-            }
             return reject;
         }
         ChromeKeys {
