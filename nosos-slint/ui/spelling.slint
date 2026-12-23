@@ -29,13 +29,13 @@ export component SpellCard inherits Rectangle {
         {id: "spelling-ignore", icon: NososIcons.ignore, label: root.ar ? "تجاهل في هذا المستند" : "Ignore in this document"},
         {id: "spelling-add", icon: NososIcons.add-word, label: root.ar ? "إضافة إلى قاموسي" : "Add to my dictionary"}
     ];
-    private property <int> row;
+    private property <int> pick;
     private property <length> words-height: root.spelling.own ? 0px : max(1, root.count) * 30px + 7px;
     private property <string> told: root.spelling.own ?
         (root.ar ? "«" + root.spelling.word + "» في قاموسك" : "“" + root.spelling.word + "” is in your dictionary") :
         (root.ar ? "راجع إملاء «" + root.spelling.word + "»" : "Check the spelling of “" + root.spelling.word + "”");
 
-    public function start() { root.row = 0; keys.focus(); }
+    public function start() { root.pick = 0; keys.focus(); }
     function use(i: int) {
         if i < root.count { root.run("spelling-use", i + ""); }
         else { root.run(root.deeds[i - root.count].id, ""); }
@@ -50,9 +50,9 @@ export component SpellCard inherits Rectangle {
         accessible-role: list; accessible-label: root.told;
         key-pressed(e) => {
             let all = root.count + root.deeds.length;
-            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.row = mod(root.row + 1, all); return accept; }
-            if e.text == Key.UpArrow || e.text == Key.Backtab { root.row = mod(root.row + all - 1, all); return accept; }
-            if e.text == Key.Return || e.text == " " { root.use(root.row); return accept; }
+            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.pick = mod(root.pick + 1, all); return accept; }
+            if e.text == Key.UpArrow || e.text == Key.Backtab { root.pick = mod(root.pick + all - 1, all); return accept; }
+            if e.text == Key.Return || e.text == " " { root.use(root.pick); return accept; }
             if e.text == Key.F7 { root.run("spelling-next", ""); return accept; }
             if e.text == Key.Escape { root.run("spelling-close", ""); return accept; }
             return reject;
@@ -73,7 +73,7 @@ export component SpellCard inherits Rectangle {
         }
         for i in root.count + root.deeds.length: Rectangle {
             private property <bool> word: i < root.count;
-            private property <bool> chosen: root.row == i;
+            private property <bool> chosen: root.pick == i;
             private property <string> label: self.word ? root.spelling.words[i] : root.deeds[i - root.count].label;
             x: 5px; y: 35px + (self.word ? i * 30px : root.words-height + (i - root.count) * 30px);
             width: parent.width - 10px; height: 29px; border-radius: 5px;
