@@ -139,7 +139,7 @@ fn a_header_is_edited_in_its_own_markup() {
     let bytes = report();
     let mut edit = EditSession::open(&bytes).unwrap();
     let name = change(&mut edit, at(0, true, EVERY), |own| {
-        own.insert_text(DocPos::new(0, 6), " financial", None)
+        own.insert_text(DocPos::new(0, 6), " financial", None, false)
             .unwrap();
     });
     assert_eq!(name, "word/header1.xml");
@@ -205,13 +205,16 @@ fn page_numbers_show_the_page_and_are_kept_whole() {
 fn a_new_page_number_is_a_field() {
     for rtl in [false, true] {
         let mut edit = EditSession::new_blank(rtl);
-        edit.insert_text(DocPos::new(0, 0), "Text", None).unwrap();
+        edit.insert_text(DocPos::new(0, 0), "Text", None, false)
+            .unwrap();
         let name = change(&mut edit, at(0, false, EVERY), |own| {
-            let end = own.insert_text(DocPos::new(0, 0), "– ", None).unwrap();
+            let end = own
+                .insert_text(DocPos::new(0, 0), "– ", None, false)
+                .unwrap();
             let end = own
                 .insert_page_field(end, PageField::Page, &digits("3", rtl))
                 .unwrap();
-            own.insert_text(end, " –", None).unwrap();
+            own.insert_text(end, " –", None, false).unwrap();
         });
         assert_eq!(name, "word/footer1.xml");
         let saved = save(&edit);
@@ -245,10 +248,12 @@ fn the_first_page_and_even_pages_have_their_own() {
     edit.set_first_page(0, true).unwrap();
     edit.set_even_pages(true).unwrap();
     let cover = change(&mut edit, at(0, true, FIRST), |own| {
-        own.insert_text(DocPos::new(0, 0), "Cover", None).unwrap();
+        own.insert_text(DocPos::new(0, 0), "Cover", None, false)
+            .unwrap();
     });
     let even = change(&mut edit, at(1, true, EVEN), |own| {
-        own.insert_text(DocPos::new(0, 0), "Even", None).unwrap();
+        own.insert_text(DocPos::new(0, 0), "Even", None, false)
+            .unwrap();
     });
     assert_eq!((&*cover, &*even), ("word/header2.xml", "word/header3.xml"));
     let saved = save(&edit);
@@ -289,7 +294,8 @@ fn a_section_can_leave_the_header_of_the_one_before() {
     assert!(!edit.linked(place));
     let own = change(&mut edit, place, |own| {
         assert_eq!(own.paragraph_text(0).unwrap(), "Annual report");
-        own.insert_text(DocPos::new(0, 0), "Annex. ", None).unwrap();
+        own.insert_text(DocPos::new(0, 0), "Annex. ", None, false)
+            .unwrap();
     });
     let saved = save(&edit);
     let read = EditSession::open(&saved).unwrap();
@@ -375,7 +381,8 @@ fn a_new_section_starts_at_a_paragraph() {
 
     // After a table, a paragraph has to carry the end of the section.
     let mut edit = EditSession::new_blank(true);
-    edit.insert_text(DocPos::new(0, 0), "أول", None).unwrap();
+    edit.insert_text(DocPos::new(0, 0), "أول", None, false)
+        .unwrap();
     edit.insert_table(0, 1, 2).unwrap();
     let blocks = edit.block_count();
     let table = edit
@@ -429,15 +436,18 @@ fn the_open_header_stands_where_the_page_has_it() {
 #[test]
 fn a_document_that_was_never_saved_keeps_its_pages() {
     let mut edit = EditSession::new_blank(true);
-    edit.insert_text(DocPos::new(0, 0), "غلاف", None).unwrap();
+    edit.insert_text(DocPos::new(0, 0), "غلاف", None, false)
+        .unwrap();
     edit.split_paragraph(DocPos::new(0, 8)).unwrap();
-    edit.insert_text(DocPos::new(1, 0), "متن", None).unwrap();
+    edit.insert_text(DocPos::new(1, 0), "متن", None, false)
+        .unwrap();
     edit.set_first_page(0, true).unwrap();
     assert_eq!(edit.start_section(1), Ok(1));
     let wide = PageSetup::of(edit.section(1)).turned();
     edit.set_page_setup(1..=1, wide).unwrap();
     let name = change(&mut edit, at(0, true, EVERY), |own| {
-        own.insert_text(DocPos::new(0, 0), "تقرير", None).unwrap();
+        own.insert_text(DocPos::new(0, 0), "تقرير", None, false)
+            .unwrap();
     });
     let saved = save(&edit);
     let read = EditSession::open(&saved).unwrap();
