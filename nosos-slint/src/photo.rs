@@ -77,7 +77,7 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) const TOO_LARGE: &str = "the pictures are too large for one document";
+pub(crate) const TOO_LARGE: &str = "the pictures exceed the size limit of a document";
 
 fn failed(error: image::ImageError) -> &'static str {
     match error {

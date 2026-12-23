@@ -55,7 +55,7 @@ impl EditSession {
             }
         }
         if data.len() > MAX_ONE_PICTURE || bytes > MAX_PICTURE_BYTES {
-            return Err("the pictures are too large for one document");
+            return Err("the pictures exceed the size limit of a document");
         }
         Ok(())
     }
