@@ -1827,7 +1827,7 @@ fn l_start_and_end_table_borders_are_drawn() {
         let Block::Table(rows) = &d.blocks[0] else {
             panic!()
         };
-        rows[0][0].sides
+        rows[0][0].sides.map(|side| side.map(|b| b.color))
     };
     let (red, blue) = (Some([255, 0, 0]), Some([0, 0, 255]));
     let borders =

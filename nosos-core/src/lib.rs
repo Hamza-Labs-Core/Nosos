@@ -34,6 +34,9 @@ pub struct Format {
     pub level: usize,
     pub indent: [f32; 3],
     pub spacing: [Option<f32>; 3],
+    /// The space before and after is left to the program that shows the file
+    /// (`w:beforeAutospacing`, `w:afterAutospacing`), whatever `spacing` says.
+    pub auto_spacing: [bool; 2],
     pub note: Option<Arc<str>>,
     pub font: Arc<str>,
     pub size: Option<f32>,
@@ -131,7 +134,18 @@ pub struct Format {
     pub bookmarks: Option<Arc<[Arc<str>]>>,
 }
 
-/// How the line of a paragraph border is drawn.
+/// The space between two paragraphs of which one asks for space after it and
+/// the other for space before it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gap {
+    /// The larger of the two, as in Word.
+    #[default]
+    Larger,
+    /// Both of them.
+    Both,
+}
+
+/// How the line of a border is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum BorderStyle {
     #[default]
@@ -141,7 +155,7 @@ pub enum BorderStyle {
     Dashed,
 }
 
-/// One side of a paragraph's border, in points.
+/// One side of the border of a paragraph or a table cell, in points.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Border {
     pub color: Color,
@@ -323,7 +337,8 @@ pub struct Paragraph {
 pub struct Cell {
     pub column: usize,
     pub mirrored: bool,
-    pub sides: [Option<Color>; 4],
+    /// The lines at the top, right, bottom and left.
+    pub sides: [Option<Border>; 4],
     pub relative_width: Option<f32>,
     pub table_width: Option<f32>,
     pub table_fraction: Option<f32>,
@@ -409,6 +424,11 @@ pub struct Document {
     /// without it that holds only Latin text or numbers then stays a
     /// left-to-right unit inside a right-to-left paragraph. False for ODF.
     pub directed_runs: bool,
+    /// How the space after a paragraph and the space before the next combine.
+    pub gap: Gap,
+    /// A paragraph that starts a page of its own keeps its space before
+    /// there, as in the compatibility modes of Word before 2013.
+    pub space_after_break: bool,
     /// How each DOCX list numbers its items, by numbering instance (`w:numId`),
     /// with level overrides applied. Editors label list markers from it again
     /// when items move, and the writer saves it.
