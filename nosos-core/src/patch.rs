@@ -1813,7 +1813,7 @@ impl<'a> Saver<'a> {
                     // A mark that comes next is in what it is in; text further
                     // on that took the place of other text, in what that was.
                     let next = (n + 1..k)
-                        .any(|n| home[n].is_some())
+                        .any(|n| home(&state, &new[n]).is_some())
                         .then_some(inside[n + 1])
                         .flatten()
                         .or_else(|| after.map(|i| &items[i].path[..]))
