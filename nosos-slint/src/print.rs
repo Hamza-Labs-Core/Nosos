@@ -46,7 +46,6 @@ impl Source for Paper {
             title: self.title.clone(),
             // Latin letters are the letters of many languages.
             language: arabic.then(|| "ar".into()),
-            rtl: document.section.rtl.unwrap_or(arabic),
             app: "Nosos".into(),
         };
         let mut printout = compose(
