@@ -121,6 +121,9 @@ pub struct Format {
     /// order. A paragraph keeps it through edits, and both halves of a split
     /// one have it. Zero for a new paragraph and in formats that are not DOCX.
     pub source: u32,
+    /// The cell of a table inside a table cell this paragraph is in, numbered
+    /// from one. Zero for one that is in no such cell.
+    pub inner: u32,
     /// The object this text stands for, numbered from one: a picture, a note
     /// or comment mark, an equation, a text box. Neighbouring runs with the
     /// same number are one object, which edits keep or delete whole. Zero for

@@ -321,7 +321,7 @@ impl EditorController {
         let from = if whole {
             start.offset
         } else {
-            self.marker_len(start.block)
+            self.marker_at(start.block, self.cursor.cell)
         };
         let piece = text.get(from..end.offset).ok_or(NO_CODE)?;
         let (at, with) = switched(piece, whole).ok_or(NO_CODE)?;
@@ -341,29 +341,45 @@ impl EditorController {
     }
 
     /// `text` was put in between these two places, and it has these signs.
-    pub(super) fn put_signs(&mut self, start: DocPos, end: DocPos, text: &str, signs: &Signs) {
+    pub(super) fn put_signs(
+        &mut self,
+        start: DocPos,
+        cell: Option<(usize, usize, usize)>,
+        end: DocPos,
+        text: &str,
+        signs: &Signs,
+    ) {
         if signs.is_empty() {
             return;
         }
         let text = text.replace("\r\n", "\n");
-        let cell = self.cursor.cell;
-        // In a form field and in a cell, all of it is in one paragraph.
-        if start.block == end.block {
+        // The first and the last paragraph, by their number in the cell or in
+        // the document.
+        let last = self.cursor.cell;
+        let (first, stop) = match (cell, last) {
+            (Some(a), Some(b)) => (a.2, b.2),
+            _ => (start.block, end.block),
+        };
+        // In a form field, all of it is in one paragraph.
+        if first == stop {
             let from = end.offset.saturating_sub(text.len());
             let all: Vec<_> = signs.iter().map(|(at, s)| (from + at, s.clone())).collect();
-            return self.edit.mark_signs(end.block, cell, &all);
+            return self.edit.mark_signs(end.block, last, &all);
         }
         // Each line is a paragraph now, also one that was not when copied.
         let mut at = 0;
         for (i, line) in text.split('\n').enumerate() {
-            let block = start.block + i;
-            if block > end.block {
+            if first + i > stop {
                 break;
             }
+            let (block, cell) = match cell {
+                Some((r, c, p)) => (end.block, Some((r, c, p + i))),
+                None => (start.block + i, None),
+            };
             let from = if i == 0 {
                 start.offset
             } else {
-                self.marker_len(block)
+                self.marker_at(block, cell)
             };
             let here = at..at + line.len();
             at = here.end + 1;
@@ -495,7 +511,7 @@ mod tests {
             // Not where the text is another.
             let mut put = |from, to| {
                 let (from, to) = (DocPos::new(1, from), DocPos::new(1, to));
-                e.put_signs(from, to, "□b□", &copied("□b□"))
+                e.put_signs(from, e.cursor.cell, to, "□b□", &copied("□b□"))
             };
             put(0, 7);
             put(1, 8);
@@ -540,7 +556,7 @@ mod tests {
         ctrl.transact(|e| {
             e.replace_input(start, text, false)?;
             let end = e.cursor.range.focus;
-            e.put_signs(DocPos::new(0, 0), end, "a□\r\nb□", &signs);
+            e.put_signs(DocPos::new(0, 0), None, end, "a□\r\nb□", &signs);
             Ok(())
         })
         .unwrap();
