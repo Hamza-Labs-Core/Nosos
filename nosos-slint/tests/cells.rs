@@ -270,7 +270,7 @@ fn typing_works_in_every_paragraph_of_a_cell() {
     let saved = write_docx(editor.borrow().session().document()).unwrap();
     let again = EditSession::open(&saved).unwrap();
     let runs = &cell(again.document())[0].runs;
-    let is_bold = |r: &&Run| r.format.bold || r.format.cs_bold;
+    let is_bold = |r: &&Run| r.format.bold || r.format.cs_bold == Some(true);
     let bold: String = runs.iter().filter(is_bold).map(|r| &*r.text).collect();
     assert_eq!(bold.trim(), "نصx");
     assert_eq!(runs[0].text.trim(), "one");
