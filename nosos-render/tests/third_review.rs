@@ -604,6 +604,9 @@ fn a_space_beside_a_plain_run_stands_between_the_words() {
             assert_eq!(plain(&text, true), want, "{text}");
         }
     }
+    // A number of its own in a right-to-left run.
+    let parts = [("العام ", true), ("2016", true), (" Word", false)];
+    assert_eq!(lay(&parts, Some(true)), plain("العام 2016 Word", true));
     // In an English paragraph.
     for (parts, want) in [
         (

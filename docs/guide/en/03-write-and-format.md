@@ -23,7 +23,7 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **Bold**, **Italic** and **Underline** are in the ribbon. **Strikethrough** is in the **More** row.
 - **Superscript** and **Subscript** set small letters above and below the line, as in m² and H₂O. They are in the **More** row. Press <kbd>Ctrl+Shift+=</kbd> or <kbd>Ctrl+=</kbd>, and press it again to go back to the line.
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
-- **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is. This doesn't work inside table cells yet.
+- **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
 - To set the color of the text, open the format panel. Click **Inspector** in the status bar, then choose a color under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
@@ -64,7 +64,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 ## Insert a table or a page break
 
-- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Cell text is plain text.
+- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. Lists don't work in a cell yet, and a heading in a cell is not in the outline.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## Add a link
@@ -109,7 +109,7 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 A line under the ribbon tells you when an edit is not made:
 
-- Formatting is available in body paragraphs, not inside a table cell.
+- A list can't be made inside a table cell yet.
 - A new picture goes in the text of the document, not in a table cell.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
