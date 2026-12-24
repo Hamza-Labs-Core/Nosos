@@ -57,7 +57,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - **Recent** keeps the symbols you inserted last.
 - Search in Arabic or in English. Both find every symbol in the list.
 - Any other character has a code. Type the code in the search box, such as **2713** or **U+2713**.
-- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character to see its code. If a digit or a letter from a to f stands right before the code, select the code first.
+- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character, or select the character first, to see its code. If a digit or a letter from a to f stands right before the code, select the code first.
 - A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
 - Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 

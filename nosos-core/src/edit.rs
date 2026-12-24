@@ -2237,16 +2237,19 @@ impl EditSession {
         col: usize,
         text: &str,
     ) -> Result<()> {
-        self.set_cell_text_as(block, row, col, text, None)
+        self.set_cell_text_as(block, row, col, text, None, None)
     }
 
-    /// The same, with a format for the text that is new.
+    /// The same, with the part of the old text that the new text is in place
+    /// of, and a format for what is new. Without the part, what is new is
+    /// where the two texts differ.
     pub fn set_cell_text_as(
         &mut self,
         block: usize,
         row: usize,
         col: usize,
         text: &str,
+        part: Option<std::ops::Range<usize>>,
         format: Option<&Format>,
     ) -> Result<()> {
         self.ensure_editable()?;
@@ -2315,8 +2318,17 @@ impl EditSession {
                     .take_while(|(a, b)| a == b)
                     .map(|(c, _)| c.len_utf8())
                     .sum();
-                let end = old.len() - suffix;
-                let inserted = &text[prefix..text.len() - suffix];
+                let part = part.filter(|p| {
+                    let around = old.get(..p.start).zip(old.get(p.end..));
+                    p.start <= p.end
+                        && around.is_some_and(|(before, after)| {
+                            text.len() >= before.len() + after.len()
+                                && text.starts_with(before)
+                                && text.ends_with(after)
+                        })
+                });
+                let (prefix, end) = part.map_or((prefix, old.len() - suffix), |p| (p.start, p.end));
+                let inserted = &text[prefix..text.len() - (old.len() - end)];
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
                 if !inserted.is_empty() {
@@ -2951,6 +2963,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             ..plain
         };
     }
+    f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
     f

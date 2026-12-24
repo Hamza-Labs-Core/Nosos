@@ -35,7 +35,7 @@ pub struct Proofing {
 }
 
 /// A sign the file names by a font and the code it has there (`w:sym`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Sign {
     pub font: Arc<str>,
     pub code: Arc<str>,
