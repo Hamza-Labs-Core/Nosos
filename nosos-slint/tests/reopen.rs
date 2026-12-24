@@ -8,6 +8,10 @@ use maktab_kit::update::{
     reopen, AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, TransferError, UpdateConfig,
     UpdateError,
 };
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language, Store, Theme},
+};
 use nosos_core::{
     edit::{DocPos, EditSession},
     write::write_docx,
@@ -148,8 +152,16 @@ fn window() {
     let config = config(&root, version);
     i_slint_backend_testing::init_integration_test_with_system_time();
 
+    // The settings all windows of the test share, in English and light.
+    settings::start_in(
+        Some(Store::at(root.join("shared"))),
+        Choices {
+            language: Some(Language::English),
+            theme: Some(Theme::Light),
+            ..Choices::default()
+        },
+    );
     let ui = EditorWindow::new().unwrap();
-    ui.set_ui_rtl(false);
     // As in `main`: no argument, or a file alone.
     let args: Vec<_> = (!file.is_empty())
         .then(|| root.join(&file))
@@ -470,7 +482,9 @@ fn every_window_agrees_and_comes_back_once_where_it_was() {
     // are near the top of their page, where the page is not scrolled yet.
     app.tell("a", "scroll -150");
     app.until("a", &["y=-150 "]);
+    // The theme is one choice for every window, those that come back too.
     app.tell("b", "dark");
+    app.until("a", &["dark=true"]);
     app.tell("b", "block 5");
     app.tell("b", "scroll -200");
     app.until("b", &["block=5 ", "y=-200 dark=true"]);

@@ -44,8 +44,10 @@ pub(crate) fn set_page_view(folder: &Path, choice: i32) -> Result<()> {
     .map_err(|_| NOT_KEPT)
 }
 
-/// Up to 0.1.29 the choice of the page was kept in the folder for settings of
-/// the system, outside that of the app. Bring it into `folder`, once.
+/// Up to 0.1.31 the choice of the page was kept in the folder for settings of
+/// the system, outside that of the app. Bring it into `folder`, once, so that
+/// "Delete my data" removes it too. Where that fails it stays, and still counts:
+/// the shared settings take it over from either place, `folder` first.
 pub fn move_page_view(folder: &Path) {
     let var = |name| {
         std::env::var_os(name)

@@ -6,6 +6,10 @@
 //!
 //! Arabic and English, dark and light, and a tooltip on a ribbon button.
 use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language, Theme},
+};
 use nosos_core::{edit::EditSession, Block};
 use nosos_slint::{EditorController, EditorWindow};
 use slint::{
@@ -84,6 +88,21 @@ fn hover(window: &slint::Window, label: &str) {
     slint::platform::update_timers_and_animations();
 }
 
+/// What Settings says, for the windows from here on.
+fn look(rtl: bool, dark: bool) {
+    let choices = Choices {
+        language: Some(if rtl {
+            Language::Arabic
+        } else {
+            Language::English
+        }),
+        theme: Some(if dark { Theme::Dark } else { Theme::Light }),
+        ..Choices::default()
+    };
+    settings::start_in(None, choices);
+    settings::change(choices);
+}
+
 fn away(window: &slint::Window) {
     window.dispatch_event(WindowEvent::PointerExited);
     slint::platform::update_timers_and_animations();
@@ -101,6 +120,8 @@ fn screenshots() {
     slint::platform::set_platform(Box::new(Headless(surface.clone()))).unwrap();
     surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
 
+    // Kept in memory, as in the app from then on: one look for every window.
+    look(false, false);
     let editor = EditorWindow::new().unwrap();
     let controller = EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
@@ -217,8 +238,8 @@ fn screenshots() {
 /// open and the name of a title bar button.
 fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
     for (lang, rtl) in [("ar", true), ("en", false)] {
+        look(rtl, true);
         let ui = EditorWindow::new().unwrap();
-        ui.set_ui_rtl(rtl);
         let _controller = EditorController::new(EditSession::new_blank(rtl), None)
             .unwrap()
             .attach(&ui);
@@ -235,8 +256,8 @@ fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
             let state = ui.get_state();
             assert_eq!((state.rtl, state.align.as_str()), (rtl, "start"));
             for (button, ar, en) in [
-                ("appearance", "المظهر", "Appearance"),
-                ("language", "اللغة", "Language"),
+                ("help", "المساعدة", "Help"),
+                ("settings", "الإعدادات", "Settings"),
             ] {
                 hover(ui.window(), if rtl { ar } else { en });
                 save(
@@ -269,9 +290,8 @@ fn menus(surface: &MinimalSoftwareWindow, folder: &Path) {
     store.pin(&plan, true).unwrap();
     for (lang, rtl) in [("ar", true), ("en", false)] {
         for (theme, dark) in [("dark", true), ("light", false)] {
+            look(rtl, dark);
             let ui = EditorWindow::new().unwrap();
-            ui.set_ui_rtl(rtl);
-            ui.set_dark(dark);
             let _controller = EditorController::new(EditSession::new_blank(rtl), None)
                 .unwrap()
                 .with_recent(&data)
@@ -820,9 +840,8 @@ fn updates(surface: &MinimalSoftwareWindow, folder: &Path) {
         let locale = if rtl { "ar" } else { "en" };
         for (theme, dark) in [("dark", true), ("light", false)] {
             let show = |editor: EditorController| {
+                look(rtl, dark);
                 let ui = EditorWindow::new().unwrap();
-                ui.set_ui_rtl(rtl);
-                ui.set_dark(dark);
                 let editor = editor.attach(&ui);
                 let view = ui.global::<nosos_slint::PageView>();
                 view.on_remember(|_| {});
@@ -889,9 +908,8 @@ fn copies(surface: &MinimalSoftwareWindow, folder: &Path) {
             // An end of a section that the file does not know of.
             doc.sections.push((1, Default::default()));
             let edit = EditSession::from_document(doc);
+            look(lang == "ar", dark);
             let ui = EditorWindow::new().unwrap();
-            ui.set_ui_rtl(lang == "ar");
-            ui.set_dark(dark);
             let _editor = EditorController::new(edit, Some(name.into()))
                 .unwrap()
                 .attach(&ui);
