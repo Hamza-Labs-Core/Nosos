@@ -590,6 +590,8 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     let _ = std::fs::remove_dir_all(&dir);
     let (data, documents) = (dir.join("data"), dir.join("مستندات"));
     std::fs::create_dir_all(&documents).unwrap();
+    // The list leaves out what is in the folder for temporary files.
+    maktab_kit::recent::stand_in_temporary(dir.join("none"));
     let file = |name: &str| {
         let path = documents.join(name);
         run_cli_new(&[path.as_os_str().to_os_string()]).unwrap();
