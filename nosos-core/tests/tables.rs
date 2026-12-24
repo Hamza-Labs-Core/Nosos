@@ -233,6 +233,123 @@ fn a_row_under_the_first_one_looks_like_the_others() {
 }
 
 #[test]
+fn rows_above_the_repeated_ones_are_repeated_too() {
+    // The rows from the first one on that are repeated.
+    let heads = |xml: &str| {
+        let rows: Vec<bool> = xml
+            .split("<w:tr>")
+            .skip(1)
+            .map(|row| row.contains("<w:tblHeader/>"))
+            .collect();
+        let first = rows.iter().take_while(|head| **head).count();
+        assert_eq!(first, rows.iter().filter(|head| **head).count(), "{xml}");
+        first
+    };
+    let mut edit = open(&styled());
+    edit.insert_rows(0, 0, 3, false).unwrap();
+    assert_eq!(heads(&saved(&edit, "above-the-header").1), 4);
+    // Under them a row is like any other.
+    edit.insert_rows(0, 3, 2, true).unwrap();
+    assert_eq!(heads(&saved(&edit, "around-the-header").1), 4);
+    // Two of them, and one between.
+    let two = styled().replacen(
+        "<w:tr><w:tc>",
+        "<w:tr><w:trPr><w:tblHeader/></w:trPr><w:tc>",
+        1,
+    );
+    let mut edit = open(&two);
+    edit.insert_rows(0, 0, 1, true).unwrap();
+    assert_eq!(heads(&saved(&edit, "in-the-header").1), 3);
+}
+
+#[test]
+fn a_mark_that_ends_elsewhere_stays_when_its_cell_goes() {
+    let start = |id: u32| format!(r#"<w:bookmarkStart w:id="{id}" w:name="mark{id}"/>"#);
+    let end = |id: u32| format!(r#"<w:bookmarkEnd w:id="{id}"/>"#);
+    let mark = |text: &str, before: String, after: String| {
+        let run = format!("<w:r><w:t>{text}</w:t></w:r>");
+        (run.clone(), format!("{before}{run}{after}"))
+    };
+    let mut body = styled();
+    for (from, to) in [
+        // From the second row to the third, and in the second alone.
+        mark("a2", start(1), String::new()),
+        mark("a3", String::new(), end(1)),
+        mark("b2", start(2), end(2)),
+        // Ranges of comments and of what may be changed, to after the table.
+        mark(
+            "c2",
+            format!(r#"{}<w:permStart w:id="7" w:edGrp="everyone"/>"#, start(3)),
+            String::new(),
+        ),
+    ] {
+        assert!(body.contains(&from));
+        body = body.replace(&from, &to)
+    }
+    body += &format!(
+        r#"<w:p><w:r><w:t>after</w:t></w:r>{}<w:permEnd w:id="7"/></w:p>"#,
+        end(3)
+    );
+    let count = |xml: &str, text: &str| xml.matches(text).count();
+    let mut edit = open(&body);
+    edit.delete_rows(0, 1..2).unwrap();
+    let (_, xml) = saved(&edit, "marks-of-a-row");
+    for id in [1, 3] {
+        assert_eq!(
+            (count(&xml, &start(id)), count(&xml, &end(id))),
+            (1, 1),
+            "{xml}"
+        );
+    }
+    assert_eq!(
+        (count(&xml, &start(2)), count(&xml, &end(2))),
+        (0, 0),
+        "{xml}"
+    );
+    assert_eq!(
+        (count(&xml, "<w:permStart "), count(&xml, "<w:permEnd ")),
+        (1, 1)
+    );
+    // The whole table.
+    let mut edit = open(&body);
+    edit.delete_table(0).unwrap();
+    let (_, xml) = saved(&edit, "marks-of-a-table");
+    for id in [1, 2] {
+        assert_eq!(
+            (count(&xml, &start(id)), count(&xml, &end(id))),
+            (0, 0),
+            "{xml}"
+        );
+    }
+    assert_eq!(
+        (count(&xml, &start(3)), count(&xml, &end(3))),
+        (1, 1),
+        "{xml}"
+    );
+    assert_eq!(
+        (count(&xml, "<w:permStart "), count(&xml, "<w:permEnd ")),
+        (1, 1)
+    );
+    // The same with columns, and nothing twice when they only move.
+    let mut edit = open(&body);
+    edit.delete_columns(0, 2..3).unwrap();
+    edit.move_columns(0, 0..1, 2).unwrap();
+    edit.move_rows(0, 1..2, 3).unwrap();
+    let (_, xml) = saved(&edit, "marks-of-a-column");
+    for id in [1, 2, 3] {
+        assert_eq!(
+            (count(&xml, &start(id)), count(&xml, &end(id))),
+            (1, 1),
+            "{xml}"
+        );
+    }
+    assert_eq!(
+        (count(&xml, "<w:permStart "), count(&xml, "<w:permEnd ")),
+        (1, 1)
+    );
+}
+
+#[test]
 fn text_that_only_moves_keeps_its_markup() {
     let body = styled().replace(
         "<w:p><w:r><w:t>a1",

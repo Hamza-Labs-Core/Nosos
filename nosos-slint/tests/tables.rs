@@ -602,6 +602,87 @@ fn a_table_in_a_header_is_changed_there() {
     EditSession::open(&bytes).unwrap();
 }
 
+/// `Title` right above a table of two rows and two columns, with no space
+/// between, and a second page.
+fn under_text() -> EditSession {
+    let cell = |text: &str| format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>");
+    let row = |a, b| format!("<w:tr>{}{}</w:tr>", cell(a), cell(b));
+    opened(&format!(
+        r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{}{}</w:tbl><w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p/>"#,
+        row("a", "b"),
+        row("c", "d")
+    ))
+}
+fn opened(body: &str) -> EditSession {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    write!(zip, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#).unwrap();
+    EditSession::open(&zip.finish().unwrap().into_inner()).unwrap()
+}
+
+#[test]
+fn a_press_on_text_right_above_a_table_is_for_the_text() {
+    let (ui, editor) = show(under_text());
+    send(&ui, "side-by-side", "");
+    send(&ui, "block", "0");
+    settle(&ui);
+    let places = Places::of(&ui);
+    let state = ui.get_state();
+    let (x, bottom) = (state.x + 5., state.y + state.caret_height);
+    for up in [0.5, 1., 2., 4., 6.] {
+        assert_eq!(places.grip(&ui, x, bottom - up), 0, "{up}");
+    }
+    click(&ui, places.at(x, bottom - 2.));
+    assert!(!ui.get_table().selected);
+    press(&ui, &[], "x");
+    assert_eq!(texts(&editor), ["a b", "c d"]);
+    let text = editor.borrow().session().paragraph_text(0).unwrap();
+    assert!(text.contains('x') && text.len() == 6, "{text}");
+    // The top edge of the table itself still selects a column.
+    let mut edge = (0..12).map(|i| bottom + i as f32 * 0.5);
+    let edge = edge.find(|y| places.grip(&ui, x, *y) == 2);
+    click(&ui, places.at(x, edge.expect("a place to select a column")));
+    assert_eq!(ui.get_table().place, "Selected columns: 1");
+}
+
+#[test]
+fn cutting_cells_loses_nothing() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    let mut doc = editor.borrow().session().document().clone();
+    let place = table(&doc).unwrap().0;
+    let Block::Table(rows) = &mut doc.blocks[place] else {
+        panic!()
+    };
+    rows[0][1].paragraphs[0].runs[0].text = "\u{FFFC}".into();
+    drop((ui, editor));
+    let (ui, editor) = show(EditSession::from_document(doc));
+    send(&ui, "block", &place.to_string());
+    send(&ui, "table-select-row", "");
+    let before = texts(&editor);
+    ui.invoke_dispatch("cut".into(), "".into());
+    assert!(ui.get_notice().contains("Nothing was cut"));
+    assert_eq!(texts(&editor), before);
+    // The clipboard is that of whoever runs this, but for a machine of CI.
+    if std::env::var_os("CI").is_none() {
+        return;
+    }
+    send(&ui, "block", &place.to_string());
+    send(&ui, "down", "");
+    send(&ui, "table-select-row", "");
+    ui.invoke_dispatch("cut".into(), "".into());
+    if ui.get_notice().is_empty() {
+        assert_eq!(texts(&editor), before[..1].to_vec());
+        send(&ui, "undo", "");
+    }
+    // Without a clipboard nothing goes.
+    assert_eq!(texts(&editor), before);
+}
+
 /// Two rows of three columns: `a` is two columns wide, and `c` two rows high.
 fn merged() -> EditSession {
     use std::io::{Cursor, Write};

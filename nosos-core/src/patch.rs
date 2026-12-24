@@ -323,6 +323,10 @@ struct Saver<'a> {
     known: HashSet<Arc<str>>,
     /// The fields and bookmarks that must be in the saved file.
     kept: Vec<Kept>,
+    /// Rows and cells of the file that are still in their table, by where
+    /// they start, and the marks that go with those that are not.
+    placed: HashSet<usize>,
+    unmarked: HashSet<usize>,
     lists: Vec<(String, String)>,
     abstracts: String,
     numbers: String,
@@ -1263,11 +1267,15 @@ impl<'a> Saver<'a> {
                     self.edits.push((unit.range.end..unit.range.end, text))
                 }
             }
-            _ => self.edits.push((unit.range.clone(), text)),
+            _ => {
+                text += &self.marks_of_table(unit);
+                self.edits.push((unit.range.clone(), text))
+            }
         }
         for (i, unit) in units.iter().enumerate().take(range.end).skip(range.start) {
             if i != base {
-                self.edits.push((unit.range.clone(), String::new()))
+                let marks = self.marks_of_table(unit);
+                self.edits.push((unit.range.clone(), marks))
             }
         }
         Ok(())
@@ -3651,6 +3659,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         strict,
         known: links_of(&read),
         kept: vec![],
+        placed: HashSet::new(),
+        unmarked: HashSet::new(),
         lists: vec![],
         abstracts: String::new(),
         numbers: String::new(),

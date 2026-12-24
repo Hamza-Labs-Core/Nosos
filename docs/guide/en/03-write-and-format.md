@@ -137,12 +137,12 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 While the caret is in a table, its tools are at the bottom of the window. They add a row above or below, or a column to the left or right. They also select, move and delete a row, a column or the table. **Left** and **right** are what you see on the screen, in right-to-left tables too.
 
-- **Select with the mouse.** Click beside the table to select a row, or on its top edge to select a column. Drag from one cell to another to select cells.
+- **Select with the mouse.** Click beside the table to select a row, or on its top edge to select a column. Where text stands right above the table, click just inside the edge. Drag from one cell to another to select cells.
 - **Select with the keyboard.** Press <kbd>Alt+Shift+Home</kbd> for the row and <kbd>Alt+Shift+Page Up</kbd> for the column. Press <kbd>Ctrl+A</kbd> twice for the table. While cells are selected, <kbd>Shift</kbd> with an arrow key selects more. <kbd>Esc</kbd> goes back to the text.
 - **Move.** Drag the selected rows or columns. A line shows where they will go. With the keyboard, press <kbd>Alt+Shift</kbd> with an arrow key. On a Mac, press <kbd>Command+Option</kbd> with the same keys.
 - **Add several.** Select as many rows or columns as you want to add, then add.
 - **Format.** A font, a color, an alignment, a list or a style reaches all the selected cells that have text.
-- **Delete.** <kbd>Delete</kbd> takes the text out of the selected cells. <kbd>Backspace</kbd> takes the selected rows or columns away with it.
+- **Delete.** <kbd>Delete</kbd> takes the text out of the selected cells. <kbd>Backspace</kbd> takes the selected rows or columns away with it. So does <kbd>Ctrl+X</kbd>, which copies their text first. Cells with a picture or another object are not cut.
 - **Merged cells** stay together. A row or column that is part of one moves with all of it.
 
 Each of these is one step to undo. The commands are also in the command field: press <kbd>Alt+Q</kbd> and type **table**.

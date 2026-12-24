@@ -16,6 +16,10 @@ const BAD_COUNT: &str = "invalid table dimensions";
 /// How far beside a table a press selects a row, and above it a column.
 const BESIDE: f32 = 14.;
 const ABOVE: f32 = 6.;
+/// And how far below its top edge, where text stands right above the table.
+const INSIDE: f32 = 3.;
+/// Cells that hold more than text are not cut: only text goes along.
+pub(super) const NOT_CUT: &str = "the selected cells hold more than text";
 /// How far the pointer goes before a press becomes a drag.
 const DRAG: f32 = 4.;
 
@@ -446,6 +450,21 @@ impl EditorController {
         Ok(())
     }
 
+    /// Cut the selected cells: whole rows and columns go, as in Word, and of
+    /// other cells the text. Nothing that is not on the clipboard is lost.
+    pub(super) fn cut_cells(&mut self) -> Result<()> {
+        if let Some((block, cells)) = self.chosen_cells() {
+            let rows = self.edit.table(block).unwrap_or(&[]);
+            let paragraphs = cells.iter().flat_map(|&(r, at)| &rows[r][at].paragraphs);
+            let mut runs = paragraphs.flat_map(|p| &p.runs);
+            if runs.any(|r| r.picture.is_some() || r.text.contains('\u{FFFC}')) {
+                return Err(NOT_CUT);
+            }
+        }
+        self.copy()?;
+        self.erase_cells(true)
+    }
+
     /// Change the paragraphs of each selected cell, all of them as one step.
     /// The range is all of a cell.
     pub(super) fn in_chosen_cells(
@@ -780,10 +799,23 @@ impl EditorController {
             let (left, right) = grid.sides();
             let (top, bottom) = (grid.rows[0].1, grid.rows[grid.rows.len() - 1].2);
             let beside = !grid.holds_x(x) && (left - BESIDE..=right + BESIDE).contains(&x);
-            if beside && (top..=bottom).contains(&y) {
+            // A press on text is for the text.
+            let text = |y: f32, x: Option<f32>| {
+                let mut lines = self.layout.page_lines(page).iter();
+                lines.any(|other| {
+                    let r = self.line(other).bounds;
+                    other.block != src.block
+                        && (r.y..r.y + r.h).contains(&y)
+                        && x.is_none_or(|x| (r.x..r.x + r.w).contains(&x))
+                })
+            };
+            if beside && (top..=bottom).contains(&y) && !text(y, Some(x)) {
                 return Some(Grip::Row(src.block, grid.row(y)?));
             }
-            if grid.holds_x(x) && (top - ABOVE..top).contains(&y) {
+            let above = (top - ABOVE..top).contains(&y) && !text(y, None);
+            // With little room above it, the edge itself is for the columns.
+            let edge = (top..top + INSIDE).contains(&y) && text(top - INSIDE, None);
+            if grid.holds_x(x) && (above || edge) {
                 return Some(Grip::Column(src.block, grid.column(x)?));
             }
         }

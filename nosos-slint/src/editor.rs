@@ -632,6 +632,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "ضع المؤشر في خلية من جدول أولًا.",
             "Put the cursor in a cell of a table first.",
         ),
+        tables::NOT_CUT => (
+            "في الخلايا المحددة صورة أو عنصر آخر لا يُنسخ مع النص، فلم يُقص شيء.",
+            "The selected cells hold a picture or another object that isn't copied with the text. Nothing was cut.",
+        ),
         "invalid table dimensions" => (
             "يتسع الجدول لما بين 1 و63 عمودًا. يمكن إضافة 500 صف و10,000 خلية على الأكثر في المرة الواحدة.",
             "A table can have 1 to 63 columns. Up to 500 rows and 10,000 cells can be added at a time.",
@@ -3658,6 +3662,7 @@ impl EditorController {
                 self.typing = None;
                 self.edit.break_typing_coalesce();
             }
+            "cut" if self.has_cells() => self.cut_cells()?,
             "copy" | "cut" => {
                 self.copy()?;
                 if cmd == "cut" && self.has_picture() {

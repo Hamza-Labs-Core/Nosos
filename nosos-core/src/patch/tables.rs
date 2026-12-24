@@ -97,6 +97,30 @@ fn around<'a>(n: Node<'a>, within: Node<'a>, tag: &'static str, with: &HashSet<u
     wrappers.take_while(fits).last().unwrap_or(n)
 }
 
+/// What a mark is one end of, such as a bookmark or the range of a comment, and
+/// whether it is the start.
+fn mark<'a>(n: Node<'a>) -> Option<((&'a str, &'a str), bool)> {
+    let tag = name(n);
+    let (kind, starts) = match tag.strip_suffix("Start") {
+        Some(kind) => (kind, true),
+        None => (tag.strip_suffix("End")?, false),
+    };
+    let known = matches!(kind, "bookmark" | "perm") || kind.ends_with("Range");
+    known.then(|| ((kind, attribute(n, "id")), starts))
+}
+
+/// Where the marks begin of which both ends are among these.
+fn pairs(marks: &[Node<'_>]) -> HashSet<usize> {
+    let mut ends: HashMap<_, [Option<usize>; 2]> = HashMap::new();
+    for n in marks {
+        if let Some((key, starts)) = mark(*n) {
+            ends.entry(key).or_default()[usize::from(starts)] = Some(n.range().start)
+        }
+    }
+    let both = ends.into_values().filter(|both| !both.contains(&None));
+    both.flatten().flatten().collect()
+}
+
 /// Whether the parts of fields in these cells, in this order, do not fit.
 fn fields_split<'a>(cells: impl Iterator<Item = Node<'a>>) -> bool {
     let mut depth = 0i32;
@@ -237,6 +261,8 @@ impl<'a> Saver<'a> {
         if fields_split(after) && !fields_split(before) {
             return Err("this edit would split a field, such as a table of contents");
         }
+        self.placed.extend(&used);
+        self.marks_go(read)?;
         self.table_head(table, read, new);
         for cell in rows.iter().flat_map(|r| &r.2).filter(|c| c.own) {
             if let Some(text) = self.cell_properties(cell) {
@@ -264,6 +290,14 @@ impl<'a> Saver<'a> {
             let last = cells.last().map_or(0, |c| c.column + c.span.max(1));
             [first as isize, last as isize]
         };
+        // The first rows of a table that are repeated on each page.
+        let repeats = |node: Node<'a>| {
+            let mark = find(node, "trPr").and_then(|pr| find(pr, "tblHeader"));
+            mark.is_some_and(|n| !matches!(attribute(n, "val"), "0" | "false" | "off"))
+        };
+        let own = rows.iter().enumerate().filter(|(_, r)| r.1);
+        let repeated = own.take_while(|(_, r)| repeats(r.0)).last();
+        let repeated = repeated.map(|(i, _)| i);
         let mut seen = HashSet::new();
         let mut texts: Vec<Option<String>> = vec![];
         // The cells of each row first: a cell can come from a row that goes.
@@ -286,8 +320,12 @@ impl<'a> Saver<'a> {
                 self.cells_in_place(*node, &nodes, cells, &mut leave)?;
                 texts.push(None)
             } else {
-                // Only the first rows of a table are repeated on each page.
-                let heads = !seen.contains(&number);
+                // What is new above a repeated row is repeated with it, or
+                // else no row would be: they are the first of the table.
+                let heads = match repeated {
+                    Some(last) => i < last,
+                    None => !seen.contains(&number),
+                };
                 let mut text = String::from("<w:tr>");
                 if let Some(ex) = find(*node, "tblPrEx") {
                     let kids = ex.children().filter(|k| k.is_element());
@@ -401,15 +439,73 @@ impl<'a> Saver<'a> {
             .filter(|n| !kept.contains(n))
             .collect();
         for node in nodes.iter().filter(|n| goes.contains(&n.range().start)) {
-            let range = around(*node, within, tag, &goes).range();
+            let outer = around(*node, within, tag, &goes);
+            // A mark with its other end elsewhere stays.
+            let marks = if outer == *node && self.placed.contains(&node.range().start) {
+                String::new()
+            } else {
+                self.marks_left(outer)
+            };
             // After what comes in at the same place.
             if tag == "tr" {
-                self.edits.push((range, String::new()))
+                self.edits.push((outer.range(), marks))
             } else {
-                leave.push((range, String::new()))
+                leave.push((outer.range(), marks))
             }
         }
         Ok(())
+    }
+
+    /// Find the marks that go: those with both ends in rows or cells that do.
+    fn marks_go(&mut self, read: &'a Rows) -> Result<()> {
+        let mut marks = vec![];
+        for row in read {
+            let Some(first) = row.first() else { continue };
+            let node = self.part(&self.trace.rows, first.origin.row)?;
+            let mut gone = vec![];
+            if self.placed.contains(&node.range().start) {
+                for cell in row {
+                    gone.push(self.part(&self.trace.cells, cell.origin.cell)?)
+                }
+                gone.retain(|n| !self.placed.contains(&n.range().start))
+            } else {
+                gone.push(node)
+            }
+            for n in gone {
+                marks.extend(self.own_marks(n))
+            }
+        }
+        self.unmarked.extend(pairs(&marks));
+        Ok(())
+    }
+
+    /// The markup of the marks in a table that goes whose other end is not in
+    /// it.
+    pub(super) fn marks_of_table(&self, unit: &Unit<'a>) -> String {
+        let is_table = matches!(unit.read.first(), Some(Piece::Table(_)));
+        let table = self.elements.get(&unit.range.start).filter(|_| is_table);
+        let marks = table.map_or(vec![], |table| self.own_marks(*table));
+        let gone = pairs(&marks);
+        let marks = marks.iter().filter(|n| !gone.contains(&n.range().start));
+        marks.map(|n| self.slice(*n)).collect()
+    }
+
+    /// The marks in a row or a cell that goes, but for those in cells that
+    /// only move away from there.
+    fn own_marks(&self, outer: Node<'a>) -> Vec<Node<'a>> {
+        let stays = |n: &Node<'a>| {
+            let mut around = n.ancestors().take_while(|a| *a != outer);
+            !around.any(|a| self.placed.contains(&a.range().start))
+        };
+        let marks = outer.descendants().filter(|n| mark(*n).is_some());
+        marks.filter(stays).collect()
+    }
+
+    /// The markup of the marks that stay when this goes.
+    fn marks_left(&self, outer: Node<'a>) -> String {
+        let marks = self.own_marks(outer).into_iter();
+        let marks = marks.filter(|n| !self.unmarked.contains(&n.range().start));
+        marks.map(|n| self.slice(n)).collect()
     }
 
     /// The markup of a part of the file with the edits in it, which are done
