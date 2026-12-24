@@ -216,10 +216,11 @@ impl EditSession {
     }
 
     /// The format of the paragraph that Enter starts at the end of one, when
-    /// the style of that asks for another style after it.
+    /// the style of that asks for another style after it. An item of a list
+    /// that is not of its style goes on with the list, unless it is a heading.
     pub fn next_style(&self, format: &Format) -> Option<Format> {
         let listed = !matches!(&*format.list, "" | "0");
-        if format.style_id.is_empty() || listed && !format.restyled {
+        if format.style_id.is_empty() {
             return None;
         }
         let styles = self.styles();
@@ -227,6 +228,10 @@ impl EditSession {
             let Some(id) = open.next(&format.style_id) else {
                 return Ok(None);
             };
+            let item = listed && format.heading == 0;
+            if item && open.look(None, &format.style_id)?.list != format.list {
+                return Ok(None);
+            }
             let mut para = Paragraph {
                 format: format.clone(),
                 runs: vec![],

@@ -392,9 +392,13 @@ impl Styles {
         crate::write::escape_xml_attr(&self.plain, &mut plain);
         // A save takes these two letters for a prefix.
         let plain = plain.replace("{}", "{&#125;");
-        // It goes on from plain text, and plain text comes after it.
+        // It goes on from plain text, and plain text comes after it, but for
+        // the two that whole texts and lists are written in.
+        let on = matches!(&*style.name, "No Spacing" | "List Paragraph");
         let related = if style.text || plain.is_empty() {
             "<w:qFormat/>".to_owned()
+        } else if on {
+            format!("<w:basedOn w:val=\"{plain}\"/><w:qFormat/>")
         } else {
             format!("<w:basedOn w:val=\"{plain}\"/><w:next w:val=\"{plain}\"/><w:qFormat/>")
         };

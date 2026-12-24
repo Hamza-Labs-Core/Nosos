@@ -71,7 +71,7 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 
 - The list has the styles of the file, each in its own look, and the usual styles of Word. A mark at the edge shows the style in use.
 - A style marked **Text** is for part of a paragraph. Select the words first, or choose it and go on typing.
-- A new style replaces the alignment, indents, spacing and list of the paragraph, and the look that most of its text has. A few words in italics stay in italics.
+- A new style replaces the alignment, indents, spacing, tabs, borders, shading, list and **page break before** of the paragraph, and the look that most of its text has. A few words in italics stay in italics.
 - <kbd>Ctrl+Alt+1</kbd> to <kbd>Ctrl+Alt+6</kbd> make a heading, and <kbd>Ctrl+Alt+0</kbd> goes back to **Normal**. Some keyboards keep these keys for characters: **€** is <kbd>Ctrl+Alt+4</kbd> on a UK keyboard, and a French one has the digits on <kbd>Shift</kbd>. Choose the style from the list there.
 - **Clear formatting**, at the top of the list, takes away what you set beside the style: from the selected text, or from the whole paragraph when nothing is selected.
 - The file keeps the name of the style. When someone changes that style in Word, your paragraph changes with it.

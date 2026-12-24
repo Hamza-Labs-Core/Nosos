@@ -441,8 +441,21 @@ fn a_style_with_a_list_of_its_own_numbers_the_paragraph() {
         .collect();
     assert_eq!(texts, ["one", "two", "three", ""]);
 
-    // Enter starts an item where that is the style that comes after.
+    // A heading of the file goes on in the style after it, without its number.
+    let end = |p: &Paragraph| p.runs.iter().map(|r| r.text.len()).sum::<usize>();
     let mut typed = again;
+    let at = end(paragraphs(typed.document())[2]);
+    let next = typed.split_paragraph(DocPos::new(2, at)).unwrap();
+    typed.insert_text(next, "under", None, false).unwrap();
+    let (again, ..) = saved(&typed, "numbered-next");
+    for doc in [typed.document(), again.document()] {
+        let p = paragraphs(doc)[3];
+        assert_eq!((&*p.format.style_id, &*p.runs[0].text), ("Normal", "under"));
+        assert_eq!((p.format.heading, &*p.format.list), (0, ""));
+    }
+    assert!(typed.undo() && typed.undo());
+
+    // Enter starts an item where that is the style that comes after.
     let next = typed.split_paragraph(DocPos::new(3, 4)).unwrap();
     typed.insert_text(next, "five", None, false).unwrap();
     let (again, ..) = saved(&typed, "numbered-enter");
@@ -676,5 +689,65 @@ fn a_style_with_an_outline_level_says_itself_what_it_keeps() {
     assert!(!xml.contains("w:keepNext"), "{xml}");
     for doc in [edit.document(), again.document()] {
         assert!(!paragraphs(doc)[0].format.keep);
+    }
+}
+
+/// Whole texts are written in these two, and an item of a list goes on with
+/// the list whatever comes after its style.
+#[test]
+fn enter_goes_on_in_a_style_without_a_next_one_and_in_a_list() {
+    for (key, id, list) in [
+        ("+No Spacing", "NoSpacing", false),
+        ("+List Paragraph", "ListParagraph", true),
+        ("+Quote", "Quote", true),
+    ] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "one", None, false)
+            .unwrap();
+        edit.apply_style(range((0, 0), (0, 0)), key).unwrap();
+        if list {
+            edit.set_list(0, 0, "bullet").unwrap()
+        }
+        // The last time in the file as it was saved.
+        for block in 0..2 {
+            let p = paragraphs(edit.document())[block];
+            let end = p.runs.iter().map(|r| r.text.len()).sum();
+            let next = edit.split_paragraph(DocPos::new(block, end)).unwrap();
+            edit.insert_text(next, "more", None, false).unwrap();
+            let (again, ..) = saved(&edit, &format!("on-{id}-{block}"));
+            for doc in [edit.document(), again.document()] {
+                let all = paragraphs(doc);
+                assert_eq!(all.len(), block + 2, "{id}");
+                for p in all {
+                    assert_eq!(&*p.format.style_id, id);
+                    assert_eq!(p.runs[0].format.generated_marker, list, "{id}");
+                    assert_eq!(p.format.list, paragraphs(doc)[0].format.list);
+                    assert_eq!(p.format.spacing, paragraphs(doc)[0].format.spacing);
+                }
+            }
+            edit = again
+        }
+    }
+}
+
+/// Also one that was numbered by hand, before it is saved and after.
+#[test]
+fn plain_text_comes_after_a_numbered_heading() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "one", None, false)
+        .unwrap();
+    edit.apply_style(range((0, 0), (0, 0)), "+heading 1")
+        .unwrap();
+    edit.set_list(0, 0, "decimal").unwrap();
+    let (again, ..) = saved(&edit, "heading-item");
+    for mut edit in [edit, again] {
+        let p = paragraphs(edit.document())[0];
+        assert!(p.format.heading == 1 && p.runs[0].format.generated_marker);
+        let end = p.runs.iter().map(|r| r.text.len()).sum();
+        let next = edit.split_paragraph(DocPos::new(0, end)).unwrap();
+        edit.insert_text(next, "two", None, false).unwrap();
+        let p = paragraphs(edit.document())[1];
+        assert_eq!((p.format.heading, &*p.format.list), (0, ""));
+        assert_eq!(&*p.runs[0].text, "two");
     }
 }
