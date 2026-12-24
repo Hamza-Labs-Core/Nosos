@@ -2118,7 +2118,7 @@ impl EditSession {
                 runs: mid_and_right,
             };
             let (mid, _) = split_runs_at(&tmp, seg_end - seg_start);
-            let marked = mark::has_text(para);
+            let marked = mark::has_text(&para.runs);
             for r in &mid {
                 if marked && r.format.generated_marker {
                     continue;
@@ -2174,7 +2174,7 @@ impl EditSession {
             };
             let (mut mid, right) = split_runs_at(&tmp, seg_end - seg_start);
             // The mark of an item follows its text, if it has any.
-            let marked = mark::has_text(para);
+            let marked = mark::has_text(&para.runs);
             for r in &mut mid {
                 if !(marked && r.format.generated_marker) {
                     patch.apply_to(&mut r.format);
