@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
+mod markdown;
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -1564,36 +1565,12 @@ pub fn export_text_with_options(
                                 out.push_str("- ");
                             }
                         }
-                        for r in &p.runs {
-                            if r.text.is_empty()
-                                || (r.format.generated_marker
-                                    && !p.format.list.is_empty()
-                                    && p.format.list.as_ref() != "0")
-                            {
-                                continue;
-                            }
-                            let emit_bold = r.format.bold && p.format.heading == 0;
-                            if emit_bold {
-                                out.push_str("**");
-                            }
-                            if r.format.italic {
-                                out.push('*');
-                            }
-                            let strike = r.format.strike || r.format.double_strike;
-                            if strike {
-                                out.push_str("~~");
-                            }
-                            markdown_words(r, &mut out);
-                            if strike {
-                                out.push_str("~~");
-                            }
-                            if r.format.italic {
-                                out.push('*');
-                            }
-                            if emit_bold {
-                                out.push_str("**");
-                            }
-                        }
+                        let marked = !p.format.list.is_empty() && p.format.list.as_ref() != "0";
+                        let runs = p
+                            .runs
+                            .iter()
+                            .filter(|r| !(marked && r.format.generated_marker));
+                        markdown::paragraph(runs, p.format.heading == 0, &mut out);
                     }
                     Block::Break => out.push_str("---"),
                     Block::Table(rows) => {
@@ -1605,9 +1582,7 @@ pub fn export_text_with_options(
                                     if pi > 0 {
                                         out.push(' ');
                                     }
-                                    for r in &p.runs {
-                                        markdown_words(r, &mut out);
-                                    }
+                                    markdown::paragraph(p.runs.iter(), true, &mut out);
                                 }
                                 out.push_str(" |");
                             }
@@ -1880,6 +1855,24 @@ pub(crate) fn write_temporary(
     Ok(temp)
 }
 
+/// Move a file over another one. On Windows a virus scanner or the search index
+/// can hold either of them for a moment, so this tries again for a short time.
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_over(from: &Path, to: &Path) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        let Err(error) = fs::rename(from, to) else {
+            return true;
+        };
+        // Access denied, a sharing violation and a lock violation.
+        let held = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
+        if !held || start.elapsed().as_millis() > 800 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20))
+    }
+}
+
 /// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
 /// fsync, rename, and source-file identity protection.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1902,7 +1895,7 @@ pub fn write_bytes_atomic(
     };
     let temp = write_temporary(bytes, target, permissions)?;
     if allow_overwrite {
-        if fs::rename(&temp, target).is_err() {
+        if !moved_over(&temp, target) {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
@@ -1982,6 +1975,28 @@ mod tests {
     use crate::edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch};
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// Another program that looks at the file for a moment, as a virus scanner
+    /// does, is no reason to say that it cannot be saved.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_held_for_a_moment_is_saved() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let name = format!("nosos-held-{}.txt", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, "old").unwrap();
+        // Nobody else may touch the file while this is open.
+        let mut options = fs::OpenOptions::new();
+        let held = options.read(true).share_mode(0).open(&path).unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held)
+        });
+        write_bytes_atomic(b"new", &path, None, true).unwrap();
+        other.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        fs::remove_file(path).unwrap();
+    }
 
     /// A DOCX package with the given numbering definitions and body.
     fn numbered_docx(numbering: &str, body: &str) -> Vec<u8> {

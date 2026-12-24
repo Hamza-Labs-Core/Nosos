@@ -387,6 +387,7 @@ impl EditorController {
             w: mark.w * scale,
             h: mark.h * scale,
             label: mark.label,
+            deep: mark.deep,
         }));
     }
 

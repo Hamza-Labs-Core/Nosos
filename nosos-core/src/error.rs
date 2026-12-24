@@ -190,6 +190,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         "this edit would split a field, such as a table of contents",
         ErrorKind::Other,
     ),
+    ("use one line per cell", ErrorKind::Other),
 ];
 
 /// The class of an error this workspace returned. A phrase that is not one of the

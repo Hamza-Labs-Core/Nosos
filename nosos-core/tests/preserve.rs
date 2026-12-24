@@ -4,7 +4,7 @@
 //! The files are built here, in the style of what Word and other programs
 //! write: letters, reports, reviewed drafts, forms, in English and Arabic.
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, ParagraphAt, RunFormatPatch},
     parse,
     write::write_docx,
     Block, Document,
@@ -778,6 +778,297 @@ fn an_edit_in_a_content_control_stays_in_it() {
     let xml = main_xml(&write_docx(session.document()).unwrap());
     check_schema("control", &xml);
     assert_eq!(xml.matches("<w:sdt>").count(), 2, "{xml}");
+}
+
+/// A table with merged cells, and in its cells several paragraphs, a list, a
+/// link, a note, a comment, a picture, tracked changes and another table.
+fn full_cells() -> Vec<u8> {
+    let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let notes = format!(
+        r#"<w:footnotes {w}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> The note.</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let comments = format!(
+        r#"<w:comments {w}><w:comment w:id="0" w:author="Reviewer" w:date="2026-01-01T00:00:00Z" w:initials="R"><w:p><w:r><w:t>Please check.</w:t></w:r></w:p></w:comment></w:comments>"#
+    );
+    let run = |text: &str| format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#);
+    let cell = |props: &str, inside: &str| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/>{props}</w:tcPr>{inside}</w:tc>"#)
+    };
+    let by = r#"w:author="Someone" w:date="2026-01-01T00:00:00Z""#;
+    let rows = [
+        cell(
+            r#"<w:gridSpan w:val="2"/>"#,
+            &format!(
+                "<w:p>{}</w:p><w:p><w:pPr><w:keepNext/></w:pPr>{}</w:p>",
+                run("Wide one"),
+                run("Wide two")
+            ),
+        ) + &cell(r#"<w:vMerge w:val="restart"/>"#, &format!("<w:p>{}</w:p>", run("Tall"))),
+        cell(
+            "",
+            &format!(
+                r#"<w:p>{}<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>{}</w:p>"#,
+                run("Noted"),
+                run(" after")
+            ),
+        ) + &cell(
+            "",
+            &format!(
+                r#"<w:p>{}{}{}</w:p><w:p><w:commentRangeStart w:id="0"/>{}<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>"#,
+                run("Logo "),
+                inline_picture(),
+                run(" here"),
+                run("Commented")
+            ),
+        ) + &cell("<w:vMerge/>", "<w:p/>"),
+        cell(
+            "",
+            &format!(
+                r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr>{}</w:p><w:p>{}<w:hyperlink r:id="rId6" w:tooltip="Open">{}</w:hyperlink>{}</w:p>"#,
+                run("Listed"),
+                run("see "),
+                run("the page"),
+                run(" now")
+            ),
+        ) + &cell(
+            "",
+            &format!(
+                r#"<w:p>{}</w:p><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="500"/></w:tblGrid><w:tr><w:tc><w:p>{}</w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+                run("Outer"),
+                run("Inner")
+            ),
+        ) + &cell(
+            "",
+            &format!(
+                r#"<w:p>{}<w:del w:id="21" {by}><w:r><w:delText xml:space="preserve">gone </w:delText></w:r></w:del><w:ins w:id="22" {by}>{}</w:ins></w:p>"#,
+                run("Kept "),
+                run("new")
+            ),
+        ),
+    ]
+    .map(|cells| format!("<w:tr>{cells}</w:tr>"))
+    .concat();
+    package(
+        &format!(
+            r#"<w:p>{}</w:p><w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>{rows}</w:tbl><w:p>{}</w:p>"#,
+            run("Above"),
+            run("Below")
+        ),
+        &[
+            ("footnotes.xml", "footnotes", "footnotes", &notes),
+            ("comments.xml", "comments", "comments", &comments),
+        ],
+    )
+}
+/// The place of the paragraph of a cell that has this text in it, and all of
+/// its text.
+fn in_cell(session: &EditSession, text: &str) -> (ParagraphAt, String) {
+    for (b, block) in session.document().blocks.iter().enumerate() {
+        let Block::Table(rows) = block else { continue };
+        for (r, row) in rows.iter().enumerate() {
+            for (c, cell) in row.iter().enumerate() {
+                for (p, para) in cell.paragraphs.iter().enumerate() {
+                    let all: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+                    if all.contains(text) {
+                        return ((b, Some((r, c, p))), all);
+                    }
+                }
+            }
+        }
+    }
+    panic!("no {text}")
+}
+/// The text of a paragraph of a cell.
+fn text_at(session: &EditSession, at: ParagraphAt) -> String {
+    let (block, Some((r, c, p))) = at else {
+        panic!()
+    };
+    let Block::Table(rows) = &session.document().blocks[block] else {
+        panic!()
+    };
+    let runs = &rows[r][c].paragraphs[p].runs;
+    runs.iter().map(|r| r.text.as_str()).collect()
+}
+/// What a save must not take away from `full_cells`.
+const IN_CELLS: [&str; 11] = [
+    r#"<w:gridSpan w:val="2"/>"#,
+    r#"<w:vMerge w:val="restart"/>"#,
+    "<w:keepNext/>",
+    r#"<w:footnoteReference w:id="1"/>"#,
+    r#"<w:commentRangeStart w:id="0"/>"#,
+    r#"<w:commentReference w:id="0"/>"#,
+    r#"r:embed="rId5""#,
+    r#"<w:numId w:val="7"/>"#,
+    r#"w:tooltip="Open""#,
+    "Inner",
+    "gone ",
+];
+
+#[test]
+fn typing_in_a_cell_keeps_everything_else_in_it() {
+    let bytes = full_cells();
+    for word in [
+        "Wide one",
+        "Wide two",
+        "Tall",
+        "Noted",
+        " after",
+        "Logo ",
+        " here",
+        "Commented",
+        "Listed",
+        "see ",
+        "the page",
+        " now",
+        "Outer",
+        "Kept ",
+        "new",
+    ] {
+        for (from, to, value) in [
+            (0, 0, "XY"),
+            (1, 1, "XY"),
+            (word.len(), word.len(), "XY"),
+            (0, 1, "XY"),
+            (1, word.len(), ""),
+        ] {
+            let what = format!("{word:?} {from}..{to} {value:?}");
+            let mut session = open(&bytes);
+            let (at, all) = in_cell(&session, word);
+            let start = all.find(word).unwrap();
+            let part = start + from..start + to;
+            let words = session.word_count();
+            let next = session
+                .replace_cell_text(at, part.clone(), value, None)
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(next, part.start + value.len(), "{what}");
+            let mut expected = all.clone();
+            expected.replace_range(part, value);
+            assert_eq!(text_at(&session, at), expected, "{what}");
+            let saved = write_docx(session.document()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            check_parts(&what, &bytes, &saved);
+            let xml = main_xml(&saved);
+            check_schema(&what, &xml);
+            for kept in IN_CELLS {
+                assert!(xml.contains(kept), "{what}: {kept} in {xml}")
+            }
+            assert_eq!(open(&saved).full_text(), session.full_text(), "{what}");
+            assert!(session.undo());
+            assert_eq!(session.word_count(), words, "{what}");
+            assert!(write_docx(session.document()).unwrap() == bytes, "{what}");
+        }
+    }
+}
+
+#[test]
+fn formatting_in_a_cell_keeps_everything_else_in_it() {
+    let bytes = full_cells();
+    let run = RunFormatPatch {
+        bold: Some(true),
+        size: Some(15.),
+        ..Default::default()
+    };
+    let paragraph = ParaFormatPatch {
+        align: Some("center".into()),
+        ..Default::default()
+    };
+    for word in [
+        "Wide one",
+        "Wide two",
+        "Tall",
+        "Noted",
+        "Logo",
+        "here",
+        "Commented",
+        "Listed",
+        "the page",
+        "Outer",
+        "Kept",
+        "new",
+    ] {
+        let mut session = open(&bytes);
+        let (at, all) = in_cell(&session, word);
+        let start = all.find(word).unwrap();
+        // The whole paragraph once, with the objects in it, then the word.
+        for part in [start..start + word.len(), 0..all.len()] {
+            session.format_cell_text(at, part, &run).unwrap();
+            session.format_cell_paragraph(at, &paragraph).unwrap();
+            let saved = write_docx(session.document()).unwrap_or_else(|e| panic!("{word}: {e}"));
+            check_parts(word, &bytes, &saved);
+            let xml = main_xml(&saved);
+            check_schema(word, &xml);
+            for kept in IN_CELLS {
+                assert!(xml.contains(kept), "{word}: {kept} in {xml}")
+            }
+            assert!(xml.contains(r#"<w:sz w:val="30"/>"#), "{word}: {xml}");
+            let again = open(&saved);
+            assert_eq!(again.full_text(), session.full_text(), "{word}");
+            let (at, _) = in_cell(&again, word);
+            let (block, Some((r, c, p))) = at else {
+                panic!()
+            };
+            let Block::Table(rows) = &again.document().blocks[block] else {
+                panic!()
+            };
+            let para = &rows[r][c].paragraphs[p];
+            assert_eq!(&*para.format.align, "center", "{word}");
+            let bold = para.runs.iter().filter(|r| r.format.bold);
+            let bold: String = bold.map(|r| r.text.as_str()).collect();
+            assert!(bold.contains(word), "{word}: {bold}");
+        }
+    }
+}
+
+#[test]
+fn a_note_and_a_picture_of_a_cell_can_be_deleted() {
+    let bytes = full_cells();
+    for (before, after, gone) in [
+        ("Noted", " after", "footnoteReference"),
+        ("Logo ", " here", r#"r:embed="rId5""#),
+    ] {
+        let mut session = open(&bytes);
+        let (at, all) = in_cell(&session, before);
+        let part = all.find(before).unwrap() + before.len()..all.find(after).unwrap();
+        session.replace_cell_text(at, part, "", None).unwrap();
+        let saved = write_docx(session.document()).unwrap();
+        let xml = main_xml(&saved);
+        check_schema(gone, &xml);
+        assert!(!xml.contains(gone), "{gone} in {xml}");
+        assert_eq!(in_cell(&open(&saved), before).1, format!("{before}{after}"));
+    }
+    // Text deleted in review stays marked as deleted.
+    let mut session = open(&bytes);
+    let (at, all) = in_cell(&session, "Kept ");
+    session
+        .replace_cell_text(at, 0..all.len(), "", None)
+        .unwrap();
+    assert_eq!(text_at(&session, at), "gone ");
+    let xml = main_xml(&write_docx(session.document()).unwrap());
+    assert!(
+        xml.contains("<w:delText") && !xml.contains("Kept "),
+        "{xml}"
+    );
+}
+
+#[test]
+fn a_cell_refuses_what_it_cannot_hold() {
+    let mut session = open(&full_cells());
+    let (at, all) = in_cell(&session, "Tall");
+    let revision = session.revision();
+    assert!(session.replace_cell_text(at, 0..0, "a\nb", None).is_err());
+    assert!(session
+        .replace_cell_text(at, 0..all.len() + 1, "a", None)
+        .is_err());
+    assert!(session
+        .replace_cell_text((at.0, Some((0, 9, 0))), 0..0, "a", None)
+        .is_err());
+    assert!(session
+        .replace_cell_text(at, 0..0, &"a".repeat(200_000), None)
+        .is_err());
+    assert_eq!(session.revision(), revision);
+    // The number of a list is not text.
+    let (at, all) = in_cell(&session, "Listed");
+    let next = session.replace_cell_text(at, 0..0, "X", None).unwrap();
+    assert_eq!(next, all.find("Listed").unwrap() + 1);
 }
 
 /// A small generator with a fixed seed, so a failure can be repeated.
