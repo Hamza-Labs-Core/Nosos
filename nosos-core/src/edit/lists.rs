@@ -51,15 +51,20 @@ pub fn list_kind(doc: &Document, para: &Paragraph) -> &'static str {
 impl EditSession {
     /// Make the paragraphs from `first` to `last` items of a `bullet` or
     /// `decimal` list, or of none. They go on with a list of that kind right
-    /// before or after them.
+    /// before or after them. An item of a list keeps its level.
     pub fn set_list(&mut self, first: usize, last: usize, kind: &str) -> Result<()> {
         self.ensure_editable()?;
         if first > last || last >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
+        // The numbers of headings are for headings.
+        let headings = self.doc.blocks[first..=last]
+            .iter()
+            .all(|b| matches!(b, Block::Paragraph(p) if p.format.heading > 0));
         let beside = |block: Option<usize>| match self.doc.blocks.get(block?)? {
             Block::Paragraph(p)
-                if self.doc.lists.contains_key(&p.format.list)
+                if (headings || p.format.heading == 0)
+                    && self.doc.lists.contains_key(&p.format.list)
                     && list_kind(&self.doc, p) == kind =>
             {
                 Some((p.format.list.clone(), p.format.level))
@@ -79,11 +84,8 @@ impl EditSession {
                 (fresh, 0)
             }
         };
-        let indent = self
-            .doc
-            .lists
-            .get(&list)
-            .map(|s| s.levels[level.min(8)].indent);
+        let indents = self.doc.lists.get(&list);
+        let indents = indents.map(|s| std::array::from_fn::<_, 9, _>(|i| s.levels[i].indent));
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         let old_blocks = self.doc.blocks[first..=last].to_vec();
         self.break_typing_coalesce();
@@ -98,7 +100,10 @@ impl EditSession {
             cut_graphics(para, 0..marker, 0);
             para.runs.retain(|r| !r.format.generated_marker);
             para.format.list = list.clone();
-            para.format.level = level;
+            if !listed || list.is_empty() {
+                para.format.level = level
+            }
+            let indent = indents.map(|all| all[para.format.level.min(8)]);
             if let Some([left, _, hanging]) = indent {
                 para.format.indent[0] = left.unwrap_or(0.);
                 para.format.indent[2] = hanging.unwrap_or(0.);
@@ -140,5 +145,77 @@ impl EditSession {
             true,
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::write::write_docx;
+
+    fn paragraphs(doc: &Document) -> Vec<&Paragraph> {
+        let found = doc.blocks.iter().filter_map(|b| match b {
+            Block::Paragraph(p) => Some(&**p),
+            _ => None,
+        });
+        found.collect()
+    }
+    fn change(doc: &mut Document, block: usize, change: impl FnOnce(&mut Format)) {
+        let Block::Paragraph(p) = &mut doc.blocks[block] else {
+            panic!()
+        };
+        change(&mut p.format)
+    }
+    fn three(kind: &str) -> EditSession {
+        let mut session = EditSession::new_blank(false);
+        let start = DocRange::collapsed(DocPos::new(0, 0));
+        session.replace_selection(start, "a\nb\nc", None).unwrap();
+        session.set_list(0, 2, kind).unwrap();
+        session
+    }
+
+    #[test]
+    fn a_new_list_leaves_the_numbers_of_headings_alone() {
+        let mut session = three("decimal");
+        session.set_list(1, 1, "").unwrap();
+        let mut doc = session.document().clone();
+        change(&mut doc, 0, |f| f.heading = 1);
+        change(&mut doc, 2, |f| f.heading = 1);
+        let mut session = EditSession::from_document(doc.clone());
+        session.set_list(1, 1, "decimal").unwrap();
+        let now = paragraphs(session.document());
+        assert!(now[1].runs[0].text.starts_with("1."));
+        assert!(now[2].runs[0].text.starts_with("2."));
+        assert_eq!(now[0].format.list, now[2].format.list);
+        assert_ne!(now[1].format.list, now[2].format.list);
+        // Another heading goes on with them.
+        change(&mut doc, 1, |f| f.heading = 1);
+        let mut session = EditSession::from_document(doc);
+        session.set_list(1, 1, "decimal").unwrap();
+        let now = paragraphs(session.document());
+        assert!(now[2].runs[0].text.starts_with("3."));
+    }
+
+    #[test]
+    fn another_kind_of_list_keeps_the_levels() {
+        let mut doc = three("bullet").document().clone();
+        for level in 0..3 {
+            change(&mut doc, level, |f| f.level = level);
+        }
+        let mut session = EditSession::from_document(doc);
+        session.set_list(0, 2, "decimal").unwrap();
+        let again = EditSession::open(&write_docx(session.document()).unwrap()).unwrap();
+        for doc in [session.document(), again.document()] {
+            for (i, p) in paragraphs(doc).iter().enumerate() {
+                assert_eq!(list_kind(doc, p), "decimal");
+                assert_eq!(p.format.level, i);
+                assert_eq!(p.format.indent, [36. * (i + 1) as f32, 0., -18.]);
+            }
+        }
+        // Text without a list has no level.
+        session.set_list(0, 2, "").unwrap();
+        for p in paragraphs(session.document()) {
+            assert_eq!((p.format.level, p.format.indent), (0, [0.; 3]));
+        }
     }
 }
