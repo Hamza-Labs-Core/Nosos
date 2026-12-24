@@ -130,7 +130,7 @@ impl EditSession {
         };
         let (mut middle, right) = split_runs_at(&rest, end - start);
         // The mark of an item follows its text, if it has any.
-        let marked = mark::has_text(para);
+        let marked = mark::has_text(&para.runs);
         for run in &mut middle {
             if !(marked && run.format.generated_marker) {
                 patch.apply_to(&mut run.format)
@@ -198,6 +198,8 @@ impl EditSession {
         if text_bytes > MAX_DOC_BYTES {
             return Err("document text exceeds size limit");
         }
+        let stays = mark::has_text(&left) || mark::has_text(&right);
+        let new_text = !stays && (format.is_some() || !mark::has_text(&old.runs));
         let mut para = Paragraph {
             format: old.format.clone(),
             runs: left,
@@ -227,7 +229,7 @@ impl EditSession {
         para.runs.extend(kept);
         para.runs.extend(right);
         para.runs = coalesce_runs(para.runs);
-        if !mark::has_text(old) {
+        if new_text && mark::has_text(&para.runs) {
             mark::dress(&mut para, &self.doc.lists, None)
         }
         let word_count = (self.word_count + paragraph_word_count(&para))

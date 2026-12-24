@@ -489,6 +489,189 @@ fn a_mark_looks_like_its_text() {
     let last = kept(again.document(), "mark-look-again");
     assert_eq!(marks(last.document()), expected);
     assert_eq!(lines(last.document()), lines(again.document()));
+    // The first letter of an item without text looks like its mark.
+    let mut edit = EditSession::new_blank(false);
+    edit.replace_selection(start, "one", None).unwrap();
+    edit.set_list(0, 0, "decimal").unwrap();
+    edit.apply_run_format(all(&edit, 0), &red).unwrap();
+    let end = edit.paragraph_text(0).unwrap().len();
+    edit.split_paragraph(DocPos::new(0, end)).unwrap();
+    let again = kept(edit.document(), "mark-empty-item");
+    let typed = |edit: &EditSession, block: usize| {
+        let paragraphs = paragraphs(edit.document());
+        let f = &paragraphs[block].runs.last().unwrap().format;
+        assert!(!f.generated_marker);
+        (f.color, f.size, f.bold)
+    };
+    for (i, mut edit) in [edit, again].into_iter().enumerate() {
+        let next = DocPos::new(1, edit.paragraph_text(1).unwrap().len());
+        edit.insert_text(next, "x", None, false).unwrap();
+        assert_eq!(marks(edit.document()), [look, look]);
+        assert_eq!(typed(&edit, 1), look);
+        let file = kept(edit.document(), &format!("mark-first-letter-{i}"));
+        assert_eq!(marks(file.document()), [look, look]);
+        assert_eq!(typed(&file, 1), look);
+        // Pasted lines too.
+        assert!(edit.undo());
+        let at = DocRange::collapsed(next);
+        edit.replace_selection(at, "x\ny\nz", None).unwrap();
+        assert_eq!(marks(edit.document()), [look; 4]);
+        for block in 1..4 {
+            assert_eq!(typed(&edit, block), look)
+        }
+    }
+}
+
+/// The mark of an item is the same whether its text is replaced at once or
+/// deleted before, and it follows the text that joins an empty item.
+#[test]
+fn a_mark_follows_text_that_is_replaced_or_joined() {
+    let patch = |color| RunFormatPatch {
+        color: Some(Some(color)),
+        size: Some(20.),
+        ..Default::default()
+    };
+    let (red, blue) = ([200, 0, 0], [0, 0, 200]);
+    let mark = |edit: &EditSession, block: usize| {
+        let f = &paragraphs(edit.document())[block].runs[0].format;
+        assert!(f.generated_marker);
+        (f.color, f.size)
+    };
+    let part = |edit: &EditSession, block: usize, from: usize| {
+        let end = edit.paragraph_text(block).unwrap().len();
+        DocRange::new(DocPos::new(block, from), DocPos::new(block, end))
+    };
+    let start = DocRange::collapsed(DocPos::new(0, 0));
+    let list = |second: &str| {
+        let mut edit = EditSession::new_blank(false);
+        edit.replace_selection(start, &format!("one\n{second}"), None)
+            .unwrap();
+        edit.set_list(0, 1, "decimal").unwrap();
+        edit
+    };
+    let mut one = list("two");
+    let after = one.paragraph_text(0).unwrap().len() - 3;
+    let text = part(&one, 0, after);
+    one.apply_run_format(text, &patch(red)).unwrap();
+    let mut chosen = paragraphs(one.document())[0].runs[1].format.clone();
+    chosen.color = Some(blue);
+    for (format, color) in [(None, red), (Some(&chosen), blue)] {
+        let mut at_once = one.clone();
+        at_once.replace_selection(text, "new", format).unwrap();
+        let mut deleted = one.clone();
+        let caret = deleted.delete_range(text).unwrap();
+        deleted.insert_text(caret, "new", format, false).unwrap();
+        for edit in [at_once, deleted] {
+            assert_eq!(mark(&edit, 0), (Some(color), Some(20.)));
+            let new = &paragraphs(edit.document())[0].runs[1];
+            assert_eq!((&*new.text, new.format.color), ("new", Some(color)));
+        }
+    }
+    // An item without text, and a red one after it.
+    let mut empty = list("two");
+    let two = part(&empty, 1, after);
+    empty.apply_run_format(two, &patch(red)).unwrap();
+    empty.delete_range(text).unwrap();
+    assert_ne!(mark(&empty, 0).0, Some(red));
+    let mut merged = empty.clone();
+    merged.merge_with_previous(1).unwrap();
+    assert_eq!(mark(&merged, 0), (Some(red), Some(20.)));
+    assert!(merged.undo());
+    assert_ne!(mark(&merged, 0).0, Some(red));
+    empty
+        .delete_range(DocRange::new(text.anchor, two.anchor))
+        .unwrap();
+    assert_eq!(mark(&empty, 0), (Some(red), Some(20.)));
+}
+
+/// The file of one item, with this look of its mark, and of its level.
+fn item(mark: &str, level: &str) -> Vec<u8> {
+    let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let rels = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let main = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{main}.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType="{main}.numbering+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rels}/officeDocument" Target="word/document.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rels}/numbering" Target="numbering.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/numbering.xml",
+            format!(
+                r#"<w:numbering {w}><w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="arabicAbjad"/><w:lvlText w:val="%1."/><w:rPr>{level}</w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>"#
+            ),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document {w}><w:body><w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:bidi/><w:rPr>{mark}</w:rPr></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>بند</w:t></w:r></w:p></w:body></w:document>"#
+            ),
+        ),
+    ];
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut zip, text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// What the level of a list says goes before what the mark of an item does,
+/// for Arabic letters as well. The rest of the look of a mark stays in the file.
+#[test]
+fn an_arabic_mark_and_the_look_of_its_level() {
+    let mark = r#"<w:rFonts w:cs="Arial"/><w:b/><w:bCs/><w:color w:val="C80000"/><w:spacing w:val="20"/><w:sz w:val="40"/><w:szCs w:val="40"/><w:lang w:bidi="ar-EG"/>"#;
+    let level =
+        r#"<w:bCs w:val="0"/><w:color w:val="auto"/><w:sz w:val="20"/><w:szCs w:val="20"/>"#;
+    let look = |edit: &EditSession| {
+        let f = &paragraphs(edit.document())[0].runs[0].format;
+        assert!(f.generated_marker);
+        (f.color, f.size, f.cs_size, f.bold, f.cs_bold)
+    };
+    let edit = EditSession::open(&item(mark, level)).unwrap();
+    let expected = (None, Some(10.), Some(10.), true, Some(false));
+    assert_eq!(look(&edit), expected);
+    let mut edit = EditSession::open(&item(mark, "")).unwrap();
+    let own = (Some([200, 0, 0]), Some(20.), Some(20.), true, Some(true));
+    assert_eq!(look(&edit), own);
+    // Arabic text gets another look, and its mark with it.
+    let end = edit.paragraph_text(0).unwrap().len();
+    let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, end));
+    let patch = RunFormatPatch {
+        color: Some(Some([0, 0, 200])),
+        size: Some(30.),
+        ..Default::default()
+    };
+    edit.apply_run_format(all, &patch).unwrap();
+    let new = (Some([0, 0, 200]), Some(30.), Some(30.), true, Some(true));
+    assert_eq!(look(&edit), new);
+    let bytes = write_docx(edit.document()).unwrap();
+    assert_eq!(look(&kept(edit.document(), "mark-arabic")), new);
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    let mut part = zip.by_name("word/document.xml").unwrap();
+    std::io::Read::read_to_string(&mut part, &mut xml).unwrap();
+    for stays in [
+        r#"<w:rFonts w:cs="Arial"/>"#,
+        r#"<w:spacing w:val="20"/>"#,
+        r#"<w:lang w:bidi="ar-EG"/>"#,
+    ] {
+        assert!(xml.contains(stays), "{stays} in {xml}");
+    }
 }
 
 /// White text in a colored cell has a white mark, and the look chosen before

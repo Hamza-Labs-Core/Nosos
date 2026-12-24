@@ -575,12 +575,19 @@ pub struct ListLevel {
     pub after_text: Arc<str>,
     /// Level paragraph indents `[left, right, first/hanging]` in points (`lvl/pPr/ind`).
     pub indent: [Option<f32>; 3],
-    /// Level marker color (`lvl/rPr/color`).
-    pub color: Option<Color>,
+    /// Level marker color (`lvl/rPr/color`): a color, or the automatic one.
+    pub color: Option<Option<Color>>,
     /// Level marker font size (`lvl/rPr/sz`), in points.
     pub size: Option<f32>,
     /// Level marker bold (`lvl/rPr/b`).
     pub bold: Option<bool>,
+    /// Level marker italic (`lvl/rPr/i`).
+    pub italic: Option<bool>,
+    /// The size, bold and italic of Arabic letters in the marker (`szCs`,
+    /// `bCs` and `iCs`).
+    pub cs_size: Option<f32>,
+    pub cs_bold: Option<bool>,
+    pub cs_italic: Option<bool>,
 }
 
 /// The nine levels of a list, and the count it shares with other lists:

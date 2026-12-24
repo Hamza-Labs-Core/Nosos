@@ -23,7 +23,7 @@ impl MarkLook {
         (self != Self::default()).then(|| Arc::new(self))
     }
 
-    fn apply_to(&self, f: &mut Format) {
+    pub(crate) fn apply_to(&self, f: &mut Format) {
         if let Some((color, name)) = &self.color {
             f.color = *color;
             let named = color.zip(name.clone());
@@ -71,7 +71,14 @@ impl MarkLook {
     pub(crate) fn xml(&self) -> String {
         let mut out = String::from("<w:rPr>");
         for (tag, value) in self.elements() {
-            if let Some(attributes) = value {
+            // A new file has no theme: a color is written as it is for text.
+            let plain = match self.color {
+                Some((Some([r, g, b]), _)) if tag == "color" => {
+                    Some(format!(" w:val=\"{r:02X}{g:02X}{b:02X}\""))
+                }
+                _ => None,
+            };
+            if let Some(attributes) = plain.or(value) {
                 out.push_str(&format!("<w:{tag}{attributes}/>"))
             }
         }
@@ -98,19 +105,23 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
             f.font = level.font.clone();
             f.western_font = level.font.clone();
         }
-        f.color = level.color.or(f.color);
-        f.size = level.size.or(f.size);
-        if let Some(bold) = level.bold {
-            f.bold = bold;
-            f.bold_set = true;
-        }
+        let own = MarkLook {
+            color: level.color.map(|color| (color, None)),
+            size: level.size,
+            cs_size: level.cs_size,
+            bold: level.bold,
+            cs_bold: level.cs_bold,
+            italic: level.italic,
+            cs_italic: level.cs_italic,
+        };
+        own.apply_to(&mut f)
     }
     f
 }
 
 /// The text of an item that its mark can look like. Links and tracked changes
 /// have colors of their own.
-fn texts(para: &Paragraph) -> impl Iterator<Item = &Format> {
+fn texts(runs: &[Run]) -> impl Iterator<Item = &Format> {
     let plain = |r: &&Run| {
         let f = &r.format;
         !f.generated_marker
@@ -120,12 +131,12 @@ fn texts(para: &Paragraph) -> impl Iterator<Item = &Format> {
             && f.change.is_none()
             && !r.text.trim().is_empty()
     };
-    para.runs.iter().filter(plain).map(|r| &r.format)
+    runs.iter().filter(plain).map(|r| &r.format)
 }
 
 /// Whether an item has text for its mark to look like.
-pub(crate) fn has_text(para: &Paragraph) -> bool {
-    texts(para).next().is_some()
+pub(crate) fn has_text(runs: &[Run]) -> bool {
+    texts(runs).next().is_some()
 }
 
 /// Give the mark of an item the look all of its text has. What differs within
@@ -145,17 +156,19 @@ pub(crate) fn dress(
     let mut look = para.format.mark.as_deref().cloned().unwrap_or_default();
     {
         let own = [&para.runs[at].format];
-        let mut all: Vec<&Format> = texts(para).collect();
+        let mut all: Vec<&Format> = texts(&para.runs).collect();
         if all.is_empty() {
             all.extend(own)
         }
         let base = &para.format;
+        let now = mark_format(base, None);
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
             ($part:expr, $field:ident, $value:expr) => {{
                 let value = $value;
                 let first = value(all[0]);
-                if changes($part) && all.iter().all(|f| value(f) == first) {
+                let other = first != value(&now);
+                if changes($part) && other && all.iter().all(|f| value(f) == first) {
                     look.$field = if first == value(base) { None } else { first }
                 }
             }};
