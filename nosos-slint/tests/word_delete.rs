@@ -68,6 +68,9 @@ fn line(runs: Vec<Run>) -> (EditorWindow, Editor) {
 }
 /// A file with this body.
 fn file(body: &str) -> (EditorWindow, Editor) {
+    file_with(body, None)
+}
+fn file_with(body: &str, styles: Option<&str>) -> (EditorWindow, Editor) {
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     zip.start_file(
         "word/document.xml",
@@ -79,6 +82,15 @@ fn file(body: &str) -> (EditorWindow, Editor) {
         r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
     )
     .unwrap();
+    if let Some(styles) = styles {
+        zip.start_file("word/styles.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#
+        )
+        .unwrap();
+    }
     show(EditSession::open(&zip.finish().unwrap().into_inner()).unwrap())
 }
 fn p(text: &str) -> String {
@@ -445,6 +457,40 @@ fn a_shape_between_the_words_stays() {
         assert!(shapes(&editor).is_empty());
         assert_eq!(saved(&editor), (false, false));
     }
+}
+
+#[test]
+fn a_paragraph_given_a_style_keeps_its_field_and_its_style() {
+    let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:pPr><w:ind w:left="720"/></w:pPr><w:rPr><w:i/></w:rPr></w:style><w:style w:type="character" w:styleId="Strong"><w:name w:val="Strong"/><w:rPr><w:b/></w:rPr></w:style>"#;
+    let field = complex("REF _Toc1", &r("Results"));
+    let body = format!("<w:p>{}{field}{}</w:p>", r("see "), r(" and more"));
+    let (ui, editor) = file_with(&body, Some(styles));
+    send(&ui, "style", "=Quote");
+    // A part of the result has a look of its own.
+    ui.invoke_select_offsets(4, 7);
+    send(&ui, "style", "=Strong");
+    assert_eq!(ui.get_notice(), "");
+    let saved = || {
+        let now = xml(&editor);
+        let style = now.contains(r#"<w:pStyle w:val="Quote"/>"#);
+        (style, now.contains("REF _Toc1"))
+    };
+    assert_eq!(saved(), (true, true));
+    caret(&ui, 20);
+    // The third press only selects the field.
+    for (left, has_field) in [
+        ("see Results and ", true),
+        ("see Results ", true),
+        ("see Results ", true),
+        ("see ", false),
+    ] {
+        by_word(&ui, Key::Backspace);
+        assert_eq!(text(&editor), left);
+        assert_eq!(saved(), (true, has_field));
+    }
+    send(&ui, "undo", "");
+    assert_eq!(text(&editor), "see Results ");
+    assert_eq!(saved(), (true, true));
 }
 
 #[test]

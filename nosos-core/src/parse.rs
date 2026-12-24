@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
+pub(crate) mod styles;
 fn tag(n: Node<'_>) -> &str {
     n.tag_name().name()
 }
@@ -755,6 +756,8 @@ impl<'a> TableStyle<'a> {
         }
     }
 }
+/// How much reading a document may take.
+const MOST_WORK: usize = 20_000_000;
 #[derive(Default)]
 struct Reader<'a> {
     table_styles: HashMap<&'a str, Arc<TableStyle<'a>>>,
@@ -768,6 +771,9 @@ struct Reader<'a> {
     revisions: HashMap<&'a str, Node<'a>>,
     insertions: std::collections::HashSet<String>,
     default_style: &'a str,
+    /// What tables say of the text in their cells, by the style of the table
+    /// and its parts that are for the cell.
+    unders: HashMap<(String, Vec<usize>), Arc<Format>>,
     numbering: HashMap<&'a str, Node<'a>>,
     abstracts: HashMap<&'a str, Node<'a>>,
     counters: HashMap<String, [usize; 9]>,
@@ -834,7 +840,7 @@ pub(crate) struct TraceUnit {
 impl<'a> Reader<'a> {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 20_000_000 {
+        if self.work > MOST_WORK {
             Err("document work limit")
         } else {
             Ok(())
@@ -849,6 +855,34 @@ impl<'a> Reader<'a> {
                 let own = attr(*s, "type");
                 own != kind && !(own.is_empty() && kind == "paragraph")
             })
+    }
+    /// The level of a heading style, by its id or by the name Word gives it in
+    /// every language. Zero for any other.
+    fn heading_level(&self, id: &str) -> u8 {
+        if id.to_lowercase().starts_with("heading") {
+            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+        }
+        let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
+        let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
+        let level = name.strip_prefix("heading ").and_then(|n| n.parse().ok());
+        level.filter(|n| (1..=9).contains(n)).unwrap_or(0)
+    }
+    /// What a paragraph in the style `id` is as a heading. An ODF one says its
+    /// level itself.
+    fn headed(&self, id: &str, level: Option<u8>, f: &mut Format) {
+        let own = self.heading_level(id);
+        if level.is_some() || own > 0 {
+            f.heading = level.unwrap_or(own)
+        }
+        if f.heading > 0 && f.heading <= 9 {
+            f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);
+            if id.is_empty() || !self.styles.contains_key(id) {
+                if !f.bold_set {
+                    f.bold = true;
+                }
+                f.keep = true;
+            }
+        }
     }
     fn style(&mut self, id: &str, f: &mut Format, toggle_layer: bool) -> Result<()> {
         let theme = self.theme.clone();
@@ -1167,6 +1201,9 @@ impl<'a> Reader<'a> {
                         let style = value(r, "rStyle");
                         if !self.misnamed(style, "character") {
                             self.style(style, &mut f, true)?;
+                            if self.styles.contains_key(style) && !style.is_empty() {
+                                f.char_style = style.into()
+                            }
                         }
                         properties(r, &mut f, &self.theme)
                     }
@@ -1598,6 +1635,36 @@ impl<'a> Reader<'a> {
         self.charge(label.len())?;
         Ok(label)
     }
+    /// The lists that styles number their paragraphs in. A paragraph can get
+    /// such a style, also when none of the file has it.
+    fn style_lists(&mut self) -> crate::write::Lists {
+        // Both are only an aid: a file that asks for more opens without them.
+        const WORK: usize = 5_000_000;
+        const BYTES: usize = 8 << 20;
+        let own = |s: &Node<'a>| child(child(*s, "pPr")?, "numPr");
+        let ids = self.styles.values().filter_map(own);
+        let mut ids: Vec<&'a str> = ids.map(|n| value(n, "numId")).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let work = std::mem::replace(&mut self.work, MOST_WORK - WORK);
+        let (mut lists, mut bytes) = (crate::write::Lists::new(), 0);
+        for id in ids {
+            let Some(num) = self.numbering.get(id) else {
+                continue;
+            };
+            let base = self.abstracts.get(value(*num, "abstractNumId"));
+            bytes += num.range().len() + base.map_or(0, |n| n.range().len());
+            if bytes > BYTES {
+                break;
+            }
+            let Ok(style) = self.list_style(id) else {
+                break;
+            };
+            lists.insert(id.into(), style);
+        }
+        self.work = work;
+        lists
+    }
     /// The levels of a DOCX list, read once and kept: editors label markers again
     /// from them, and the writer saves them.
     fn list_style(&mut self, list: &str) -> Result<ListStyle> {
@@ -1854,6 +1921,13 @@ impl<'a> Reader<'a> {
                     properties(*part, &mut f, &self.theme)
                 }
             }
+            if self.word {
+                let cell = self.cell.as_ref().filter(|c| Some(c.table) == start);
+                let parts = cell.iter().flat_map(|c| &c.parts);
+                let key = parts.map(|part| part.range().start).collect();
+                let under = self.unders.entry((table.to_owned(), key));
+                f.under = Some(under.or_insert_with(|| Arc::new(f.clone())).clone())
+            }
         }
         let prop = child(n, "pPr");
         let id = prop.map_or(attr(n, "style-name"), |p| value(p, "pStyle"));
@@ -1888,21 +1962,11 @@ impl<'a> Reader<'a> {
         if let Some(pr) = prop {
             properties(pr, &mut f, &self.theme)
         }
-        if tag(n) == "h" || id.to_lowercase().starts_with("heading") {
-            f.heading = attr(n, "outline-level").parse().unwrap_or_else(|_| {
-                id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8
-            })
-        }
-        let style_defined = !id.is_empty() && self.styles.contains_key(id);
-        if f.heading > 0 && f.heading <= 9 {
-            f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);
-            if !style_defined {
-                if !f.bold_set {
-                    f.bold = true;
-                }
-                f.keep = true;
-            }
-        }
+        // An ODF heading says its level, or is of the first one.
+        let level = attr(n, "outline-level").parse().ok();
+        let level = level.or((tag(n) == "h" && self.heading_level(id) == 0).then_some(1));
+        let level = level.filter(|_| tag(n) == "h" || self.heading_level(id) > 0);
+        self.headed(id, level, &mut f);
         if let Some(list) = n.ancestors().find(|x| tag(*x) == "list") {
             f.list = attr(list, "style-name").into();
             if f.list.is_empty() {
@@ -2751,6 +2815,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         }
     }
     if word {
+        let own = extras
+            .iter()
+            .position(|tree| tag(tree.root_element()) == "styles");
+        let text = own.map(|i| String::from_utf8_lossy(&extra_bytes[i]));
+        let styles = styles::Styles::of(&mut reader, text.as_deref().unwrap_or_default());
+        reader.doc.styles = Some(Arc::new(styles));
         // Picture bullets keep their pictures, which the numbering part's own
         // relationships name.
         if let Some(numbering) = extras

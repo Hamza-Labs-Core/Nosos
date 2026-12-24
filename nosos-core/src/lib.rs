@@ -19,7 +19,10 @@ pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use mark::MarkLook;
 pub use nosos_text::{Script, SymbolFont};
-pub use parse::parse;
+pub use parse::{
+    parse,
+    styles::{Style, StyleKind, Styles, NO_STYLE},
+};
 pub use patch::pages::Story;
 use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
@@ -187,6 +190,17 @@ pub struct Format {
     /// Names a link inside the document can lead to, given to this paragraph
     /// since it was read. A save writes them as bookmarks.
     pub bookmarks: Option<Arc<[Arc<str>]>>,
+    /// What the style of the table says of the text of this paragraph, which
+    /// is in a cell of it.
+    pub under: Option<Arc<Format>>,
+    /// The style of this text alone (`w:rStyle`), or nothing.
+    pub char_style: Arc<str>,
+    /// The paragraph, or this text, was given a style here. A save writes the
+    /// style, and what is different from it.
+    pub restyled: bool,
+    /// The look of this text was taken away here. A save leaves out what the
+    /// app does not show of it too, such as its border.
+    pub cleared: bool,
 }
 
 /// The space between two paragraphs of which one asks for space after it and
@@ -497,6 +511,8 @@ pub struct Document {
     /// with level overrides applied. Editors label list markers from it again
     /// when items move, and the writer saves it.
     pub lists: std::collections::BTreeMap<Arc<str>, ListStyle>,
+    /// The styles to choose from. None for those of a new document.
+    pub styles: Option<Arc<Styles>>,
     /// DOCX picture bullets (`w:numPicBullet`), which list levels name by id.
     pub picture_bullets: Vec<PictureBullet>,
     /// One or more objects the engine does not draw, such as charts and shapes,

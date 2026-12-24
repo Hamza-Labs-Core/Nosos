@@ -819,12 +819,21 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("theme".into(), "".into());
             }
             view.set_choice(if dark { 1 } else { -1 });
-            for (panel, query) in [("fonts", ""), ("fonts", "sans"), ("colors", "")] {
+            for (panel, query) in [
+                ("fonts", ""),
+                ("fonts", "sans"),
+                ("styles", ""),
+                ("styles", "2"),
+                ("colors", ""),
+            ] {
+                // The field of the style is in the second row.
+                ui.set_more_open(panel == "styles");
                 ui.invoke_dispatch(panel.into(), "".into());
                 assert_eq!(ui.get_dialog(), panel, "{}", ui.get_notice());
                 if !query.is_empty() {
                     ui.set_font_query(query.into());
-                    ui.invoke_command("fonts-show".into(), "".into());
+                    ui.set_style_query(query.into());
+                    ui.invoke_command(format!("{panel}-show").into(), "".into());
                 }
                 CLOCK.set(CLOCK.get() + Duration::from_millis(400));
                 let found = if query.is_empty() { "" } else { "-found" };
@@ -835,6 +844,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("cancel".into(), "".into());
             }
         }
+        ui.set_more_open(false);
         // The settings of a paragraph of the text.
         ui.invoke_dispatch("block".into(), "0".into());
         ui.invoke_dispatch("paragraph".into(), "".into());

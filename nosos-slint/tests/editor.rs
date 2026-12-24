@@ -175,10 +175,11 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     assert_eq!(c.borrow().session().full_text(), "bc");
     ui.invoke_hit(ui.get_state().page, 0., y, false);
     ui.invoke_hit(ui.get_state().page, 580., y, true);
+    // A style takes the place of the look before it, not of that after it.
+    send("heading", "2");
     send("font", "Caladea");
     send("size", "16");
     send("ink", "2686eb");
-    send("heading", "2");
     send("center", "");
     send("decimal", "");
     {
@@ -534,10 +535,10 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
         style
             .accessible_string_property(AccessibleStringProperty::Value)
             .unwrap(),
-        "Body text"
+        "Normal"
     );
     style.accessible_action(&AccessibilityAction::Default);
-    find("Heading 1", AccessibleRole::Button).accessible_action(&AccessibilityAction::Default);
+    find("Heading 1", AccessibleRole::ListItem).accessible_action(&AccessibilityAction::Default);
     assert_eq!(ui.get_state().heading, 1);
     ui.hide().unwrap();
 }
