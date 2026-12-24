@@ -11,4 +11,4 @@ nosos-core={path="nosos-core",default-features=false}
 nosos-render={path="nosos-render"}
 nosos-slint={path="nosos-slint"}
 nosos-spell={path="nosos-spell"}
-maktab-kit={git="https://github.com/Hamza-Labs-Core/Maktab-Kit",rev="8bb81ec5b94047c858bc9e4e1e596398e90ef2b8",default-features=false}
+maktab-kit={git="https://github.com/Hamza-Labs-Core/Maktab-Kit",rev="d97cbf313847f18f74532edc18a46a02ee122f01",default-features=false}
