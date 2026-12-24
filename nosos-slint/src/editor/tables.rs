@@ -767,7 +767,7 @@ impl EditorController {
         None
     }
 
-    fn can_edit(&self) -> bool {
+    pub(super) fn can_edit(&self) -> bool {
         self.view_only.is_none() && !self.restricted
     }
 
