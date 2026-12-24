@@ -2266,8 +2266,9 @@ impl EditorController {
         }
         for r in &p.runs {
             if offset <= r.text.len() {
-                if r.format.note.is_some() && self.cursor.range.is_collapsed() {
-                    // What is typed beside a note mark looks like the text.
+                let note = r.format.note.is_some() && self.cursor.range.is_collapsed();
+                if note || r.format.generated_marker {
+                    // What is typed beside a note or list mark looks like the text.
                     return Ok(nosos_core::edit::typed_format(p, start.offset));
                 }
                 return Ok(r.format.clone());
@@ -2677,8 +2678,16 @@ impl EditorController {
             if text.get(start.offset..end.offset).is_none() {
                 return Err("invalid selection");
             }
-            text.replace_range(start.offset..end.offset, value);
-            self.edit.set_cell_text(start.block, r, c, &text)?;
+            let part = start.offset..end.offset;
+            text.replace_range(part.clone(), value);
+            self.edit.set_cell_text_as(
+                start.block,
+                r,
+                c,
+                &text,
+                Some(part),
+                self.typing.as_ref(),
+            )?;
             DocPos::new(start.block, start.offset + value.len())
         } else if value.is_empty() {
             self.edit.delete_range(range)?
@@ -2882,6 +2891,7 @@ impl EditorController {
             return Ok(());
         }
         let mut out = String::new();
+        let mut signs = vec![];
         for block in a.block..=b.block {
             if block != a.block {
                 out.push('\n');
@@ -2895,11 +2905,16 @@ impl EditorController {
             };
             let lo = if block == a.block { a.offset } else { 0 };
             let hi = if block == b.block { b.offset } else { s.len() };
+            let from = out.len();
             out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
+            let here = self.signs(block, lo..hi).into_iter();
+            signs.extend(here.map(|(at, sign)| (from + at, sign)));
         }
         self.clipboard()?
-            .set_text(out)
-            .map_err(|_| "clipboard write failed")
+            .set_text(out.as_str())
+            .map_err(|_| "clipboard write failed")?;
+        symbols::keep_copied(out, signs);
+        Ok(())
     }
 
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard> {
@@ -3430,6 +3445,8 @@ impl EditorController {
                     self.paste_picture(ui)?;
                 } else {
                     self.replace(range, &text)?;
+                    let (start, end) = (range.ordered().0, self.cursor.range.focus);
+                    self.put_signs(start, end, &text, &symbols::copied(&text));
                 }
             }
             "open" => {

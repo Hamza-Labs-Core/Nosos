@@ -3,10 +3,10 @@
 //! drawn without those fonts, exported, and kept by a save.
 #![cfg(feature = "bundled-fonts")]
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, RunFormatPatch},
+    edit::{signs_in, DocPos, DocRange, EditSession, RunFormatPatch},
     layout, parse,
     write::{export_text, write_docx, ExportFormat},
-    Item, Page,
+    Block, Item, Page,
 };
 use nosos_text::{ttf_parser::GlyphId, Glyph};
 use std::io::{Cursor, Read, Write};
@@ -204,8 +204,9 @@ fn an_edit_beside_a_sign_keeps_it_as_it_is_in_the_file() {
 
 #[test]
 fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
-    let fonts =
-        |font: &str| format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr>"#);
+    let fonts = |font: &str| {
+        format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/></w:rPr>"#)
+    };
     let signs = fonts("Wingdings");
     let styles = |default: &str| {
         format!(
@@ -238,7 +239,7 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             ]);
             let mut edit = EditSession::open(&source).unwrap();
             assert_eq!(edit.paragraph_text(0).unwrap(), "✔");
-            edit.insert_text(DocPos::new(0, '✔'.len_utf8()), "J©", None, false)
+            edit.insert_text(DocPos::new(0, '✔'.len_utf8()), "J©ب", None, false)
                 .unwrap();
             let saved = write_docx(edit.document()).unwrap();
             let written = xml(&saved);
@@ -248,10 +249,10 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             } else {
                 font
             };
-            assert!(
-                written.contains(&format!(r#"w:ascii="{font}""#)),
-                "{written}"
-            );
+            for script in ["ascii", "hAnsi", "cs"] {
+                let name = format!(r#"w:{script}="{font}""#);
+                assert!(written.contains(&name), "{name}: {written}");
+            }
             for doc in [edit.document(), &parse(&saved).unwrap()] {
                 let glyphs = all(&layout(doc).unwrap().remove(0));
                 for (g, c) in glyphs.iter().zip(['✔', 'J', '©']) {
@@ -260,6 +261,118 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             }
         }
     }
+}
+
+#[test]
+fn an_unknown_sign_moved_to_another_place_keeps_its_font_and_code() {
+    let mark = sym("Bookshelf Symbol 7", "F041");
+    let source = docx(&format!(
+        "<w:p><w:r><w:t>one</w:t>{mark}</w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>"
+    ));
+    let mut edit = EditSession::open(&source).unwrap();
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let signs = signs_in(p, 3..6);
+    let from = DocRange::new(DocPos::new(0, 3), DocPos::new(0, 6));
+    edit.delete_range(from).unwrap();
+    edit.insert_text(DocPos::new(1, 0), "□□", None, false)
+        .unwrap();
+    edit.mark_signs(1, None, &signs);
+    // What is typed after it is not a sign, even if it looks like one.
+    edit.insert_text(DocPos::new(1, 3), "□", None, false)
+        .unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let body = xml(&saved);
+    assert_eq!(body.matches(&mark).count(), 1, "{body}");
+    assert_eq!(parse(&saved).unwrap().blocks.len(), 2);
+    let again = EditSession::open(&saved).unwrap();
+    assert_eq!(again.paragraph_text(0).unwrap(), "one");
+    assert_eq!(again.paragraph_text(1).unwrap(), "□□□two");
+}
+
+#[test]
+fn a_sign_pasted_over_another_is_the_one_that_is_saved() {
+    let (a, b) = (
+        sym("Bookshelf Symbol 7", "F041"),
+        sym("Bookshelf Symbol 7", "F042"),
+    );
+    let source = docx(&format!(
+        "<w:p><w:r>{a}</w:r></w:p><w:p><w:r>{b}</w:r></w:p>"
+    ));
+    let mut edit = EditSession::open(&source).unwrap();
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let signs = signs_in(p, 0..3);
+    let over = DocRange::new(DocPos::new(1, 0), DocPos::new(1, 3));
+    edit.replace_selection(over, "□", None).unwrap();
+    edit.mark_signs(1, None, &signs);
+    let body = xml(&write_docx(edit.document()).unwrap());
+    assert_eq!(body.matches(&a).count(), 2, "{body}");
+    assert_eq!(body.matches(&b).count(), 0, "{body}");
+}
+
+#[test]
+fn signs_that_look_the_same_are_told_apart_by_a_save() {
+    let look = r#"<w:rPr><w:b/><w:lang w:val="fr-FR"/></w:rPr>"#;
+    let (a, b) = (
+        sym("Bookshelf Symbol 7", "F041"),
+        sym("Bookshelf Symbol 7", "F042"),
+    );
+    let source = docx(&format!("<w:p><w:r>{look}{a}{b}</w:r></w:p>"));
+    let range = |from, to| DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+    let order = |edit: &EditSession| {
+        let saved = write_docx(edit.document()).unwrap();
+        let body = xml(&saved);
+        let mut found: Vec<_> = [("a", &a), ("b", &b)]
+            .into_iter()
+            .flat_map(|(name, sign)| body.match_indices(&**sign).map(move |(at, _)| (at, name)))
+            .chain(body.match_indices('□').map(|(at, _)| (at, "□")))
+            .collect();
+        found.sort();
+        let found: String = found.into_iter().map(|(_, name)| name).collect();
+        // The text is what it was in the window.
+        let again = EditSession::open(&saved).unwrap();
+        assert_eq!(again.paragraph_text(0), edit.paragraph_text(0));
+        (found, body)
+    };
+    let open = || EditSession::open(&source).unwrap();
+    // One of two is deleted.
+    for (gone, left) in [(range(0, 3), "b"), (range(3, 6), "a")] {
+        let mut edit = open();
+        edit.delete_range(gone).unwrap();
+        let (found, body) = order(&edit);
+        assert_eq!(found, left, "{body}");
+        assert!(body.contains(look), "{body}");
+    }
+    // The first is cut and pasted after the second.
+    let mut edit = open();
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let signs = signs_in(p, 0..3);
+    edit.delete_range(range(0, 3)).unwrap();
+    edit.insert_text(DocPos::new(0, 3), "□", None, false)
+        .unwrap();
+    let signs: Vec<_> = signs.into_iter().map(|(at, s)| (at + 3, s)).collect();
+    edit.mark_signs(0, None, &signs);
+    assert_eq!(order(&edit).0, "ba");
+    // A box that is no sign, over one and typed with the look of one.
+    let mut edit = open();
+    edit.replace_selection(range(0, 3), "□", None).unwrap();
+    assert_eq!(order(&edit).0, "□b");
+    let mut edit = open();
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let look = p.runs[0].format.clone();
+    edit.replace_selection(range(0, 3), "□", Some(&look))
+        .unwrap();
+    assert_eq!(order(&edit).0, "□b");
+    // And undone, the file is as it was.
+    assert!(edit.undo());
+    assert!(xml(&write_docx(edit.document()).unwrap()) == xml(&source));
 }
 
 #[test]
