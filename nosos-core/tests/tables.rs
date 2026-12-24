@@ -105,7 +105,7 @@ fn merged(props: &str) -> String {
     let wide = "<w:gridSpan w:val=\"2\"/>";
     let row = |head: &str, cells: &[String]| format!("<w:tr>{head}{}</w:tr>", cells.concat());
     let rows = [
-        row("", &[cell("wide", wide), cell("tall", "<w:vMerge w:val=\"restart\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFEEAA\"/>")]),
+        row("", &[cell("wide", wide).replace("2000", "4000"), cell("tall", "<w:vMerge w:val=\"restart\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFEEAA\"/>")]),
         row("", &[
             format!("<w:sdt><w:sdtPr><w:tag w:val=\"box\"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>", cell("a2", "")),
             cell("b2", ""),
@@ -144,16 +144,16 @@ fn texts(doc: &Document) -> Vec<String> {
     };
     rows(doc).iter().map(row).collect()
 }
-/// All that is seen of the cells.
-fn look(doc: &Document) -> Vec<String> {
+/// All that is seen of the cells, and their widths.
+fn look(doc: &Document) -> Vec<(String, [f32; 2])> {
     let mut out = vec![];
     for (i, row) in rows(doc).iter().enumerate() {
         for c in row {
             let p = &c.paragraphs[0];
             let bold = p.runs.first().map_or(p.format.bold, |r| r.format.bold);
             let color = p.runs.first().map_or(p.format.color, |r| r.format.color);
-            out.push(format!(
-                "{i}:{} {:?} span {} rows {} {} {} fill {:?} {:?} width {:?} of {:?} bold {bold} {color:?} align {} style {}",
+            let seen = format!(
+                "{i}:{} {:?} span {} rows {} {} {} fill {:?} {:?} bold {bold} {color:?} align {} style {}",
                 c.column,
                 text(c),
                 c.span,
@@ -162,11 +162,10 @@ fn look(doc: &Document) -> Vec<String> {
                 c.continues,
                 c.fill,
                 c.sides,
-                c.width.map(|w| (w * 2.).round() / 2.),
-                c.table_width.map(f32::round),
                 p.format.align,
                 p.format.style_id,
-            ))
+            );
+            out.push((seen, [c.width, c.table_width].map(|w| w.unwrap_or(-1.))))
         }
     }
     out
@@ -184,7 +183,10 @@ fn saved(edit: &EditSession, name: &str) -> (EditSession, String) {
     let xml = main_xml(&bytes);
     let (here, there) = (look(edit.document()), look(again.document()));
     for (here, there) in here.iter().zip(&there) {
-        assert_eq!(here, there, "{name}\n{xml}")
+        assert_eq!(here.0, there.0, "{name}\n{xml}");
+        // The file has twentieths of a point.
+        let near = |i: usize| (here.1[i] - there.1[i]).abs() < 0.06;
+        assert!(near(0) && near(1), "{name}: {here:?} {there:?}\n{xml}")
     }
     assert_eq!(here.len(), there.len(), "{name}");
     (again, xml)
@@ -227,7 +229,7 @@ fn a_row_under_the_first_one_looks_like_the_others() {
     assert_eq!(xml.matches("<w:tblHeader/>").count(), 1);
     assert_eq!(xml.matches("<w:cantSplit/>").count(), 2);
     // Nothing is said of the text that its place in the table says already.
-    assert!(!xml.contains("<w:b"), "{xml}");
+    assert!(!xml.contains("<w:b/>") && !xml.contains("<w:b "), "{xml}");
 }
 
 #[test]
@@ -487,20 +489,23 @@ fn any_order_of_edits_can_be_saved_and_undone() {
                 let (r, c) = (pick(high), pick(wide));
                 let what = pick(8);
                 done.push((what, r, c));
-                match what {
-                    0 | 1 => drop(edit.insert_rows(0, r, 1 + c % 2, what == 1)),
-                    2 | 3 => drop(edit.insert_columns(0, c, 1 + r % 2, what == 3)),
-                    4 if high > 1 => drop(edit.delete_rows(0, r..r + 1)),
-                    5 if wide > 1 => drop(edit.delete_columns(0, c..c + 1)),
-                    6 => drop(edit.move_rows(0, r..r + 1, pick(high + 1))),
-                    7 => drop(edit.move_columns(0, c..c + 1, pick(wide + 1))),
+                let result = match what {
+                    0 | 1 => edit.insert_rows(0, r, 1 + c % 2, what == 1).err(),
+                    2 | 3 => edit.insert_columns(0, c, 1 + r % 2, what == 3).err(),
+                    4 if high > 1 => edit.delete_rows(0, r..r + 1).err(),
+                    5 if wide > 1 => edit.delete_columns(0, c..c + 1).err(),
+                    6 => edit.move_rows(0, r..r + 1, pick(high + 1)).err(),
+                    7 => edit.move_columns(0, c..c + 1, pick(wide + 1)).err(),
                     _ => {
                         let row = &rows(edit.document())[r];
-                        if let Some(at) = cell_at(row, c).filter(|at| !row[*at].continuation) {
-                            let _ = edit.set_cell_text(0, r, at, "typed");
-                        }
+                        let at = cell_at(row, c).filter(|at| !row[*at].continuation);
+                        at.and_then(|at| edit.set_cell_text(0, r, at, "typed").err())
                     }
-                }
+                };
+                assert!(
+                    result.is_none_or(|e| e == UNEVEN),
+                    "{kind} {done:?} {result:?}"
+                );
                 let doc = edit.document();
                 let Some(Block::Table(all)) = doc.blocks.first() else {
                     break;

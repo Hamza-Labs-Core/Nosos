@@ -303,6 +303,12 @@ pub(crate) fn widths(rows: &[Vec<Cell>], width: fn(&Cell) -> Option<f32>) -> Vec
     out
 }
 
+/// How wide a cell across these columns is, or `own` where they do not tell.
+fn across_of(all: &[Option<f32>], of: Range<usize>, own: Option<f32>) -> Option<f32> {
+    own?;
+    all[of].iter().copied().sum::<Option<f32>>().or(own)
+}
+
 /// Whether all rows stand in the same columns from the first to the last.
 fn even(rows: &Rows) -> bool {
     let all = columns(rows);
@@ -464,21 +470,22 @@ pub(crate) fn insert_columns(rows: &mut Rows, at: usize, count: usize, after: bo
             continue;
         };
         let place = row.partition_point(|c| c.column < at);
+        // Whether the row has a cell in the column the new ones look like.
+        let inside = match after {
+            true => start < at && at <= end,
+            false => start <= at && at < end,
+        };
         // Inside a cell that is as wide as several columns, it gets wider.
         let across = place.checked_sub(1).map(|i| &mut row[i]);
         if let Some(cell) = across.filter(|c| c.column + c.span.max(1) > at) {
-            cell.span = cell.span.max(1) + count;
-            for (all, more) in [(&mut cell.width, wide), (&mut cell.relative_width, part)] {
-                if let (Some(all), Some(more)) = (all.as_mut(), more) {
-                    *all += more * count as f32
-                }
-            }
-        } else if (start..=end).contains(&at) {
-            let beside = if after && place > 0 || place == row.len() {
-                place - 1
-            } else {
-                place
-            };
+            let of = cell.column..cell.column + cell.span.max(1);
+            cell.span = of.len() + count;
+            let more = |w: Option<f32>| w.unwrap_or(0.) * count as f32;
+            cell.width = across_of(&fixed, of.clone(), cell.width).map(|w| w + more(wide));
+            let all = across_of(&relative, of, cell.relative_width);
+            cell.relative_width = all.map(|w| w + more(part))
+        } else if inside {
+            let beside = if after { place - 1 } else { place };
             let cell = Cell {
                 span: 1,
                 width: wide.or(row[beside].width),
@@ -488,7 +495,8 @@ pub(crate) fn insert_columns(rows: &mut Rows, at: usize, count: usize, after: bo
             row.splice(place..place, std::iter::repeat_n(cell, count));
         }
         // A row that starts further in, or ends before, keeps its cells.
-        let mut column = if start > at { start + count } else { start };
+        let further = !inside && start >= at;
+        let mut column = if further { start + count } else { start };
         for cell in row {
             cell.column = column;
             column += cell.span.max(1)
@@ -531,12 +539,12 @@ pub(crate) fn delete_columns(rows: &mut Rows, range: Range<usize>) {
         if taken == 0 {
             // Only its place changes.
         } else if taken < of.len() {
-            let cut = |all: &[Option<f32>]| -> f32 {
-                of.clone().filter(|c| gone(*c)).filter_map(|c| all[c]).sum()
+            let left = |all: &[Option<f32>], own: Option<f32>| {
+                let left = of.clone().filter(|c| !gone(*c)).map(|c| all[c]);
+                own.and_then(|own| left.sum::<Option<f32>>().or(Some(own)))
             };
-            cell.width = cell.width.map(|w| (w - cut(&fixed)).max(1.));
-            let part = cut(&relative);
-            cell.relative_width = cell.relative_width.map(|w| (w - part).max(0.01))
+            cell.width = left(&fixed, cell.width);
+            cell.relative_width = left(&relative, cell.relative_width)
         }
         cell.span = of.len() - taken;
         cell.column -= (0..cell.column).filter(|c| gone(*c)).count()
