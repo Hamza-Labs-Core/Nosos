@@ -4,6 +4,7 @@ mod drawing;
 pub mod edit;
 mod error;
 mod layout;
+mod mark;
 mod numbering;
 mod package;
 mod parse;
@@ -16,6 +17,7 @@ mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
+pub use mark::MarkLook;
 pub use nosos_text::{Script, SymbolFont};
 pub use parse::parse;
 pub use patch::pages::Story;
@@ -172,6 +174,9 @@ pub struct Format {
     pub para_mark_size: Option<f32>,
     /// Paragraph-mark font name (`w:pPr/w:rPr/w:rFonts`) for empty paragraph height.
     pub para_mark_font: Arc<str>,
+    /// What the paragraph mark (`w:pPr/w:rPr`) says of its look, which is that
+    /// of the mark of a list item.
+    pub mark: Option<Arc<MarkLook>>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
     /// Names a link inside the document can lead to, given to this paragraph
@@ -570,12 +575,19 @@ pub struct ListLevel {
     pub after_text: Arc<str>,
     /// Level paragraph indents `[left, right, first/hanging]` in points (`lvl/pPr/ind`).
     pub indent: [Option<f32>; 3],
-    /// Level marker color (`lvl/rPr/color`).
-    pub color: Option<Color>,
+    /// Level marker color (`lvl/rPr/color`): a color, or the automatic one.
+    pub color: Option<Option<Color>>,
     /// Level marker font size (`lvl/rPr/sz`), in points.
     pub size: Option<f32>,
     /// Level marker bold (`lvl/rPr/b`).
     pub bold: Option<bool>,
+    /// Level marker italic (`lvl/rPr/i`).
+    pub italic: Option<bool>,
+    /// The size, bold and italic of Arabic letters in the marker (`szCs`,
+    /// `bCs` and `iCs`).
+    pub cs_size: Option<f32>,
+    pub cs_bold: Option<bool>,
+    pub cs_italic: Option<bool>,
 }
 
 /// The nine levels of a list, and the count it shares with other lists:

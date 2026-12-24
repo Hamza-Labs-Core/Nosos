@@ -51,7 +51,8 @@ pub fn list_kind(doc: &Document, para: &Paragraph) -> &'static str {
 impl EditSession {
     /// Make the paragraphs from `first` to `last` items of a `bullet` or
     /// `decimal` list, or of none. They go on with a list of that kind right
-    /// before or after them. An item of a list keeps its level.
+    /// before or after them. An item of a list keeps its level, and text
+    /// without a list becomes one of the first level.
     pub fn set_list(&mut self, first: usize, last: usize, kind: &str) -> Result<()> {
         self.ensure_editable()?;
         if first > last || last >= self.doc.blocks.len() {
@@ -67,13 +68,13 @@ impl EditSession {
                     && self.doc.lists.contains_key(&p.format.list)
                     && list_kind(&self.doc, p) == kind =>
             {
-                Some((p.format.list.clone(), p.format.level))
+                Some(p.format.list.clone())
             }
             _ => None,
         };
         let joined = beside(first.checked_sub(1)).or_else(|| beside(Some(last + 1)));
-        let (list, level) = match (kind, joined) {
-            ("", _) => ("".into(), 0),
+        let list = match (kind, joined) {
+            ("", _) => "".into(),
             (_, Some(joined)) => joined,
             _ => {
                 let mut names = (1..).map(|n| Arc::<str>::from(format!("list{n}")));
@@ -81,7 +82,7 @@ impl EditSession {
                 let fresh = fresh.unwrap_or_default();
                 let style = style(kind == "bullet");
                 self.doc_mut().lists.insert(fresh.clone(), style);
-                (fresh, 0)
+                fresh
             }
         };
         let indents = self.doc.lists.get(&list);
@@ -90,7 +91,12 @@ impl EditSession {
         let old_blocks = self.doc.blocks[first..=last].to_vec();
         self.break_typing_coalesce();
         let mut lists = vec![list.clone()];
-        for block in &mut self.doc_mut().blocks[first..=last] {
+        let Document {
+            blocks,
+            lists: styles,
+            ..
+        } = self.doc_mut();
+        for block in &mut blocks[first..=last] {
             let Block::Paragraph(para) = block else {
                 continue;
             };
@@ -101,7 +107,7 @@ impl EditSession {
             para.runs.retain(|r| !r.format.generated_marker);
             para.format.list = list.clone();
             if !listed || list.is_empty() {
-                para.format.level = level
+                para.format.level = 0
             }
             let indent = indents.map(|all| all[para.format.level.min(8)]);
             if let Some([left, _, hanging]) = indent {
@@ -112,15 +118,17 @@ impl EditSession {
                 para.format.indent[2] = 0.;
             }
             if !list.is_empty() {
-                let mut format = para.format.clone();
-                format.generated_marker = true;
-                format.graphics = None;
+                let level = styles.get(&list);
+                let level = level.map(|s| &s.levels[para.format.level.min(8)]);
                 let mark = Run {
                     text: String::new(),
-                    format,
+                    format: mark::mark_format(&para.format, level),
                     picture: None,
                 };
-                para.runs.insert(0, mark)
+                para.runs.insert(0, mark);
+                if !listed && mark::has_text(&para.runs) {
+                    mark::dress(para, styles, None)
+                }
             }
         }
         let markers = relabel_list_markers(self.doc_mut(), &lists, first..last + 1);
