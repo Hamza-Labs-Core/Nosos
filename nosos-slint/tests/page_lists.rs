@@ -407,7 +407,7 @@ fn a_list_made_in_a_header_is_in_the_file() {
     // It goes on after the file is opened again.
     let (ui, editor) = show(again);
     send(&ui, "margin-at", "300 30");
-    send(&ui, "block", "1");
+    send(&ui, "down", "");
     send(&ui, "end", "");
     send(&ui, "enter", "");
     send(&ui, "text", "three");
@@ -426,7 +426,8 @@ fn a_mark_looks_like_its_text() {
         let mark = |p: &&Paragraph| {
             let f = &p.runs[0].format;
             assert!(f.generated_marker);
-            (f.color, f.size, f.bold)
+            // A file says the usual size too.
+            (f.color, f.size.or(Some(12.)), f.bold)
         };
         paragraphs(doc).iter().map(mark).collect()
     };
