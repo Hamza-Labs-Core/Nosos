@@ -29,7 +29,7 @@ export component FontPanel inherits Rectangle {
     callback pick-size(string);
     callback cancel();
     private property <bool> ar: Tokens.rtl;
-    private property <length> row: 32px;
+    private property <length> pitch: 32px;
     private property <length> told: root.missing != "" || root.notice != "" ? 52px : 0px;
 
     public function start() {
@@ -38,9 +38,9 @@ export component FontPanel inherits Rectangle {
     }
     function choose(index: int) {
         root.chosen = clamp(index, 0, max(0, root.fonts.length - 1));
-        let top = root.chosen * root.row;
-        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - root.row, -top),
-            min(0px, rows.visible-height - root.fonts.length * root.row), 0px);
+        let top = root.chosen * root.pitch;
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - root.pitch, -top),
+            min(0px, rows.visible-height - root.fonts.length * root.pitch), 0px);
     }
     function turn(script: int) {
         root.script = script;
@@ -129,7 +129,7 @@ export component FontPanel inherits Rectangle {
             x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
             for font[i] in root.fonts: Rectangle {
                 private property <bool> on: i == root.chosen;
-                height: root.row; border-radius: 5px;
+                height: root.pitch; border-radius: 5px;
                 background: self.on ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
                 accessible-role: list-item; accessible-label: font.name; accessible-item-index: i;
                 accessible-item-selectable: true; accessible-item-selected: self.on;
