@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: MPL-2.0
+// Tables: the panel that puts in a new one, and the tools of the one the caret
+// is in.
+import { Tokens, IconButton, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+import { Length } from "pages.slint";
+
+export struct TableState {
+    // The caret is in a table that can be changed.
+    shown: bool,
+    // Cells are selected, not text.
+    selected: bool,
+    // The pointer holds rows or columns.
+    moving: bool,
+    // Where the caret is, or how much is selected, in words.
+    place: string,
+    // The line where the rows or columns would go, on the canvas.
+    dropping: bool,
+    x: float, y: float, w: float, h: float,
+}
+
+// The size of a new table: squares to point at, or two numbers.
+export component TablePanel inherits Rectangle {
+    in property <bool> open;
+    in property <string> notice;
+    // The rows and the columns, as "3x4".
+    callback insert(string);
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <int> rows: 2;
+    private property <int> columns: 2;
+    private property <int> wide: 10;
+    private property <int> high: 8;
+    private property <length> step: 24px;
+    private property <string> told: root.ar ? "الصفوف: " + root.rows + "، الأعمدة: " + root.columns
+        : "Rows: " + root.rows + ", columns: " + root.columns;
+    public function start() {
+        root.choose(2, 2);
+        grid.focus();
+    }
+    function choose(rows: int, columns: int) {
+        root.rows = clamp(rows, 1, 500);
+        root.columns = clamp(columns, 1, 63);
+        row-field.value = root.rows + "";
+        column-field.value = root.columns + "";
+    }
+    // The squares follow the numbers. What can't be is told when it is used.
+    function read() {
+        root.rows = row-field.value.is-float() ? clamp(row-field.value.to-float(), 0, 500) : 0;
+        root.columns = column-field.value.is-float() ? clamp(column-field.value.to-float(), 0, 63) : 0;
+    }
+    function use() { root.insert(row-field.value + "x" + column-field.value); }
+
+    width: 264px; height: 348px + (root.notice != "" ? 52px : 0px);
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox; accessible-label: root.ar ? "إدراج جدول" : "Insert table";
+    TouchArea {}
+    Text {
+        x: 12px; y: 10px; width: parent.width - 24px; height: 22px; text: root.told;
+        color: Tokens.ink; font-size: 12.5px; font-weight: 600; accessible-role: none;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    squares := Rectangle {
+        x: 12px; y: 38px; width: root.wide * root.step; height: root.high * root.step;
+        accessible-role: slider;
+        accessible-label: root.ar ? "حجم الجدول" : "Size of the table";
+        accessible-value: root.told;
+        accessible-action-default => { root.use(); }
+        for i in root.wide * root.high: Rectangle {
+            private property <int> column: mod(i, root.wide);
+            private property <int> row: floor(i / root.wide);
+            private property <bool> on: self.row < root.rows && self.column < root.columns;
+            x: (root.ar ? root.wide - 1 - self.column : self.column) * root.step + 2px;
+            y: self.row * root.step + 2px;
+            width: root.step - 4px; height: root.step - 4px; border-radius: 3px; border-width: 1px;
+            background: self.on ? Tokens.accent-soft : Tokens.base;
+            border-color: self.on ? Tokens.accent : Tokens.border-control;
+        }
+        grid := FocusScope {
+            enabled: root.open; focus-on-click: false;
+            key-pressed(e) => {
+                let on = root.ar ? Key.LeftArrow : Key.RightArrow;
+                let back = root.ar ? Key.RightArrow : Key.LeftArrow;
+                if e.text == on { root.choose(root.rows, root.columns + 1); return accept; }
+                if e.text == back { root.choose(root.rows, root.columns - 1); return accept; }
+                if e.text == Key.DownArrow { root.choose(root.rows + 1, root.columns); return accept; }
+                if e.text == Key.UpArrow { root.choose(root.rows - 1, root.columns); return accept; }
+                if e.text == Key.Return || e.text == " " { root.use(); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+        Rectangle {
+            x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
+            visible: grid.has-focus; border-width: 2px; border-color: Tokens.focus; border-radius: 6px;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            function here() {
+                let column = clamp(floor(self.mouse-x / root.step), 0, root.wide - 1);
+                root.choose(clamp(floor(self.mouse-y / root.step), 0, root.high - 1) + 1,
+                    (root.ar ? root.wide - 1 - column : column) + 1);
+            }
+            pointer-event(e) => {
+                if root.open && (e.kind == PointerEventKind.move || e.kind == PointerEventKind.down) { self.here(); }
+            }
+            clicked => { if root.open { root.use(); } }
+        }
+    }
+    row-field := Length {
+        x: root.ar ? parent.width - self.width - 12px : 12px; y: 240px; width: 114px;
+        label: root.ar ? "الصفوف" : "Rows"; unit: ""; unit-name: "";
+        enabled: root.open;
+        edited => { root.read(); } accepted => { root.use(); } escaped => { root.cancel(); }
+    }
+    column-field := Length {
+        x: root.ar ? 12px : parent.width - self.width - 12px; y: 240px; width: 114px;
+        label: root.ar ? "الأعمدة" : "Columns"; unit: ""; unit-name: "";
+        enabled: root.open;
+        edited => { root.read(); } accepted => { root.use(); } escaped => { root.cancel(); }
+    }
+    if root.notice != "": Text {
+        x: 12px; y: 298px; width: parent.width - 24px; height: 48px; text: root.notice;
+        color: Tokens.info-ink; font-size: 12px; wrap: word-wrap; overflow: elide;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    confirm := IconLabelButton {
+        primary: true; size: 32px; x: root.ar ? 12px : parent.width - self.width - 12px; y: parent.height - 44px;
+        enabled: root.open; icon: AppIcons.check; label: root.ar ? "إدراج" : "Insert";
+        clicked => { root.use(); }
+    }
+    IconLabelButton {
+        size: 32px; x: root.ar ? confirm.x + confirm.width + 8px : confirm.x - 8px - self.width; y: parent.height - 44px;
+        enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
+        clicked => { root.cancel(); }
+    }
+}
+
+// What can be done with the table, in a bar over the page.
+export component TableBar inherits Rectangle {
+    in property <TableState> table;
+    in property <bool> enabled: true;
+    // How wide the window is there: with less room there are two rows.
+    in property <length> room;
+    callback run(string);
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> folded: root.room < 556px;
+    width: root.folded ? 284px : 532px; height: root.folded ? 80px : 42px;
+    background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox;
+    accessible-label: root.ar ? "أدوات الجدول" : "Table tools";
+    accessible-description: root.table.place;
+    TouchArea {}
+    // Left and right are those of the screen in both languages, so in Arabic,
+    // where the tools begin at the right, right comes first.
+    for tool[i] in [
+        {id: "table-row-above", icon: NososIcons.row-above},
+        {id: "table-row-below", icon: NososIcons.row-below},
+        {id: root.ar ? "table-column-right" : "table-column-left", icon: root.ar ? NososIcons.column-right : NososIcons.column-left},
+        {id: root.ar ? "table-column-left" : "table-column-right", icon: root.ar ? NososIcons.column-left : NososIcons.column-right},
+        {id: "table-select-cell", icon: NososIcons.select-cell},
+        {id: "table-select-row", icon: NososIcons.select-row},
+        {id: "table-select-column", icon: NososIcons.select-column},
+        {id: "table-select", icon: NososIcons.select-table},
+        {id: "table-move-up", icon: NososIcons.row-up},
+        {id: "table-move-down", icon: NososIcons.row-down},
+        {id: root.ar ? "table-move-right" : "table-move-left", icon: root.ar ? NososIcons.column-to-right : NososIcons.column-to-left},
+        {id: root.ar ? "table-move-left" : "table-move-right", icon: root.ar ? NososIcons.column-to-left : NososIcons.column-to-right},
+        {id: "table-delete-row", icon: NososIcons.delete-row},
+        {id: "table-delete-column", icon: NososIcons.delete-column},
+        {id: "table-delete", icon: NososIcons.delete-table}
+    ]: IconButton {
+        private property <int> group: floor(i / 4);
+        private property <bool> below: root.folded && self.group > 1;
+        private property <length> offset: 8px + self.group * 140px + mod(i, 4) * 32px - (self.below ? 280px : 0px);
+        x: root.ar ? root.width - self.offset - self.width : self.offset; y: self.below ? 43px : 7px;
+        enabled: root.enabled; icon: tool.icon; destructive: self.group == 3;
+        text: root.ar ? [
+            "إضافة صف فوق", "إضافة صف تحت", "إضافة عمود يمينًا", "إضافة عمود يسارًا",
+            "تحديد الخلية", "تحديد الصف", "تحديد العمود", "تحديد الجدول",
+            "نقل الصف لأعلى", "نقل الصف لأسفل", "نقل العمود يمينًا", "نقل العمود يسارًا",
+            "حذف الصف", "حذف العمود", "حذف الجدول"
+        ][i] : [
+            "Add row above", "Add row below", "Add column left", "Add column right",
+            "Select cell", "Select row", "Select column", "Select table",
+            "Move row up", "Move row down", "Move column left", "Move column right",
+            "Delete row", "Delete column", "Delete table"
+        ][i];
+        clicked => { root.run(tool.id); }
+    }
+    for i in 3: Rectangle {
+        private property <length> offset: 140px + (root.folded && i == 2 ? 0px : i * 140px);
+        visible: !(root.folded && i == 1);
+        x: root.ar ? root.width - self.offset - self.width : self.offset;
+        y: root.folded && i == 2 ? 46px : 10px; width: 1px; height: 22px; background: Tokens.border-card;
+    }
+}

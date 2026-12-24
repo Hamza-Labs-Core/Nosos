@@ -7,6 +7,7 @@
 //! blank, or as it was before the last change.
 use super::*;
 use crate::{FlowCanvas, PageSpot, PageTile, SpellMark};
+use nosos_core::Rect;
 use slint::Model;
 use std::time::Instant;
 
@@ -478,6 +479,18 @@ impl EditorController {
         ui.set_tile_spelling(model(all));
     }
 
+    /// Where a part of a page is on the canvas.
+    pub(super) fn on_canvas(&self, page: usize, part: Rect) -> Option<Rect> {
+        let spot = self.flow.spots.get(page)?;
+        let scale = self.flow.zoom as f32 * SCALE;
+        Some(Rect {
+            x: spot.x + 1. + part.x * scale,
+            y: spot.y + 1. + part.y * scale,
+            w: part.w * scale,
+            h: part.h * scale,
+        })
+    }
+
     /// The page at a point of the canvas, or the nearest one, and the point on
     /// it. `x` counts from the middle.
     pub(super) fn page_at(&self, x: f32, y: f32) -> PageSpot {
@@ -497,11 +510,17 @@ impl EditorController {
             return PageSpot::default();
         };
         let scale = self.flow.zoom.max(1) as f32 * SCALE;
+        let (x, y) = ((x - spot.x - 1.) / scale, (y - spot.y - 1.) / scale);
         PageSpot {
             page: page as i32,
-            x: (x - spot.x - 1.) / scale,
-            y: (y - spot.y - 1.) / scale,
+            x,
+            y,
             inside: distance <= 0.,
+            grip: if distance > 0. {
+                0
+            } else {
+                self.grip_at(page, x, y)
+            },
         }
     }
 

@@ -486,7 +486,7 @@ impl<'a> Saver<'a> {
         let span = span.parse::<usize>().unwrap_or(1).max(1);
         if span != new.span.max(1) {
             let text = format!("<w:gridSpan w:val=\"{}\"/>", new.span);
-            put("gridSpan", Some(text).filter(|_| new.span > 1))
+            put("gridSpan", (new.span > 1).then_some(text))
         }
         let merge = has("vMerge").map(|n| attribute(n, "val") == "restart");
         let wanted = match (new.continuation, new.rows > 1) {
