@@ -310,10 +310,11 @@ fn a_mark_that_ends_elsewhere_stays_when_its_cell_goes() {
         (count(&xml, "<w:permStart "), count(&xml, "<w:permEnd ")),
         (1, 1)
     );
-    // The whole table.
-    let mut edit = open(&body);
+    // The whole table, with another one after it that stays as it is.
+    let mut edit = open(&format!("{body}{}<w:p/>", styled()));
     edit.delete_table(0).unwrap();
     let (_, xml) = saved(&edit, "marks-of-a-table");
+    assert_eq!(count(&xml, "<w:tbl>"), 1, "{xml}");
     for id in [1, 2] {
         assert_eq!(
             (count(&xml, &start(id)), count(&xml, &end(id))),
