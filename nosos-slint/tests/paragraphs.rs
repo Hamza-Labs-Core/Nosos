@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The dialog for the space around the lines of paragraphs, and what a file
 //! gets from it.
+use i_slint_core::{
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
+    items::{AccessibleRole, ItemRc},
+    window::WindowInner,
+};
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language},
+};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Document, Format},
     EditorController, EditorWindow, ParagraphForm,
@@ -12,6 +21,7 @@ use slint::{
 use std::{
     cell::{Cell, RefCell},
     io::{Cursor, Read, Write},
+    ops::ControlFlow,
     rc::Rc,
 };
 
@@ -250,6 +260,109 @@ fn a_file_says_what_goes_against_its_style() {
     }
 }
 
+/// The style of text from a web page asks for automatic space. A number stays
+/// in its place also when it is changed again.
+#[test]
+fn a_second_change_of_the_space_counts_too() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Web"><w:name w:val="Normal (Web)"/><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" w:afterAutospacing="1"/></w:pPr></w:style>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Web"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>"#;
+    let mut bytes = package(styles, body);
+    for points in [5., 8.] {
+        let (ui, editor) = show(EditSession::open(&bytes).unwrap(), false);
+        set(&ui, |form| {
+            form.before = format!("{points}").into();
+            form.after = format!("{points}").into();
+        });
+        assert_eq!(ui.get_notice(), "");
+        let (doc, xml) = saved(&editor, &format!("web-{points}"));
+        let f = formats(&doc)[0];
+        assert_eq!(f.auto_spacing, [false; 2], "{xml}");
+        assert_eq!(f.spacing[..2], [Some(points); 2]);
+        bytes = write_docx(editor.borrow().session().document()).unwrap();
+    }
+}
+
+/// What is typed after a choice of the line spacing is the whole number.
+#[test]
+fn a_choice_of_the_line_spacing_takes_the_number_typed_next() {
+    for (rtl, label) in [(false, "Exactly"), (true, "بالضبط")] {
+        let (ui, _editor) = show(EditSession::new_blank(rtl), rtl);
+        send(&ui, "paragraph", "");
+        let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+        let choice = root.visit_descendants(|item| {
+            let name = item.accessible_string_property(AccessibleStringProperty::Label);
+            let named = name.is_some_and(|name| name == label);
+            if named && item.accessible_role() == AccessibleRole::RadioButton && item.is_visible() {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        let choice = choice.expect(label);
+        choice.accessible_action(&AccessibilityAction::Default);
+        assert_eq!(ui.get_paragraph_form().rule, 2);
+        press(&ui, "1");
+        press(&ui, "8");
+        assert_eq!(ui.get_paragraph_form().line, "18");
+        press(&ui, Key::Return);
+        assert_eq!((&*ui.get_dialog(), &*ui.get_notice()), ("", ""));
+        assert_eq!(ui.get_state().spacing, 18.);
+    }
+}
+
+/// A heading of a file without that style is on the page with the text under
+/// it at once, and again when the file is opened.
+#[test]
+fn a_new_heading_is_kept_with_the_next_paragraph() {
+    let body = r#"<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>"#;
+    let own = r#"<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>"#;
+    for (name, styles) in [("none", ""), ("own", own)] {
+        let bytes = package(styles, body);
+        let (ui, editor) = show(EditSession::open(&bytes).unwrap(), false);
+        for (level, keep) in [("2", true), ("0", false), ("2", true)] {
+            send(&ui, "heading", level);
+            let (doc, xml) = saved(&editor, &format!("heading-{name}-{level}"));
+            for doc in [editor.borrow().session().document(), &doc] {
+                let f = formats(doc)[0];
+                assert_eq!((f.heading.to_string(), f.keep), (level.into(), keep));
+            }
+            // Only a style that says nothing of it leaves it to the paragraph.
+            let written = xml.contains("<w:keepNext");
+            assert_eq!(written, keep && name == "own", "{xml}");
+        }
+        // Back to plain text, from a file.
+        let bytes = write_docx(editor.borrow().session().document()).unwrap();
+        let (ui, editor) = show(EditSession::open(&bytes).unwrap(), false);
+        send(&ui, "heading", "0");
+        let (doc, _) = saved(&editor, &format!("heading-{name}-back"));
+        assert!(!formats(&doc)[0].keep && formats(&doc)[0].heading == 0);
+        // The text that is typed under a heading is not kept with what follows.
+        send(&ui, "undo", "");
+        send(&ui, "end", "");
+        send(&ui, "enter", "");
+        send(&ui, "text", "under");
+        let (doc, _) = saved(&editor, &format!("heading-{name}-under"));
+        let found: Vec<_> = formats(&doc).iter().map(|f| (f.heading, f.keep)).collect();
+        assert_eq!(found, [(2, true), (0, false), (0, false)]);
+    }
+}
+
+/// The style of a heading in a new document asks for it too.
+#[test]
+fn a_heading_of_a_new_document_says_whether_it_is_kept() {
+    for keep in [true, false] {
+        let (ui, editor) = show(EditSession::new_blank(false), false);
+        send(&ui, "text", "one");
+        send(&ui, "heading", "2");
+        if !keep {
+            set(&ui, |form| form.next = 0);
+        }
+        let (doc, xml) = saved(&editor, &format!("new-heading-{keep}"));
+        let f = formats(&doc)[0];
+        assert_eq!((f.heading, f.keep), (2, keep), "{xml}");
+    }
+}
+
 #[test]
 fn a_cell_has_spacing_but_no_page_choices() {
     let (ui, editor) = show(EditSession::new_blank(false), false);
@@ -290,4 +403,51 @@ fn the_keyboard_aligns_paragraphs() {
             }
         }
     }
+}
+
+/// Of several paragraphs, each goes to the side that was asked, whichever way
+/// it runs, and one step takes it back.
+#[test]
+fn paragraphs_that_run_both_ways_go_to_one_side() {
+    let body = r#"<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>اثنان</w:t></w:r></w:p>"#;
+    let (ui, editor) = show(EditSession::open(&package("", body)).unwrap(), false);
+    let aligns = || -> Vec<String> {
+        let editor = editor.borrow();
+        let formats = formats(editor.session().document());
+        formats.iter().map(|f| f.align.to_string()).collect()
+    };
+    let before = aligns();
+    for (key, sides) in [("l", ["start", "end"]), ("r", ["end", "start"])] {
+        send(&ui, "all", "");
+        with_ctrl(&ui, key);
+        assert_eq!(aligns(), sides, "{key}");
+        saved(&editor, &format!("side-{key}"));
+        send(&ui, "undo", "");
+        assert_eq!(aligns(), before);
+    }
+}
+
+/// Another Maktab app changes the language while the window is open: what was
+/// not touched is still not touched.
+#[test]
+fn the_word_for_automatic_space_follows_the_language() {
+    let body = r#"<w:p><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p>"#;
+    let choose = |language| {
+        settings::change(Choices {
+            language: Some(language),
+            ..Choices::default()
+        })
+    };
+    show(EditSession::new_blank(false), false);
+    settings::start_in(None, Choices::default());
+    choose(Language::English);
+    let (ui, editor) = show(EditSession::open(&package("", body)).unwrap(), false);
+    send(&ui, "paragraph", "");
+    assert_eq!(ui.get_paragraph_form().before, "Auto");
+    choose(Language::Arabic);
+    assert_eq!(ui.get_paragraph_form().before, "تلقائي");
+    let revision = editor.borrow().session().revision();
+    send(&ui, "paragraph-save", "");
+    assert_eq!((&*ui.get_dialog(), &*ui.get_notice()), ("", ""));
+    assert_eq!(editor.borrow().session().revision(), revision);
 }

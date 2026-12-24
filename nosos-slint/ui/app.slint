@@ -3,20 +3,19 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, OutlineItem } from "editor.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark } from "flow.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
 // exporting it has the build check it.
 export { DocumentViewer } from "viewer.slint";
 import { LinkRow } from "link-dialog.slint";
-import { NososIcons } from "icons.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
 import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
-export { SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+export { MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -30,6 +29,28 @@ export component EditorWindow inherits Window {
     init => {
         Tokens.document-chrome = true; Tokens.accent = Accents.nosos;
         Tokens.dark = false;
+    }
+    // The app menu of macOS. Quit asks about unsaved changes, as the close
+    // button does.
+    in property <bool> app-menu;
+    if root.app-menu: MenuBar {
+        Menu {
+            title: view.ui-rtl ? "نصوص" : "Nosos";
+            MenuItem {
+                title: KitText.settings;
+                activated => { MaktabSettings.open(); }
+            }
+            MenuItem {
+                title: KitText.help;
+                activated => { MaktabHelp.open(""); }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: view.ui-rtl ? "إنهاء نصوص" : "Quit Nosos";
+                role: quit;
+                activated => { view.dispatch("window-close",""); }
+            }
+        }
     }
     // The title bar: window actions, the suite and the command field.
     callback chrome <=> view.chrome;
@@ -54,6 +75,7 @@ export component EditorWindow inherits Window {
     public function focus-update-banner() -> bool { return view.focus-update-banner(); }
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
+    pure callback order-commands <=> view.order-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;
     in-out property <bool> maximize-pressed <=> view.maximize-pressed;
     out property <length> maximize-x: view.maximize-x;
@@ -114,9 +136,9 @@ export component EditorWindow inherits Window {
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.
     in property <string> version;
-    // Where the word lists of the spelling are from, and their licenses.
-    in property <string> word-list-notices;
-    private property <bool> notices-shown;
+    // The icons and word lists made by others, and their licenses.
+    in property <string> licenses;
+    private property <bool> licenses-shown;
     callback hit <=> view.hit;
     callback input-edited <=> view.input-edited;
     callback select-offsets <=> view.select-offsets;
@@ -126,8 +148,9 @@ export component EditorWindow inherits Window {
     public function flush-composition() -> bool { return view.flush-composition(); }
     pure callback thumbnail <=> view.thumbnail;
     public function dispatch(name: string, value: string) { view.dispatch(name, value); }
-    public function open-about() { root.notices-shown = false; about-popup.show(); }
+    public function open-about() { root.licenses-shown = false; about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
+    public function focus-question() { view.focus-question(); }
     public function focus-dialog() { view.focus-dialog(); }
     forward-focus: view;
     // The kit opens the command list on Ctrl+K. In a word processor that is for
@@ -136,6 +159,8 @@ export component EditorWindow inherits Window {
         focus-on-click: false;
         focus-on-tab-navigation: false;
         capture-key-pressed(e) => {
+            // F1 alone is help: the kit takes it with any other key too.
+            if e.text == Key.F1 && (e.modifiers.control || e.modifiers.shift || e.modifiers.alt || e.modifiers.meta) { return accept; }
             if e.modifiers.alt && !e.modifiers.control && (e.text == "q" || e.text == "Q" || e.text == "ض" || e.text == "œ") {
                 view.open-palette();
                 return accept;
@@ -181,7 +206,7 @@ export component EditorWindow inherits Window {
             border-width: 1px;
             border-color: Tokens.border-strong;
             border-radius: 10px;
-            if root.notices-shown: VerticalLayout {
+            if root.licenses-shown: VerticalLayout {
                 padding: 12px; spacing: 8px;
                 notices := ScrollView {
                     vertical-stretch: 1;
@@ -189,16 +214,16 @@ export component EditorWindow inherits Window {
                     content-height: max(self.visible-height, notice-text.preferred-height);
                     notice-text := Text {
                         x: 0px; y: 0px; width: notices.visible-width - 8px; height: self.preferred-height;
-                        text: root.word-list-notices; wrap: word-wrap; font-size: 11.5px; color: Tokens.ink-body;
+                        text: root.licenses; wrap: word-wrap; font-size: 11.5px; color: Tokens.ink-body;
                         horizontal-alignment: left; vertical-alignment: top;
                     }
                 }
                 HorizontalLayout {
                     alignment: center;
-                    IconLabelButton { icon: AppIcons.close; label: view.ui-rtl ? "رجوع" : "Back"; clicked => { root.notices-shown = false; } }
+                    IconLabelButton { icon: AppIcons.close; label: view.ui-rtl ? "رجوع" : "Back"; clicked => { root.licenses-shown = false; } }
                 }
             }
-            if !root.notices-shown: VerticalLayout {
+            if !root.licenses-shown: VerticalLayout {
                 padding: 16px; spacing: 8px;
                 Text { text: "نصوص · Nosos"; font-size: 16px; font-weight: 600; horizontal-alignment: center; color: Tokens.ink; }
                 Text {
@@ -212,7 +237,7 @@ export component EditorWindow inherits Window {
                 AboutSlint {}
                 HorizontalLayout {
                     alignment: center; spacing: 8px;
-                    IconLabelButton { icon: NososIcons.spelling; label: view.ui-rtl ? "رخص قوائم الكلمات" : "Word list licenses"; clicked => { root.notices-shown = true; } }
+                    IconLabelButton { icon: AppIcons.info; label: view.ui-rtl ? "رخص المكونات الخارجية" : "Third-party licenses"; clicked => { root.licenses-shown = true; } }
                     IconButton { icon: AppIcons.close; text: view.ui-rtl ? "إغلاق" : "Close"; clicked => { about-popup.close(); view.focus-editor(); } }
                 }
             }

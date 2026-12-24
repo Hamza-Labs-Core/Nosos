@@ -107,7 +107,8 @@ export component ParagraphDialog inherits Rectangle {
             x: root.place(142px + i * 122px, self.width); y: 89px; width: 114px;
             label: root.ar ? ["مضاعف","على الأقل","بالضبط"][i] : ["Multiple","At least","Exactly"][i];
             enabled: root.open; chosen: root.form.rule == i;
-            clicked => { root.rule(i); }
+            // The value is what is typed next.
+            clicked => { root.rule(i); line.start(); }
         }
         Rectangle { x: 18px; y: 134px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
         Label { x: 18px; y: 144px; width: parent.width - 36px; height: 18px; text: root.ar ? "المسافة" : "Space"; font-weight: 600; }

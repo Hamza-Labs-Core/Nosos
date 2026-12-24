@@ -45,3 +45,42 @@ fn digits() {
     assert_eq!(a[0].glyphs[0].id, b[0].glyphs[0].id);
     assert_eq!(a[0].range, 0..3)
 }
+
+/// One line in Calibri's stand-in, with a gap after each letter.
+fn spaced(text: &str, gap: f32) -> Line {
+    let style = Style {
+        font: Font::resolve("Carlito", false, false),
+        size: 24.,
+        letter_spacing: gap,
+        ..Default::default()
+    };
+    let span = Span {
+        range: 0..text.len(),
+        style,
+    };
+    layout(text, &[span], Options::default()).unwrap().remove(0)
+}
+#[test]
+fn letters_with_a_gap_have_no_ligatures() {
+    common::setup();
+    let (plain, wide) = (spaced("titi", 0.), spaced("titi", 8.));
+    assert_eq!(plain.glyphs.len(), 2);
+    assert_eq!(wide.glyphs.len(), 4);
+    let gaps = wide.width - plain.width;
+    assert!((gaps - 32.).abs() < 3., "{gaps}");
+    // Arabic letters stay joined.
+    let shapes =
+        |gap| -> Vec<u16> { spaced("سلام", gap).glyphs.iter().map(|g| g.id).collect() };
+    assert_eq!(shapes(0.), shapes(8.));
+}
+#[test]
+fn a_gap_comes_after_the_marks_of_a_letter() {
+    common::setup();
+    for gap in [8., -2.] {
+        let (plain, wide) = (spaced("x\u{302}x", 0.), spaced("x\u{302}x", gap));
+        let x = |line: &Line, i: usize| line.glyphs[i].x - line.glyphs[0].x;
+        assert_eq!((plain.glyphs.len(), wide.glyphs.len()), (3, 3));
+        assert!((x(&plain, 1) - x(&wide, 1)).abs() < 0.01, "{gap}");
+        assert!((x(&wide, 2) - x(&plain, 2) - gap).abs() < 0.01, "{gap}");
+    }
+}

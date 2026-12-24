@@ -1110,6 +1110,8 @@ struct Pager<'a> {
     picture_area: f32,
     /// Floating drawings on this page that are not charged to it.
     moved: usize,
+    /// The last block that has its place on this page with a heading above it.
+    kept: Option<usize>,
     clipped: bool,
     behind: Vec<Item>,
     /// Shading and borders on this page, and the cell being filled: its sides
@@ -1856,6 +1858,7 @@ impl<'a> Pager<'a> {
         self.pictures = 0;
         self.picture_area = 0.;
         self.moved = 0;
+        self.kept = None;
         let page = self.pages.len();
         let which = if s.first && page == self.first_page + 1 {
             1
@@ -2362,13 +2365,28 @@ impl<'a> Pager<'a> {
         self.y += before;
         let widow = p.format.widow_control.unwrap_or(true);
         self.before_applied = true;
-        if p.format.keep || p.format.keep_lines {
+        let mut room = rows.iter().map(|r| r.h).sum::<f32>();
+        // One that is longer than a page is divided in any case.
+        if (p.format.keep || p.format.keep_lines) && room <= self.bottom - self.top {
             let before_keep = self.pages.len();
-            let mut room = rows.iter().map(|r| r.h).sum::<f32>();
-            if p.format.keep {
-                room += self.start_of_next(p, around, room)?
+            // Its place was found with that of a heading above it, where at
+            // least its start is on this page.
+            if self.kept.is_some() && self.kept >= self.block {
+                let start = rows.iter().take(1 + usize::from(widow));
+                self.room(start.map(|r| r.h).sum())?
             }
-            self.room(room)?;
+            if self.kept.is_none() || self.kept < self.block {
+                let mut kept = None;
+                if p.format.keep {
+                    let (more, last) = self.kept_after(p, room)?;
+                    (room, kept) = (room + more, last)
+                }
+                // At the top of a page there is no better place.
+                if para_top > self.top && self.pages.len() == before_keep {
+                    self.room(room)?
+                }
+                self.kept = kept
+            }
             if self.pages.len() != before_keep {
                 self.maybe_stop_at_clean_page()?;
             }
@@ -2458,40 +2476,61 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
-    /// The room the start of the paragraph after `p` takes, which has to be on
-    /// the page of `p`. `room` is what the lines of `p` take.
-    fn start_of_next(&mut self, p: &Paragraph, around: Around<'_>, room: f32) -> Result<f32> {
+    /// The room that what is kept with `p` takes under it, and the last block
+    /// this looked at. `room` is what the lines of `p` take. A heading, another
+    /// one under it and the start of the text after them are all on one page.
+    fn kept_after(&mut self, p: &Paragraph, room: f32) -> Result<(f32, Option<usize>)> {
         // A line of text and a little space, where nothing more is known.
         const LEAST: f32 = 26.;
+        let Some(first) = self.block else {
+            return Ok((LEAST, None));
+        };
+        let page = self.bottom - self.top;
         let spaces = self.spaces();
-        let Some((next, block)) = around[1].filter(|n| n.direct).zip(self.block) else {
-            return Ok(LEAST);
-        };
-        let format = &next.paragraph.format;
-        let left = self.bottom - self.y - room;
-        // The next one is shaped twice, so not where it surely fits.
-        if left < LEAST || format.page_break || left > 200. && !format.keep_lines {
-            return Ok(LEAST);
+        let end = section_at(self.doc, self.section_idx).1;
+        let (mut p, mut at, mut need, mut least) = (p, first, 0., None);
+        loop {
+            let around = self.neighbours(at);
+            let next = around[1].filter(|n| n.direct && at + 1 < end);
+            let Some(next) = next.filter(|n| !n.paragraph.format.page_break) else {
+                return Ok((need + LEAST, Some(at)));
+            };
+            let format = &next.paragraph.format;
+            let whole = format.keep || format.keep_lines;
+            // The next one is shaped twice, so not where it surely fits.
+            if !whole && self.bottom - self.y - room - need > 200. {
+                return Ok((need + LEAST, Some(at + 1)));
+            }
+            let this = Near {
+                paragraph: p,
+                direct: true,
+            };
+            let gap = spaces.below(p, around[1]) + spaces.above(next.paragraph, Some(this));
+            let fields = next.paragraph.runs.iter().any(|r| r.format.field.is_some());
+            self.block = Some(at + 1);
+            let rows = self.flow_body_cached(next.paragraph, fields);
+            self.block = Some(first);
+            let rows = rows?;
+            let all: f32 = rows.iter().map(|r| r.h).sum();
+            let start = 1 + usize::from(format.widow_control.unwrap_or(true));
+            let start: f32 = gap + rows.iter().take(start).map(|r| r.h).sum::<f32>();
+            let least = *least.get_or_insert(start);
+            if !whole || room + need + gap + all > page {
+                // One that ends the row, or is longer than a page, is divided
+                // after its start. A row that no page holds fills this one:
+                // only its first paragraph and the start of the next stay
+                // together.
+                let divided = (!format.keep || all > page) && room + need + start <= page;
+                let more = if divided { need + start } else { least };
+                return Ok((more, Some(at + 1)));
+            }
+            need += gap + all;
+            at += 1;
+            if !format.keep {
+                return Ok((need, Some(at)));
+            }
+            p = next.paragraph;
         }
-        let this = Near {
-            paragraph: p,
-            direct: true,
-        };
-        let gap = spaces.below(p, around[1]) + spaces.above(next.paragraph, Some(this));
-        let fields = next.paragraph.runs.iter().any(|r| r.format.field.is_some());
-        self.block = Some(block + 1);
-        let rows = self.flow_body_cached(next.paragraph, fields);
-        self.block = Some(block);
-        let rows = rows?;
-        let all: f32 = rows.iter().map(|r| r.h).sum();
-        // One that is longer than a page starts on this one all the same.
-        let start = if format.keep_lines && room + gap + all <= self.bottom - self.top {
-            all
-        } else {
-            let first = 1 + usize::from(format.widow_control.unwrap_or(true));
-            rows.iter().take(first).map(|r| r.h).sum()
-        };
-        Ok(LEAST.max(gap + start))
     }
     /// Shape what a cell holds into the rows it is drawn in. `pending` counts
     /// what the cells of one table row have waiting.
@@ -3098,18 +3137,25 @@ impl DocumentLayout {
                 self.para_cache = vec![None; doc.blocks.len()];
             }
         }
-        let mut dirty_block = change.start_block.saturating_sub(1);
-        // Where a paragraph is that is kept with the changed one depends on it.
-        if matches!(doc.blocks.get(dirty_block), Some(Block::Paragraph(p)) if p.format.keep) {
-            dirty_block = dirty_block.saturating_sub(1)
-        }
-        let resume_page = self
+        let dirty_block = change.start_block.saturating_sub(1);
+        let resume = |block: usize| {
+            let mut starts = self.page_starts.iter().enumerate().rev();
+            starts
+                .find(|(_, ps)| ps.clean_boundary && ps.block_idx <= block)
+                .map_or(0, |(i, _)| i)
+        };
+        let mut resume_page = resume(dirty_block);
+        // A page that starts with what is kept with the next paragraph may do so
+        // for the one that changed. What is kept together is on one page, so
+        // the page before does not.
+        let start = self
             .page_starts
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, ps)| ps.clean_boundary && ps.block_idx <= dirty_block)
-            .map_or(0, |(i, _)| i);
+            .get(resume_page)
+            .map_or(0, |ps| ps.block_idx);
+        if start > 0 && matches!(doc.blocks.get(start), Some(Block::Paragraph(p)) if p.format.keep)
+        {
+            resume_page = resume(start - 1)
+        }
 
         if resume_page == 0 && self.pages.is_empty() {
             self.reset_pages(None);
@@ -3361,6 +3407,7 @@ impl DocumentLayout {
             pictures: 0,
             picture_area: 0.,
             moved: 0,
+            kept: None,
             clipped: self.frontier.clipped,
             pending: vec![],
             behind: vec![],
