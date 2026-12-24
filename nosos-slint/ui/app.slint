@@ -16,8 +16,9 @@ import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
 import { FontRow } from "fonts.slint";
+import { StyleRow } from "styles.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+export { CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, StyleRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -136,6 +137,9 @@ export component EditorWindow inherits Window {
     in property <string> font-current <=> view.font-current;
     in property <string> font-size <=> view.font-size;
     in property <string> font-missing <=> view.font-missing;
+    in-out property <string> style-query <=> view.style-query;
+    in property <[StyleRow]> style-rows <=> view.style-rows;
+    in-out property <int> style-chosen <=> view.style-chosen;
     in property <[InkTile]> ink-tiles <=> view.ink-tiles;
     in property <int> ink-theme-rows <=> view.ink-theme-rows;
     in property <int> ink-rows <=> view.ink-rows;

@@ -817,12 +817,19 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("theme".into(), "".into());
             }
             view.set_choice(if dark { 1 } else { -1 });
-            for (panel, query) in [("fonts", ""), ("fonts", "sans"), ("colors", "")] {
+            for (panel, query) in [
+                ("fonts", ""),
+                ("fonts", "sans"),
+                ("styles", ""),
+                ("styles", "2"),
+                ("colors", ""),
+            ] {
                 ui.invoke_dispatch(panel.into(), "".into());
                 assert_eq!(ui.get_dialog(), panel, "{}", ui.get_notice());
                 if !query.is_empty() {
                     ui.set_font_query(query.into());
-                    ui.invoke_command("fonts-show".into(), "".into());
+                    ui.set_style_query(query.into());
+                    ui.invoke_command(format!("{panel}-show").into(), "".into());
                 }
                 CLOCK.set(CLOCK.get() + Duration::from_millis(400));
                 let found = if query.is_empty() { "" } else { "-found" };

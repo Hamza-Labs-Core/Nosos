@@ -43,6 +43,12 @@ impl EditSession {
         own.unwrap_or_else(Styles::new_document)
     }
 
+    /// Whether the style with a key of [`Styles::list`] is for paragraphs.
+    pub fn style_kind(&self, key: &str) -> Result<StyleKind> {
+        let (styles, id) = self.styles().find(key)?;
+        styles.kind(&id)
+    }
+
     /// Give the paragraphs of a selection a style of [`Styles::list`], by its
     /// key, or the selected text if it is one for text.
     pub fn apply_style(&mut self, range: DocRange, key: &str) -> Result<()> {

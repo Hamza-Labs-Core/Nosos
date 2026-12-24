@@ -197,7 +197,12 @@ impl Styles {
 
     /// The parsed styles, for [`Open::new`].
     pub(crate) fn tree(&self) -> Result<roxmltree::Document<'_>> {
-        xml(self.xml.as_bytes())
+        // A file may have none.
+        let own = match &*self.xml {
+            "" => "<styles/>",
+            own => own,
+        };
+        xml(own.as_bytes())
     }
     pub(crate) fn open<R>(&self, work: impl FnOnce(&mut Open<'_>) -> Result<R>) -> Result<R> {
         let tree = self.tree()?;
@@ -490,11 +495,6 @@ impl<'a> Open<'a> {
         Ok(f)
     }
 
-    /// Add what the properties of some text say themselves.
-    pub(crate) fn say(&self, own: Node<'_>, f: &mut Format) {
-        properties(own, f, &self.reader.theme)
-    }
-
     /// The style of the paragraph after one in the style `id`.
     pub(crate) fn next(&self, id: &str) -> Option<Arc<str>> {
         let own = value(*self.reader.styles.get(id)?, "next");
@@ -546,13 +546,13 @@ impl<'a> Open<'a> {
             .filter(|(_, r)| own_look(r))
             .map(|(i, _)| i)
             .collect();
-        let all: usize = own.iter().map(|i| p.runs[*i].text.len()).sum();
+        let all: usize = own.iter().map(|i| letters(&p.runs[*i])).sum();
         for part in &PARTS_OF_LOOK {
             let differs = |i: &&usize| !(part.same)(&p.runs[**i].format, &looks[**i]);
             let much: usize = own
                 .iter()
                 .filter(differs)
-                .map(|i| p.runs[*i].text.len())
+                .map(|i| letters(&p.runs[*i]))
                 .sum();
             if much * 2 > all {
                 for i in &own {
@@ -636,6 +636,11 @@ pub(crate) fn own_look(r: &Run) -> bool {
         && f.note.is_none()
         && f.symbol.is_none()
         && r.picture.is_none()
+}
+
+/// An Arabic letter counts as one, like a Latin one.
+fn letters(r: &Run) -> usize {
+    r.text.chars().count()
 }
 
 /// One thing that text can say of its look: the element of `w:rPr` that says

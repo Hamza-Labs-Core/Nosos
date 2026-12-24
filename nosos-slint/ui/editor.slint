@@ -18,6 +18,7 @@ import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
+import { StyleRow, StylePanel } from "styles.slint";
 import { InkTile, ColorPanel } from "colors.slint";
 
 export struct EditorState {
@@ -35,6 +36,8 @@ export struct EditorState {
     font-mixed: bool, size-mixed: bool,
     // The font shown in place of `font` when this computer does not have it.
     font-shown: string,
+    // The style of what is selected, or nothing when it has several.
+    style-name: string,
     // The line spacing is in points, not a number of lines.
     spacing-points: bool,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
@@ -270,6 +273,10 @@ export component DocumentEditor inherits Rectangle {
     in property <string> font-current;
     in property <string> font-size;
     in property <string> font-missing;
+    // The styles of the document.
+    in-out property <string> style-query <=> style-panel.query;
+    in property <[StyleRow]> style-rows;
+    in-out property <int> style-chosen <=> style-panel.chosen;
     in property <[InkTile]> ink-tiles;
     in property <int> ink-theme-rows;
     in property <int> ink-rows;
@@ -566,6 +573,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "fonts" { font-panel.start(); }
+        else if root.dialog == "styles" { style-panel.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
     }
     // Opens the command palette (Alt+Q).
@@ -604,13 +612,13 @@ export component DocumentEditor inherits Rectangle {
         { id: 9, ar: "مائل", en: "Italic", keys: "Ctrl+I" },
         { id: 10, ar: "تسطير", en: "Underline", keys: "Ctrl+U" },
         { id: 11, ar: "يتوسطه خط", en: "Strikethrough" },
-        { id: 12, ar: "نمط الفقرة: نص عادي", en: "Paragraph style: Body text" },
-        { id: 13, ar: "نمط الفقرة: عنوان 1", en: "Paragraph style: Heading 1" },
-        { id: 14, ar: "نمط الفقرة: عنوان 2", en: "Paragraph style: Heading 2" },
-        { id: 15, ar: "نمط الفقرة: عنوان 3", en: "Paragraph style: Heading 3" },
-        { id: 16, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4" },
-        { id: 17, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5" },
-        { id: 18, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6" },
+        { id: 12, ar: "نمط الفقرة: عادي", en: "Paragraph style: Normal", keys: "Ctrl+Alt+0" },
+        { id: 13, ar: "نمط الفقرة: عنوان 1", en: "Paragraph style: Heading 1", keys: "Ctrl+Alt+1" },
+        { id: 14, ar: "نمط الفقرة: عنوان 2", en: "Paragraph style: Heading 2", keys: "Ctrl+Alt+2" },
+        { id: 15, ar: "نمط الفقرة: عنوان 3", en: "Paragraph style: Heading 3", keys: "Ctrl+Alt+3" },
+        { id: 16, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4", keys: "Ctrl+Alt+4" },
+        { id: 17, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5", keys: "Ctrl+Alt+5" },
+        { id: 18, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6", keys: "Ctrl+Alt+6" },
         { id: 19, ar: "محاذاة إلى البداية", en: "Align start", keys: root.state.rtl ? "Ctrl+R" : "Ctrl+L" },
         { id: 20, ar: "توسيط", en: "Center", keys: "Ctrl+E" },
         { id: 21, ar: "محاذاة إلى النهاية", en: "Align end", keys: root.state.rtl ? "Ctrl+L" : "Ctrl+R" },
@@ -684,6 +692,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 89, ar: "لون النص…", en: "Text color…" },
         { id: 90, ar: "تكبير الخط نقطة واحدة", en: "Larger text by 1 pt", keys: "Ctrl+]" },
         { id: 91, ar: "تصغير الخط نقطة واحدة", en: "Smaller text by 1 pt", keys: "Ctrl+[" },
+        { id: 92, ar: "الأنماط…", en: "Styles…", keys: "Ctrl+Alt+Shift+S" },
+        { id: 93, ar: "مسح التنسيق", en: "Clear formatting" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -779,6 +789,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "colors", value: "" },
         { id: "larger", value: "" },
         { id: "smaller", value: "" },
+        { id: "styles", value: "" },
+        { id: "clear-format", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -955,13 +967,11 @@ export component DocumentEditor inherits Rectangle {
                     clicked => { root.dispatch(tool,""); }
                 }
                 Pick {
-                    before-open => { return !root.update-installing && root.flush-composition(); }
+                    before-open => { root.dispatch("styles",""); return false; }
                     p: root.p; rtl: root.ar; chip: true;
                     x: root.at(86px,self.width); y: 7px; width: 106px; height: 30px;
-                    choices: root.ar ? ["نص عادي","عنوان 1","عنوان 2","عنوان 3","عنوان 4","عنوان 5","عنوان 6"] :
-                        ["Body text","Heading 1","Heading 2","Heading 3","Heading 4","Heading 5","Heading 6"];
                     hint: root.ar ? "نمط الفقرة" : "Paragraph style";
-                    value: self.choices[root.state.heading]; picked(i,v) => { root.dispatch("heading",i + ""); }
+                    value: root.state.style-name == "" ? "—" : root.state.style-name;
                 }
                 IconButton {
                     x: root.at(202px,self.width); y: 8px; text: root.ar ? "يتوسطه خط" : "Strikethrough";
@@ -1197,7 +1207,9 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
                         else if ctrl {
                             let key = root.letter(e.text);
-                            if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
+                            if e.modifiers.alt && (key == "0" || key == "1" || key == "2" || key == "3" || key == "4" || key == "5" || key == "6") { root.dispatch("heading",key); }
+                            else if e.modifiers.alt && shift && key == "s" { root.dispatch("styles",""); }
+                            else if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
                             else if key == "y" { root.dispatch("redo",""); }
                             else if key == "s" { root.dispatch(shift ? "save-as" : "save",""); }
                             else if key == "b" { root.dispatch("bold",""); }
@@ -1739,7 +1751,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "colors"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1902,10 +1914,10 @@ export component DocumentEditor inherits Rectangle {
             cancel => { root.dispatch("cancel",""); }
         }
     }
-    // The panels of the font and of the colour, by the button that opens them.
+    // The panels of the font, the style and the colour, by the button that opens them.
     Rectangle {
         y: 40px; height: root.height - 40px;
-        visible: root.dialog == "fonts" || root.dialog == "colors";
+        visible: root.dialog == "fonts" || root.dialog == "styles" || root.dialog == "colors";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         font-panel := FontPanel {
             fonts: root.font-rows;
@@ -1920,6 +1932,18 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("fonts-show",""); }
             pick(name) => { root.dispatch("font-pick",name); }
             pick-size(size) => { root.dispatch("font-size",size); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+        style-panel := StylePanel {
+            styles: root.style-rows;
+            visible: root.dialog == "styles";
+            x: root.at(max(4px, min(86px, root.width - self.width - 4px)), self.width);
+            y: max(0px, min(update-banner.height + (root.more-open ? 86px : 42px), parent.height - self.height - 4px));
+            open: root.dialog == "styles" && !root.update-installing;
+            notice: root.notice;
+            show => { root.command("styles-show",""); }
+            pick(key) => { root.dispatch("style",key); }
+            clear => { root.dispatch("clear-format",""); }
             cancel => { root.dispatch("cancel",""); }
         }
         color-panel := ColorPanel {
