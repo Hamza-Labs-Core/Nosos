@@ -996,6 +996,8 @@ type Running = (usize, usize, u32, u32, Option<bool>, [u32; 2]);
 #[derive(Default)]
 struct RunningContent<'a> {
     dynamic: bool,
+    /// Whether any of its text is large. Asked once, not on every page.
+    large: bool,
     floats: Vec<&'a Paragraph>,
     anchored: Vec<&'a Paragraph>,
     inline: Vec<(&'a Graphic, f32)>,
@@ -1006,6 +1008,7 @@ impl<'a> RunningContent<'a> {
         let mut content = Self::default();
         for p in set {
             content.dynamic |= p.runs.iter().any(|r| r.format.field.is_some());
+            content.large = content.large || large(p);
             if content.floats.len() < PAGE_FLOATS
                 && p.runs
                     .iter()
@@ -1926,7 +1929,7 @@ impl<'a> Pager<'a> {
             };
             // Rows of large text are drawn for as long as they begin on the
             // page. The body then keeps a quarter of it.
-            let tall = set.iter().any(large);
+            let tall = content.large;
             let limit = if tall {
                 s.height
             } else {
@@ -2105,7 +2108,8 @@ impl<'a> Pager<'a> {
         }
         if lowest.is_none() {
             self.room(wanted + row.h + 8.)?;
-            while height + least(row) + 6. > self.bottom - self.y {
+            let own = least(row);
+            while height + own + 6. > self.bottom - self.y {
                 self.clipped = true;
                 let Some((last, _)) = content.pop() else {
                     return Ok(true);
