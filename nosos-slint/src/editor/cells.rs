@@ -92,7 +92,7 @@ impl EditorController {
         {
             pos.offset = pos.offset.saturating_sub(before[i]) + after[i]
         }
-        self.cursor.visual = None;
+        self.cursor.forget();
         Ok(())
     }
 

@@ -2,7 +2,7 @@
 //! Where the keys and the pointer bring the caret. The rules are the kit's, the
 //! same in every app; here they get the rows of the pages as they are drawn.
 use super::*;
-use maktab_kit::caret::{outer, row_edge, spot, step, step_word, toward, Rows, Spot};
+use maktab_kit::caret::{self, outer, step, step_word, toward, Rows, Spot};
 use nosos_text::Caret;
 use std::{borrow::Cow, cell::Cell};
 
@@ -61,8 +61,37 @@ impl<'a> Drawn<'a> {
                 at,
                 left: i.div_ceil(2),
             },
-            None => spot(self, row, at),
+            None => self.spot(row, at),
         }
+    }
+
+    /// Where the caret is drawn at a place, when no key brought it there:
+    /// beside the letter before it. The place after a picture that floats has
+    /// no letter at it, and an item without text has only its mark: there it
+    /// is the end of what comes before.
+    fn spot(&self, row: Row, at: usize) -> Spot<Row> {
+        let beside = |at: usize| {
+            let mut letters = (0..self.letters(row)).filter_map(|i| self.letter(row, i));
+            letters.any(|(a, b)| a == at || b == at)
+        };
+        if beside(at) {
+            return caret::spot(self, row, at);
+        }
+        let before = self.carets(row).iter().filter(|c| c.byte <= at);
+        let Some(near) = before.min_by_key(|c| at - c.byte) else {
+            return caret::spot(self, row, at);
+        };
+        if beside(near.byte) {
+            let near = caret::spot(self, row, near.byte);
+            return Spot { at, ..near };
+        }
+        self.at_x(row, at, near.x)
+    }
+
+    /// The start or the end of a row.
+    fn edge(&self, row: Row, end: bool) -> Spot<Row> {
+        let range = self.range(row);
+        self.spot(row, if end { range.end } else { range.start })
     }
 
     fn runs(&self, row: Row) -> &'a [nosos_core::Run] {
@@ -176,7 +205,7 @@ impl EditorController {
         let at = self.cursor.range.focus.offset;
         Some(match self.cursor.visual {
             Some((page, line, x)) if (page, line) == row => rows.at_x(row, at, x),
-            _ => spot(rows, row, at),
+            _ => rows.spot(row, at),
         })
     }
 
@@ -196,7 +225,7 @@ impl EditorController {
         let near = if at == caret.byte {
             rows.at_x(row, at, caret.x)
         } else {
-            spot(&rows, row, at)
+            rows.spot(row, at)
         };
         let near = outer(&rows, near);
         let x = rows.x(near);
@@ -206,7 +235,7 @@ impl EditorController {
     /// Bring the caret to the start or the end of a row.
     pub(super) fn go_to_edge(&mut self, row: Row, end: bool, extend: bool) -> Result<()> {
         let rows = Drawn::new(self, extend);
-        let to = row_edge(&rows, row, end);
+        let to = rows.edge(row, end);
         let x = rows.x(to);
         self.go(row.0, row.1, to.at, Some(x), extend)
     }
@@ -225,19 +254,22 @@ impl EditorController {
                 let row =
                     self.layout
                         .find_line_for_cursor(at.block, self.cursor.cell, at.offset)?;
-                Some(spot(&rows, row, at.offset))
+                Some(rows.spot(row, at.offset))
             });
         let (to, left_down) = match (cmd, chosen) {
-            ("home" | "end", _) => (row_edge(&rows, now.row, cmd == "end"), None),
+            ("home" | "end", _) => (rows.edge(now.row, cmd == "end"), None),
             ("line-left" | "line-right", _) => {
                 let end = (cmd == "line-left") == rows.starts_right(now.row);
-                (row_edge(&rows, now.row, end), None)
+                (rows.edge(now.row, end), None)
             }
             // Without Shift an arrow first ends the selection, on its side.
             ("left" | "right", Some(anchor)) => (toward(&rows, now, anchor, right), None),
             ("left" | "right", None) => step(&rows, now, right, left_down),
             _ => step_word(&rows, now, right, left_down),
         };
+        // The kit does not know where the mark of an item without text ends.
+        let empty = (0..rows.letters(to.row)).all(|i| rows.letter(to.row, i).is_none());
+        let to = if empty { rows.spot(to.row, to.at) } else { to };
         if to == now && (extend || self.cursor.range.is_collapsed()) {
             return Ok(());
         }
@@ -427,6 +459,87 @@ mod tests {
             e.move_cursor(key, false).unwrap();
             assert_eq!(place(&e), (0, at), "{key}");
             assert!(e.cursor.range.is_collapsed());
+        }
+    }
+
+    /// How far from the left the first caret with this place is.
+    fn x_of(e: &EditorController, byte: usize) -> f32 {
+        let src = e.body_line(e.current().unwrap()).unwrap();
+        let carets = &e.line(&src).line.carets;
+        carets.iter().find(|c| c.byte == byte).unwrap().x
+    }
+
+    /// What is typed there goes after the mark.
+    #[test]
+    fn the_caret_of_an_empty_item_is_after_its_mark() {
+        for rtl in [false, true] {
+            let mut e = pages(&[("", rtl), ("", rtl), ("I", rtl)]);
+            e.edit.set_list(0, 1, "bullet").unwrap();
+            e.layout = e.laid_out().unwrap();
+            let mark = e.marker_len(0);
+            assert!(mark > 0);
+            put(&mut e, 0, mark);
+            let x = x_of(&e, mark);
+            // The other side of the mark is where its paragraph starts.
+            assert_eq!(x < x_of(&e, 0), rtl);
+            assert_eq!(e.caret_x(), x);
+            for key in ["home", "end"] {
+                e.move_cursor(key, false).unwrap();
+                assert_eq!((place(&e), e.caret_x()), ((0, mark), x), "{key}");
+            }
+            let [on, back] = if rtl {
+                ["left", "right"]
+            } else {
+                ["right", "left"]
+            };
+            for (key, block) in [(on, 1), (on, 2), (back, 1), (back, 0)] {
+                e.move_cursor(key, false).unwrap();
+                assert_eq!(place(&e).0, block, "{key}");
+                if block < 2 {
+                    assert_eq!((place(&e).1, e.caret_x()), (mark, x), "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_that_floats_does_not_move_the_caret_by_a_letter() {
+        let run = |text: &str, picture| nosos_core::Run {
+            text: text.into(),
+            format: Default::default(),
+            picture,
+        };
+        let floats = nosos_core::Picture {
+            anchor: Some([60., 500.]),
+            width: 40.,
+            height: 20.,
+            ..Default::default()
+        };
+        let mut doc = EditSession::new_blank(false).document().clone();
+        doc.blocks = vec![Block::Paragraph(Box::new(Paragraph {
+            format: Default::default(),
+            runs: vec![
+                run("ab", None),
+                run("\u{fffc}", Some(floats)),
+                run("cd", None),
+            ],
+        }))];
+        let open = || EditorController::new(EditSession::from_document(doc.clone()), None).unwrap();
+        // After `c` is deleted, the caret is between `b` and `d`.
+        let mut e = open();
+        put(&mut e, 0, 6);
+        e.erase(true).unwrap();
+        e.layout = e.laid_out().unwrap();
+        assert_eq!(e.edit.paragraph_text(0).unwrap(), "ab\u{fffc}d");
+        assert_eq!(place(&e), (0, 5));
+        assert_eq!(e.caret_x(), x_of(&e, 2));
+        // An arrow ends the selection of the picture, beside its place.
+        for (key, at) in [("left", 2), ("right", 5)] {
+            let mut e = open();
+            put(&mut e, 0, 2);
+            e.cursor.range.focus.offset = 5;
+            e.move_cursor(key, false).unwrap();
+            assert_eq!((place(&e), e.caret_x()), ((0, at), x_of(&e, 2)), "{key}");
         }
     }
 
