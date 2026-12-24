@@ -103,7 +103,7 @@ impl EditSession {
             let listed = !matches!(&*para.format.list, "" | "0");
             lists.push(para.format.list.clone());
             let marker = marker_len(para);
-            cut_graphics(para, 0..marker, 0);
+            cut_graphics(para, 0..marker, 0, false);
             para.runs.retain(|r| !r.format.generated_marker);
             para.format.list = list.clone();
             if !listed || list.is_empty() {

@@ -2,7 +2,7 @@
 //! Where the keys and the pointer bring the caret. The rules are the kit's, the
 //! same in every app; here they get the rows of the pages as they are drawn.
 use super::*;
-use maktab_kit::caret::{self, outer, step, step_word, toward, Rows, Spot};
+use maktab_kit::caret::{self, outer, step, step_word, toward, word_beside, Rows, Spot};
 use nosos_text::Caret;
 use std::{borrow::Cow, cell::Cell};
 
@@ -197,7 +197,201 @@ fn cell_of(src: &BodyLine) -> Option<(usize, usize, usize)> {
     src.cell.map(|(r, c, p, _)| (r, c, p))
 }
 
+/// What a press that deletes takes, by letters or by words.
+pub(super) enum Taken {
+    Text(Range<usize>),
+    /// Something that is not text, or all the text of a field, which goes with
+    /// it or is left empty. The first press only selects this, as Word does with the mark
+    /// of a note, and the next one deletes it.
+    Whole(Range<usize>),
+}
+
+/// What a part of a paragraph is.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    /// Text, and the form field it is in.
+    Text(u32),
+    /// A picture that floats: it stands nowhere in the line.
+    Floats,
+    /// A picture in the line, the mark of a note, a page number and the like.
+    Object(u32),
+}
+
+fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
+    let mut parts: Vec<(Range<usize>, Part)> = vec![];
+    let mut end = 0;
+    for run in paragraph.runs.iter().filter(|run| !run.text.is_empty()) {
+        let f = &run.format;
+        let start = end;
+        end += run.text.len();
+        let part = match &run.picture {
+            Some(picture) if picture.anchor.is_some() => Part::Floats,
+            Some(_) => Part::Object(f.object),
+            None if f.object != 0
+                || f.note.is_some()
+                || f.field.is_some()
+                || f.field_continuation =>
+            {
+                Part::Object(f.object)
+            }
+            None => Part::Text(f.control),
+        };
+        // An object without a number is one of its own.
+        let goes_on = part != Part::Object(0) || f.field_continuation;
+        match parts.last_mut() {
+            Some((range, last)) if *last == part && goes_on => range.end = end,
+            _ => parts.push((start..end, part)),
+        }
+    }
+    parts
+}
+
+/// Whether a form field or a complex field goes with this part of a paragraph:
+/// all that is left of its text is there. Of a complex field only the text of
+/// the file counts. Text that was deleted in review stays, and the field with
+/// it. A form field stays in the file, but without text there is nothing left
+/// of it on the page.
+fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
+    let mut end = 0;
+    let mut forms: Vec<(u32, bool)> = vec![];
+    let mut complex: Vec<(u32, bool)> = vec![];
+    for run in &paragraph.runs {
+        let start = end;
+        end += run.text.len();
+        if run.text.is_empty() {
+            continue;
+        }
+        let stays = run.format.change == Some(nosos_core::Change::Deletion);
+        let goes = part.start <= start && end <= part.end && !stays;
+        let f = &run.format;
+        for (fields, number) in [(&mut forms, f.control), (&mut complex, f.complex_field)] {
+            match fields.iter_mut().find(|field| field.0 == number) {
+                Some(field) => field.1 &= goes,
+                None if number != 0 => fields.push((number, goes)),
+                None => {}
+            }
+        }
+    }
+    forms.iter().chain(&complex).any(|field| field.1)
+}
+
+fn taken_from(paragraph: &Paragraph, part: Range<usize>) -> Taken {
+    if takes_a_field(paragraph, &part) {
+        Taken::Whole(part)
+    } else {
+        Taken::Text(part)
+    }
+}
+
+/// A drawn sign that stands for a thing, as a word does.
+fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}')
+}
+
+/// How far a press that deletes by words goes in a text from `at`, by the rules
+/// of the kit's text boxes. There is text on that side.
+fn word_from(text: &str, at: usize, back: bool, rtl: bool) -> usize {
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    // The break between two lines goes by itself.
+    if back && at == start {
+        return start.saturating_sub(1);
+    }
+    if !back && at == end {
+        return text.len().min(end + 1);
+    }
+    let (line, from) = (&text[start..end], at - start);
+    let far = if back { 0 } else { line.len() };
+    let to = if cfg!(target_vendor = "apple") {
+        // To the far side of the word. In a text box Slint does this. An emoji
+        // goes by itself, and other signs go with the word they stand at.
+        let mut words = line
+            .split_word_bound_indices()
+            .filter(|(_, w)| w.chars().any(|c| c.is_alphanumeric() || is_emoji(c)))
+            .map(|(i, w)| (i, i + w.len()));
+        if back {
+            words.rfind(|word| word.0 < from).map(|word| word.0)
+        } else {
+            words.find(|word| word.1 > from).map(|word| word.1)
+        }
+    } else {
+        // The kit tells the direction of a line by its first letter. A
+        // paragraph has its own, which a mark in front of the line tells.
+        let way = if rtl { "\u{200f} " } else { "\u{200e} " };
+        let to = word_beside(&format!("{way}{line}"), way.len() + from, !back);
+        to.map(|to| to.saturating_sub(way.len()))
+    };
+    start + to.unwrap_or(far)
+}
+
 impl EditorController {
+    /// What Ctrl with Backspace, or with Delete when it is not `back`, takes
+    /// beside the caret. It stops at what is not text and at the edges of a
+    /// form field. None at the start and the end of the paragraph.
+    pub(super) fn word_to_delete(&self, back: bool) -> Result<Option<Taken>> {
+        let focus = self.cursor.range.focus;
+        let first = self.marker_at(focus.block, self.cursor.cell);
+        let row = self.current().and_then(|row| self.body_line(row));
+        let rtl = row.is_some_and(|src| self.line(&src).line.rtl);
+        let text = self.text()?;
+        let paragraph = self.paragraph()?;
+        let parts = parts(paragraph);
+        let mut at = focus.offset.max(first);
+        loop {
+            let beside = parts.iter().find(|(range, _)| {
+                if back {
+                    at > first && range.start < at && at <= range.end
+                } else {
+                    range.contains(&at)
+                }
+            });
+            let Some((range, part)) = beside else {
+                return Ok(None);
+            };
+            let range = range.start.max(first)..range.end;
+            match part {
+                Part::Floats => at = if back { range.start } else { range.end },
+                Part::Object(_) => return Ok(Some(Taken::Whole(range))),
+                Part::Text(_) => {
+                    let words = text.get(range.clone()).ok_or("invalid selection")?;
+                    let to = range.start + word_from(words, at - range.start, back, rtl);
+                    let taken = at.min(to)..at.max(to);
+                    return Ok(Some(taken_from(paragraph, taken)));
+                }
+            }
+        }
+    }
+
+    /// What a press that deletes this letter takes. A picture, a page number or
+    /// the mark of a note is seen to go. That a field goes with its last letter,
+    /// or a form field is left empty, is not.
+    pub(super) fn letter_taken(&self, letter: Range<usize>) -> Result<Taken> {
+        let paragraph = self.paragraph()?;
+        let is_text = parts(paragraph)
+            .iter()
+            .any(|(range, part)| matches!(part, Part::Text(_)) && range.contains(&letter.start));
+        Ok(if is_text {
+            taken_from(paragraph, letter)
+        } else {
+            Taken::Text(letter)
+        })
+    }
+
+    /// Select a part of the paragraph the caret is in.
+    pub(super) fn choose_whole(&mut self, range: Range<usize>) {
+        let block = self.cursor.range.focus.block;
+        let [start, end] = [range.start, range.end].map(|at| DocPos::new(block, at));
+        self.cursor = Cursor {
+            range: DocRange::new(start, end),
+            cell: self.cursor.cell,
+            whole: Some(DocRange::new(start, end)),
+            ..Cursor::default()
+        };
+        self.viewed = None;
+        self.typing = None;
+        self.edit.break_typing_coalesce();
+    }
+
     /// Where the caret is drawn: where a key or the pointer left it, or else
     /// beside the letter before it.
     fn stand(&self, rows: &Drawn) -> Option<Spot<Row>> {
@@ -413,6 +607,60 @@ mod tests {
     }
 
     #[test]
+    fn a_press_deletes_to_where_a_word_starts() {
+        let mac = cfg!(target_vendor = "apple");
+        // A text, whether it is read from the right, whether Backspace is
+        // pressed at its end or Delete at its start, and what each press
+        // leaves, here and on a Mac.
+        type Case = (
+            &'static str,
+            bool,
+            bool,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            ("Port of Suez", false, true, &["Port of ", "Port ", ""], &["Port of ", "Port ", ""]),
+            ("one, two", false, true, &["one, ", "one", ""], &["one, ", ""]),
+            ("one, two", false, false, &[", two", "two", ""], &[", two", ""]),
+            ("cost 1,250.50 SAR", false, true, &["cost 1,250.50 ", "cost ", ""], &["cost 1,250.50 ", "cost ", ""]),
+            ("كَتَبَ الدَّرْسَ", true, true, &["كَتَبَ ", ""], &["كَتَبَ ", ""]),
+            ("كَتَبَ الدَّرْسَ", true, false, &["الدَّرْسَ", ""], &[" الدَّرْسَ", ""]),
+            ("ميناء Port 12 بحر", true, true, &["ميناء Port 12 ", "ميناء Port ", "ميناء ", ""], &["ميناء Port 12 ", "ميناء Port ", "ميناء ", ""]),
+            ("في 12/05/2026", true, true, &["في ", ""], &["في 12/05/", "في 12/", "في ", ""]),
+            ("+966 رقم", true, false, &["رقم", ""], &[" رقم", ""]),
+            ("ربح 50%", true, false, &["50%", ""], &[" 50%", "%", ""]),
+            ("hi 😀", false, true, &["hi ", ""], &["hi ", ""]),
+            ("😀 hi", false, false, &["hi", ""], &[" hi", ""]),
+        ];
+        for (text, rtl, back, here, on_a_mac) in cases {
+            let mut e = pages(&[(text, *rtl)]);
+            put(&mut e, 0, if *back { text.len() } else { 0 });
+            let left = if mac { on_a_mac } else { here };
+            for (i, left) in left.iter().enumerate() {
+                e.transact(|e| e.erase(*back, true)).unwrap();
+                let now = e.edit.paragraph_text(0).unwrap();
+                assert_eq!(now, *left, "press {i} in {text}");
+                assert_eq!(place(&e).1, if *back { now.len() } else { 0 });
+            }
+            // Each press is one step to undo.
+            for left in left.iter().rev().skip(1).chain([text]) {
+                assert!(e.edit.undo());
+                assert_eq!(e.edit.paragraph_text(0).unwrap(), *left, "undo in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_break_goes_by_itself() {
+        assert_eq!(word_from("one\ntwo", 4, true, false), 3);
+        assert_eq!(word_from("one\ntwo", 3, false, false), 4);
+        assert_eq!(word_from("one\ntwo", 7, true, false), 4);
+        assert_eq!(word_from("one\ntwo", 0, false, false), 3);
+    }
+
+    #[test]
     fn home_and_end_go_to_the_edges_of_the_line() {
         for (word, rtl) in [("ميناء ", true), ("port ", false)] {
             let text = word.repeat(80);
@@ -534,7 +782,7 @@ mod tests {
         // After `c` is deleted, the caret is between `b` and `d`.
         let mut e = open();
         put(&mut e, 0, 6);
-        e.erase(true).unwrap();
+        e.erase(true, false).unwrap();
         e.layout = e.laid_out().unwrap();
         assert_eq!(e.edit.paragraph_text(0).unwrap(), "ab\u{fffc}d");
         assert_eq!(place(&e), (0, 5));

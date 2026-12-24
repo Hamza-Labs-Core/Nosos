@@ -162,6 +162,23 @@ impl EditSession {
         value: &str,
         format: Option<&Format>,
     ) -> Result<usize> {
+        self.write_in_cell(at, part, value, format, false)
+    }
+
+    /// Delete words of a paragraph of a cell that nobody selected. A drawing
+    /// between them stays, at the place where they were.
+    pub fn delete_cell_words(&mut self, at: ParagraphAt, part: Range<usize>) -> Result<usize> {
+        self.write_in_cell(at, part, "", None, true)
+    }
+
+    fn write_in_cell(
+        &mut self,
+        at: ParagraphAt,
+        part: Range<usize>,
+        value: &str,
+        format: Option<&Format>,
+        keep_drawings: bool,
+    ) -> Result<usize> {
         self.ensure_editable()?;
         if value.contains(['\n', '\r']) {
             return Err("use one line per cell");
@@ -206,7 +223,7 @@ impl EditSession {
             format: old.format.clone(),
             runs: left,
         };
-        cut_graphics(&mut para, start..end, kept_bytes);
+        cut_graphics(&mut para, start..end, kept_bytes, keep_drawings);
         if !value.is_empty() {
             shift_graphics(&mut para, start, value.len());
             let left = &para.runs;

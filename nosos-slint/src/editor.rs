@@ -51,6 +51,7 @@ mod spelling;
 mod styles;
 mod symbols;
 use super::matching::Query;
+use caret::Taken;
 
 /// How often unsaved work is copied for recovery, when it changed.
 const COPY_EVERY: Duration = Duration::from_secs(10);
@@ -175,6 +176,9 @@ struct Cursor {
     left_down: Option<bool>,
     // How far from the left of the page the up and down arrows go on.
     across: Option<f32>,
+    // The range that Backspace or Delete selected, to delete it with the next
+    // press.
+    whole: Option<DocRange>,
 }
 
 impl Cursor {
@@ -282,6 +286,8 @@ pub struct EditorController {
     recent_folder: Option<PathBuf>,
     /// The files opened last, in every window of the app.
     recent: Shown,
+    /// Files that were chosen and wait for the open dialog to close.
+    late: Vec<PathBuf>,
 }
 
 /// What the page on screen was drawn from: the revision, the page, the zoom,
@@ -803,6 +809,7 @@ impl EditorController {
             desktop: Desktop::default(),
             recent_folder: None,
             recent: Shown::default(),
+            late: vec![],
         };
         if let Some((page, line)) = first {
             editor.go(page, line, 0, None, false)?;
@@ -1876,6 +1883,8 @@ impl EditorController {
                 return Ok(());
             }
         };
+        // This one goes before a file that still waits.
+        self.late.clear();
         self.go_on_with(next);
         self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
         self.only_own_offers();
@@ -1906,6 +1915,7 @@ impl EditorController {
             online: self.online.take(),
             recent_folder: self.recent_folder.take(),
             recent: std::mem::take(&mut self.recent),
+            late: std::mem::take(&mut self.late),
             flow: self.flow.turned(),
             ..next
         };
@@ -1971,10 +1981,44 @@ impl EditorController {
         });
     }
 
-    /// Open every one of these documents. What went wrong with the first that
-    /// did not open is told.
+    /// Open every one of these documents. The answer of a slow drive can come
+    /// while a dialog is open: what is typed in it stays, and the documents
+    /// open once it is closed.
     fn open_files(shared: &Rc<RefCell<Self>>, ui: &EditorWindow, paths: Vec<PathBuf>) {
-        let mut editor = shared.borrow_mut();
+        let waits = {
+            let mut editor = shared.borrow_mut();
+            !std::mem::replace(&mut editor.late, paths).is_empty()
+        };
+        if !waits {
+            Self::open_late(&Rc::downgrade(shared), ui);
+        }
+    }
+
+    /// What went wrong with the first document that did not open is told.
+    fn open_late(shared: &Weak<RefCell<Self>>, ui: &EditorWindow) {
+        let Some(editor) = shared.upgrade() else {
+            return;
+        };
+        // A new document can have ended the wait.
+        if editor.try_borrow().is_ok_and(|e| e.late.is_empty()) {
+            return;
+        }
+        let missing = ui.global::<crate::RecentFiles>().get_missing();
+        let free = ui.get_dialog().is_empty() && missing.is_empty();
+        if !free && !ui.window().is_visible() {
+            // The answer to the dialog closed the window.
+            return;
+        }
+        // Letters that are still being composed belong to this document.
+        if !free || !ui.invoke_flush_composition() {
+            Self::again(shared, ui, Self::open_late);
+            return;
+        }
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            Self::again(shared, ui, Self::open_late);
+            return;
+        };
+        let paths = std::mem::take(&mut editor.late);
         if editor.is_update_installing(ui) {
             return;
         }
@@ -2772,25 +2816,14 @@ impl EditorController {
         Ok(())
     }
 
-    fn erase(&mut self, back: bool) -> Result<()> {
-        if self.has_picture() {
-            return self.remove_picture();
-        }
-        let range = self.cursor.range;
-        if !range.is_collapsed() {
-            return self.replace(range, "");
-        }
-        let pos = range.focus;
-        if back {
-            let marker = self.marker_at(pos.block, self.cursor.cell);
-            if marker > 0 && pos.offset <= marker {
-                return self.make_list("");
-            }
-        }
+    /// The letter before the caret, or the one after it. A picture that floats
+    /// on the page stands nowhere in the line, so deleting the letter beside
+    /// its place does not take it.
+    fn letter_to_delete(&self, back: bool) -> Result<Option<Range<usize>>> {
         let text = self.text()?;
-        let mut from = pos.offset;
+        let mut from = self.cursor.range.focus.offset;
         loop {
-            let offset = if back {
+            let to = if back {
                 text.grapheme_indices(true)
                     .rev()
                     .find(|(i, _)| *i < from)
@@ -2801,23 +2834,75 @@ impl EditorController {
                     .chain([text.len()])
                     .find(|i| *i > from)
             };
-            let Some(offset) = offset else { break };
-            // A picture that floats on the page stands nowhere in the line, so
-            // deleting the letter beside its place does not take it.
-            if self.floats(from.min(offset))? {
-                from = offset;
-                continue;
+            let Some(to) = to else { return Ok(None) };
+            if !self.floats(from.min(to))? {
+                return Ok(Some(from.min(to)..from.max(to)));
             }
-            let range = DocRange::new(DocPos::new(pos.block, from), DocPos::new(pos.block, offset));
+            from = to;
+        }
+    }
+
+    /// Delete this range. With `words` the user did not select it, so a drawing
+    /// that stands somewhere in it stays.
+    fn take_out(&mut self, range: DocRange, back: bool, words: bool) -> Result<()> {
+        let (start, end) = range.ordered();
+        let text = self.text().ok();
+        if words {
+            let next = match self.cursor.cell {
+                Some(_) => {
+                    let at = (start.block, self.cursor.cell);
+                    let part = start.offset..end.offset;
+                    DocPos::new(start.block, self.edit.delete_cell_words(at, part)?)
+                }
+                None => self.edit.delete_words(range)?,
+            };
+            self.cursor.range = DocRange::collapsed(next);
+        } else {
             self.replace(range, "")?;
-            if self.text()? == text {
-                // Text deleted in review stays, marked as deleted: step over it.
-                self.cursor = Cursor {
-                    cell: self.cursor.cell,
-                    ..Cursor::at(DocPos::new(pos.block, offset))
-                };
+        }
+        if start.block == end.block && text.is_some() && self.text().ok() == text {
+            // What was deleted in review stays, marked as deleted: step over it.
+            self.cursor = Cursor {
+                cell: self.cursor.cell,
+                ..Cursor::at(if back { start } else { end })
+            };
+        }
+        Ok(())
+    }
+
+    /// Delete what is selected, or else the letter before the caret or after
+    /// it, or up to where a word starts.
+    fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
+        if self.has_picture() {
+            return self.remove_picture();
+        }
+        let range = self.cursor.range;
+        if !range.is_collapsed() {
+            return self.take_out(range, back, self.cursor.whole == Some(range));
+        }
+        let pos = range.focus;
+        if back {
+            let marker = self.marker_at(pos.block, self.cursor.cell);
+            if marker > 0 && pos.offset <= marker {
+                return self.make_list("");
             }
-            return Ok(());
+        }
+        let taken = if by_word {
+            self.word_to_delete(back)?
+        } else {
+            let letter = self.letter_to_delete(back)?;
+            letter.map(|letter| self.letter_taken(letter)).transpose()?
+        };
+        match taken {
+            Some(Taken::Whole(range)) => {
+                self.choose_whole(range);
+                return Ok(());
+            }
+            Some(Taken::Text(range)) => {
+                let [start, end] = [range.start, range.end].map(|at| DocPos::new(pos.block, at));
+                return self.take_out(DocRange::new(start, end), back, by_word);
+            }
+            None => {}
         }
         if self.cursor.cell.is_none() {
             let block = pos.block + usize::from(!back);
@@ -3375,6 +3460,9 @@ impl EditorController {
                 if !(self.desktop.window)(None) {
                     return Err(NO_WINDOW);
                 }
+                // The user went on: a file on a slow drive is not wanted now.
+                self.late.clear();
+                self.recent.stop();
             }
             "discard" => {
                 if let Some(recovery) = &mut self.recovery {
@@ -3460,7 +3548,14 @@ impl EditorController {
                 self.cursor = Cursor::at(next);
                 self.typing = look;
             }
-            "backspace" | "delete" => self.erase(cmd == "backspace")?,
+            "backspace" | "delete" => {
+                // What a press selected goes with the next one, not while the
+                // key is held.
+                let is_held = arg.ends_with("held");
+                if !is_held || self.cursor.whole != Some(range) {
+                    self.erase(cmd == "backspace", arg.starts_with("word"))?
+                }
+            }
             "table" => {
                 let block = self.edit.insert_table(pos.block, 2, 2)?;
                 // There is always a place to go on after it, as in Word.

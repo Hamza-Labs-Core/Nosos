@@ -162,7 +162,7 @@ or more.
 
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
-| Move and select with the keyboard | Arrows, Ctrl+arrows, Home, End, Page Up and Page Down, with Shift for some | Home and End go to the ends of the paragraph, not of the line. Ctrl+Home, Ctrl+End, Ctrl+Backspace | High | S | T `ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right` (arrows); the rest R |
+| Move and select with the keyboard | Arrows, Ctrl+arrows, Home, End, Page Up and Page Down, with Shift for some. Ctrl+Backspace and Ctrl+Delete delete a word | Home and End go to the ends of the paragraph, not of the line. Ctrl+Home, Ctrl+End | High | S | T `ltr_paragraph_with_wrapped_arabic_does_not_skip_lines_on_right` (arrows), `the_keys_delete_a_word_and_alone_a_letter`; the rest R |
 | Select with the mouse | Drag | Double click for a word, three for a paragraph, Shift+click, scrolling while dragging | High | S | R |
 | Menu on right click | Nothing | Cut, copy, paste, links, spelling, rows and columns, by what is under the pointer | High | M | R |
 | Find any command by name | Alt+Q, in both languages | None | Low | S | T titlebar tests |
