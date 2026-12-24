@@ -687,6 +687,9 @@ fn write_para_xml(
     }
     if f.keep {
         ppr.push_str("<w:keepNext/>");
+    } else if f.heading > 0 && f.heading <= 6 {
+        // The style asks for it.
+        ppr.push_str("<w:keepNext w:val=\"0\"/>");
     }
     if f.keep_lines {
         ppr.push_str("<w:keepLines/>");

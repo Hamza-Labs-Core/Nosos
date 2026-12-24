@@ -2488,7 +2488,7 @@ impl<'a> Pager<'a> {
         let page = self.bottom - self.top;
         let spaces = self.spaces();
         let end = section_at(self.doc, self.section_idx).1;
-        let (mut p, mut at, mut need) = (p, first, 0.);
+        let (mut p, mut at, mut need, mut least) = (p, first, 0., None);
         loop {
             let around = self.neighbours(at);
             let next = around[1].filter(|n| n.direct && at + 1 < end);
@@ -2512,11 +2512,17 @@ impl<'a> Pager<'a> {
             self.block = Some(first);
             let rows = rows?;
             let all: f32 = rows.iter().map(|r| r.h).sum();
-            // No page has room for all of it, so it is divided after its start.
+            let start = 1 + usize::from(format.widow_control.unwrap_or(true));
+            let start: f32 = gap + rows.iter().take(start).map(|r| r.h).sum::<f32>();
+            let least = *least.get_or_insert(start);
             if !whole || room + need + gap + all > page {
-                let start = 1 + usize::from(format.widow_control.unwrap_or(true));
-                let start: f32 = rows.iter().take(start).map(|r| r.h).sum();
-                return Ok((need + gap + start, Some(at + 1)));
+                // One that ends the row, or is longer than a page, is divided
+                // after its start. A row that no page holds fills this one:
+                // only its first paragraph and the start of the next stay
+                // together.
+                let divided = (!format.keep || all > page) && room + need + start <= page;
+                let more = if divided { need + start } else { least };
+                return Ok((more, Some(at + 1)));
             }
             need += gap + all;
             at += 1;

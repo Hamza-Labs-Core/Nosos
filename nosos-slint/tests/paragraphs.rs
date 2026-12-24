@@ -347,6 +347,22 @@ fn a_new_heading_is_kept_with_the_next_paragraph() {
     }
 }
 
+/// The style of a heading in a new document asks for it too.
+#[test]
+fn a_heading_of_a_new_document_says_whether_it_is_kept() {
+    for keep in [true, false] {
+        let (ui, editor) = show(EditSession::new_blank(false), false);
+        send(&ui, "text", "one");
+        send(&ui, "heading", "2");
+        if !keep {
+            set(&ui, |form| form.next = 0);
+        }
+        let (doc, xml) = saved(&editor, &format!("new-heading-{keep}"));
+        let f = formats(&doc)[0];
+        assert_eq!((f.heading, f.keep), (2, keep), "{xml}");
+    }
+}
+
 #[test]
 fn a_cell_has_spacing_but_no_page_choices() {
     let (ui, editor) = show(EditSession::new_blank(false), false);

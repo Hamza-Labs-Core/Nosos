@@ -91,6 +91,10 @@ fn headings_in_a_row_stay_with_the_text_under_them() {
     // Where all of it is kept with the next, pages are full all the same.
     let all = pages(&[(NEXT, 1); 25]);
     assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [10, 10, 5]);
+    // Also the page on which they start.
+    let mut all = vec![("", 5)];
+    all.resize(26, (NEXT, 1));
+    assert_eq!(pages(&all)[0].len(), 10);
 }
 
 #[test]
