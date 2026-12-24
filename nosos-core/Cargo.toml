@@ -16,3 +16,6 @@ roxmltree="0.21"
 zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
 
 quick-xml="0.41"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys={version="0.61",features=["Win32_Storage_FileSystem"]}
