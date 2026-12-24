@@ -254,6 +254,10 @@ impl ParaFormatPatch {
             f.align = Arc::clone(align);
         }
         if let Some(h) = self.heading {
+            // A heading stays with the text under it, as its style says.
+            if f.heading != h.min(6) {
+                f.keep = h > 0
+            }
             f.heading = h.min(6);
         }
         if let Some(ref list) = self.list {

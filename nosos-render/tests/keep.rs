@@ -71,6 +71,29 @@ fn a_heading_does_not_stand_alone_at_the_end_of_a_page() {
 }
 
 #[test]
+fn a_heading_stays_with_a_paragraph_that_no_page_has_room_for() {
+    // With "keep lines together", and with only "keep with next".
+    for long in [LINES, NEXT] {
+        let split = pages(&[("", 5), (NEXT, 1), (long, 24), ("", 1)]);
+        assert_eq!(split[0], [0, 0, 0, 0, 0, 1, 2, 2, 2, 2]);
+    }
+    // This one fits on a page, but not with its heading.
+    let split = pages(&[("", 3), (NEXT, 1), (LINES, 10)]);
+    assert_eq!(split, [vec![0, 0, 0, 1, 2, 2, 2, 2, 2, 2], vec![2; 4]]);
+}
+
+#[test]
+fn headings_in_a_row_stay_with_the_text_under_them() {
+    let kept = pages(&[("", 7), (NEXT, 1), (NEXT, 1), ("", 4)]);
+    assert_eq!(kept, [vec![0; 7], vec![1, 2, 3, 3, 3, 3]]);
+    let kept = pages(&[("", 7), (NEXT, 1), (NEXT, 1), ("", 1)]);
+    assert_eq!(kept, [[0, 0, 0, 0, 0, 0, 0, 1, 2, 3]]);
+    // Where all of it is kept with the next, pages are full all the same.
+    let all = pages(&[(NEXT, 1); 25]);
+    assert_eq!(all.iter().map(Vec::len).collect::<Vec<_>>(), [10, 10, 5]);
+}
+
+#[test]
 fn the_lines_of_a_paragraph_stay_together() {
     assert_eq!(pages(&[("", 7), ("", 6)])[0].len(), 10);
     assert_eq!(pages(&[("", 7), (LINES, 6)]), [vec![0; 7], vec![1; 6]]);
@@ -85,7 +108,17 @@ fn the_lines_of_a_paragraph_stay_together() {
 
 #[test]
 fn an_edit_moves_what_is_kept_as_a_layout_from_the_start_does() {
-    let kinds = [("", 3), (NEXT, 1), (NEXT, 1), ("", 4), (LINES, 5), ("", 1)];
+    follow([("", 3), (NEXT, 1), (NEXT, 1), ("", 4), (LINES, 5), ("", 1)]);
+    follow([
+        (NEXT, 1),
+        (NEXT, 2),
+        (NEXT, 1),
+        (NEXT, 4),
+        (LINES, 9),
+        ("", 2),
+    ]);
+}
+fn follow(kinds: [(&str, usize); 6]) {
     let all: Vec<_> = (0..90).map(|i| kinds[i % 6]).collect();
     let mut edit = EditSession::open(&docx(&all)).unwrap();
     let mut live = engine(&edit);
