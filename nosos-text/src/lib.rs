@@ -453,6 +453,7 @@ type PlanKey = (
     Option<&'static str>,
     usize,
     usize,
+    bool,
 );
 thread_local! {
     /// Process-stable shaping plans reused across paragraphs on the current thread.
@@ -463,6 +464,7 @@ fn shape_with_cached_plan(
     rtl: bool,
     language: Option<&'static str>,
     features: &'static [Feature],
+    apart: bool,
     face: &'static Face<'static>,
     buf: UnicodeBuffer,
 ) -> rustybuzz::GlyphBuffer {
@@ -477,6 +479,7 @@ fn shape_with_cached_plan(
             features.as_ptr() as usize
         },
         features.len(),
+        apart,
     );
     SHAPE_PLANS.with(|cell| {
         let mut plans = cell.borrow_mut();
@@ -484,12 +487,20 @@ fn shape_with_cached_plan(
             plans.clear();
         }
         let plan = plans.entry(key).or_insert_with(|| {
+            let mut all = features.to_vec();
+            if apart {
+                // One glyph for "ti" has no room inside for a gap.
+                all.extend(
+                    [b"liga", b"clig"]
+                        .map(|tag| Feature::new(ttf_parser::Tag::from_bytes(tag), 0, ..)),
+                );
+            }
             ShapePlan::new(
                 face,
                 buf.direction(),
                 Some(buf.script()),
                 buf.language().as_ref(),
-                features,
+                &all,
             )
         });
         rustybuzz::shape_with_plan(face, plan, buf)
@@ -514,6 +525,19 @@ impl Paragraph<'_> {
     /// The language of one unit: its own span's, else the paragraph's.
     fn language(&self, u: &Unit) -> Option<&'static str> {
         u.style.language.or(self.options.language)
+    }
+    /// The room added after each letter of this unit.
+    fn gap(&self, u: &Unit) -> f32 {
+        self.options.letter_spacing + u.style.letter_spacing
+    }
+    /// Whether both can be shaped as one. Letters with a gap have no
+    /// ligatures. Arabic ones stay joined.
+    fn same_gap(&self, a: &Unit, b: &Unit) -> bool {
+        let joins = |u: &Unit| {
+            let letter = self.text[u.start..u.end].chars().next();
+            letter.is_some_and(|c| get_joining_type(c) != NonJoining)
+        };
+        (self.gap(a) == 0.) == (self.gap(b) == 0.) || joins(a) && joins(b)
     }
     fn shape(&self, range: Range<usize>, stretch: &HashSet<usize>, hyphen: bool) -> Line {
         let mut resolved = self.units[range].to_vec();
@@ -556,6 +580,7 @@ impl Paragraph<'_> {
                 && u.font == units[i - 1].font
                 && u.style.level_with(&units[i - 1].style)
                 && u.scale == units[i - 1].scale
+                && self.same_gap(u, &units[i - 1])
                 && self.language(u) == self.language(&units[i - 1])
                 && u.style.object_width == 0.
                 && units[i - 1].style.object_width == 0.
@@ -621,10 +646,15 @@ impl Paragraph<'_> {
             let fit = fit * u.scale;
             let lift = rise * u.scale * u.style.size + u.style.lift();
             let scale = u.style.size * fit / face.units_per_em() as f32;
-            let shaped = shape_with_cached_plan(rtl, language, self.options.features, face, buf);
+            let apart = self.gap(&u) != 0. && buf.script() != rustybuzz::script::ARABIC;
+            let features = self.options.features;
+            let shaped = shape_with_cached_plan(rtl, language, features, apart, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
-            for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+            let infos = shaped.glyph_infos();
+            // The advances of the letter so far, without its gap.
+            let mut letter = 0.;
+            for (at, (info, pos)) in infos.iter().zip(shaped.glyph_positions()).enumerate() {
                 let byte = info.cluster as usize;
                 let i = part.partition_point(|v| v.start <= byte).saturating_sub(1);
                 let advance = if byte >= visible_end {
@@ -634,13 +664,22 @@ impl Paragraph<'_> {
                 } else if u.style.object_width > 0. {
                     u.style.object_width
                 } else {
-                    (pos.x_advance as f32 * scale
-                        + if pos.x_advance != 0 {
-                            self.options.letter_spacing + part[i].style.letter_spacing
-                        } else {
-                            0.
-                        })
-                    .max(0.)
+                    // The gap comes once, after the marks of the letter: they
+                    // are placed from where it ends.
+                    let own = (pos.x_advance as f32 * scale).max(0.);
+                    letter += own;
+                    let hyphen = hyphen && byte == last.start;
+                    let ends = infos.get(at + 1).is_none_or(|n| n.cluster != info.cluster);
+                    let whole = if ends || hyphen {
+                        std::mem::take(&mut letter)
+                    } else {
+                        0.
+                    };
+                    if whole > 0. {
+                        own + self.gap(&part[i]).max(-whole)
+                    } else {
+                        own
+                    }
                 };
                 // Stacked Arabic marks can extend beyond the nominal ascender
                 // even in the kit's expanded version of Alexandria.
