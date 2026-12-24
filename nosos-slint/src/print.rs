@@ -277,7 +277,7 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                     canvas.line((start, at), (stop, at), &solid(*color), &dashes);
                 }
             }
-            Item::Line(a, b, color) => {
+            Item::Line(a, b, color) | Item::TextLine(a, b, color) => {
                 canvas.line((a[0], a[1]), (b[0], b[1]), &solid(*color), &rule)
             }
             Item::Highlight(r, color) | Item::Rect(r, color) => {

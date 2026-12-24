@@ -8,7 +8,9 @@ use maktab_kit::print::{
     system::{JobOptions, Printer},
     Cancel, Error, Printout, Result, Setup, Source,
 };
-use nosos_core::{edit::EditSession, layout_for_editing};
+use nosos_core::{
+    edit::EditSession, layout_for_editing, Block, Document, Format, Item, Paragraph, Run,
+};
 use nosos_slint::{
     print::{to_pdf, Paper},
     Desktop, EditorController, EditorWindow, PageView, PrintState,
@@ -101,6 +103,53 @@ fn the_pages_are_those_on_screen() {
             .unwrap();
         }
     }
+}
+
+/// The lines under and through text are printed, in the color of the text.
+#[test]
+fn lines_of_text_are_printed() {
+    let run = |underline, strike, double_strike| Run {
+        text: "Loom Yard ".into(),
+        format: Format {
+            size: Some(24.),
+            color: Some([200, 0, 0]),
+            underline,
+            strike,
+            double_strike,
+            ..Format::default()
+        },
+        picture: None,
+    };
+    let paragraph = Paragraph {
+        runs: vec![
+            run(true, false, false),
+            run(false, true, false),
+            run(false, false, true),
+        ],
+        ..Paragraph::default()
+    };
+    let document = Document {
+        blocks: vec![Block::Paragraph(Box::new(paragraph))],
+        ..Document::default()
+    };
+    let (pages, _) = layout_for_editing(&document).unwrap();
+    let job = to_pdf(document, "Loom Yard").unwrap();
+    let printed = preview(&job).page(0, 4., &Cancel::default()).unwrap();
+    let mut lines = 0;
+    for item in &pages[0].items {
+        let Item::TextLine(a, b, _) = item else {
+            continue;
+        };
+        lines += 1;
+        for part in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            let x = ((a[0] + (b[0] - a[0]) * part) * 4.) as usize;
+            let y = (a[1] * 4.) as usize;
+            let at = (y * printed.width as usize + x) * 4;
+            let [r, g, b] = [0, 1, 2].map(|i| printed.rgba[at + i]);
+            assert!(r > 180 && g < 60 && b < 60, "{item:?}: {r} {g} {b}");
+        }
+    }
+    assert_eq!(lines, 4);
 }
 
 #[test]
