@@ -325,6 +325,7 @@ export component DocumentEditor inherits Rectangle {
     callback dismiss-update();
     in property <[bool]> installed;
     pure callback filter-commands([PaletteItem], string) -> [PaletteItem];
+    pure callback order-commands([PaletteItem], string) -> [PaletteItem];
     // Hover and press of the maximize button, from the Snap Layouts handler.
     in-out property <bool> maximize-hovered;
     in-out property <bool> maximize-pressed;
@@ -728,6 +729,7 @@ export component DocumentEditor inherits Rectangle {
         command(i) => { root.dispatch(root.actions[i].id, root.actions[i].value); }
         launch(index) => { if !root.update-installing { root.launch(index); } }
         filter(items, query) => { return root.filter-commands(items, query); }
+        order(items, query) => { return root.order-commands(items, query); }
         save => { root.dispatch("save",""); }
         menu-closed => { root.focus-editor(); }
     }

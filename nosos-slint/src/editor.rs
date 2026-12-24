@@ -1471,6 +1471,7 @@ impl EditorController {
                 .unwrap_or_default()
         });
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
+        ui.on_order_commands(|found, query| super::chrome::order(found, &query));
         super::chrome::attach(ui);
         let guards = Self::guards(&shared, ui);
         if let Some(handle) = attach_updater(ui, installing_flag.clone(), guards) {

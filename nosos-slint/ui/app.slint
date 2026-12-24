@@ -75,6 +75,7 @@ export component EditorWindow inherits Window {
     public function focus-update-banner() -> bool { return view.focus-update-banner(); }
     in property <[bool]> installed <=> view.installed;
     pure callback filter-commands <=> view.filter-commands;
+    pure callback order-commands <=> view.order-commands;
     in-out property <bool> maximize-hovered <=> view.maximize-hovered;
     in-out property <bool> maximize-pressed <=> view.maximize-pressed;
     out property <length> maximize-x: view.maximize-x;

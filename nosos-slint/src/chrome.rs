@@ -9,13 +9,21 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 pub const APP: App = App::Nosos;
 
 /// The palette rows that match the words typed, in either language or by
-/// their shortcut. One with exactly the name that was typed comes first.
+/// their shortcut.
 pub fn filter(items: &ModelRc<PaletteItem>, query: &str) -> ModelRc<PaletteItem> {
-    let found = commands::filter(items, query, |c: &PaletteItem| {
+    commands::filter(items, query, |c: &PaletteItem| {
         [c.ar.clone(), c.en.clone(), c.keys.clone()]
-    });
+    })
+}
+
+/// All the rows found, first the one with exactly the name that was typed:
+/// "Settings" is that window, not the settings of a paragraph.
+pub fn order(found: ModelRc<PaletteItem>, query: &str) -> ModelRc<PaletteItem> {
     let plain = |s: &str| s.trim().trim_end_matches('…').to_lowercase();
     let typed = plain(query);
+    if typed.is_empty() {
+        return found;
+    }
     let mut rows: Vec<_> = found.iter().collect();
     rows.sort_by_key(|c| ![&c.ar, &c.en, &c.keys].iter().any(|s| plain(s) == typed));
     ModelRc::new(VecModel::from(rows))
@@ -114,6 +122,7 @@ fn the_command_with_the_name_that_was_typed_comes_first() {
     let names = [
         ("إعدادات الفقرة…", "Paragraph settings…"),
         ("حفظ باسم", "Save as"),
+        // The kit adds this one after the commands of the app.
         ("الإعدادات", "Settings"),
         ("حفظ", "Save"),
         ("تصدير…", "Export…"),
@@ -124,7 +133,12 @@ fn the_command_with_the_name_that_was_typed_comes_first() {
         ..Default::default()
     });
     let rows = ModelRc::new(VecModel::from(items.to_vec()));
-    let found = |query| -> Vec<_> { filter(&rows, query).iter().map(|c| c.en).collect() };
+    let found = |query| -> Vec<_> {
+        order(filter(&rows, query), query)
+            .iter()
+            .map(|c| c.en)
+            .collect()
+    };
     assert_eq!(found(" settings"), ["Settings", "Paragraph settings…"]);
     assert_eq!(found("الإعدادات"), ["Settings"]);
     assert_eq!(found("حفظ"), ["Save", "Save as"]);
