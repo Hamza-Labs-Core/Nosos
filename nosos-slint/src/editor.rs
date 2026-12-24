@@ -1203,6 +1203,7 @@ impl EditorController {
         attach_updater: impl FnOnce(&EditorWindow, Arc<AtomicBool>, HostGuards) -> Option<UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
+        maktab_kit::install_unsaved! { ui: ui, types: crate }
         if let Some(look) = settings::look() {
             ui.set_ui_rtl(look.rtl);
             ui.set_dark(look.dark);
@@ -1548,7 +1549,7 @@ impl EditorController {
                     }
                     return CloseRequestResponse::HideWindow;
                 }
-                ui.set_dialog("close".into());
+                ui.invoke_ask_unsaved();
                 CloseRequestResponse::KeepWindowShown
             } else {
                 CloseRequestResponse::HideWindow
@@ -3752,6 +3753,7 @@ impl EditorController {
         state.dirty = self.dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
+        state.named = self.saved.is_some() || self.source.is_some();
         state.protection = self.protection.map_or("", Protection::name).into();
         state.read_only = self.view_only.is_some() || self.restricted;
         state.undo = self.edit.can_undo() || self.body().can_undo();

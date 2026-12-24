@@ -2,7 +2,7 @@
 //! End-to-end UI and controller integration tests for the in-app self-updater
 //! in `EditorWindow`.
 use i_slint_core::{
-    accessibility::AccessibleStringProperty,
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
     input::{InternalKeyEvent, KeyEventType},
     items::{AccessibleRole, ItemRc},
     window::WindowInner,
@@ -152,8 +152,11 @@ fn click(window: &slint::Window, label: &str) {
 }
 
 /// Press the button with this name, and not a text that reads the same. The
-/// last one drawn is on top: a dialog covers the button of the toolbar.
+/// last one drawn is on top: a dialog covers the button of the toolbar. A screen
+/// reader presses it: the question lets the pointer wait at first.
 fn press(window: &slint::Window, label: &str) {
+    // An event brings the question up on a window that is not drawn.
+    window.dispatch_event(WindowEvent::PointerExited);
     let inner = WindowInner::from_pub(window);
     let root = ItemRc::new_root(inner.component());
     let mut at = None;
@@ -162,15 +165,12 @@ fn press(window: &slint::Window, label: &str) {
             .accessible_string_property(AccessibleStringProperty::Label)
             .is_some_and(|s| s == label);
         if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
-            let middle = item.map_to_native_window(item.geometry().center());
-            at = Some((middle.x, middle.y));
+            at = Some(item.clone());
         }
         ControlFlow::<()>::Continue(())
     });
-    tap(
-        window,
-        at.unwrap_or_else(|| panic!("no button named {label:?}")),
-    );
+    at.unwrap_or_else(|| panic!("no button named {label:?}"))
+        .accessible_action(&AccessibilityAction::Default);
 }
 
 fn key(window: &slint::Window, text: impl Into<SharedString>) {
@@ -599,7 +599,8 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         click(ui.window(), &t.get_update_now());
         wait_until(LONG, || ui.get_asking_update());
         assert_eq!(ui.get_dialog(), "close");
-        assert!(find(ui.window(), "Save your changes before Nosos updates?").is_some());
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        assert!(find(ui.window(), "Save your changes before updating?").is_some());
         // The question covers the button of the banner.
         press(ui.window(), "Cancel update");
         wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Blocked);

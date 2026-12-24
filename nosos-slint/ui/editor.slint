@@ -40,6 +40,8 @@ export struct EditorState {
     style-name: string,
     // The line spacing is in points, not a number of lines.
     spacing-points: bool,
+    // The document has a file, and the name is that of the file.
+    named: bool,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
     // The document is shown and not edited. The notice says why.
@@ -454,7 +456,8 @@ export component DocumentEditor inherits Rectangle {
         }
     }
     public function focus-editor() {
-        if root.update-installing { return; }
+        // The question about unsaved changes keeps the keyboard.
+        if root.update-installing || root.dialog == "close" { return; }
         if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
@@ -469,8 +472,16 @@ export component DocumentEditor inherits Rectangle {
     // A question came up from outside, while the user may be typing in a field.
     // The keys answer it.
     public function focus-question() {
-        root.back = root.spelling.shown || (root.typing-in == "width" ? !root.picture.shown : !root.finding) ? "" : root.typing-in;
+        root.keep-place();
         root.focus-editor();
+    }
+    function keep-place() {
+        root.back = root.spelling.shown || (root.typing-in == "width" ? !root.picture.shown : !root.finding) ? "" : root.typing-in;
+    }
+    // The window shows the question about unsaved changes, which takes the keyboard.
+    public function ask-unsaved() {
+        root.keep-place();
+        root.dialog = "close";
     }
     public function focus-update-banner() -> bool {
         if !update-banner.shown || root.dialog != "" || (root.update-installing && root.update-phase != UpdatePhase.waiting) { return false; }
@@ -1753,9 +1764,9 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors"; background: Tokens.scrim;
-        // Closing and getting work back are questions: no file name to type.
-        private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
+        visible: root.dialog != "" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors"; background: Tokens.scrim;
+        // Getting work back is a question: no file name to type.
+        private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
@@ -1769,8 +1780,6 @@ export component DocumentEditor inherits Rectangle {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
                 text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
-                    root.dialog == "close" && root.asking-update ? (root.ar ? "هل تريد حفظ التغييرات قبل تحديث «نصوص»؟" : "Save your changes before Nosos updates?") :
-                    root.dialog == "close" ? (root.ar ? "هل تريد حفظ التغييرات؟" : "Save your changes?") :
                     root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "link" ? (root.ar ? "هل تريد فتح هذا الرابط؟" : "Open this link?") :
                     root.dialog == "open" ? (root.ar ? "فتح مستند" : "Open a document") :
@@ -1784,7 +1793,6 @@ export component DocumentEditor inherits Rectangle {
                 x: 18px; y: 46px; width: parent.width - 36px; height: 26px; color: root.p.muted;
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
                 text: box.recover ? root.recovered :
-                    root.dialog == "close" ? root.state.name :
                     root.dialog == "link" ? "" :
                     root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
                     root.dialog == "picture-describe" ? (root.ar ? "يقرؤه قارئ الشاشة لمن لا يرى الصورة." : "Screen readers read this to people who can't see the picture.") :
@@ -1828,11 +1836,9 @@ export component DocumentEditor inherits Rectangle {
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }
-            // The buttons of a dialog keep their words. The three answers about unsaved changes
-            // are in reading order: Save, Keep editing, Discard changes.
-            private property <bool> forwards: root.dialog == "close" && !root.ar;
+            // The buttons of a dialog keep their words.
             confirm := IconLabelButton {
-                primary: true; size: 32px; x: parent.width - 18px - self.width - (box.forwards ? cancel.width + other.width + 16px : 0px); y: parent.height - 49px;
+                primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
                 private property <bool> opens: root.dialog == "link" || root.dialog == "open";
                 private property <bool> inserts: root.dialog == "picture" || root.dialog == "picture-replace";
                 icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
@@ -1841,22 +1847,20 @@ export component DocumentEditor inherits Rectangle {
                     root.dialog == "export" ? (root.ar ? "تصدير" : "Export") :
                     root.dialog == "save-copy" ? (root.ar ? "حفظ نسخة" : "Save a copy") : (root.ar ? "حفظ" : "Save");
                 clicked => {
-                    root.dispatch(box.recover ? "restore" : root.dialog == "close" ? "save-close" : root.dialog == "link" ? "open-link" : "write",root.destination);
+                    root.dispatch(box.recover ? "restore" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }
             }
             cancel := IconLabelButton {
-                size: 32px; x: parent.width - 26px - self.width - (box.forwards ? other.width : confirm.width); y: parent.height - 49px;
-                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") :
-                    root.dialog == "close" && root.asking-update ? (root.ar ? "إلغاء التحديث" : "Cancel update") :
-                    root.dialog == "close" ? (root.ar ? "متابعة التحرير" : "Keep editing") : (root.ar ? "إلغاء" : "Cancel");
+                size: 32px; x: parent.width - 26px - self.width - confirm.width; y: parent.height - 49px;
+                icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") : (root.ar ? "إلغاء" : "Cancel");
                 clicked => { root.dispatch("cancel",""); }
             }
             other := IconLabelButton {
-                visible: box.asks && root.dialog != "link"; enabled: self.visible;
-                size: 32px; x: parent.width - 18px - self.width - (box.forwards ? 0px : confirm.width + cancel.width + 16px); y: parent.height - 49px;
+                visible: box.recover; enabled: self.visible;
+                size: 32px; x: parent.width - 34px - self.width - confirm.width - cancel.width; y: parent.height - 49px;
                 icon: EditIcons.delete;
-                label: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
-                clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
+                label: root.ar ? "حذف النسخة" : "Delete the copy";
+                clicked => { root.dispatch("forget",""); }
             }
         }
     }

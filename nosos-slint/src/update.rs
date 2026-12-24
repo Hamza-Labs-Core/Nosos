@@ -887,9 +887,7 @@ impl UpdateHost for EditorWindow {
     }
     fn show_save_question(&self) {
         self.set_asking_update(true);
-        self.set_dialog("close".into());
-        // Its keys answer the question.
-        self.invoke_focus_editor();
+        self.invoke_ask_unsaved();
         // The user is in another window of the app.
         raise(self);
     }
