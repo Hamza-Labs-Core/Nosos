@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Superscript, subscript and capitals in the window: by command and by
 //! keyboard, for selected text and for what is typed next.
-use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
+use i_slint_core::{
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
+    items::ItemRc,
+    window::WindowInner,
+};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Format, Script},
     EditorController, EditorWindow,
@@ -54,16 +58,9 @@ fn text_is_raised_and_lowered_by_points() {
     ui.set_inspector_open(true);
     let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
     let shown = |label: &str| {
-        let mut value = None;
-        let inner = WindowInner::from_pub(ui.window());
-        ItemRc::new_root(inner.component()).visit_descendants(|item| {
-            let text = |what| item.accessible_string_property(what);
-            if text(AccessibleStringProperty::Label).is_some_and(|l| l == label) {
-                value = text(AccessibleStringProperty::Value)
-            }
-            ControlFlow::<()>::Continue(())
-        });
-        value.expect(label).to_string()
+        let pick = named(&ui, label).unwrap();
+        let value = pick.accessible_string_property(AccessibleStringProperty::Value);
+        value.unwrap().to_string()
     };
     // What is typed next.
     send("text", "a");
@@ -110,6 +107,72 @@ fn text_is_raised_and_lowered_by_points() {
         assert_eq!(runs, [("a", 0.), ("b", 3.), ("سلام", -6.)]);
     }
     ui.hide().unwrap();
+}
+
+#[test]
+fn a_step_moves_every_part_of_a_mixed_selection() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.set_inspector_open(true);
+    let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    send("text", "x");
+    send("position", "6");
+    send("text", "2");
+    let heights = || {
+        let runs = runs(&editor);
+        runs.iter().map(|r| r.1.raised).collect::<Vec<_>>()
+    };
+    let shown = || {
+        let pick = named(&ui, "Text position").unwrap();
+        pick.accessible_string_property(AccessibleStringProperty::Value)
+            .unwrap()
+            .to_string()
+    };
+    ui.invoke_select_offsets(0, 2);
+    assert_eq!(shown(), "—");
+    send("raise", "");
+    assert_eq!(heights(), [1., 7.]);
+    send("undo", "");
+    ui.invoke_select_offsets(0, 2);
+    send("lower", "");
+    assert_eq!(heights(), [-1., 5.]);
+    // A part at one height shows it.
+    ui.invoke_select_offsets(1, 2);
+    assert_eq!(shown(), "Raised 5 pt");
+    // One height for all, chosen from the list.
+    ui.invoke_select_offsets(0, 2);
+    let choose = |label: &str| {
+        let item = named(&ui, label).unwrap_or_else(|| panic!("missing {label}"));
+        item.accessible_action(&AccessibilityAction::Default)
+    };
+    choose("Text position");
+    choose("Lowered 3 pt");
+    assert!(heights().iter().all(|h| *h == -3.));
+    assert_eq!(shown(), "Lowered 3 pt");
+    ui.hide().unwrap();
+}
+
+/// The control with this name, also in an open list.
+fn named(ui: &EditorWindow, label: &str) -> Option<ItemRc> {
+    let window = WindowInner::from_pub(ui.window());
+    let find = |root: ItemRc| {
+        root.visit_descendants(|item| {
+            let name = item.accessible_string_property(AccessibleStringProperty::Label);
+            if name.is_some_and(|l| l == label) {
+                ControlFlow::Break(item.clone())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    let popups = window.active_popups();
+    let mut lists = popups.iter().map(|p| ItemRc::new_root(p.component.clone()));
+    find(ItemRc::new_root(window.component())).or_else(|| lists.find_map(find))
 }
 
 #[test]

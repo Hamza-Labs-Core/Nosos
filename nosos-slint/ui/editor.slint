@@ -25,6 +25,8 @@ export struct EditorState {
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
     // How far the text is above the line, or below 0 under it, in points.
     raised: float,
+    // Parts of what is selected are at different heights.
+    raised-mixed: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
@@ -1468,7 +1470,7 @@ export component DocumentEditor inherits Rectangle {
                                 root.position-label(-1), root.position-label(-3), root.position-label(-6), root.position-label(-10)
                             ];
                             hint: root.ar ? "موضع النص من السطر" : "Text position";
-                            value: root.position-label(root.state.raised); picked(i,v) => { root.dispatch("position",self.points[i]); }
+                            value: root.state.raised-mixed ? "—" : root.position-label(root.state.raised); picked(i,v) => { root.dispatch("position",self.points[i]); }
                         }
                         for pos in [199,322,398]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
                         Caption { x: 14px; width: 215px; height: 17px; y: 213px; text: root.ar ? "الفقرة" : "Paragraph"; }
