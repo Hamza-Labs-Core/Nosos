@@ -44,6 +44,7 @@ jobs:
         nosos-text/fonts/Alexandria-OFL.txt
         nosos-text/fonts/Caladea-OFL.txt
         nosos-text/fonts/Carlito-OFL.txt
+        packaging/Cantarell-OFL.txt
         nosos-text/fonts/Liberation-OFL.txt
         nosos-text/fonts/NososSymbols-OFL.txt
         nosos-text/fonts/NotoEmoji-OFL.txt

@@ -47,6 +47,10 @@ fn the_notices_are_shipped() {
     }
     // The interface font comes with the kit.
     assert!(files.contains(&"nosos-text/fonts/Alexandria-OFL.txt"));
+    // On Linux the window frame of the toolkit brings Cantarell.
+    if include_str!("../../Cargo.lock").contains("name = \"sctk-adwaita\"") {
+        assert!(files.contains(&"packaging/Cantarell-OFL.txt"));
+    }
     for text in inside("nosos-spell/words", ".txt") {
         let license = format!("nosos-spell/words/{text}");
         assert!(files.contains(&license.as_str()), "{license}");

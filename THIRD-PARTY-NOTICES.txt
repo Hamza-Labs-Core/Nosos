@@ -4,6 +4,8 @@ Files next to this one hold the licenses of the fonts (names ending in
 -OFL.txt) and of the word lists of the spelling (names starting with ar- and
 en-). NososSymbols-OFL.txt is for signs taken from Noto Sans, Noto Sans Math
 and Noto Sans Symbols. The About box says where the word lists are from.
+Cantarell-OFL.txt is for a font in the Linux version, for the title of a
+window frame.
 
 ==============================================================================
 Tabler Icons 3.61.0, https://tabler.io/icons

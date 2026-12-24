@@ -29,7 +29,7 @@ Hold the pointer over an icon button to see its name.
 
 Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps.
 
-See [Settings and themes](08-settings-and-themes.md#settings-and-themes).
+See [Settings and themes](08-settings-and-themes.md).
 
 ## Get help
 
@@ -37,11 +37,11 @@ Click **Help** in the title bar, or press <kbd>F1</kbd>. This guide opens in a w
 
 ## Where to go next
 
-- [Open a document](02-open-a-document.md#open-a-document)
-- [Write and format](03-write-and-format.md#write-and-format)
-- [Save and Save As](04-save-and-save-as.md#save-and-save-as)
-- [Find in the document](05-find-in-the-document.md#find-in-the-document)
-- [Move through the document](06-move-through-the-document.md#move-through-the-document)
-- [Export](07-export.md#export)
-- [Keyboard shortcuts](09-keyboard-shortcuts.md#keyboard-shortcuts)
-- [Fix problems](11-fix-problems.md#fix-problems)
+- [Open a document](02-open-a-document.md)
+- [Write and format](03-write-and-format.md)
+- [Save and Save As](04-save-and-save-as.md)
+- [Find in the document](05-find-in-the-document.md)
+- [Move through the document](06-move-through-the-document.md)
+- [Export](07-export.md)
+- [Keyboard shortcuts](09-keyboard-shortcuts.md)
+- [Fix problems](11-fix-problems.md)
