@@ -247,21 +247,22 @@ export component DocumentEditor inherits Rectangle {
         blue-bg: Tokens.accent-soft, blue: Tokens.accent-ink,
     };
     callback command(string,string);
+    // What dialogs and panels only show, they take as `name: root.name` where
+    // they are used. Slint 1.19.1 inlines a component with a shadow, and seems to
+    // take an `in` value that comes through `<=>` for one that never changes.
     // The dialog that adds a link or changes one.
     in-out property <string> link-text <=> link-dialog.words;
-    in property <bool> link-text-fixed <=> link-dialog.words-fixed;
+    in property <bool> link-text-fixed;
     in-out property <string> link-address <=> link-dialog.address;
-    in property <[LinkRow]> link-places <=> link-dialog.places;
+    in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
-    in property <bool> link-exists <=> link-dialog.exists;
+    in property <bool> link-exists;
     in-out property <string> symbol-query <=> symbol-dialog.query;
-    in property <[string]> symbol-groups <=> symbol-dialog.groups;
+    in property <[string]> symbol-groups;
     in-out property <int> symbol-group <=> symbol-dialog.group;
-    in property <[SymbolTile]> symbol-tiles <=> symbol-dialog.tiles;
+    in property <[SymbolTile]> symbol-tiles;
     in-out property <int> symbol-chosen <=> symbol-dialog.chosen;
     // The fonts of the computer, and the colours of text.
-    // The panels take the plain ones as `name: root.name`: through `<=>`, sizes
-    // that depend on them were worked out once and not again.
     in-out property <string> font-query <=> font-panel.query;
     in-out property <int> font-script <=> font-panel.script;
     in property <[FontRow]> font-rows;
@@ -546,6 +547,7 @@ export component DocumentEditor inherits Rectangle {
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
+        if name == "font-size" && root.dialog == "fonts" { return; }
         if (root.dialog != "page-setup" && root.dialog != "paragraph") || name == root.dialog { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
@@ -1843,6 +1845,9 @@ export component DocumentEditor inherits Rectangle {
         visible: root.dialog == "link-edit"; background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         link-dialog := LinkDialog {
+            words-fixed: root.link-text-fixed;
+            places: root.link-places;
+            exists: root.link-exists;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             open: root.dialog == "link-edit" && !root.update-installing;
             in-margin: root.margin.shown;
@@ -1884,6 +1889,8 @@ export component DocumentEditor inherits Rectangle {
         visible: root.dialog == "symbols"; background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         symbol-dialog := SymbolDialog {
+            groups: root.symbol-groups;
+            tiles: root.symbol-tiles;
             x: (parent.width - self.width)/2; y: max(0px, (parent.height - self.height)/2);
             open: root.dialog == "symbols" && !root.update-installing;
             notice: root.notice;

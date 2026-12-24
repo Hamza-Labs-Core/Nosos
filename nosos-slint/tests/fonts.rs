@@ -15,7 +15,7 @@ use nosos_slint::{
     EditorController, EditorWindow, FontRow,
 };
 use slint::{
-    platform::{Key, WindowEvent},
+    platform::{Key, PointerEventButton, WindowEvent},
     ComponentHandle, Model, SharedString,
 };
 use std::{
@@ -97,6 +97,22 @@ fn with_ctrl(ui: &EditorWindow, text: &str) {
     window.dispatch_event(WindowEvent::KeyPressed { text: ctrl() });
     key(ui, text);
     window.dispatch_event(WindowEvent::KeyReleased { text: ctrl() });
+}
+/// Press the middle of the visible element with this name.
+fn press(ui: &EditorWindow, name: &str) {
+    let place = places(ui, name)[0].0;
+    let position = slint::LogicalPosition::new(
+        place.min_x() + place.width() / 2.,
+        place.min_y() + place.height() / 2.,
+    );
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        ui.window().dispatch_event(event)
+    }
 }
 /// Where the visible elements with this name are in the window, and what they say.
 fn places(ui: &EditorWindow, name: &str) -> Vec<(LogicalRect, String)> {
@@ -245,6 +261,124 @@ fn a_missing_font_is_named_and_kept() {
         assert!(size_at(&ui) < told - 40., "{told} {}", size_at(&ui));
         ui.hide().unwrap();
     }
+}
+
+/// Enter in the panel takes no font that nobody chose: not after a size, and
+/// not for text of a font that is not here or of several fonts.
+#[test]
+fn enter_keeps_the_font_and_shows_the_size_that_was_taken() {
+    let _turn = turn();
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "words كلمات", None, false)
+        .unwrap();
+    let font = |name: &str| RunFormatPatch {
+        font: Some(name.into()),
+        cs_font: Some(name.into()),
+        ..Default::default()
+    };
+    let part = |to| DocRange::new(DocPos::new(0, 0), DocPos::new(0, to));
+    let whole = "words كلمات".len();
+    edit.apply_run_format(part(whole), &font("Nowhere Sans"))
+        .unwrap();
+    let mut mixed = edit.clone();
+    mixed.apply_run_format(part(5), &font("Carlito")).unwrap();
+    for (edit, several) in [(edit, false), (mixed, true)] {
+        let (ui, editor) = show(edit, false);
+        let fonts = || {
+            let formats = formats(&editor);
+            let named = formats.iter().map(|f| (f.font.clone(), f.cs_font.clone()));
+            named.collect::<Vec<_>>()
+        };
+        let before = fonts();
+        with_ctrl(&ui, "a");
+        assert_eq!(ui.get_state().font_mixed, several);
+        send(&ui, "fonts", "");
+        assert_eq!(ui.get_font_chosen(), -1);
+        assert_eq!(ui.get_font_current().is_empty(), several);
+        key(&ui, Key::Return);
+        assert_eq!(fonts(), before);
+
+        press(&ui, "Size in points");
+        with_ctrl(&ui, "a");
+        for digit in "13.3".chars() {
+            key(&ui, digit);
+        }
+        key(&ui, Key::Return);
+        assert_eq!(ui.get_dialog(), "fonts");
+        assert!(formats(&editor).iter().all(|f| f.size == Some(13.5)));
+        assert_eq!(places(&ui, "Size in points")[0].1, "13.5");
+        key(&ui, Key::Return);
+        assert_eq!(fonts(), before);
+        assert_eq!(places(&ui, "Size in points")[0].1, "13.5");
+
+        // The arrows choose one, and Enter takes that.
+        send(&ui, "cancel", "");
+        send(&ui, "fonts", "");
+        key(&ui, Key::DownArrow);
+        assert_eq!(ui.get_font_chosen(), 0);
+        ui.hide().unwrap();
+    }
+}
+
+/// What is said to be the font of missing text is the one its letters are in.
+#[test]
+fn the_font_shown_goes_by_the_letters() {
+    let _turn = turn();
+    for (text, shown) in [("words", "Carlito"), ("كلمات", "Noto Naskh Arabic")] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), text, None, false)
+            .unwrap();
+        let patch = RunFormatPatch {
+            font: Some("Amiri".into()),
+            cs_font: Some("Amiri".into()),
+            ..Default::default()
+        };
+        let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, text.len()));
+        edit.apply_run_format(all, &patch).unwrap();
+        let (ui, _editor) = show(edit, false);
+        assert_eq!(ui.get_state().font, "Amiri");
+        assert_eq!(ui.get_state().font_shown, shown);
+        ui.hide().unwrap();
+    }
+}
+
+/// Enter in the panel of colours leaves automatic text and text of several
+/// colours as they are.
+#[test]
+fn enter_keeps_the_colour() {
+    let _turn = turn();
+    let sample = include_bytes!("../../docs/Loom Yard.docx");
+    let theme = EditSession::open(sample).unwrap();
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "words", None, false)
+        .unwrap();
+    let mut document = edit.document().clone();
+    document.theme_colors = theme.document().theme_colors.clone();
+    let mut edit = EditSession::from_document(document);
+    let (ui, editor) = show(edit.clone(), false);
+    with_ctrl(&ui, "a");
+    send(&ui, "colors", "");
+    assert!(ui.get_ink_theme_rows() > 0);
+    assert_eq!(ui.get_ink_chosen(), -1);
+    key(&ui, Key::Return);
+    assert_eq!(ui.get_dialog(), "");
+    assert!(formats(&editor).iter().all(|f| f.color.is_none()));
+    ui.hide().unwrap();
+
+    let red = RunFormatPatch {
+        color: Some(Some([0xc0, 0, 0])),
+        ..Default::default()
+    };
+    let start = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 2));
+    edit.apply_run_format(start, &red).unwrap();
+    let (ui, editor) = show(edit, false);
+    with_ctrl(&ui, "a");
+    send(&ui, "colors", "");
+    assert_eq!(ui.get_ink_chosen(), -2);
+    key(&ui, Key::Return);
+    let colors: Vec<_> = formats(&editor).iter().map(|f| f.color).collect();
+    assert_eq!(colors, [Some([0xc0, 0, 0]), None]);
+    ui.hide().unwrap();
 }
 
 #[test]

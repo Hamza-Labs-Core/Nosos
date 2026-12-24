@@ -196,6 +196,86 @@ fn arabic_text_stays_when_only_latin_text_changes() {
     assert_eq!((format.size, format.cs_size), (Some(9.), Some(20.)));
 }
 
+/// Text that names no font at all gets no Arabic font from a Latin one.
+#[test]
+fn a_latin_font_alone_names_no_arabic_font() {
+    let run = "<w:p><w:r><w:t>words</w:t></w:r></w:p>";
+    let mut edit = EditSession::open(&docx(run)).unwrap();
+    let latin = RunFormatPatch {
+        font: Some("Georgia".into()),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 5), &latin).unwrap();
+    let (xml, _) = saved(&edit);
+    assert!(xml.contains(r#"w:ascii="Georgia""#), "{xml}");
+    assert!(!xml.contains("Noto Naskh Arabic"), "{xml}");
+}
+
+#[test]
+fn the_largest_text_stays_in_a_table_cell() {
+    let cell = |text| {
+        format!("<w:tc><w:tcPr><w:tcW w:w=\"4500\" w:type=\"dxa\"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+    };
+    let body = format!(
+        "<w:tbl><w:tblGrid><w:gridCol w:w=\"4500\"/><w:gridCol w:w=\"4500\"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:p/>",
+        cell("wide"),
+        cell("next")
+    );
+    let mut edit = EditSession::open(&docx(&body)).unwrap();
+    let patch = RunFormatPatch {
+        size: Some(1638.),
+        ..Default::default()
+    };
+    edit.format_cell_text((0, Some((0, 0, 0))), 0..4, &patch)
+        .unwrap();
+    let (xml, document) = saved(&edit);
+    assert!(xml.contains(r#"<w:sz w:val="3276"/>"#), "{xml}");
+    let pages = layout(&document).unwrap();
+    assert!(!pages.is_empty() && pages.len() < 50, "{}", pages.len());
+    let text: String = pages.iter().map(|page| page.text.as_str()).collect();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    assert_eq!(letters, 8, "{text:?}");
+}
+
+/// A font, a size and a colour across paragraphs go back one by one, and come
+/// again.
+#[test]
+fn formats_of_several_paragraphs_are_undone() {
+    let body = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Amiri"/><w:color w:val="8EAADB" w:themeColor="accent1" w:themeTint="99"/><w:sz w:val="24"/></w:rPr><w:t>first</w:t></w:r></w:p><w:p><w:r><w:t>second</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>third</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&docx(body)).unwrap();
+    let across = DocRange::new(DocPos::new(0, 2), DocPos::new(2, 3));
+    let mut states = vec![saved(&edit).0];
+    for patch in [
+        RunFormatPatch {
+            font: Some("Caladea".into()),
+            cs_font: Some("Caladea".into()),
+            ..Default::default()
+        },
+        RunFormatPatch {
+            size: Some(33.5),
+            ..Default::default()
+        },
+        RunFormatPatch {
+            color: Some(Some([1, 2, 3])),
+            ..Default::default()
+        },
+    ] {
+        edit.apply_run_format(across, &patch).unwrap();
+        let now = saved(&edit).0;
+        assert_ne!(states.last(), Some(&now));
+        states.push(now);
+    }
+    for before in states.iter().rev().skip(1) {
+        assert!(edit.undo());
+        assert_eq!(&saved(&edit).0, before);
+    }
+    assert!(!edit.undo());
+    for after in &states[1..] {
+        assert!(edit.redo());
+        assert_eq!(&saved(&edit).0, after);
+    }
+}
+
 #[test]
 fn sizes_go_from_1_to_1638_and_each_piece_grows_from_its_own() {
     let run = r#"<w:p><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>small</w:t></w:r><w:r><w:rPr><w:sz w:val="61"/><w:szCs w:val="61"/></w:rPr><w:t>large</w:t></w:r></w:p>"#;

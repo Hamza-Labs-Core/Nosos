@@ -199,8 +199,9 @@ impl RunFormatPatch {
             // and keeps it when only the Latin text gets another one.
             if self.cs_font.is_none() && f.cs_font.is_empty() {
                 let old = [&f.font, &f.western_font];
-                let old = old.into_iter().find(|name| !name.is_empty());
-                f.cs_font = old.map_or_else(|| "Noto Naskh Arabic".into(), Arc::clone)
+                if let Some(old) = old.into_iter().find(|name| !name.is_empty()) {
+                    f.cs_font = Arc::clone(old)
+                }
             }
             f.font = Arc::clone(font);
             f.western_font = Arc::clone(font);

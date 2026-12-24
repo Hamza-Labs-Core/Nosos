@@ -24,6 +24,7 @@ export component ColorPanel inherits Rectangle {
     in property <string> notice;
     // The colour the panel opens with.
     in property <color> start-ink;
+    // A tile, -1 for automatic, or -2 for nothing.
     in-out property <int> chosen;
     callback pick(string, string);
     callback cancel();
@@ -42,7 +43,7 @@ export component ColorPanel inherits Rectangle {
     public function start() {
         root.take(root.start-ink);
         typed.text = "#" + InkTools.digits(root.start-ink);
-        grid.focus();
+        if root.chosen == -1 { auto-keys.focus(); } else { grid.focus(); }
     }
     function take(ink: color) {
         let parts = ink.to-hsv();
@@ -103,9 +104,9 @@ export component ColorPanel inherits Rectangle {
                 let last = root.tiles.length - 1;
                 let after = root.ar ? Key.LeftArrow : Key.RightArrow;
                 let before = root.ar ? Key.RightArrow : Key.LeftArrow;
-                if e.text == after { root.chosen = min(last, root.chosen + 1); return accept; }
+                if e.text == after { root.chosen = clamp(root.chosen + 1, 0, last); return accept; }
                 if e.text == before { root.chosen = max(0, root.chosen - 1); return accept; }
-                if e.text == Key.DownArrow { if root.chosen + 10 <= last { root.chosen += 10; } return accept; }
+                if e.text == Key.DownArrow { if root.chosen < 0 { root.chosen = 0; } else if root.chosen + 10 <= last { root.chosen += 10; } return accept; }
                 if e.text == Key.UpArrow { if root.chosen >= 10 { root.chosen -= 10; } return accept; }
                 if e.text == Key.Home { root.chosen = 0; return accept; }
                 if e.text == Key.End { root.chosen = last; return accept; }

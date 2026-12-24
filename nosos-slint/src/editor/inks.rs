@@ -135,10 +135,12 @@ impl EditorController {
         let format = self.run().unwrap_or_default();
         let theme = &self.body().document().theme_colors;
         let named = format.color_in_theme();
+        // Pieces of the text that differ have no colour in common.
+        let [.., mixed] = self.differences(0);
         // The same colour can be there twice: one of them is the one in use.
         let current = theme
             .iter()
-            .position(|t| named.is_some() && format.color == Some(t.color));
+            .position(|t| !mixed && named.is_some() && format.color == Some(t.color));
         let mut tiles: Vec<InkTile> = theme
             .iter()
             .enumerate()
@@ -151,7 +153,7 @@ impl EditorController {
             })
             .collect();
         let rows = tiles.len() / 10;
-        let own = format.color.filter(|_| named.is_none());
+        let own = format.color.filter(|_| !mixed && named.is_none());
         let mut plain = |color: Color, name: String| {
             tiles.push(InkTile {
                 ink: shown(color),
@@ -168,11 +170,17 @@ impl EditorController {
         for color in folder.map(crate::settings::inks).unwrap_or_default() {
             plain(color, format!("#{}", digits(color).to_uppercase()));
         }
-        let chosen = tiles.iter().position(|tile| tile.now).unwrap_or(0);
+        // Enter takes what the text has: a tile, -1 for automatic, or -2 for
+        // nothing, when it has several colours or one that has no tile.
+        let chosen = match tiles.iter().position(|tile| tile.now) {
+            Some(at) => at as i32,
+            None if format.color.is_none() && !mixed => -1,
+            None => -2,
+        };
         ui.set_ink_theme_rows(rows as i32);
         ui.set_ink_rows(tiles.len().div_ceil(10) as i32);
         ui.set_ink_tiles(model(tiles));
-        ui.set_ink_chosen(chosen as i32);
+        ui.set_ink_chosen(chosen);
     }
 
     pub(super) fn ink(format: &Format) -> slint::Color {

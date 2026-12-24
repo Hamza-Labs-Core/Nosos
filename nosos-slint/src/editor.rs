@@ -3890,7 +3890,7 @@ impl EditorController {
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
         state.raised = run.raised;
-        [state.raised_mixed, state.font_mixed, state.size_mixed] = self.differences();
+        [state.raised_mixed, state.font_mixed, state.size_mixed, _] = self.differences(0);
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;
         state.rtl = para.bidi.unwrap_or(row.line.rtl);
@@ -3903,8 +3903,10 @@ impl EditorController {
         .into();
         state.list = para.list.as_ref().into();
         state.heading = para.heading.into();
-        let (font, size) = Self::font_of(&run, self.in_arabic(&run));
-        state.font_shown = nosos_text::Font::stand_in(&font).unwrap_or_default().into();
+        let arabic = self.in_arabic(&run);
+        let (font, size) = Self::font_of(&run, arabic);
+        let shown = nosos_text::Font::stand_in(&font, arabic);
+        state.font_shown = shown.unwrap_or_default().into();
         state.font = font.as_str().into();
         state.size = size;
         state.spacing = para.spacing[2].unwrap_or(-1.).abs();

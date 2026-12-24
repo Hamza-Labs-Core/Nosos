@@ -39,6 +39,7 @@ Select text first. The change applies to the selection. With nothing selected, i
 ## Choose a size
 
 - Click in the size box, type any size from 1 to 1638 points, such as **13.5**, and press <kbd>Enter</kbd>. The arrow beside it lists common sizes.
+- Word files hold half points, so **13.3** becomes **13.5**.
 - Press <kbd>Ctrl+]</kbd> to make the text 1 point larger, and <kbd>Ctrl+[</kbd> to make it 1 point smaller. Each part of the selection changes from its own size.
 - To size only the Latin or only the Arabic text, open the font list, choose **Latin** or **Arabic**, and type the size under the list.
 

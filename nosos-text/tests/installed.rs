@@ -109,11 +109,16 @@ fn text_is_drawn_in_the_fonts_of_the_computer() {
     assert!(width("مرحبا", regular) > 0.);
 
     // What is not here is shown in a bundled font.
-    assert_eq!(Font::stand_in("Marlito"), None);
-    assert_eq!(Font::stand_in("Carlito"), None);
-    assert_eq!(Font::stand_in("Wingdings"), None);
-    assert_eq!(Font::stand_in("Calibri"), Some("Carlito"));
-    assert_eq!(Font::stand_in("Arial"), Some("Liberation Sans"));
+    assert_eq!(Font::stand_in("Marlito", false), None);
+    assert_eq!(Font::stand_in("Carlito", false), None);
+    assert_eq!(Font::stand_in("Wingdings", false), None);
+    assert_eq!(Font::stand_in("Calibri", false), Some("Carlito"));
+    assert_eq!(Font::stand_in("Arial", false), Some("Liberation Sans"));
+    assert_eq!(Font::stand_in("Amiri", false), Some("Carlito"));
+    for name in ["Amiri", "Calibri", "Arial"] {
+        assert_eq!(Font::stand_in(name, true), Some("Noto Naskh Arabic"));
+    }
+    assert_eq!(Font::stand_in("Nota Naskh Arabic", true), None);
 
     // The names of a list are drawn in their fonts.
     for name in ["Marlito", "Carlito"] {

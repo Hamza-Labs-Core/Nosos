@@ -373,13 +373,17 @@ pub fn font_names() -> Vec<FontName> {
 }
 
 impl Font {
-    /// The bundled font that text in the font `name` is shown in, because this
-    /// computer has no font of that name. `None` when there is one.
-    pub fn stand_in(name: &str) -> Option<&'static str> {
+    /// The bundled font that Arabic or other text in the font `name` is shown
+    /// in, because this computer has no font of that name. `None` when there is
+    /// one.
+    pub fn stand_in(name: &str, arabic: bool) -> Option<&'static str> {
         if bundled(name) || system().is_some_and(|s| s.family(name).is_some()) {
             return None;
         }
-        Some(match Self::family(name).unwrap_or(0) {
+        let font = Self(Self::family(name).unwrap_or(0));
+        // Letters it lacks come from another one.
+        let drawn = arabic.then(|| font.fallback("ب").ok()).flatten();
+        Some(match drawn.unwrap_or(font).0 {
             4 => "Caladea",
             8 => "Liberation Sans",
             12 => "Liberation Serif",

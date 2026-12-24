@@ -16,6 +16,7 @@ export component FontPanel inherits Rectangle {
     // 0 for all text, 1 for Latin text, 2 for Arabic text.
     in-out property <int> script;
     in property <[FontRow]> fonts;
+    // -1 for nothing: the text has several fonts, or one that is not here.
     in-out property <int> chosen;
     // The font and the size the text has now, for the script that is chosen.
     in property <string> current;
@@ -33,7 +34,7 @@ export component FontPanel inherits Rectangle {
     private property <length> told: root.missing != "" || root.notice != "" ? 52px : 0px;
 
     public function start() {
-        root.choose(root.chosen);
+        if root.chosen >= 0 { root.choose(root.chosen); } else { rows.content-y = 0px; }
         size-field.text = root.size;
         field.focus();
     }
@@ -183,7 +184,12 @@ export component FontPanel inherits Rectangle {
                 if self.has-focus { self.select-all(); }
                 else { self.text = root.size; }
             }
-            accepted => { root.pick-size(self.text); }
+            // The keyboard stays here, and the size is shown as it was taken:
+            // a file has only half points.
+            accepted => {
+                root.pick-size(self.text);
+                if root.notice == "" { self.text = root.size; self.select-all(); }
+            }
             key-pressed(e) => {
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 return reject;

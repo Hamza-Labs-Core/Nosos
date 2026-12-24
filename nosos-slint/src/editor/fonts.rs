@@ -182,7 +182,9 @@ impl EditorController {
         all.retain(|font| font.arabic || !arabic);
         let plain = |font| (font, false, false);
         let current = ui.get_font_current();
-        let mut chosen = 0;
+        // What Enter takes: nothing when the text has several fonts, or one that
+        // is not in the list.
+        let mut chosen = Some(0);
         let fonts = if query.trim().is_empty() {
             let folder = self.settings.as_deref();
             let recent = folder.map(crate::settings::fonts).unwrap_or_default();
@@ -190,7 +192,7 @@ impl EditorController {
             let recent = recent.filter_map(|name| all.iter().find(|font| font.name == *name));
             let mut fonts: Vec<_> = recent.map(|font| (font.clone(), true, false)).collect();
             let at = all.iter().position(|font| font.name == *current);
-            chosen = at.map_or(0, |at| at + fonts.len());
+            chosen = at.map(|at| at + fonts.len());
             fonts.extend(all.into_iter().map(plain));
             fonts
         } else {
@@ -211,20 +213,28 @@ impl EditorController {
             drawn: Default::default(),
         };
         ui.set_font_rows(ModelRc::new(rows));
-        ui.set_font_chosen(chosen as i32);
+        ui.set_font_chosen(chosen.map_or(-1, |at| at as i32));
     }
 
     /// Say which font and size the text has now, for the script chosen.
     fn tell_font(&self, ui: &EditorWindow) {
         let Ok(format) = self.run() else { return };
-        let arabic = match ui.get_font_script() {
+        let script = ui.get_font_script();
+        let arabic = match script {
             0 => self.in_arabic(&format),
             script => script == 2,
         };
         let (font, size) = Self::font_of(&format, arabic);
-        ui.set_font_current(font.as_str().into());
-        // Halves are all a file has.
-        ui.set_font_size(format!("{size}").into());
+        // Pieces of the text that differ have none in common.
+        let [_, fonts, sizes, _] = self.differences(script);
+        let font = if fonts { "" } else { font.as_str() };
+        ui.set_font_current(font.into());
+        let size = if sizes {
+            String::new()
+        } else {
+            size.to_string()
+        };
+        ui.set_font_size(size.into());
     }
 
     /// Whether the text at the caret takes the font of Arabic text.
@@ -293,7 +303,7 @@ impl EditorController {
         let mut missing: Vec<&str> = named
             .iter()
             .map(|name| &**name)
-            .filter(|name| Font::stand_in(name).is_some())
+            .filter(|name| Font::stand_in(name, false).is_some())
             .collect();
         if missing.is_empty() {
             return String::new();
@@ -314,12 +324,13 @@ impl EditorController {
     }
 
     /// Whether pieces of the selected text differ in how high they stand, in
-    /// their fonts and in their sizes.
-    pub(super) fn differences(&self) -> [bool; 3] {
-        let differ = [(); 3].map(|()| Cell::new(false));
+    /// their fonts, in their sizes and in their colours. Fonts and sizes are
+    /// those of all text, or with 1 of Latin and with 2 of Arabic text alone.
+    pub(super) fn differences(&self, script: i32) -> [bool; 4] {
+        let differ = [(); 4].map(|()| Cell::new(false));
         let (start, end) = self.cursor.range.ordered();
         if start == end {
-            return [false; 3];
+            return [false; 4];
         }
         let blocks = self.edit.document().blocks.iter().enumerate();
         let mut first: Option<&Format> = None;
@@ -328,7 +339,7 @@ impl EditorController {
                 (Block::Paragraph(p), None) => p.as_ref(),
                 (_, Some(_)) => match self.paragraph() {
                     Ok(p) => p,
-                    Err(_) => return [false; 3],
+                    Err(_) => return [false; 4],
                 },
                 _ => continue,
             };
@@ -346,16 +357,18 @@ impl EditorController {
                     continue;
                 }
                 let (now, first) = (&run.format, *first.get_or_insert(&run.format));
-                let sizes = |f: &Format| (f.size, f.cs_size.or(f.size));
+                let (latin, arabic) = (script != 2, script != 1);
+                let cs_size = |f: &Format| f.cs_size.or(f.size);
                 for (cell, other) in differ.iter().zip([
                     now.raised != first.raised,
-                    now.font != first.font || now.cs_font != first.cs_font,
-                    sizes(now) != sizes(first),
+                    latin && now.font != first.font || arabic && now.cs_font != first.cs_font,
+                    latin && now.size != first.size || arabic && cs_size(now) != cs_size(first),
+                    now.color != first.color,
                 ]) {
                     cell.set(cell.get() || other)
                 }
                 if differ.iter().all(Cell::get) {
-                    return [true; 3];
+                    return [true; 4];
                 }
             }
         }
