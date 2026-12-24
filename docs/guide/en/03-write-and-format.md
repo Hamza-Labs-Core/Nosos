@@ -23,6 +23,7 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **Bold**, **Italic** and **Underline** are in the ribbon. **Strikethrough** is in the **More** row.
 - **Superscript** and **Subscript** set small letters above and below the line, as in m² and H₂O. They are in the **More** row. Press <kbd>Ctrl+Shift+=</kbd> or <kbd>Ctrl+=</kbd>, and press it again to go back to the line.
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
+- **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is. This doesn't work inside table cells yet.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
 - To set the color of the text, open the format panel. Click **Inspector** in the status bar, then choose a color under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
@@ -57,7 +58,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - **Recent** keeps the symbols you inserted last.
 - Search in Arabic or in English. Both find every symbol in the list.
 - Any other character has a code. Type the code in the search box, such as **2713** or **U+2713**.
-- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character to see its code.
+- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character, or select the character first, to see its code. If a digit or a letter from a to f stands right before the code, select the code first.
 - A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
 - Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 
