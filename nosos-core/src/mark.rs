@@ -56,8 +56,8 @@ impl MarkLook {
         }
     }
 
-    /// The elements that say it, without the fonts, in schema order, each with its attributes or
-    /// nothing where it is not said.
+    /// The elements that say it, without the fonts, in schema order, each with
+    /// its attributes or nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
         let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
         let toggle = |on: Option<bool>| on.map(|on| val(&u8::from(on)));
@@ -138,6 +138,7 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
             cs_bold: level.cs_bold,
             italic: level.italic,
             cs_italic: level.cs_italic,
+            fonts: Default::default(),
         };
         own.apply_to(&mut f)
     }

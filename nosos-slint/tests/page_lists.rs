@@ -743,3 +743,86 @@ fn a_mark_in_a_color_of_the_theme_says_so() {
         assert_eq!(paragraphs(doc)[1].runs[0].format.color_in_theme(), None);
     }
 }
+
+/// What is typed after Enter looks like the text before it, on the page and in
+/// a cell, and the mark of a list made there has the same font.
+#[test]
+fn enter_goes_on_with_the_look_of_the_text() {
+    for cell in [false, true] {
+        let (ui, editor) = show(EditSession::new_blank(false));
+        if cell {
+            send(&ui, "table", "")
+        }
+        send(&ui, "text", "one");
+        send(&ui, "all", "");
+        send(&ui, "font", "Arial");
+        send(&ui, "size", "20");
+        send(&ui, "bold", "");
+        send(&ui, "end", "");
+        send(&ui, "enter", "");
+        send(&ui, "enter", "");
+        send(&ui, "text", "two");
+        // In a list too, with its mark.
+        send(&ui, "enter", "");
+        send(&ui, "decimal", "");
+        send(&ui, "commit", "three\nfour");
+        let editor = editor.borrow();
+        let doc = editor.session().document();
+        let again = kept(doc, &format!("enter-look-{cell}"));
+        for doc in [doc, again.document()] {
+            let all: Vec<&Paragraph> = doc
+                .blocks
+                .iter()
+                .flat_map(|b| match b {
+                    Block::Table(rows) => rows[0][0].paragraphs.iter().collect(),
+                    Block::Paragraph(p) => vec![&**p],
+                    Block::Break => vec![],
+                })
+                .collect();
+            let looks = all.iter().flat_map(|p| &p.runs).map(|r| {
+                let f = &r.format;
+                (&*r.text, &*f.font, f.size, f.bold)
+            });
+            let looks: Vec<_> = looks.filter(|l| !l.0.trim().is_empty()).collect();
+            assert_eq!(looks.len(), 6, "{looks:?}");
+            for look in &looks {
+                let of = (look.1, look.2, look.3);
+                assert_eq!(of, ("Arial", Some(20.), true), "{cell} {looks:?}");
+            }
+        }
+    }
+}
+
+/// The mark of a note at the end of the text does not take its look away.
+#[test]
+fn enter_after_a_note_keeps_the_look() {
+    let mut edit = EditSession::new_blank(false);
+    let start = DocRange::collapsed(DocPos::new(0, 0));
+    edit.replace_selection(start, "word", None).unwrap();
+    let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, 4));
+    let patch = RunFormatPatch {
+        color: Some(Some([200, 0, 0])),
+        size: Some(20.),
+        ..Default::default()
+    };
+    edit.apply_run_format(all, &patch).unwrap();
+    let mut doc = edit.document().clone();
+    let Block::Paragraph(p) = &mut doc.blocks[0] else {
+        panic!()
+    };
+    let mut mark = p.runs[0].clone();
+    mark.text = "1".into();
+    mark.format = p.format.clone();
+    mark.format.note = Some("f1".into());
+    p.runs.push(mark);
+    let (ui, editor) = show(EditSession::from_document(doc));
+    send(&ui, "end", "");
+    send(&ui, "enter", "");
+    send(&ui, "text", "next");
+    let editor = editor.borrow();
+    let next = &paragraphs(editor.session().document())[1].runs[0];
+    assert_eq!(next.text, "next");
+    assert!(next.format.note.is_none());
+    let look = (next.format.color, next.format.size);
+    assert_eq!(look, (Some([200, 0, 0]), Some(20.)));
+}

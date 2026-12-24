@@ -816,6 +816,39 @@ fn white_table_rules_follow_dark_paper_even_over_a_coloured_cell() {
     }
 }
 
+/// White text on a colored cell keeps its underline on a dark page, and so
+/// does black text beside it.
+#[test]
+fn a_line_under_text_is_seen_on_every_paper() {
+    use nosos_core::Item;
+    let mut page = nosos_core::layout(&nosos_core::Document::default())
+        .unwrap()
+        .remove(0);
+    page.width = 64.;
+    page.height = 40.;
+    let cell = Rect {
+        x: 24.,
+        y: 4.,
+        w: 36.,
+        h: 32.,
+    };
+    page.items = vec![
+        Item::Rect(cell, [15, 80, 170]),
+        Item::TextLine([28., 16.], [56., 16.], [255; 3]),
+        Item::TextLine([4., 16.], [20., 16.], [0; 3]),
+    ];
+    let stop = AtomicBool::new(false);
+    for mode in 0..=3 {
+        let rendered = display(&page, 4., &stop, mode).unwrap();
+        let light = |x: u32, y: u32| {
+            let p = rendered.pixmap.pixel(x * 4u32, y * 4u32).unwrap();
+            i32::from(p.red()) + i32::from(p.green()) + i32::from(p.blue())
+        };
+        assert!(light(40, 16) > light(40, 24) + 200, "{mode}");
+        assert!((light(12, 16) - light(12, 24)).abs() > 200, "{mode}");
+    }
+}
+
 #[test]
 fn alexandria_has_one_backing_array() {
     document_fonts().unwrap();
