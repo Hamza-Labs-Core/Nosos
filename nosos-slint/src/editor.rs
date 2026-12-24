@@ -3540,7 +3540,14 @@ impl EditorController {
                 self.cursor = Cursor::at(next);
                 self.typing = look;
             }
-            "backspace" | "delete" => self.erase(cmd == "backspace", arg == "word")?,
+            "backspace" | "delete" => {
+                // What a press selected goes with the next one, not while the
+                // key is held.
+                let is_held = arg.ends_with("held");
+                if !is_held || self.cursor.whole != Some(range) {
+                    self.erase(cmd == "backspace", arg.starts_with("word"))?
+                }
+            }
             "table" => {
                 let block = self.edit.insert_table(pos.block, 2, 2)?;
                 // There is always a place to go on after it, as in Word.

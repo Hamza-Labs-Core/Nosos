@@ -201,7 +201,7 @@ fn cell_of(src: &BodyLine) -> Option<(usize, usize, usize)> {
 pub(super) enum Taken {
     Text(Range<usize>),
     /// Something that is not text, or all the text of a field, which goes with
-    /// it. The first press only selects this, as Word does with the mark
+    /// it or is left empty. The first press only selects this, as Word does with the mark
     /// of a note, and the next one deletes it.
     Whole(Range<usize>),
 }
@@ -249,7 +249,8 @@ fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
 /// Whether a form field or a complex field goes with this part of a paragraph:
 /// all that is left of its text is there. Of a complex field only the text of
 /// the file counts. Text that was deleted in review stays, and the field with
-/// it.
+/// it. A form field stays in the file, but without text there is nothing left
+/// of it on the page.
 fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
     let mut end = 0;
     let mut forms: Vec<(u32, bool)> = vec![];
@@ -362,8 +363,8 @@ impl EditorController {
     }
 
     /// What a press that deletes this letter takes. A picture, a page number or
-    /// the mark of a note is seen to go: only the last letter of a field takes
-    /// with it what is not seen.
+    /// the mark of a note is seen to go. That a field goes with its last letter,
+    /// or a form field is left empty, is not.
     pub(super) fn letter_taken(&self, letter: Range<usize>) -> Result<Taken> {
         let paragraph = self.paragraph()?;
         let is_text = parts(paragraph)

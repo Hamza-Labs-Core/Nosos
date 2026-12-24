@@ -140,14 +140,25 @@ fn caret(ui: &EditorWindow, at: usize) {
     ui.invoke_select_offsets(at as i32, at as i32)
 }
 fn plain(ui: &EditorWindow, key: Key) {
+    hold(ui, key, 0)
+}
+/// The key is held, and lets go after `times` more.
+fn hold(ui: &EditorWindow, key: Key, times: usize) {
     let text = SharedString::from(key);
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    for _ in 0..times {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+    }
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 /// The key with Ctrl, or with Option on a Mac.
 fn by_word(ui: &EditorWindow, key: Key) {
+    by_word_held(ui, key, 0)
+}
+fn by_word_held(ui: &EditorWindow, key: Key, times: usize) {
     let held = SharedString::from(if cfg!(target_os = "macos") {
         Key::Alt
     } else {
@@ -155,7 +166,7 @@ fn by_word(ui: &EditorWindow, key: Key) {
     });
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: held.clone() });
-    plain(ui, key);
+    hold(ui, key, times);
     ui.window()
         .dispatch_event(WindowEvent::KeyReleased { text: held });
 }
@@ -353,8 +364,9 @@ fn the_last_letter_of_a_field_is_selected_before_it_goes() {
             r#"<w:sdt><w:sdtPr><w:alias w:val="{code}"/></w:sdtPr><w:sdtContent>{result}</w:sdtContent></w:sdt>"#
         )
     };
-    let kinds: [Field; 3] = [&simple, &complex, &form];
-    for kind in kinds {
+    // A form field stays in the file without its text.
+    let kinds: [(Field, bool); 3] = [(&simple, false), (&complex, false), (&form, true)];
+    for (kind, stays) in kinds {
         let line = |code: &str, result: &str| {
             let field = kind(code, &r(result));
             format!("<w:p>{}{field}{}</w:p>", r("by "), r(" now"))
@@ -371,6 +383,7 @@ fn the_last_letter_of_a_field_is_selected_before_it_goes() {
             }
             plain(&ui, key);
             assert_eq!(text(&editor), "by  now");
+            assert_eq!(xml(&editor).contains("AUTHOR"), stays);
             // One step brings back the letter and the field.
             send(&ui, "undo", "");
             assert_eq!(text(&editor), left);
@@ -394,6 +407,49 @@ fn the_last_letter_of_a_field_is_selected_before_it_goes() {
     plain(&ui, Key::Backspace);
     assert_eq!(first_text(&editor), "");
     assert!(!xml(&editor).contains("AUTHOR"));
+}
+
+#[test]
+fn a_held_key_stops_at_what_it_selected() {
+    let field = complex(r"REF _Toc1 \h", &r("Results"));
+    let body = format!("<w:p>{}{field}{}</w:p>", r("see "), r("."));
+    for (is_by_word, key, at, left) in [
+        (false, Key::Backspace, 11, "see R."),
+        (false, Key::Delete, 4, "see s."),
+        (true, Key::Backspace, 11, "see Results."),
+        (true, Key::Delete, 4, "see Results."),
+    ] {
+        let hold = if is_by_word { by_word_held } else { hold };
+        let (ui, editor) = file(&body);
+        caret(&ui, at);
+        hold(&ui, key, 20);
+        assert_eq!(text(&editor), left);
+        assert!(xml(&editor).contains("REF _Toc1"));
+        hold(&ui, key, 0);
+        assert_eq!(text(&editor), "see .");
+        assert!(!xml(&editor).contains("fldChar"));
+    }
+    // What the user selected goes, and the key goes on from there.
+    let (ui, editor) = file(&body);
+    ui.invoke_select_offsets(7, 11);
+    hold(&ui, Key::Backspace, 1);
+    assert_eq!(text(&editor), "see Re.");
+}
+
+#[test]
+fn an_arabic_letter_at_the_end_of_a_field_goes_with_its_marks() {
+    let field = complex("REF _Toc1", &r("كَتَبَ"));
+    let (ui, editor) = file(&format!("<w:p>{}{field}{}</w:p>", r("انظر "), r(" هنا")));
+    caret(&ui, "انظر كَتَبَ".len());
+    // The third press selects the last letter.
+    for left in ["انظر كَتَ هنا", "انظر كَ هنا", "انظر كَ هنا"] {
+        plain(&ui, Key::Backspace);
+        assert_eq!(text(&editor), left);
+        assert!(xml(&editor).contains("REF _Toc1"));
+    }
+    plain(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "انظر  هنا");
+    assert!(!xml(&editor).contains("REF _Toc1"));
 }
 
 #[test]
