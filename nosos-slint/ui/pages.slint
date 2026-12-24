@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Headers and footers that are open on the page, and the page setup.
-import { Tokens, IconButton, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Tokens, IconButton, IconLabelButton, AppIcons, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
-import { Field } from "field.slint";
 
 // The header or footer that is open.
 export struct MarginState {
@@ -157,7 +156,7 @@ export component Length inherits Rectangle {
             accessible-label: root.label + (root.unit-name == "" ? "" : (Tokens.rtl ? "، " : ", ") + root.unit-name);
             edited => { root.edited(); }
             accepted => { root.accepted(); }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.Escape { root.escaped(); return accept; }
                 return reject;
             }

@@ -3,7 +3,7 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, OutlineItem } from "editor.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark } from "flow.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
@@ -17,7 +17,7 @@ import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
 import { FontRow } from "fonts.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+export { CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");

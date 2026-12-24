@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Where the keys and the pointer bring the caret. The rules are the kit's, the
+//! same in every app; here they get the rows of the pages as they are drawn.
+use super::*;
+use maktab_kit::caret::{outer, row_edge, spot, step, step_word, toward, Rows, Spot};
+use nosos_text::Caret;
+use std::{borrow::Cow, cell::Cell};
+
+/// A line of a page: the page, and which of its lines.
+type Row = (usize, usize);
+
+/// The lines of all pages.
+struct Drawn<'a> {
+    editor: &'a EditorController,
+    /// The selection grows, from where it starts.
+    extend: bool,
+    /// The places of the last row that was asked for.
+    range: Cell<Option<(Row, usize, usize)>>,
+}
+
+impl<'a> Drawn<'a> {
+    fn new(editor: &'a EditorController, extend: bool) -> Self {
+        let range = Cell::new(None);
+        Self {
+            editor,
+            extend,
+            range,
+        }
+    }
+
+    fn source(&self, row: Row) -> Option<BodyLine> {
+        self.editor.body_line(row)
+    }
+
+    /// The carets come from the left, two for each letter: its sides. The
+    /// break at the end of a page has one of its two taken away.
+    fn carets(&self, row: Row) -> &'a [Caret] {
+        let Some(src) = self.source(row) else {
+            return &[];
+        };
+        let line = &self.editor.line(&src).line;
+        let odd = line.carets.len() % 2;
+        if line.rtl {
+            &line.carets[odd..]
+        } else {
+            &line.carets[..line.carets.len() - odd]
+        }
+    }
+
+    /// How far a spot is from the left of its row.
+    fn x(&self, spot: Spot<Row>) -> f32 {
+        let carets = self.carets(spot.row);
+        let caret = carets.get(2 * spot.left).or(carets.last());
+        caret.map_or(0., |c| c.x)
+    }
+
+    fn at_x(&self, row: Row, at: usize, x: f32) -> Spot<Row> {
+        match self.carets(row).iter().position(|c| c.x == x) {
+            Some(i) => Spot {
+                row,
+                at,
+                left: i.div_ceil(2),
+            },
+            None => spot(self, row, at),
+        }
+    }
+
+    fn runs(&self, row: Row) -> &'a [nosos_core::Run] {
+        let Some(src) = self.source(row) else {
+            return &[];
+        };
+        let blocks = &self.editor.edit.document().blocks;
+        let paragraph = match (blocks.get(src.block), src.cell) {
+            (Some(Block::Paragraph(p)), None) => Some(&**p),
+            (Some(Block::Table(rows)), Some((r, c, p, _))) => {
+                let cell = rows.get(r).and_then(|row| row.get(c));
+                cell.and_then(|cell| cell.paragraphs.get(p))
+            }
+            _ => None,
+        };
+        paragraph.map_or(&[], |p| &p.runs)
+    }
+}
+
+impl Rows for Drawn<'_> {
+    type Row = Row;
+
+    fn below(&self, row: Row) -> Option<Row> {
+        self.editor.row_beside(row, true)
+    }
+
+    fn above(&self, row: Row) -> Option<Row> {
+        self.editor.row_beside(row, false)
+    }
+
+    fn same_paragraph(&self, a: Row, b: Row) -> bool {
+        let paragraph = |row| self.source(row).map(|src| (src.block, cell_of(&src)));
+        paragraph(a) == paragraph(b)
+    }
+
+    fn starts_right(&self, row: Row) -> bool {
+        self.source(row)
+            .is_some_and(|src| self.editor.line(&src).line.rtl)
+    }
+
+    fn range(&self, row: Row) -> Range<usize> {
+        if let Some((_, start, end)) = self.range.get().filter(|known| known.0 == row) {
+            return start..end;
+        }
+        let Some(src) = self.source(row) else {
+            return 0..0;
+        };
+        let range = self.editor.line(&src).line.range.clone();
+        let start = range
+            .start
+            .max(self.editor.marker_at(src.block, cell_of(&src)));
+        let goes_on = |next: &Row| self.same_paragraph(row, *next);
+        let end = if self.below(row).filter(goes_on).is_some() {
+            // The break itself, or the space where the line is broken.
+            let text = self.paragraph(row);
+            let shown = text.get(range.clone()).unwrap_or_default();
+            let shown = shown
+                .strip_suffix('\n')
+                .unwrap_or_else(|| shown.trim_end_matches(' '));
+            range.start + shown.len()
+        } else {
+            range.end
+        }
+        .max(start);
+        self.range.set(Some((row, start, end)));
+        start..end
+    }
+
+    fn letters(&self, row: Row) -> usize {
+        self.carets(row).len() / 2
+    }
+
+    fn letter(&self, row: Row, letter: usize) -> Option<(usize, usize)> {
+        let sides = self.carets(row).get(2 * letter..2 * letter + 2)?;
+        let [a, b] = [sides[0], sides[1]];
+        let range = self.range(row);
+        // What takes no room in the line, such as the place of a picture that
+        // floats, is passed with the letter beside it.
+        let shown =
+            a.x != b.x && a.byte.min(b.byte) >= range.start && a.byte.max(b.byte) <= range.end;
+        shown.then_some((a.byte, b.byte))
+    }
+
+    fn paragraph(&self, row: Row) -> Cow<'_, str> {
+        match self.runs(row) {
+            [run] => run.text.as_str().into(),
+            runs => runs.iter().map(|run| run.text.as_str()).collect(),
+        }
+    }
+
+    fn anchor(&self, row: Row) -> Option<usize> {
+        let block = self.source(row)?.block;
+        let anchor = self.editor.cursor.range.anchor;
+        self.extend.then(|| match anchor.block.cmp(&block) {
+            std::cmp::Ordering::Less => 0,
+            std::cmp::Ordering::Equal => anchor.offset,
+            std::cmp::Ordering::Greater => usize::MAX,
+        })
+    }
+}
+
+fn cell_of(src: &BodyLine) -> Option<(usize, usize, usize)> {
+    src.cell.map(|(r, c, p, _)| (r, c, p))
+}
+
+impl EditorController {
+    /// Where the caret is drawn: where a key or the pointer left it, or else
+    /// beside the letter before it.
+    fn stand(&self, rows: &Drawn) -> Option<Spot<Row>> {
+        let row = self.current()?;
+        let at = self.cursor.range.focus.offset;
+        Some(match self.cursor.visual {
+            Some((page, line, x)) if (page, line) == row => rows.at_x(row, at, x),
+            _ => spot(rows, row, at),
+        })
+    }
+
+    /// How far the caret is from the left of its line.
+    pub(super) fn caret_x(&self) -> f32 {
+        let rows = Drawn::new(self, false);
+        self.stand(&rows).map_or(0., |spot| rows.x(spot))
+    }
+
+    /// Bring the caret to the place of a row that is the closest to `x`.
+    pub(super) fn go_near(&mut self, row: Row, x: f32, extend: bool) -> Result<()> {
+        let src = self.body_line(row).ok_or("no editable line")?;
+        let caret = self.line(&src).line.hit(x);
+        let rows = Drawn::new(self, extend);
+        let range = rows.range(row);
+        let at = caret.byte.clamp(range.start, range.end);
+        let near = if at == caret.byte {
+            rows.at_x(row, at, caret.x)
+        } else {
+            spot(&rows, row, at)
+        };
+        let near = outer(&rows, near);
+        let x = rows.x(near);
+        self.go(row.0, row.1, near.at, Some(x), extend)
+    }
+
+    /// Bring the caret to the start or the end of a row.
+    pub(super) fn go_to_edge(&mut self, row: Row, end: bool, extend: bool) -> Result<()> {
+        let rows = Drawn::new(self, extend);
+        let to = row_edge(&rows, row, end);
+        let x = rows.x(to);
+        self.go(row.0, row.1, to.at, Some(x), extend)
+    }
+
+    /// The left and the right arrow, by a letter or a word, and the keys that
+    /// go to the ends of a line.
+    pub(super) fn go_along(&mut self, cmd: &str, extend: bool) -> Result<()> {
+        let rows = Drawn::new(self, extend);
+        let now = self.stand(&rows).ok_or("no editable line")?;
+        let left_down = self.cursor.left_down;
+        let right = matches!(cmd, "right" | "word-right");
+        let chosen = self.cursor.range.anchor;
+        let chosen = Some(chosen)
+            .filter(|anchor| !extend && *anchor != self.cursor.range.focus)
+            .and_then(|at| {
+                let row =
+                    self.layout
+                        .find_line_for_cursor(at.block, self.cursor.cell, at.offset)?;
+                Some(spot(&rows, row, at.offset))
+            });
+        let (to, left_down) = match (cmd, chosen) {
+            ("home" | "end", _) => (row_edge(&rows, now.row, cmd == "end"), None),
+            ("line-left" | "line-right", _) => {
+                let end = (cmd == "line-left") == rows.starts_right(now.row);
+                (row_edge(&rows, now.row, end), None)
+            }
+            // Without Shift an arrow first ends the selection, on its side.
+            ("left" | "right", Some(anchor)) => (toward(&rows, now, anchor, right), None),
+            ("left" | "right", None) => step(&rows, now, right, left_down),
+            _ => step_word(&rows, now, right, left_down),
+        };
+        if to == now && (extend || self.cursor.range.is_collapsed()) {
+            return Ok(());
+        }
+        let x = rows.x(to);
+        self.go(to.row.0, to.row.1, to.at, Some(x), extend)?;
+        self.cursor.left_down = left_down;
+        Ok(())
+    }
+
+    /// The row after another one or before it, as they are read. In a table
+    /// that is one of the same cell, or else of the next cell: the rows of all
+    /// its columns are drawn side by side.
+    fn row_beside(&self, from: Row, down: bool) -> Option<Row> {
+        let step = |(page, line)| {
+            if down {
+                self.layout.next_line(page, line)
+            } else {
+                self.layout.prev_line(page, line)
+            }
+        };
+        let key = |src: &BodyLine| (cell_of(src), self.line(src).line.range.start);
+        let here = self.body_line(from)?;
+        let mut near = step(from);
+        if here.cell.is_some() {
+            let own = key(&here);
+            let rows = self.rows_of(here.block).map(|(src, row)| (key(&src), row));
+            let found = if down {
+                rows.filter(|(key, _)| *key > own).min()
+            } else {
+                rows.filter(|(key, _)| *key < own).max()
+            };
+            if let Some((_, row)) = found {
+                return Some(row);
+            }
+            while near.and_then(|row| self.body_line(row))?.block == here.block {
+                near = near.and_then(step);
+            }
+        }
+        let there = near.and_then(|row| self.body_line(row))?;
+        if there.cell.is_none() {
+            return near;
+        }
+        let rows = self.rows_of(there.block).map(|(src, row)| (key(&src), row));
+        let entry = if down { rows.min() } else { rows.max() };
+        entry.map(|(_, row)| row)
+    }
+
+    /// The rows of a block, on all its pages.
+    fn rows_of(&self, block: usize) -> impl Iterator<Item = (BodyLine, Row)> + '_ {
+        let first = self.layout.find_first_line_of_block(block);
+        let pages = first.map_or(0..0, |(page, _)| page..self.layout.pages().len());
+        pages
+            .map(|page| (page, self.layout.page_lines(page)))
+            .take_while(move |(_, lines)| lines.first().is_none_or(|src| src.block <= block))
+            .flat_map(|(page, lines)| {
+                let rows = lines.iter().enumerate();
+                rows.map(move |(line, src)| (*src, (page, line)))
+            })
+            .filter(move |(src, _)| src.block == block)
+    }
+}
+
+/// The rules and their tables are tested in the kit. Here they get the lines of
+/// real pages.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Paragraphs, each with whether it is read from right to left.
+    fn pages(paragraphs: &[(&str, bool)]) -> EditorController {
+        let mut edit = EditSession::new_blank(false);
+        let mut at = DocPos::default();
+        for (i, (text, rtl)) in paragraphs.iter().enumerate() {
+            if i > 0 {
+                at = edit.split_paragraph(at).unwrap();
+            }
+            let format = ParaFormatPatch {
+                rtl: Some(*rtl),
+                ..Default::default()
+            };
+            edit.apply_paragraph_format(at.block, at.block, &format)
+                .unwrap();
+            at = edit.insert_text(at, text, None, false).unwrap();
+        }
+        EditorController::new(edit, None).unwrap()
+    }
+
+    fn put(e: &mut EditorController, block: usize, offset: usize) {
+        e.cursor.range = DocRange::collapsed(DocPos::new(block, offset));
+        e.cursor.forget();
+    }
+
+    fn place(e: &EditorController) -> (usize, usize) {
+        let focus = e.cursor.range.focus;
+        (focus.block, focus.offset)
+    }
+
+    fn walk(e: &mut EditorController, key: &str) -> Vec<(usize, usize)> {
+        let mut way = vec![];
+        loop {
+            let before = (e.cursor.range, e.cursor.visual);
+            e.move_cursor(key, false).unwrap();
+            if (e.cursor.range, e.cursor.visual) == before {
+                return way;
+            }
+            way.push(place(e));
+            assert!(way.len() < 500, "{way:?}");
+        }
+    }
+
+    #[test]
+    fn one_arrow_gets_through_paragraphs_of_both_directions() {
+        let mut e = pages(&[("مرفأ", true), ("III", false), ("بحر", true)]);
+        put(&mut e, 0, 0);
+        #[rustfmt::skip]
+        let way = [
+            (0, 2), (0, 4), (0, 6), (0, 8), (1, 3), (1, 2), (1, 1), (1, 0),
+            (2, 0), (2, 2), (2, 4), (2, 6),
+        ];
+        assert_eq!(walk(&mut e, "left"), way);
+        let mut back = way.to_vec();
+        back.reverse();
+        back.push((0, 0));
+        assert_eq!(walk(&mut e, "right"), back[1..]);
+    }
+
+    #[test]
+    fn ctrl_and_an_arrow_go_to_the_side_they_point_to() {
+        let mut e = pages(&[("ميناء Port 12 بحر", true)]);
+        put(&mut e, 0, 0);
+        let way = [10, 16, 11, 25].map(|at| (0, at));
+        assert_eq!(walk(&mut e, "word-left"), way);
+        let way = [19, 15, 18, 0].map(|at| (0, at));
+        assert_eq!(walk(&mut e, "word-right"), way);
+    }
+
+    #[test]
+    fn home_and_end_go_to_the_edges_of_the_line() {
+        for (word, rtl) in [("ميناء ", true), ("port ", false)] {
+            let text = word.repeat(80);
+            let mut e = pages(&[(&text, rtl)]);
+            let src = e.layout.page_lines(0)[1];
+            let line = e.line(&src).line.range.clone();
+            put(&mut e, 0, line.start + word.len());
+            e.move_cursor("end", false).unwrap();
+            // Before the space where the line is broken.
+            assert_eq!(place(&e), (0, line.end - 1), "{word}");
+            assert_eq!(e.current(), Some((0, 1)));
+            e.move_cursor("home", true).unwrap();
+            assert_eq!(place(&e), (0, line.start), "{word}");
+            assert_eq!(e.cursor.range.anchor.offset, line.end - 1);
+            // Cmd and an arrow on a Mac.
+            let to_end = if rtl { "line-left" } else { "line-right" };
+            e.move_cursor(to_end, false).unwrap();
+            assert_eq!(place(&e), (0, line.end - 1), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_number_at_the_end_of_an_arabic_line_is_left_behind() {
+        let mut e = pages(&[("ميناء 12", true)]);
+        put(&mut e, 0, 0);
+        let way = walk(&mut e, "left");
+        assert_eq!(way[way.len() - 1], (0, 13));
+    }
+
+    #[test]
+    fn up_and_down_keep_their_place_over_a_short_line() {
+        let line = ("IIIII", false);
+        let mut e = pages(&[line, ("I", false), line]);
+        put(&mut e, 0, 4);
+        e.move_cursor("down", false).unwrap();
+        assert_eq!(place(&e), (1, 1));
+        e.move_cursor("down", false).unwrap();
+        assert_eq!(place(&e), (2, 4));
+    }
+
+    #[test]
+    fn an_arrow_ends_a_selection_on_its_side() {
+        for (key, at) in [("left", 6), ("right", 2)] {
+            let mut e = pages(&[("ميناء", true)]);
+            put(&mut e, 0, 2);
+            for _ in 0..2 {
+                e.move_cursor("left", true).unwrap();
+            }
+            assert_eq!(place(&e), (0, 6));
+            e.move_cursor(key, false).unwrap();
+            assert_eq!(place(&e), (0, at), "{key}");
+            assert!(e.cursor.range.is_collapsed());
+        }
+    }
+
+    /// Not to the cell beside it, whose lines are drawn at the same height.
+    #[test]
+    fn an_arrow_goes_through_all_lines_of_a_cell() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_table(0, 1, 2).unwrap();
+        let text = "wrap ".repeat(50);
+        for c in 0..2 {
+            edit.set_cell_text(1, 0, c, &text).unwrap();
+        }
+        let mut e = EditorController::new(edit, None).unwrap();
+        e.move_cursor("next", false).unwrap();
+        assert_eq!(e.cursor.cell, Some((0, 0, 0)));
+        e.move_cursor("end", false).unwrap();
+        let (_, end) = place(&e);
+        assert!(end + 1 < text.len());
+        e.move_cursor("right", false).unwrap();
+        assert_eq!((e.cursor.cell, place(&e).1), (Some((0, 0, 0)), end + 1));
+        put(&mut e, 1, text.len());
+        e.move_cursor("right", false).unwrap();
+        assert_eq!((e.cursor.cell, place(&e).1), (Some((0, 1, 0)), 0));
+        e.move_cursor("left", false).unwrap();
+        assert_eq!((e.cursor.cell, place(&e).1), (Some((0, 0, 0)), text.len()));
+    }
+}
