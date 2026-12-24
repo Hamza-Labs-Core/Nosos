@@ -249,6 +249,9 @@ impl EditSession {
         let old = paragraph_at(&self.doc, at).ok_or("invalid selection")?;
         let mut para = old.clone();
         patch.apply_to(&mut para.format);
+        if patch.heading.is_some() {
+            mark::plain(&mut para, &self.doc.lists)
+        }
         if let Some(rtl) = patch.rtl {
             for run in &mut para.runs {
                 run.format.bidi = Some(rtl)

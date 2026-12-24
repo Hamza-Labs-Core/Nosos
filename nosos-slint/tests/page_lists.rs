@@ -3,9 +3,9 @@
 //! are part of the text.
 use nosos_slint::{
     nosos_core::{
-        edit::{DocPos, DocRange, EditSession, RunFormatPatch},
+        edit::{next_paragraph_format, DocPos, DocRange, EditSession, RunFormatPatch},
         write::{export_text, write_docx, ExportFormat},
-        Block, Document, Paragraph, ThemeColor,
+        Block, Change, Document, Format, Paragraph, Run, ThemeColor,
     },
     EditorController, EditorWindow,
 };
@@ -825,4 +825,155 @@ fn enter_after_a_note_keeps_the_look() {
     assert!(next.format.note.is_none());
     let look = (next.format.color, next.format.size);
     assert_eq!(look, (Some([200, 0, 0]), Some(20.)));
+}
+
+/// What Enter takes along: the ground of the text with its color, but not the
+/// look of a tracked change or a link.
+#[test]
+fn enter_takes_the_look_of_the_text_only() {
+    let next = |looks: &[Format]| {
+        let run = |f: &Format| Run {
+            text: "word".into(),
+            format: f.clone(),
+            picture: None,
+        };
+        let para = Paragraph {
+            runs: looks.iter().map(run).collect(),
+            ..Default::default()
+        };
+        next_paragraph_format(&para, 4 * looks.len()).unwrap_or_default()
+    };
+    let white = Format {
+        color: Some([255; 3]),
+        highlight: Some([0; 3]),
+        ..Default::default()
+    };
+    let look = next(std::slice::from_ref(&white));
+    assert_eq!((look.color, look.highlight), (white.color, white.highlight));
+    let shaded = Format {
+        shade: white.highlight,
+        highlight: None,
+        ..white.clone()
+    };
+    let look = next(std::slice::from_ref(&shaded));
+    assert_eq!((look.color, look.shade), (white.color, Some([0; 3])));
+    for (color, kept) in [([0, 115, 78], None), ([200, 0, 0], Some([200, 0, 0]))] {
+        let inserted = Format {
+            change: Some(Change::Insertion),
+            color: Some(color),
+            underline: true,
+            size: Some(20.),
+            ..Default::default()
+        };
+        let look = next(&[inserted]);
+        assert_eq!((look.color, look.underline), (kept, false));
+        assert_eq!((look.size, look.change), (Some(20.), None));
+    }
+    let link = Format {
+        link: Some("https://example.com".into()),
+        color: Some([5, 99, 193]),
+        underline: true,
+        ..Default::default()
+    };
+    let look = next(&[white.clone(), link]);
+    assert_eq!((look.color, look.underline), (white.color, false));
+    assert!(look.link.is_none());
+}
+
+fn text_of_item(edit: &EditSession) -> DocRange {
+    let marker = paragraphs(edit.document())[0].runs[0].text.len();
+    let end = edit.paragraph_text(0).unwrap().len();
+    DocRange::new(DocPos::new(0, marker), DocPos::new(0, end))
+}
+fn fonts(f: &Format) -> [&str; 3] {
+    [&f.font, &f.western_font, &f.cs_font].map(|name| &**name)
+}
+
+/// The font of signs of a list, or of a mark, is not that of letters typed.
+#[test]
+fn text_in_an_empty_item_is_not_in_the_font_of_its_mark() {
+    let signs = r#"<w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/>"#;
+    let arabic = RunFormatPatch {
+        cs_font: Some("Arial".into()),
+        ..Default::default()
+    };
+    let is_letters = |f: &Format| assert!(!fonts(f).contains(&"Symbol"), "{:?}", fonts(f));
+    for (mark, level) in [("", signs), (signs, "")] {
+        let mut empty = EditSession::open(&item(mark, level)).unwrap();
+        let caret = empty.delete_range(text_of_item(&empty)).unwrap();
+        // A space that goes again.
+        let mut spaced = empty.clone();
+        let end = spaced.insert_text(caret, " ", None, false).unwrap();
+        spaced.delete_range(DocRange::new(caret, end)).unwrap();
+        // The font of Arabic text alone.
+        let mut dressed = empty.clone();
+        let all = DocRange::new(DocPos::new(0, 0), caret);
+        dressed.apply_run_format(all, &arabic).unwrap();
+        for mut edit in [empty.clone(), spaced, dressed] {
+            edit.insert_text(caret, "abc", None, false).unwrap();
+            let runs = &paragraphs(edit.document())[0].runs;
+            is_letters(&runs.last().unwrap().format);
+            assert_eq!(&*runs[0].format.font, "Symbol", "the mark stays");
+        }
+        // A space, and then Enter.
+        let end = empty.insert_text(caret, " ", None, false).unwrap();
+        let next = empty.split_paragraph(end).unwrap();
+        empty.insert_text(next, "abc", None, false).unwrap();
+        let runs = &paragraphs(empty.document())[1].runs;
+        is_letters(&runs.last().unwrap().format);
+        assert_eq!(&*runs[0].format.font, "Symbol");
+    }
+}
+
+/// The font of a mark: of its level, else of the paragraph mark in the file,
+/// else of its text.
+#[test]
+fn the_font_of_a_mark_comes_from_its_level_first() {
+    let arial = r#"<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>"#;
+    let courier = r#"<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/>"#;
+    let mark = |edit: &EditSession| {
+        let f = &paragraphs(edit.document())[0].runs[0].format;
+        assert!(f.generated_marker);
+        fonts(f).map(String::from)
+    };
+    let edit = EditSession::open(&item(arial, "")).unwrap();
+    assert_eq!(mark(&edit), ["Arial"; 3]);
+    let patch = RunFormatPatch {
+        font: Some("Times New Roman".into()),
+        cs_font: Some("Times New Roman".into()),
+        ..Default::default()
+    };
+    for (own, level, expected) in [
+        (
+            "",
+            courier,
+            ["Courier New", "Courier New", "Times New Roman"],
+        ),
+        (arial, "", ["Times New Roman"; 3]),
+    ] {
+        let mut edit = EditSession::open(&item(own, level)).unwrap();
+        edit.apply_run_format(text_of_item(&edit), &patch).unwrap();
+        assert_eq!(mark(&edit), expected);
+        let name = format!("mark-font-{}", u8::from(level.is_empty()));
+        assert_eq!(mark(&kept(edit.document(), &name)), expected);
+    }
+}
+
+/// A style chosen for a new item without text says how its text looks.
+#[test]
+fn a_style_in_an_empty_item_drops_the_look_before() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "text", "one");
+    send(&ui, "decimal", "");
+    send(&ui, "all", "");
+    send(&ui, "size", "30");
+    send(&ui, "end", "");
+    send(&ui, "enter", "");
+    send(&ui, "heading", "2");
+    send(&ui, "text", "two");
+    let editor = editor.borrow();
+    let doc = editor.session().document();
+    let typed = paragraphs(doc)[1].runs.last().unwrap();
+    assert_eq!(typed.text, "two");
+    assert_ne!(typed.format.size, Some(30.));
 }
