@@ -8,6 +8,8 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod links;
+mod signs;
+pub use signs::signs_in;
 mod pages;
 mod pictures;
 mod replace;
@@ -2235,6 +2237,21 @@ impl EditSession {
         col: usize,
         text: &str,
     ) -> Result<()> {
+        self.set_cell_text_as(block, row, col, text, None, None)
+    }
+
+    /// The same, with the part of the old text that the new text is in place
+    /// of, and a format for what is new. Without the part, what is new is
+    /// where the two texts differ.
+    pub fn set_cell_text_as(
+        &mut self,
+        block: usize,
+        row: usize,
+        col: usize,
+        text: &str,
+        part: Option<std::ops::Range<usize>>,
+        format: Option<&Format>,
+    ) -> Result<()> {
         self.ensure_editable()?;
         if text.len() > MAX_PARAGRAPH_BYTES {
             return Err("cell text exceeds 128 KiB layout limit");
@@ -2301,8 +2318,17 @@ impl EditSession {
                     .take_while(|(a, b)| a == b)
                     .map(|(c, _)| c.len_utf8())
                     .sum();
-                let end = old.len() - suffix;
-                let inserted = &text[prefix..text.len() - suffix];
+                let part = part.filter(|p| {
+                    let around = old.get(..p.start).zip(old.get(p.end..));
+                    p.start <= p.end
+                        && around.is_some_and(|(before, after)| {
+                            text.len() >= before.len() + after.len()
+                                && text.starts_with(before)
+                                && text.ends_with(after)
+                        })
+                });
+                let (prefix, end) = part.map_or((prefix, old.len() - suffix), |p| (p.start, p.end));
+                let inserted = &text[prefix..text.len() - (old.len() - end)];
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
                 if !inserted.is_empty() {
@@ -2316,7 +2342,9 @@ impl EditSession {
                         (&left, &right),
                         &fmt,
                     );
-                    if prefix == end {
+                    if let Some(f) = format {
+                        run_fmt = authored(f.clone(), &fmt)
+                    } else if prefix == end {
                         run_fmt = outside_link(run_fmt, &left, &right, &fmt)
                     }
                     left.push(Run {
@@ -2328,8 +2356,7 @@ impl EditSession {
                 left.extend(right);
                 coalesce_runs(left)
             } else {
-                let mut run_fmt = fmt.clone();
-                run_fmt.change_author = Some(author());
+                let run_fmt = authored(format.unwrap_or(&fmt).clone(), &fmt);
                 vec![Run {
                     text: text.to_string(),
                     format: run_fmt,
@@ -2936,6 +2963,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             ..plain
         };
     }
+    f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
     f
@@ -3000,10 +3028,12 @@ fn inherited<const N: usize>(
         .into_iter()
         .flatten()
         .map(|r| &r.format)
-        .find(|f| lends_format(f))
+        // The mark of a list has a look of its own.
+        .find(|f| lends_format(f) && !f.generated_marker)
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
-    unmarked(&mut f, paragraph);
+    f.generated_marker = false;
+    f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
     f
@@ -3069,6 +3099,7 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
 
 pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
     a.object == b.object
+        && a.symbol == b.symbol
         && a.bold == b.bold
         && a.cs_bold == b.cs_bold
         && a.bold_set == b.bold_set

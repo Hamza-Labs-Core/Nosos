@@ -854,6 +854,11 @@ fn write_para_xml(
             }
         };
         for ch in run.text.chars() {
+            if let Some(sign) = sign_xml(&run.format, ch) {
+                flush_seg(&mut seg, out);
+                out.push_str(&sign);
+                continue;
+            }
             match ch {
                 '\t' => {
                     flush_seg(&mut seg, out);
@@ -885,6 +890,17 @@ fn write_para_xml(
         }
     }
     out.push_str("</w:p>");
+}
+
+/// The sign a character of a text stands for, as the file named it.
+pub(crate) fn sign_xml(format: &Format, c: char) -> Option<String> {
+    let sign = format.symbol.as_ref().filter(|s| s.shown == c)?;
+    let mut xml = String::from("<w:sym w:font=\"");
+    escape_xml_attr(&sign.font, &mut xml);
+    xml.push_str("\" w:char=\"");
+    escape_xml_attr(&sign.code, &mut xml);
+    xml.push_str("\"/>");
+    Some(xml)
 }
 
 /// A table in full. `paragraph` writes the paragraphs of its cells.
@@ -2173,26 +2189,36 @@ mod tests {
     }
 
     #[test]
-    fn text_typed_after_a_bullet_is_not_in_its_font() {
-        for font in ["Symbol", "Wingdings"] {
+    fn text_typed_after_a_bullet_has_the_look_of_the_paragraph() {
+        for font in ["Symbol", "Wingdings", "Courier New"] {
             let numbering = format!(
                 "<w:abstractNum w:abstractNumId=\"1\"><w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/>\
                  <w:numFmt w:val=\"bullet\"/><w:lvlText w:val=\"\u{F0B7}\"/>\
-                 <w:rPr><w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/></w:rPr></w:lvl>\
+                 <w:rPr><w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\"/><w:b/>\
+                 <w:color w:val=\"FF0000\"/><w:sz w:val=\"40\"/></w:rPr></w:lvl>\
                  </w:abstractNum><w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/></w:num>"
             );
             let mut s = open(&numbering, &item("1", 0, ""));
             let end = s.paragraph_text(0).unwrap().len();
             let at = crate::edit::DocPos::new(0, end);
-            s.insert_text(at, "Joy", None, false).unwrap();
+            let end = s.insert_text(at, "Joy", None, false).unwrap();
+            // And so has the text of the next item.
+            let next = s.split_paragraph(end).unwrap();
+            s.insert_text(next, "Joy", None, false).unwrap();
             let saved = write_docx(s.document()).unwrap();
             for s in [s, EditSession::open(&saved).unwrap()] {
-                let crate::Block::Paragraph(p) = &s.document().blocks[0] else {
-                    panic!()
-                };
-                let typed = p.runs.iter().find(|r| r.text == "Joy").unwrap();
-                for name in crate::edit::fonts(&typed.format) {
-                    assert_eq!(crate::SymbolFont::named(name), None, "{font}: {name}");
+                for block in &s.document().blocks[..2] {
+                    let crate::Block::Paragraph(p) = block else {
+                        panic!()
+                    };
+                    let mark = p.runs.iter().find(|r| r.format.generated_marker).unwrap();
+                    assert_eq!(&*mark.format.font, font);
+                    let typed = &p.runs.iter().find(|r| r.text == "Joy").unwrap().format;
+                    let look = |f: &Format| {
+                        let fonts = crate::edit::fonts(f).map(|name| name.to_string());
+                        (fonts, f.color, f.size, f.bold)
+                    };
+                    assert_eq!(look(typed), look(&p.format), "{font}");
                 }
             }
         }
