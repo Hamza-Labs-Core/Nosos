@@ -14,6 +14,10 @@ use std::{
 
 /// The file is not the one that was opened: something else wrote it since.
 pub const CHANGED_ERROR: &str = "the file changed on disk since it was opened";
+/// The file is not the one that was to be replaced: something else wrote it
+/// while the new one was made ready.
+pub const CHANGED_MEANWHILE: &str =
+    "another program changed the file meanwhile, so it was not replaced";
 /// The file or its folder may not be written.
 pub const READ_ONLY_ERROR: &str = "the file is read-only";
 /// Another program holds the file.

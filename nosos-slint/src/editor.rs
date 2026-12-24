@@ -11,7 +11,10 @@ use nosos_core::{
     edit::{list_kind, DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
-    write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
+    write::{
+        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file,
+        ExportFormat,
+    },
     Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
     TextLine, MAX_PAGES,
 };
@@ -423,7 +426,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
         ),
-        saving::CHANGED_MEANWHILE => (
+        store::CHANGED_MEANWHILE => (
             "غيّر برنامج آخر هذا الملف أثناء الحفظ، فلم يُستبدل. احفظ مرة أخرى لاستبداله، أو اختر اسمًا آخر.",
             "Another program changed that file while you were saving, so it was not replaced. Save again to replace it, or choose another name.",
         ),
@@ -3235,8 +3238,11 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        let Some((Some(stamp), arabic)) = chosen else {
-            return write_bytes_atomic(text.as_bytes(), path, source, chosen.is_some());
+        let (stamp, arabic) = match chosen {
+            None => return write_bytes_atomic(text.as_bytes(), path, source, false),
+            // No file was there, and one that is there by now stays.
+            Some((None, _)) => return write_new_file(text.as_bytes(), path),
+            Some((Some(stamp), arabic)) => (stamp, arabic),
         };
         if source.is_some_and(|source| same_file_identity(source, path)) {
             return Err("refusing to overwrite protected input document");
@@ -3331,23 +3337,17 @@ impl EditorController {
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         if !has_extension(path, &["docx", "docm"]) {
-            let seen = match std::fs::read(path) {
-                Ok(now) => Some(FileStamp::of(&now)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(_) => return Err("failed to commit saved file"),
-            };
+            let seen = saving::seen(path)?;
             return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
         let own = self
             .place()
             .is_some_and(|own| same_file_identity(own, path));
-        let stamp = match std::fs::read(path) {
+        let stamp = match saving::seen(path)? {
             // What another program wrote into the open file since is not
             // known to the user, so it is not replaced here either.
-            Ok(_) if own => self.stamp,
-            Ok(now) => Some(FileStamp::of(&now)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("failed to commit saved file"),
+            Some(_) if own => self.stamp,
+            seen => seen,
         };
         let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
             // A new file, or one that is never saved over.

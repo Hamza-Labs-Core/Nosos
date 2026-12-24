@@ -3,7 +3,7 @@
 mod markdown;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::store::FileStamp;
+use crate::store::{FileStamp, CHANGED_MEANWHILE};
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -2007,6 +2007,36 @@ pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io:
     Ok(())
 }
 
+/// Put `bytes` in a new file at `target`. One that is there by then stays.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_new_file(bytes: &[u8], target: &Path) -> Result<()> {
+    let temp = write_temporary(bytes, target, None).map_err(|(what, _)| what)?;
+    // Not with a hard link: the file systems of USB drives have none.
+    move_into_place(&temp, target, None, Instant::now() + PATIENCE)
+}
+
+/// Move the finished file at `temp` over one that still is as `before`, or
+/// remove it.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_into_place(
+    temp: &Path,
+    target: &Path,
+    before: Option<FileStamp>,
+    until: Instant,
+) -> Result<()> {
+    if let Err(err) = move_over(temp, target, before, until) {
+        let _ = fs::remove_file(temp);
+        return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
+            CHANGED_MEANWHILE
+        } else {
+            "failed to commit saved file"
+        });
+    }
+    #[cfg(unix)]
+    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    Ok(())
+}
+
 /// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
 /// fsync, rename, and source-file identity protection.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2022,9 +2052,11 @@ pub fn write_bytes_atomic(
     if !allow_overwrite && target.exists() {
         return Err("destination file already exists (pass --force to overwrite)");
     }
+    // For reading and replacing together.
+    let until = Instant::now() + PATIENCE;
     // The file may be replaced as it is now, and not what comes after.
     let before = if allow_overwrite {
-        match while_held(Instant::now() + PATIENCE, || look(target)) {
+        match while_held(until, || look(target)) {
             Err(err) if held(&err) => return Err("failed to commit saved file"),
             before => before.ok(),
         }
@@ -2038,13 +2070,11 @@ pub fn write_bytes_atomic(
     };
     let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
     if allow_overwrite {
-        let until = Instant::now() + PATIENCE;
-        let moved = match before {
-            Some(before) => move_over(&temp, target, before, until),
-            // One that may be replaced but not read.
-            None => while_held(until, || fs::rename(&temp, target)),
-        };
-        if moved.is_err() {
+        if let Some(before) = before {
+            return move_into_place(&temp, target, before, until);
+        }
+        // One that may be replaced but not read.
+        if while_held(until, || fs::rename(&temp, target)).is_err() {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
@@ -2058,10 +2088,8 @@ pub fn write_bytes_atomic(
                 let _ = fs::remove_file(&temp);
                 return Err("destination file already exists (pass --force to overwrite)");
             }
-            Err(_) => {
-                let _ = fs::remove_file(&temp);
-                return Err("failed to commit saved file without overwrite");
-            }
+            // The file systems of USB drives have no hard links.
+            Err(_) => return move_into_place(&temp, target, None, until),
         }
     }
     #[cfg(unix)]
@@ -2172,6 +2200,12 @@ mod tests {
         assert!(move_over(&ours, &file, before, until()).is_err());
         assert!(move_over(&ours, &file, None, until()).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        // The same where nothing was before.
+        assert_eq!(write_new_file(b"new", &file), Err(CHANGED_MEANWHILE));
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        write_new_file(b"new", &folder.join("new")).unwrap();
+        assert_eq!(fs::read(folder.join("new")).unwrap(), b"new");
         move_over(&ours, &file, look(&file).unwrap(), until()).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"ours");
         fs::remove_dir_all(folder).unwrap();

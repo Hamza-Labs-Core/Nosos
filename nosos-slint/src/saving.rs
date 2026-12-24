@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Saving over the open file, with the writer the Maktab apps share.
-use maktab_kit::store::{replace, Document, Recovered, Refused};
-use nosos_core::store::{self, FileStamp};
+use maktab_kit::store::{replace, retry_while_in_use, Document, Recovered, Refused};
+use nosos_core::store::{self, FileStamp, CHANGED_MEANWHILE};
 use std::path::Path;
 
 /// The writer of the suite says what happened, in its own words.
 pub(crate) const TOLD: &str = "what the save says";
 /// An interrupted save left another version beside the file.
 pub(crate) const INTERRUPTED: &str = "an earlier save was interrupted";
-
-/// Another program changed the file that was to be replaced by this one.
-pub(crate) const CHANGED_MEANWHILE: &str = "the file changed during saving";
 
 /// Put `bytes` in the place of the file at `path`, if it still is as `stamp`
 /// says. An edit made by another program until the last moment is kept.
@@ -23,6 +20,16 @@ pub(crate) fn save(
     let known = |now: &[u8]| FileStamp::of(now) == stamp;
     // The writer itself compares what it reads back with `bytes`.
     replace(path, bytes, known, |_| true, arabic)
+}
+
+/// What the file at `path` holds now, or nothing when it is not there. Waits a
+/// moment for another program that holds it.
+pub(crate) fn seen(path: &Path) -> nosos_core::Result<Option<FileStamp>> {
+    match retry_while_in_use(|| std::fs::read(path)) {
+        Ok(now) => Ok(Some(FileStamp::of(&now))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err("failed to commit saved file"),
+    }
 }
 
 /// What the notice tells about a refused save.
