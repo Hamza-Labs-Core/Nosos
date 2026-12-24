@@ -256,14 +256,18 @@ fn every_editor_title_bar_control_answers_the_pointer() {
         // The palette also reaches the window and the suite.
         ui.invoke_focus_editor();
         alt_q(window);
-        type_text(
-            window,
-            if rtl {
-                "فتح بريد"
-            } else {
-                "open bareed"
-            },
-        );
+        // A click beside the text box leaves the keyboard in it.
+        let (x, y, wide) = bounds(window, &t.get_type_command()).expect("the search box");
+        let out = wide / 2. + 16.;
+        let beside = (if rtl { x + out } else { x - out }, y);
+        for word in if rtl {
+            ["فتح ", "بريد"]
+        } else {
+            ["open ", "bareed"]
+        } {
+            tap(window, beside);
+            type_text(window, word);
+        }
         key(window, Key::Return);
         assert_eq!(take(&log), ["launch6"], "palette suite command, rtl={rtl}");
 
