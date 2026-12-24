@@ -400,7 +400,13 @@ mod tests {
     fn ctrl_and_an_arrow_go_to_the_side_they_point_to() {
         let mut e = pages(&[("ميناء Port 12 بحر", true)]);
         put(&mut e, 0, 0);
-        let way = [10, 16, 11, 25].map(|at| (0, at));
+        // On a Mac a word is passed to its far side.
+        let way = if cfg!(target_vendor = "apple") {
+            [10, 16, 11, 25]
+        } else {
+            [11, 15, 19, 25]
+        };
+        let way = way.map(|at| (0, at));
         assert_eq!(walk(&mut e, "word-left"), way);
         let way = [19, 15, 18, 0].map(|at| (0, at));
         assert_eq!(walk(&mut e, "word-right"), way);

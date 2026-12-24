@@ -7,7 +7,7 @@
 | المفاتيح | الإجراء |
 | --- | --- |
 | <kbd>→</kbd>، <kbd>←</kbd> | حرف واحد في اتجاه السهم |
-| <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة |
+| <kbd>Ctrl+→</kbd>، <kbd>Ctrl+←</kbd> | كلمة واحدة. ويقف المؤشر في ويندوز ولينكس عند أول الكلمة |
 | <kbd>↑</kbd>، <kbd>↓</kbd> | سطر واحد |
 | <kbd>Home</kbd>، <kbd>End</kbd> | أول السطر أو آخره |
 | <kbd>Ctrl+Home</kbd>، <kbd>Ctrl+End</kbd> | بداية المستند أو نهايته |

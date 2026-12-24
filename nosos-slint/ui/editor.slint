@@ -6,7 +6,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
-    MissingFile, RecentFiles, MaktabSettings,
+    MissingFile, OpeningFile, RecentFiles, MaktabSettings,
     Field,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
@@ -1935,6 +1935,9 @@ export component DocumentEditor inherits Rectangle {
             pick(command,value) => { root.dispatch(command,value); }
             cancel => { root.dispatch("cancel",""); }
         }
+    }
+    if RecentFiles.opening != "": OpeningFile {
+        y: 40px; width: root.width; height: root.height - 40px;
     }
     if RecentFiles.missing != "": MissingFile {
         y: 40px; width: root.width; height: root.height - 40px;
