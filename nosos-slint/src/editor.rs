@@ -2035,7 +2035,8 @@ impl EditorController {
             return;
         }
         let missing = ui.global::<crate::RecentFiles>().get_missing();
-        let free = ui.get_dialog().is_empty() && missing.is_empty();
+        let printing = ui.global::<crate::PrintState>().get_open();
+        let free = ui.get_dialog().is_empty() && missing.is_empty() && !printing;
         if !free && !ui.window().is_visible() {
             // The answer to the dialog closed the window.
             return;
