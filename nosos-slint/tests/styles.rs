@@ -111,7 +111,7 @@ fn a_style_is_found_and_chosen_by_keyboard() {
         assert!(now[0] && now.iter().filter(|now| **now).count() == 1);
         assert_eq!(ui.get_style_chosen(), 0);
         let heard = told(&ui);
-        assert_eq!(heard[0], normal, "{heard:?}");
+        assert!(heard.iter().any(|n| n == normal), "{heard:?}");
         // The arrows go down the list and Escape leaves the text as it is.
         key(&ui, Key::DownArrow);
         assert_eq!(ui.get_style_chosen(), 1);

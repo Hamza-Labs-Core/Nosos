@@ -238,8 +238,8 @@ impl EditorController {
             }
             "style" => self.take_style(arg)?,
             "heading" => {
-                let level = arg.parse().ok().filter(|level| *level <= 6);
-                let level: u8 = level.ok_or("invalid heading level")?;
+                let level = arg.parse::<u8>().ok().filter(|level| *level <= 6);
+                let level = level.ok_or("invalid heading level")?;
                 let key = self.edit.styles().heading(level);
                 self.take_style(&key)?
             }
