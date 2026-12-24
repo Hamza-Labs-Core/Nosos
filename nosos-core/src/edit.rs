@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reversible rich-text document editing session (`EditSession`), addressing, and undo/redo journal.
 use crate::{
-    Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Script,
-    Section, SymbolFont,
+    mark, Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run,
+    Script, Section, SymbolFont,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -970,10 +970,15 @@ impl EditSession {
             Vec::new()
         };
 
-        let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
+        let Document { blocks, lists, .. } = self.doc_mut();
+        let Block::Paragraph(ref mut para) = blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
+        let first_text = !mark::has_text(para);
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
+        if first_text {
+            mark::dress(para, lists, None)
+        }
         let new_block_bytes = block_text_bytes(&self.doc.blocks[clamped.block]);
         let new_block_words = block_word_count(&self.doc.blocks[clamped.block]);
         self.text_bytes = self
@@ -1442,6 +1447,15 @@ impl EditSession {
                     shift_graphics(para, 0, mark.text.len());
                     para.runs.insert(0, mark.clone());
                     listed = Some(para.format.list.clone())
+                }
+            }
+            // The first text of an item gives its mark a look, on each line.
+            if matches!(&self.doc.blocks[start.block], Block::Paragraph(p) if !mark::has_text(p)) {
+                let lines = new_blocks.len() - usize::from(own_tail);
+                for block in &mut new_blocks[..lines] {
+                    if let Block::Paragraph(para) = block {
+                        mark::dress(para, &self.doc.lists, None)
+                    }
                 }
             }
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
@@ -2022,7 +2036,11 @@ impl EditSession {
                 runs: mid_and_right,
             };
             let (mid, _) = split_runs_at(&tmp, seg_end - seg_start);
+            let marked = mark::has_text(para);
             for r in &mid {
+                if marked && r.format.generated_marker {
+                    continue;
+                }
                 let mut after = r.format.clone();
                 patch.apply_to(&mut after);
                 if !formats_match(&r.format, &after) {
@@ -2043,9 +2061,8 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
-        for (b_idx, block) in self
-            .doc_mut()
-            .blocks
+        let Document { blocks, lists, .. } = self.doc_mut();
+        for (b_idx, block) in blocks
             .iter_mut()
             .enumerate()
             .take(end.block + 1)
@@ -2074,14 +2091,19 @@ impl EditSession {
                 runs: mid_and_right,
             };
             let (mut mid, right) = split_runs_at(&tmp, seg_end - seg_start);
+            // The mark of an item follows its text, if it has any.
+            let marked = mark::has_text(para);
             for r in &mut mid {
-                patch.apply_to(&mut r.format);
+                if !(marked && r.format.generated_marker) {
+                    patch.apply_to(&mut r.format);
+                }
             }
             let mut rebuilt = left;
             rebuilt.extend(mid);
             rebuilt.extend(right);
             tmp.runs.clear();
             para.runs = coalesce_runs(rebuilt);
+            mark::dress(para, lists, Some(patch));
         }
         self.record_change(
             UndoPayload::Blocks {

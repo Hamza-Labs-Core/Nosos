@@ -91,7 +91,12 @@ impl EditSession {
         let old_blocks = self.doc.blocks[first..=last].to_vec();
         self.break_typing_coalesce();
         let mut lists = vec![list.clone()];
-        for block in &mut self.doc_mut().blocks[first..=last] {
+        let Document {
+            blocks,
+            lists: styles,
+            ..
+        } = self.doc_mut();
+        for block in &mut blocks[first..=last] {
             let Block::Paragraph(para) = block else {
                 continue;
             };
@@ -113,15 +118,17 @@ impl EditSession {
                 para.format.indent[2] = 0.;
             }
             if !list.is_empty() {
-                let mut format = para.format.clone();
-                format.generated_marker = true;
-                format.graphics = None;
+                let level = styles.get(&list);
+                let level = level.map(|s| &s.levels[para.format.level.min(8)]);
                 let mark = Run {
                     text: String::new(),
-                    format,
+                    format: mark::mark_format(&para.format, level),
                     picture: None,
                 };
-                para.runs.insert(0, mark)
+                para.runs.insert(0, mark);
+                if !listed && mark::has_text(para) {
+                    mark::dress(para, styles, None)
+                }
             }
         }
         let markers = relabel_list_markers(self.doc_mut(), &lists, first..last + 1);

@@ -808,6 +808,9 @@ fn write_para_xml(
     if f.heading > 0 && f.heading <= 6 {
         ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", f.heading - 1));
     }
+    if let Some(mark) = &f.mark {
+        ppr.push_str(&mark.xml());
+    }
     if let Some(sec) = trailing_section {
         write_sect_pr_xml(sec, &mut ppr);
     }

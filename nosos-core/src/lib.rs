@@ -4,6 +4,7 @@ mod drawing;
 pub mod edit;
 mod error;
 mod layout;
+mod mark;
 mod numbering;
 mod package;
 mod parse;
@@ -16,6 +17,7 @@ mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
+pub use mark::MarkLook;
 pub use nosos_text::{Script, SymbolFont};
 pub use parse::parse;
 pub use patch::pages::Story;
@@ -170,6 +172,9 @@ pub struct Format {
     pub para_mark_size: Option<f32>,
     /// Paragraph-mark font name (`w:pPr/w:rPr/w:rFonts`) for empty paragraph height.
     pub para_mark_font: Arc<str>,
+    /// What the paragraph mark (`w:pPr/w:rPr`) says of its look, which is that
+    /// of the mark of a list item.
+    pub mark: Option<Arc<MarkLook>>,
     /// Tracks which `[left, right, first/hanging]` indents were explicitly set.
     pub indent_set: [bool; 3],
     /// Names a link inside the document can lead to, given to this paragraph

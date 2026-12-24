@@ -3,7 +3,7 @@
 //! are part of the text.
 use nosos_slint::{
     nosos_core::{
-        edit::{DocPos, DocRange, EditSession},
+        edit::{DocPos, DocRange, EditSession, RunFormatPatch},
         write::{export_text, write_docx, ExportFormat},
         Block, Document, Paragraph,
     },
@@ -282,9 +282,9 @@ fn the_rest_of_the_last_paragraph_keeps_its_kind() {
         assert_eq!(indents, [0., 0., 36., 36., 36.]);
     }
     assert_eq!(lines(again.document()), lines(edit.document()));
-    edit.undo().unwrap();
+    assert!(edit.undo());
     assert_eq!(lines(edit.document()), before);
-    edit.redo().unwrap();
+    assert!(edit.redo());
     assert_eq!(lines(edit.document())[2], "1. zd");
     // From an item into plain text.
     let mut edit = start((0, 1));
@@ -299,7 +299,7 @@ fn the_rest_of_the_last_paragraph_keeps_its_kind() {
     assert_eq!(at, DocPos::new(3, 1));
     let again = kept(edit.document(), "out-of-item");
     assert_eq!(lines(again.document()), lines(edit.document()));
-    edit.undo().unwrap();
+    assert!(edit.undo());
     assert_eq!(lines(edit.document()), before);
     // From inside one number to inside another: numbers are not text.
     for text in ["", "x", "x\ny"] {
@@ -319,7 +319,7 @@ fn the_rest_of_the_last_paragraph_keeps_its_kind() {
         assert_eq!(lines(edit.document()), expected);
         let text = edit.paragraph_text(at.block).unwrap();
         assert_eq!(&text[at.offset..], "gh");
-        edit.undo().unwrap();
+        assert!(edit.undo());
         assert_eq!(lines(edit.document()), before);
     }
 }
@@ -415,4 +415,108 @@ fn a_list_made_in_a_header_is_in_the_file() {
     let again = saved(&editor, "header-again");
     assert_eq!(header(again.document()), ["1. one", "2. two", "3. three"]);
     assert_eq!(lines(again.document()), ["\u{2022} body"]);
+}
+
+/// The mark of an item has the color, size and weight of its text, on the page,
+/// in the file, and in a file that is opened, changed and saved.
+#[test]
+fn a_mark_looks_like_its_text() {
+    type Look = (Option<[u8; 3]>, Option<f32>, bool);
+    let marks = |doc: &Document| -> Vec<Look> {
+        let mark = |p: &&Paragraph| {
+            let f = &p.runs[0].format;
+            assert!(f.generated_marker);
+            (f.color, f.size, f.bold)
+        };
+        paragraphs(doc).iter().map(mark).collect()
+    };
+    let all = |edit: &EditSession, block: usize| {
+        let end = edit.paragraph_text(block).unwrap().len();
+        DocRange::new(DocPos::new(block, 0), DocPos::new(block, end))
+    };
+    let red = RunFormatPatch {
+        color: Some(Some([200, 0, 0])),
+        size: Some(20.),
+        bold: Some(true),
+        ..Default::default()
+    };
+    let mut edit = EditSession::new_blank(false);
+    let start = DocRange::collapsed(DocPos::new(0, 0));
+    edit.replace_selection(start, "one\ntwo\nthree", None)
+        .unwrap();
+    // Text with a look becomes an item, and an item gets a look.
+    edit.apply_run_format(all(&edit, 0), &red).unwrap();
+    edit.set_list(0, 2, "decimal").unwrap();
+    let plain = marks(edit.document())[2];
+    let look = (Some([200, 0, 0]), Some(20.), true);
+    assert_eq!(marks(edit.document()), [look, plain, plain]);
+    edit.apply_run_format(all(&edit, 1), &red).unwrap();
+    assert_eq!(marks(edit.document()), [look, look, plain]);
+    assert!(edit.undo());
+    assert_eq!(marks(edit.document()), [look, plain, plain]);
+    assert!(edit.redo());
+    // A part of the text does not change the mark.
+    let end = edit.paragraph_text(2).unwrap().len();
+    let part = DocRange::new(DocPos::new(2, end - 2), DocPos::new(2, end));
+    edit.apply_run_format(part, &red).unwrap();
+    assert_eq!(marks(edit.document()), [look, look, plain]);
+    // The next item goes on with it.
+    let end = edit.paragraph_text(1).unwrap().len();
+    edit.split_paragraph(DocPos::new(1, end)).unwrap();
+    let expected = [look, look, look, plain];
+    assert_eq!(marks(edit.document()), expected);
+    let mut again = kept(edit.document(), "mark-look");
+    assert_eq!(marks(again.document()), expected);
+    // In the file that was opened: one item gets a look, one loses a part.
+    again.apply_run_format(all(&again, 3), &red).unwrap();
+    let light = RunFormatPatch {
+        color: Some(None),
+        bold: Some(false),
+        ..Default::default()
+    };
+    again.apply_run_format(all(&again, 0), &light).unwrap();
+    let expected = [(None, Some(20.), false), look, look, look];
+    assert_eq!(marks(again.document()), expected);
+    let last = kept(again.document(), "mark-look-again");
+    assert_eq!(marks(last.document()), expected);
+    assert_eq!(lines(last.document()), lines(again.document()));
+}
+
+/// White text in a colored cell has a white mark, and the look chosen before
+/// the first letter of an item is that of its mark.
+#[test]
+fn the_mark_in_a_cell_and_before_the_first_letter() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "decimal", "");
+    send(&ui, "bold", "");
+    send(&ui, "text", "a");
+    let bold = |editor: &Rc<RefCell<EditorController>>| {
+        let editor = editor.borrow();
+        let doc = editor.session().document();
+        paragraphs(doc)[0].runs[0].format.bold
+    };
+    assert!(bold(&editor));
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_table(0, 1, 1).unwrap();
+    let blocks = &edit.document().blocks;
+    let table = blocks.iter().position(|b| matches!(b, Block::Table(_)));
+    let table = table.unwrap();
+    let at = (table, Some((0, 0, 0)));
+    edit.replace_cell_text(at, 0..0, "white", None).unwrap();
+    let white = RunFormatPatch {
+        color: Some(Some([255; 3])),
+        ..Default::default()
+    };
+    edit.format_cell_text(at, 0..5, &white).unwrap();
+    edit.edit_cell(table, (0, 0), |cell| cell.set_list(0, 0, "bullet"))
+        .unwrap();
+    let again = kept(edit.document(), "mark-in-cell");
+    for doc in [edit.document(), again.document()] {
+        let Block::Table(rows) = &doc.blocks[table] else {
+            panic!()
+        };
+        let mark = &rows[0][0].paragraphs[0].runs[0].format;
+        assert!(mark.generated_marker);
+        assert_eq!(mark.color, Some([255; 3]));
+    }
 }

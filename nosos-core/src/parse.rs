@@ -324,6 +324,19 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
         let v = attr(prop, "val");
         match tag(prop) {
             "rPr" if tag(n) == "pPr" => {
+                let mut own = Format::default();
+                apply(prop, &mut own, None, theme);
+                let has = |tag| child(prop, tag).is_some();
+                f.mark = MarkLook {
+                    color: has("color").then_some(own.color),
+                    size: own.size,
+                    cs_size: own.cs_size,
+                    bold: has("b").then_some(own.bold),
+                    cs_bold: own.cs_bold,
+                    italic: has("i").then_some(own.italic),
+                    cs_italic: own.cs_italic,
+                }
+                .kept();
                 if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
                     f.para_mark_size = Some((sz / 2.).clamp(0.5, 144.));
                 }
@@ -1841,6 +1854,7 @@ impl<'a> Reader<'a> {
             }
         }
         f.indent_set = [false; 3];
+        f.mark = None;
         if let Some(pr) = prop {
             properties(pr, &mut f, &self.theme)
         }
@@ -1908,27 +1922,9 @@ impl<'a> Reader<'a> {
             runs: vec![],
         };
         if let Some(text) = marker_text {
-            let mut marker_fmt = f.clone();
-            marker_fmt.generated_marker = true;
-            if let Some(lvl) = marker_level {
-                if !lvl.font.is_empty() {
-                    marker_fmt.font = lvl.font.clone();
-                    marker_fmt.western_font = lvl.font.clone();
-                }
-                if let Some(c) = lvl.color {
-                    marker_fmt.color = Some(c);
-                }
-                if let Some(sz) = lvl.size {
-                    marker_fmt.size = Some(sz);
-                }
-                if let Some(b) = lvl.bold {
-                    marker_fmt.bold = b;
-                    marker_fmt.bold_set = true;
-                }
-            }
             p.runs.push(Run {
                 text,
-                format: marker_fmt,
+                format: crate::mark::mark_format(&f, marker_level.as_ref()),
                 picture: None,
             })
         }

@@ -397,6 +397,7 @@ fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.auto_spacing == b.auto_spacing
         && at_least(a) == at_least(b)
         && a.bookmarks == b.bookmarks
+        && a.mark == b.mark
 }
 /// Whether the first and last lines may not stand alone, as when nothing is said.
 fn widows(f: &Format) -> bool {
@@ -2315,6 +2316,29 @@ impl<'a> Saver<'a> {
                     }
                 }
                 ops.push(Op::Attrs("ind", set, gone))
+            }
+            if have.mark != want.mark {
+                let look = |f: &Format| f.mark.as_deref().cloned().unwrap_or_default();
+                let mut changed = vec![];
+                for ((tag, old), (_, new)) in look(&have)
+                    .elements()
+                    .into_iter()
+                    .zip(look(want).elements())
+                {
+                    if old != new {
+                        changed.push(new.map_or(Op::Remove(tag), |v| Op::val(tag, &v)))
+                    }
+                }
+                // What a tracked change did to the paragraph mark goes first.
+                let mut order = vec!["ins", "del", "moveFrom", "moveTo"];
+                order.extend(RPR);
+                let source = source.and_then(|s| find(s, "rPr"));
+                let xml = self.properties(source, "rPr", &order, changed);
+                ops.push(if xml.is_empty() {
+                    Op::Remove("rPr")
+                } else {
+                    Op::Put("rPr", xml)
+                })
             }
             if have.align != want.align {
                 ops.push(if want.align.is_empty() {
