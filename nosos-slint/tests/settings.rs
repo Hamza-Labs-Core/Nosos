@@ -2,7 +2,6 @@
 //! Settings and help in the window of Nosos: how they open, that language,
 //! theme and page are one choice for all Maktab apps, also while the user
 //! types, and that help asks in Nosos before it opens a web page.
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
 use i_slint_core::{
     accessibility::AccessibleStringProperty,
     input::{FocusReason, InternalKeyEvent, KeyEventType},
@@ -90,12 +89,12 @@ fn type_text(ui: &EditorWindow, text: &str) {
 }
 
 fn click(ui: &EditorWindow, label: &str) {
-    let element = ElementHandle::find_by_accessible_label(ui, label)
-        .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        .unwrap_or_else(|| panic!("no button {label:?}"));
-    let (at, size) = (element.absolute_position(), element.size());
+    let element = labelled(ui, Role::Button, label);
     // Beside the middle, where a button with words has its text.
-    let position = LogicalPosition::new(at.x + 5., at.y + size.height / 2.);
+    let mut at = element.geometry().center();
+    at.x = element.geometry().min_x() + 5.;
+    let at = element.map_to_native_window(at);
+    let position = LogicalPosition::new(at.x, at.y);
     let button = PointerEventButton::Left;
     for event in [
         WindowEvent::PointerMoved { position },
@@ -268,6 +267,9 @@ fn language_theme_and_page_are_one_choice_for_all_maktab_apps() {
     assert_eq!(kept.language, Some(Language::English));
     settings::change(choose(Language::English, Theme::Light));
     assert_eq!(look(&ui), (false, false));
+    // The blank document has turned back too, after several turns.
+    assert_eq!(ui.get_state().name, "Untitled");
+    assert!(!ui.get_state().rtl && !ui.get_state().dirty);
 
     // A change arrives between two keys: typing goes on, and the direction of
     // the paragraph stays. Undo takes it back as if nothing had happened.

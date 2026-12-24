@@ -1774,6 +1774,7 @@ impl EditorController {
             update_installing: self.update_installing.clone(),
             update_install_dir: self.update_install_dir.take(),
             desktop: self.desktop,
+            look: self.look,
             recent_folder: self.recent_folder.take(),
             recent: std::mem::take(&mut self.recent),
             flow: self.flow.turned(),

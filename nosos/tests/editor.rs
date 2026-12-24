@@ -123,5 +123,7 @@ fn mirrored_maktab_shell_and_live_paper() {
         .with_recent(&settings)
         .attach(&next);
     assert!(next.global::<PageView>().get_choice() < 0);
-    std::fs::remove_dir_all(&settings).unwrap();
+    // The choice is with the shared settings, here in memory: the folder of the
+    // app may not exist at all.
+    let _ = std::fs::remove_dir_all(&settings);
 }
