@@ -886,13 +886,18 @@ fn grow(line: &mut Metrics, font: Metrics) {
 /// Byte ranges of left-to-right units inside a right-to-left paragraph whose
 /// source records a direction for every run.
 ///
-/// Word resolves spaces and punctuation by the direction of their own run. A
+/// Word resolves punctuation by the direction of its own run. A
 /// run without the right-to-left property that holds no right-to-left letter
 /// is therefore a left-to-right unit, so "50%" keeps its sign on the right.
 /// Each run is judged on its own text: what the runs beside it hold does not
 /// change it. Units join across the plain runs of spaces or punctuation
 /// between them, and a number takes the signs written directly against it
 /// ("50" then "%" in a second run) as it would inside one run.
+///
+/// The spaces at the ends of a unit are no part of it. Nothing in the file
+/// gives them a direction (ISO/IEC 29500-1, 17.3.2.30: only `w:rtl` does), so
+/// they take that of the text on both sides, or else of the paragraph. As a
+/// part of the unit, the space after a Latin word would stand before it.
 fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
     use unicode_bidi::{bidi_class, BidiClass::*};
     // Runs in text order, with the text outside every span as plain runs.
@@ -949,6 +954,14 @@ fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
         }
     }
     out.extend(open);
+    for unit in &mut out {
+        let inside = &text[unit.clone()];
+        let (start, end) = (
+            inside.len() - inside.trim_start().len(),
+            inside.trim_end().len(),
+        );
+        *unit = unit.start + start..unit.start + end
+    }
     // A sign written against a number belongs to it whichever plain run holds it.
     let plain = |at: usize| {
         let i = pieces.partition_point(|p| p.0.end <= at);

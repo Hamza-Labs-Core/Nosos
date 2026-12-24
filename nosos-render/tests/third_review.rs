@@ -562,6 +562,130 @@ fn b1_literal_bidi_controls_do_not_escape_their_run() {
     );
 }
 
+/// A space between Latin and Arabic text stands between them, whichever run
+/// holds it: nothing in the file gives it a direction of its own.
+#[test]
+fn a_space_beside_a_plain_run_stands_between_the_words() {
+    type Runs = &'static [(&'static str, bool)];
+    let cases: [(Runs, &str); 12] = [
+        (&[("Library ", false), ("كتاب", true)], "باتك Library"),
+        (&[("Library ", false), ("كتاب", false)], "باتك Library"),
+        (&[("كتاب", true), (" Library", false)], "Library باتك"),
+        (
+            &[("قبل", true), (" Word ", false), ("بعد", true)],
+            "دعب Word لبق",
+        ),
+        (&[("[1] ", false), ("هل", true)], "له [1]"),
+        (
+            &[("كلفته", true), (" 25 ", false), ("ألفا", true)],
+            "افلأ 25 هتفلك",
+        ),
+        (&[("50% ", false), ("فقط", true)], "طقف 50%"),
+        (
+            &[("Lib", false), ("rary ", false), ("كتاب", true)],
+            "باتك Library",
+        ),
+        (
+            &[("Library", false), (" ", false), ("كتاب", true)],
+            "باتك Library",
+        ),
+        (
+            &[("Word ", false), ("2016 ", false), ("هنا", true)],
+            "انه Word 2016",
+        ),
+        (&[("Word  ", false), ("هنا", true)], "انه  Word"),
+        (&[("Word\u{a0}", false), ("هنا", true)], "انه\u{a0}Word"),
+    ];
+    for (parts, want) in cases {
+        assert_eq!(lay(parts, Some(true)), want, "{parts:?}");
+        // As the plain algorithm has it, but for signs beside a number.
+        let text: String = parts.iter().map(|p| p.0).collect();
+        if !text.contains(['[', '%']) {
+            assert_eq!(plain(&text, true), want, "{text}");
+        }
+    }
+    // A number of its own in a right-to-left run.
+    let parts = [("العام ", true), ("2016", true), (" Word", false)];
+    assert_eq!(lay(&parts, Some(true)), plain("العام 2016 Word", true));
+    // In an English paragraph.
+    for (parts, want) in [
+        (
+            [("the ", false), ("كتاب", false), (" here", false)],
+            "the باتك here",
+        ),
+        (
+            [("the ", false), ("كتاب", true), (" here", false)],
+            "the باتك here",
+        ),
+    ] {
+        assert_eq!(lay(&parts, Some(false)), want, "{parts:?}");
+    }
+}
+
+/// The same where lines begin and end, and for the caret and what is selected.
+#[test]
+fn a_space_beside_a_plain_run_moves_no_line_and_no_caret() {
+    let text = "كتاب كتاب Library كتاب";
+    let latin = text.find('L').unwrap();
+    let after = latin + "Library ".len();
+    let span = |range, rtl| Span {
+        range,
+        style: Style {
+            rtl,
+            ..Default::default()
+        },
+    };
+    let spans = [
+        span(0..latin, true),
+        span(latin..after, false),
+        span(after..text.len(), true),
+    ];
+    let lay = |width| {
+        let options = Options {
+            rtl: Some(true),
+            width,
+            directed_runs: true,
+            ..Default::default()
+        };
+        nosos_text::layout(text, &spans, options).unwrap()
+    };
+    let whole = &lay(5000.)[0];
+    let glyph = |line: &nosos_text::Line, byte: usize| {
+        let g = line.glyphs.iter().find(|g| g.byte == byte).unwrap();
+        (g.x, g.x + g.advance)
+    };
+    let (word, space) = (glyph(whole, latin), glyph(whole, after - 1));
+    let first = glyph(whole, after);
+    // From the left: the Arabic word, the space, the Latin word.
+    assert!((space.1 - word.0).abs() < 0.01, "{space:?} {word:?}");
+    assert!((first.1 - space.0).abs() < 0.01, "{first:?} {space:?}");
+    // The caret goes over the space from its right edge to its left one.
+    let stops = |byte: usize| -> Vec<f32> {
+        let here = whole.carets.iter().filter(|c| c.byte == byte);
+        here.map(|c| c.x).collect()
+    };
+    let near = |all: &[f32], x: f32| all.iter().any(|s| (s - x).abs() < 0.01);
+    assert!(near(&stops(after - 1), space.1), "{:?}", stops(after - 1));
+    assert!(near(&stops(after), space.0), "{:?}", stops(after));
+    // Broken before the Latin word and after it: each line begins at the
+    // right edge with its first letter, not with a space.
+    let mut begins = 0;
+    for width in 60..200 {
+        for line in lay(width as f32) {
+            if line.range.start == latin {
+                let last = glyph(&line, latin + "Library".len() - 1);
+                assert!((last.1 - line.width).abs() < 0.01, "{width}: {last:?}");
+                begins += 1;
+            }
+            if line.range.end == after {
+                let word = glyph(&line, latin);
+                assert!(word.0.abs() < 0.01, "{width}: {word:?}");
+            }
+        }
+    }
+    assert!(begins > 0);
+}
+
 /// Decision on the open question, as a compatibility expectation: by
 /// ECMA-376 Part 1, 17.3.2.30 a space takes the direction of its own run, so
 /// a trailing space in a `w:rtl` run sits at the left end of that run. Plain
