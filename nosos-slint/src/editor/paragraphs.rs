@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The dialog that sets the space around the lines of paragraphs, and how
-//! pages divide them.
+//! The dialog that sets the space around the lines of paragraphs, their
+//! indents, and how pages divide them.
 use super::*;
 use crate::ParagraphForm;
 use nosos_core::{
-    edit::{LINES, MAX_SPACE},
+    edit::{Indents, LINES, MAX_INDENT, MAX_SPACE},
     Gap,
 };
 
@@ -14,6 +14,13 @@ pub(super) const BAD_SPACE: &str = "not a space for a paragraph";
 pub(super) const BAD_LINES: &str = "not a number of lines";
 /// What was typed is no height of a line.
 pub(super) const BAD_HEIGHT: &str = "not a height for a line";
+/// What was typed is no indent.
+pub(super) const BAD_INDENT: &str = "not an indent";
+
+/// The points in a centimeter.
+const CM: f32 = 72. / 2.54;
+/// The special indent the dialog starts with, in centimeters, as in Word.
+const SPECIAL: &str = "1.27";
 
 /// Automatic space, in the field where a number stands otherwise.
 fn automatic(rtl: bool) -> &'static str {
@@ -47,6 +54,18 @@ fn points(typed: &str) -> Option<f32> {
     }
     pictures::centimeters(plain)
 }
+/// An indent in centimeters. The start and the end can be in the margin, so
+/// those can have a minus.
+fn indent(typed: &str, signed: bool) -> Result<f32> {
+    // Marks of the direction stand around a minus in Arabic text.
+    let marks = ['\u{200e}', '\u{200f}', '\u{61c}'];
+    let plain = typed.trim_matches(|c: char| c.is_whitespace() || marks.contains(&c));
+    let positive = plain.strip_prefix(['-', '−']).filter(|_| signed);
+    let value = pictures::centimeters(positive.unwrap_or(plain)).map(|v| v * CM);
+    // What the field shows is rounded.
+    let value = value.filter(|v| *v < MAX_INDENT + 0.2).ok_or(BAD_INDENT)?;
+    Ok(if positive.is_some() { -value } else { value })
+}
 fn pitch(rule: i32, typed: &str) -> Result<Pitch> {
     let value = points(typed);
     if rule == 1 || rule == 2 {
@@ -77,12 +96,28 @@ fn read_form(form: &ParagraphForm, old: &ParagraphForm) -> Result<ParaFormatPatc
         let value = points(typed).filter(|v| *v <= MAX_SPACE);
         value.map(Some).ok_or(BAD_SPACE)
     };
+    let side = |typed: &SharedString, old: &SharedString| {
+        (typed != old).then(|| indent(typed, true)).transpose()
+    };
+    let special = form.special >= 0 && (form.special, &form.by) != (old.special, &old.by);
+    let first = || -> Result<f32> {
+        Ok(match form.special {
+            0 => 0.,
+            1 => indent(&form.by, false)?,
+            _ => -indent(&form.by, false)?,
+        })
+    };
     let set = |now: i32, old: i32| (now != old && now != 2).then_some(now == 1);
     let line = (form.rule, &form.line) != (old.rule, &old.line);
     Ok(ParaFormatPatch {
         line: line.then(|| pitch(form.rule, &form.line)).transpose()?,
         before: space(&form.before, &old.before)?,
         after: space(&form.after, &old.after)?,
+        indents: Indents {
+            start: side(&form.start, &old.start)?,
+            end: side(&form.end, &old.end)?,
+            first: special.then(first).transpose()?,
+        },
         keep: set(form.next, old.next),
         keep_lines: set(form.together, old.together),
         page_break: set(form.page, old.page),
@@ -194,11 +229,24 @@ impl EditorController {
             Some(Pitch::AtLeast(v)) => (1, shown(v)),
             Some(Pitch::Exactly(v)) => (2, shown(v)),
         };
+        let indent = |of: fn(Indents) -> Option<f32>| {
+            let shown = |f: &&Format| shown(of(Indents::of(f)).unwrap_or(0.) / CM);
+            SharedString::from(common(chosen.iter().map(shown)).unwrap_or_default())
+        };
+        let special = |f: &&Format| match f.indent[2] {
+            v if v > 0. => 1,
+            v if v < 0. => 2,
+            _ => 0,
+        };
         Ok(ParagraphForm {
             rule,
             line: line.into(),
             before: space(0),
             after: space(1),
+            start: indent(|i| i.start),
+            end: indent(|i| i.end),
+            special: common(chosen.iter().map(special)).unwrap_or(-1),
+            by: indent(|i| i.first.map(f32::abs)),
             next: on(|f| f.keep),
             together: on(|f| f.keep_lines),
             page: on(|f| f.page_break),
@@ -231,6 +279,28 @@ impl EditorController {
         Ok(())
     }
 
+    /// Another special indent, with a size to start from.
+    fn change_special(&self, ui: &EditorWindow, special: i32) -> Result<()> {
+        let mut form = ui.get_paragraph_form();
+        if form.special == special {
+            return Ok(());
+        }
+        let old = self.paragraph_form(ui.get_ui_rtl())?;
+        // The same size is good for either one.
+        if special == 0 {
+            form.by = "0".into()
+        } else if form.special < 1 || form.by.is_empty() {
+            form.by = if old.special == special {
+                old.by
+            } else {
+                SPECIAL.into()
+            }
+        }
+        form.special = special;
+        ui.set_paragraph_form(form);
+        Ok(())
+    }
+
     pub(super) fn paragraph_command(
         &mut self,
         ui: &EditorWindow,
@@ -250,6 +320,10 @@ impl EditorController {
             "paragraph-rule" => {
                 let rule = arg.parse().ok().filter(|r| (0..=2).contains(r));
                 self.change_rule(ui, rule.ok_or("invalid spacing")?)
+            }
+            "paragraph-special" => {
+                let special = arg.parse().ok().filter(|r| (0..=2).contains(r));
+                self.change_special(ui, special.ok_or(BAD_INDENT)?)
             }
             _ => {
                 let old = self.paragraph_form(ui.get_ui_rtl())?;
@@ -274,6 +348,10 @@ mod tests {
             line: "1.15".into(),
             before: "".into(),
             after: "Auto".into(),
+            start: "0".into(),
+            end: "".into(),
+            special: -1,
+            by: "".into(),
             next: 2,
             together: 0,
             page: 0,
@@ -297,6 +375,42 @@ mod tests {
         assert_eq!((patch.before, patch.after), (None, Some(6.)));
         assert_eq!((patch.keep, patch.keep_lines), (Some(true), None));
         assert_eq!((patch.page_break, patch.widow_control), (None, None));
+    }
+
+    #[test]
+    fn indents_are_typed_in_centimeters() {
+        let read = |change: fn(&mut ParagraphForm)| {
+            let mut now = form();
+            change(&mut now);
+            read_form(&now, &form()).map(|patch| patch.indents)
+        };
+        let one = |v: f32| Some(v * CM);
+        assert_eq!(read(|f| f.start = "1".into()).unwrap().start, one(1.));
+        for minus in ["-1,5", "−1.5 cm", "\u{200e}-١٫٥ سم"] {
+            let now = ParagraphForm {
+                end: minus.into(),
+                ..form()
+            };
+            let patch = read_form(&now, &form()).unwrap();
+            assert_eq!(patch.indents.end, one(-1.5), "{minus}");
+            assert_eq!((patch.indents.start, patch.indents.first), (None, None));
+        }
+        let hanging = read(|f| (f.special, f.by) = (2, "0.5".into()));
+        assert_eq!(hanging.unwrap().first, one(-0.5));
+        let none = read(|f| (f.special, f.by) = (0, "0".into()));
+        assert_eq!(none.unwrap().first, Some(0.));
+        // The largest one, as the field shows it.
+        assert!(read(|f| f.start = "55.88".into()).is_ok());
+        for (special, by) in [(1, ""), (1, "-1"), (2, "56"), (2, "far"), (1, "nan")] {
+            let now = ParagraphForm {
+                special,
+                by: by.into(),
+                ..form()
+            };
+            assert_eq!(read_form(&now, &form()).err(), Some(BAD_INDENT), "{by}");
+        }
+        assert_eq!(read(|f| f.start = "--1".into()).err(), Some(BAD_INDENT));
+        assert_eq!(read(|f| f.start = "".into()).err(), Some(BAD_INDENT));
     }
 
     #[test]

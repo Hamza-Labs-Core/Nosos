@@ -1790,6 +1790,7 @@ export component DocumentEditor inherits Rectangle {
             open: root.dialog == "paragraph" && !root.update-installing;
             notice: root.notice;
             rule(i) => { root.command("paragraph-rule", i + ""); }
+            special-indent(i) => { root.command("paragraph-special", i + ""); }
             save => { root.dispatch("paragraph-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
