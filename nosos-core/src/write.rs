@@ -1994,14 +1994,15 @@ fn move_over(
     })
 }
 
-/// Write a new name in a folder through to the disk.
+/// Write a new name in a folder through to the disk. The file is there, also
+/// on a drive that cannot do that, so it is no failed save.
 #[cfg(unix)]
-fn sync_parent(target: &Path) -> std::io::Result<()> {
+fn sync_parent(target: &Path) {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::File::open(parent)?.sync_all()
+    let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
 }
 
 /// Put `bytes` in the place of the file at `target`, all of them or none. Waits
@@ -2018,7 +2019,7 @@ pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io:
         return Err(err);
     }
     #[cfg(unix)]
-    sync_parent(target)?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2047,7 +2048,7 @@ fn move_into_place(
         });
     }
     #[cfg(unix)]
-    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2055,7 +2056,7 @@ fn move_into_place(
 /// `taken`, this removes `temp` and says so.
 #[cfg(not(target_arch = "wasm32"))]
 fn publish_new(temp: &Path, target: &Path, taken: &'static str) -> Result<()> {
-    if let Err(err) = crate::new_name::publish(temp, target, &mut Patience::new()) {
+    if let Err(err) = crate::new_name::publish(temp, target) {
         let _ = fs::remove_file(temp);
         return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
             taken
@@ -2064,7 +2065,7 @@ fn publish_new(temp: &Path, target: &Path, taken: &'static str) -> Result<()> {
         });
     }
     #[cfg(unix)]
-    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2114,7 +2115,7 @@ pub fn write_bytes_atomic(
         return publish_new(&temp, target, taken);
     }
     #[cfg(unix)]
-    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2163,8 +2164,46 @@ pub fn same_file_identity(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch};
+    use crate::new_name::stick;
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// USB sticks with exFAT or FAT32 refuse every hard link.
+    #[test]
+    fn a_new_file_is_saved_without_hard_links() {
+        let folder = std::env::temp_dir().join(format!("nosos-stick-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let count = || fs::read_dir(&folder).unwrap().count();
+        let (first, second) = (folder.join("عقد.docx"), folder.join("عقد.txt"));
+        stick::pretend(|| write_bytes_atomic(b"first", &first, None, false)).unwrap();
+        stick::pretend(|| write_new_file(b"second", &second)).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        // One that is there stays, and nothing is left beside it.
+        assert!(write_bytes_atomic(b"late", &first, None, false).is_err());
+        let late = stick::pretend(|| write_new_file(b"late", &second));
+        assert_eq!(late, Err(CHANGED_MEANWHILE));
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(count(), 2);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_is_saved_in_a_folder_with_a_long_path() {
+        let root = std::env::temp_dir().join(format!("nosos-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = (0..6).fold(root.clone(), |path, _| {
+            path.join("long name ".repeat(5) + "x")
+        });
+        assert!(folder.as_os_str().len() > 300);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("new.docx");
+        write_bytes_atomic(b"whole", &file, None, false).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"whole");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     /// A slow USB stick takes longer to write than this waits for others.
     #[cfg(windows)]

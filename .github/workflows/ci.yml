@@ -72,6 +72,21 @@ jobs:
       - name: Check saved Word files with the Open XML SDK
         if: runner.os == 'Linux'
         run: dotnet run --project packaging/validate -- "$RUNNER_TEMP/packages"
+      # USB sticks have exFAT or FAT32, which know no hard links and more.
+      - name: Make a drive with exFAT and one with FAT32
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/usb-sticks.sh
+      - name: Save and export on exFAT
+        if: ${{ !cancelled() && env.STICK_EXFAT }}
+        env:
+          STICK_DIR: ${{ env.STICK_EXFAT }}
+        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
+      - name: Save and export on FAT32
+        if: ${{ !cancelled() && env.STICK_FAT32 }}
+        env:
+          STICK_DIR: ${{ env.STICK_FAT32 }}
+        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
       # Text, fonts and links as programs that share no code with ours read them.
       - name: Read the PDFs with Poppler and PDFium
         if: runner.os == 'Linux'
