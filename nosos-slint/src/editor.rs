@@ -2929,7 +2929,7 @@ impl EditorController {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
             "bullet" | "decimal" => para.list = Some(if kind == cmd { "" } else { cmd }.into()),
-            "to-left" | "to-right" => return self.to_side(cmd == "to-right"),
+            "to-left" | "to-right" => return self.align_to_side(cmd == "to-right"),
             "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
             "spacing" => {
                 let lines = arg.parse().map_err(|_| "invalid spacing")?;
