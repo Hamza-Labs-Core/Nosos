@@ -29,3 +29,4 @@ These things do not work in this version of Nosos.
 ## Other
 
 - **Printing charts and SmartArt.** What is not drawn on the page is not printed either.
+- **Accessibility tags in a PDF.** A PDF made from the print window has none.

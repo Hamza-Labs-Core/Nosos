@@ -33,6 +33,11 @@ A name without an ending becomes a Word file.
 
 The first choice for the paper, the orientation and the margins is **As in the document**. The PDF keeps the text, so you can search and copy it, in Arabic too. Links and headings work in it as well.
 
+Limits of printing:
+
+- On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
+- The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
+
 A dark page prints in the real colors of the document.
 
 ## What to know
