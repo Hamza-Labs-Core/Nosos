@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The text in a table cell is formatted as any other, and saved so.
 use nosos_slint::{
-    nosos_core::{edit::EditSession, write::write_docx, Block, Document, Paragraph, Run},
+    nosos_core::{
+        edit::EditSession,
+        write::{export_text, write_docx, ExportFormat},
+        Block, Document, Paragraph, Run,
+    },
     EditorController, EditorWindow,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::{
     cell::Cell,
     cell::RefCell,
@@ -225,4 +229,109 @@ fn a_formatted_cell_of_a_file_keeps_all_that_nosos_does_not_know() {
     assert_eq!(bold(&paragraphs[1].runs), [("sec", true), ("ond", false)]);
     assert!(edit.undo());
     assert!(write_docx(edit.document()).unwrap() == source);
+}
+
+/// A table of one cell with these paragraphs, on this colour.
+fn one_cell(paragraphs: &str, fill: &str) -> Vec<u8> {
+    package(&format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/><w:shd w:val="clear" w:color="auto" w:fill="{fill}"/></w:tcPr>{paragraphs}</w:tc></w:tr></w:tbl><w:p/>"#
+    ))
+}
+fn words(editor: &Rc<RefCell<EditorController>>) -> Vec<String> {
+    let editor = editor.borrow();
+    let text = |p: &Paragraph| p.runs.iter().map(|r| r.text.as_str()).collect();
+    cell(editor.session().document()).iter().map(text).collect()
+}
+
+#[test]
+fn typing_works_in_every_paragraph_of_a_cell() {
+    let source = one_cell(
+        "<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>",
+        "auto",
+    );
+    let (ui, editor) = show(EditSession::open(&source).unwrap());
+    let says = |notice: &str| assert_eq!(ui.get_notice(), notice);
+    send(&ui, "block", "0");
+    send(&ui, "end", "");
+    // Bold for what is typed next.
+    send(&ui, "bold", "");
+    assert!(ui.get_state().bold);
+    send(&ui, "text", " نص");
+    send(&ui, "text", "x");
+    says("");
+    assert_eq!(words(&editor), ["one نصx", "two"]);
+    send(&ui, "right", "");
+    send(&ui, "text", "to ");
+    send(&ui, "delete", "");
+    says("");
+    assert_eq!(words(&editor), ["one نصx", "to wo"]);
+    send(&ui, "backspace", "");
+    assert_eq!(words(&editor), ["one نصx", "towo"]);
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    let again = EditSession::open(&saved).unwrap();
+    let runs = &cell(again.document())[0].runs;
+    let is_bold = |r: &&Run| r.format.bold || r.format.cs_bold == Some(true);
+    let bold: String = runs.iter().filter(is_bold).map(|r| &*r.text).collect();
+    assert_eq!(bold.trim(), "نصx");
+    assert_eq!(runs[0].text.trim(), "one");
+    assert!(!runs[0].format.bold);
+    // Several lines are refused in words.
+    let revision = editor.borrow().session().revision();
+    for (rtl, part) in [(false, "several lines"), (true, "عدة أسطر")] {
+        ui.set_ui_rtl(rtl);
+        send(&ui, "commit", "a\nb");
+        assert!(ui.get_notice().contains(part), "{}", ui.get_notice());
+    }
+    assert_eq!(editor.borrow().session().revision(), revision);
+    for _ in 0..5 {
+        send(&ui, "undo", "");
+    }
+    assert_eq!(words(&editor), ["one", "two"]);
+}
+
+#[test]
+fn a_selection_shows_on_the_colour_of_a_cell() {
+    for (fill, deep) in [
+        ("auto", false),
+        ("DDEEFF", false),
+        ("1F3864", false),
+        ("2F6F8F", true),
+        ("2686EB", true),
+        ("5B9BD5", true),
+    ] {
+        let source = one_cell("<w:p><w:r><w:t>one two</w:t></w:r></w:p>", fill);
+        let (ui, _editor) = show(EditSession::open(&source).unwrap());
+        send(&ui, "block", "0");
+        ui.invoke_select_offsets(0, 3);
+        let marks: Vec<_> = ui.get_marks().iter().collect();
+        assert_eq!(marks.len(), 1, "{fill}");
+        assert_eq!(marks[0].deep, deep, "{fill}");
+    }
+}
+
+#[test]
+fn markdown_keeps_the_looks_of_a_cell() {
+    let look = |look: &str, text: &str| {
+        format!(r#"<w:r><w:rPr>{look}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let paragraph = [
+        look("<w:b/>", "bold "),
+        look("<w:i/>", "italic"),
+        look("", " a|b "),
+        look("<w:strike/>", "old"),
+    ];
+    let source = one_cell(
+        &format!(
+            "<w:p>{}</w:p><w:p>{}</w:p>",
+            paragraph.concat(),
+            look("<w:b/>", "next")
+        ),
+        "auto",
+    );
+    let edit = EditSession::open(&source).unwrap();
+    let text = export_text(edit.document(), ExportFormat::Markdown).unwrap();
+    assert!(
+        text.contains(r"| **bold** *italic* a\|b ~~old~~ **next** |"),
+        "{text}"
+    );
 }

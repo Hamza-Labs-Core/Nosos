@@ -451,7 +451,7 @@ mod tests {
         let mut session = EditSession::new_blank(false);
         let table = session.insert_table(0, 1, 1).unwrap();
         session
-            .set_cell_text_as(table, 0, 0, "J", None, Some(&signs))
+            .set_cell_text_as(table, 0, 0, "J", Some(&signs))
             .unwrap();
         let mut ctrl = EditorController::new(session, None).unwrap();
         ctrl.cursor.cell = Some((0, 0, 0));

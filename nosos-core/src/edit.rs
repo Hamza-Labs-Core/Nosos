@@ -1541,27 +1541,8 @@ impl EditSession {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[start.block] else {
                 return Err("position is not inside a paragraph");
             };
-            if let Some(existing) = para.format.graphics.as_deref() {
-                let del_len = deletions.iter().map(|r| r.text.len()).sum::<usize>();
-                let removed = end.offset.saturating_sub(start.offset);
-                let kept: Vec<crate::Graphic> = existing
-                    .iter()
-                    .filter(|g| {
-                        g.preserve_on_text_edit
-                            || !(g.text_offset > start.offset && g.text_offset < end.offset)
-                    })
-                    .cloned()
-                    .map(|mut g| {
-                        if g.text_offset >= end.offset {
-                            g.text_offset = g.text_offset.saturating_sub(removed) + del_len;
-                        } else if g.text_offset > start.offset {
-                            g.text_offset = start.offset + del_len;
-                        }
-                        g
-                    })
-                    .collect();
-                para.format.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
-            }
+            let del_len = deletions.iter().map(|r| r.text.len()).sum::<usize>();
+            cut_graphics(para, start.offset..end.offset, del_len);
             delete_in_paragraph(para, start.offset, end.offset, deletions);
             let new_bytes = block_text_bytes(&self.doc.blocks[start.block]);
             let new_words = block_word_count(&self.doc.blocks[start.block]);
@@ -2278,19 +2259,16 @@ impl EditSession {
         col: usize,
         text: &str,
     ) -> Result<()> {
-        self.set_cell_text_as(block, row, col, text, None, None)
+        self.set_cell_text_as(block, row, col, text, None)
     }
 
-    /// The same, with the part of the old text that the new text is in place
-    /// of, and a format for what is new. Without the part, what is new is
-    /// where the two texts differ.
+    /// The same, with a format for what is new: where the two texts differ.
     pub fn set_cell_text_as(
         &mut self,
         block: usize,
         row: usize,
         col: usize,
         text: &str,
-        part: Option<std::ops::Range<usize>>,
         format: Option<&Format>,
     ) -> Result<()> {
         self.ensure_editable()?;
@@ -2359,16 +2337,7 @@ impl EditSession {
                     .take_while(|(a, b)| a == b)
                     .map(|(c, _)| c.len_utf8())
                     .sum();
-                let part = part.filter(|p| {
-                    let around = old.get(..p.start).zip(old.get(p.end..));
-                    p.start <= p.end
-                        && around.is_some_and(|(before, after)| {
-                            text.len() >= before.len() + after.len()
-                                && text.starts_with(before)
-                                && text.ends_with(after)
-                        })
-                });
-                let (prefix, end) = part.map_or((prefix, old.len() - suffix), |p| (p.start, p.end));
+                let end = old.len() - suffix;
                 let inserted = &text[prefix..text.len() - (old.len() - end)];
                 let (mut left, mid_right) = split_runs_at(para, prefix);
                 let (_, right) = split_runs_at(para, end);
@@ -2908,6 +2877,29 @@ fn insert_into_paragraph(
         shift_graphics(para, offset, text.len());
     }
     offset + text.len()
+}
+
+/// Take the drawings of a part of the text away with it, and move those after
+/// it. `kept` bytes of the part stay.
+fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize) {
+    if let Some(existing) = para.format.graphics.as_deref() {
+        let left: Vec<crate::Graphic> = existing
+            .iter()
+            .filter(|g| {
+                g.preserve_on_text_edit || !(g.text_offset > part.start && g.text_offset < part.end)
+            })
+            .cloned()
+            .map(|mut g| {
+                if g.text_offset >= part.end {
+                    g.text_offset = g.text_offset.saturating_sub(part.len()) + kept;
+                } else if g.text_offset > part.start {
+                    g.text_offset = part.start + kept;
+                }
+                g
+            })
+            .collect();
+        para.format.graphics = (!left.is_empty()).then(|| Arc::from(left));
+    }
 }
 
 /// Move the drawings after a place where text was put in.
