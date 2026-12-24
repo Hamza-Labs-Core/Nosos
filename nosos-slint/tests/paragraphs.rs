@@ -336,6 +336,14 @@ fn a_new_heading_is_kept_with_the_next_paragraph() {
         send(&ui, "heading", "0");
         let (doc, _) = saved(&editor, &format!("heading-{name}-back"));
         assert!(!formats(&doc)[0].keep && formats(&doc)[0].heading == 0);
+        // The text that is typed under a heading is not kept with what follows.
+        send(&ui, "undo", "");
+        send(&ui, "end", "");
+        send(&ui, "enter", "");
+        send(&ui, "text", "under");
+        let (doc, _) = saved(&editor, &format!("heading-{name}-under"));
+        let found: Vec<_> = formats(&doc).iter().map(|f| (f.heading, f.keep)).collect();
+        assert_eq!(found, [(2, true), (0, false), (0, false)]);
     }
 }
 

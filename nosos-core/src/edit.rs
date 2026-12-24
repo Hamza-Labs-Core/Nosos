@@ -1275,6 +1275,7 @@ impl EditSession {
             if tail_runs.is_empty() && next_para_fmt.heading > 0 {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
+                next_para_fmt.keep = false;
             }
             let middle_graphics: Vec<crate::Graphic> = if end.block > start.block + 1 {
                 self.doc.blocks[start.block + 1..end.block]
@@ -1733,6 +1734,7 @@ impl EditSession {
             if at_end && next_fmt.heading > 0 {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
+                next_fmt.keep = false;
             }
             let mut runs = coalesce_runs(right);
             // Enter in a list item starts the next item, numbered, as in Word.
