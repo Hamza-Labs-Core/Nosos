@@ -406,7 +406,6 @@ pub(crate) fn open(ui: &EditorWindow, editor: Weak<RefCell<EditorController>>) {
     };
     let hooks = crate::print_window::Hooks {
         suggest: Box::new(move |_| suggested.clone()),
-        save_as: Box::new(desktop.save_pdf),
         closed: Box::new(move |ui, outcome| {
             if let Some(shared) = editor.upgrade() {
                 if let Ok(mut this) = shared.try_borrow_mut() {

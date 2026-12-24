@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Printing and "Save as PDF" from the editor. The printers only take notes.
+use maktab_kit::files::{self, Answer};
 use maktab_kit::print::{
     preview::Preview,
     session::Printers,
@@ -182,16 +183,16 @@ fn wait(ui: &EditorWindow, ready: impl Fn(&PrintState<'_>) -> bool) {
 #[test]
 fn ctrl_p_prints_and_saves() {
     i_slint_backend_testing::init_no_event_loop();
+    files::stand_in_save(|save| {
+        assert_eq!(save.name, "Loom Yard.pdf");
+        assert_eq!(save.title, "Save as PDF");
+        Answer::Files(vec![saved_to()])
+    });
     let ui = EditorWindow::new().unwrap();
     let edit = EditSession::open(SAMPLES[1].1).unwrap();
     let controller = EditorController::new(edit, Some(Path::new("Loom Yard.docx").into()))
         .unwrap()
         .with_desktop(Desktop {
-            save_pdf: |suggested, arabic| {
-                assert_eq!(suggested.file_name().unwrap(), "Loom Yard.pdf");
-                assert!(!arabic);
-                Some(saved_to())
-            },
             printers: || Arc::new(Notes),
             ..Desktop::default()
         })

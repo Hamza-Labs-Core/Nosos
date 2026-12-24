@@ -313,9 +313,6 @@ pub struct Desktop {
     pub window: fn(Option<&Path>) -> bool,
     /// Opens a web or mail address the user confirmed. Whether it started.
     pub browse: fn(&str) -> bool,
-    /// Asks where to save a PDF, in Arabic or English, starting from this
-    /// path.
-    pub save_pdf: fn(&Path, bool) -> Option<PathBuf>,
     /// The printers to offer.
     pub printers: fn() -> Arc<dyn Printers>,
 }
@@ -325,7 +322,6 @@ impl Default for Desktop {
             pick: false,
             window: super::desktop::window,
             browse: super::desktop::browse,
-            save_pdf: maktab_kit::print::ask_for_pdf,
             printers: || Arc::new(maktab_kit::print::session::System),
         }
     }
@@ -1545,6 +1541,10 @@ impl EditorController {
                 // A window that agreed to close for an update has nothing left
                 // to save, and takes no more input.
                 let agreed = updater.as_ref().is_some_and(|updater| updater.is_frozen());
+                // A job on its way to the printer: the print window asks first.
+                if !agreed && crate::print_window::hold_close(&ui) {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
                 if !agreed && !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
