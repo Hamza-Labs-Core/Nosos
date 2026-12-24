@@ -501,10 +501,27 @@ fn a11_hostile_parse_time_bounded() {
     let bytes = pack(&refs);
     let t = std::time::Instant::now();
     let parsed = nosos_core::parse(&bytes);
-    eprintln!("parsed in {:?}", t.elapsed());
-    let r = parsed.and_then(|d| layout(&d).map(|p| (d.truncated, p.len())));
-    eprintln!("{:?} in {:?}", r, t.elapsed());
-    assert!(t.elapsed().as_secs_f32() < 5.);
+    let parsing = t.elapsed();
+    let laid = parsed
+        .as_ref()
+        .map(|d| layout(d).map(|p| (d.truncated, p.len())));
+    let r = format!("{laid:?}");
+    let whole = t.elapsed();
+    // The body alone, so that a slow run tells which of the two was slow.
+    if let Ok(mut d) = parsed {
+        d.header.clear();
+        d.footer.clear();
+        d.running.clear();
+        let t = std::time::Instant::now();
+        let pages = layout(&d).map(|p| p.len());
+        let body = t.elapsed();
+        let running = (whole - parsing).saturating_sub(body);
+        eprintln!(
+            "parsed in {parsing:?}, body {body:?} ({pages:?} pages), header and footer {running:?}"
+        );
+    }
+    eprintln!("{r} in {whole:?}");
+    assert!(whole.as_secs_f32() < 5.);
 }
 
 // A12: Word Online / SharePoint main part named word/document2.xml (declared via _rels/.rels)

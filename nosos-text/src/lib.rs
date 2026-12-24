@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Paragraph layout in caller units. Offsets are UTF-8 bytes in the original string.
+#[cfg(not(target_arch = "wasm32"))]
+mod installed;
 mod look;
 mod registry;
 mod symbols;
+#[cfg(not(target_arch = "wasm32"))]
+pub use installed::{font_names, show_words, use_fonts, use_installed_fonts, FontName};
 pub use look::{Caps, Script};
 pub use registry::{FontRegistry, Metrics};
 pub use rustybuzz::Feature;
@@ -73,8 +77,10 @@ pub fn is_single_grapheme(text: &str) -> bool {
 use unicode_joining_type::{get_joining_type, JoiningType::*};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The largest size of text. Word has 1638 points.
+const MAX_SIZE: f32 = 2048.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Font(u8);
+pub struct Font(u16);
 #[cfg(feature = "bundled-fonts")]
 macro_rules! family {
     ($n:literal) => {
@@ -116,12 +122,13 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
     faces.push(Face::from_slice(include_bytes!("../fonts/NotoEmoji.ttf"), 0).unwrap());
     faces
 });
-// IDs 0..24 are the standard pack and 24..56 are host registry entries.
+// IDs 0..24 are the standard pack, 24..56 are host registry entries and those
+// from 64 on are fonts of the computer.
 // Keep both variable instances stable for the lifetime of cached display lists.
-const ALEXANDRIA_BASE: u8 = 56;
+const ALEXANDRIA_BASE: u16 = 56;
 static ALEXANDRIA: std::sync::OnceLock<[Face<'static>; 2]> = std::sync::OnceLock::new();
 /// Signs no other font here has: Nosos Symbols.
-const SIGNS_ID: u8 = 58;
+const SIGNS_ID: u16 = 58;
 #[cfg(feature = "bundled-fonts")]
 static SIGNS: LazyLock<Option<Face<'static>>> =
     LazyLock::new(|| Face::from_slice(include_bytes!("../fonts/NososSymbols.ttf"), 0));
@@ -152,7 +159,7 @@ impl Font {
     pub fn is_alexandria(self) -> bool {
         self.0 >= ALEXANDRIA_BASE && self.0 <= ALEXANDRIA_BASE + 1
     }
-    fn family(name: &str) -> Option<u8> {
+    fn family(name: &str) -> Option<u16> {
         Some(match name.to_ascii_lowercase().as_str() {
             "calibri" | "carlito" => 0,
             "cambria" | "caladea" => 4,
@@ -167,15 +174,19 @@ impl Font {
             _ => return None,
         })
     }
-    fn variant(base: u8, bold: bool, italic: bool) -> Self {
+    fn variant(base: u16, bold: bool, italic: bool) -> Self {
         if base >= 22 {
             return Self(base);
         }
-        Self(base + bold as u8 + if base != 16 && italic { 2 } else { 0 })
+        Self(base + bold as u16 + if base != 16 && italic { 2 } else { 0 })
     }
     pub fn resolve(name: &str, bold: bool, italic: bool) -> Self {
         if name.eq_ignore_ascii_case("Alexandria") && ALEXANDRIA.get().is_some() {
-            return Self(ALEXANDRIA_BASE + u8::from(bold));
+            return Self(ALEXANDRIA_BASE + u16::from(bold));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(font) = installed::resolve(name, bold, italic) {
+            return font;
         }
         Self::variant(Self::family(name).unwrap_or(0), bold, italic).with_requested_bold(bold)
     }
@@ -195,7 +206,7 @@ impl Font {
         if covers(primary) {
             return Ok(primary);
         }
-        let weight = self.bold() as u8;
+        let weight = self.bold() as u16;
         Ok([16 + weight, 8 + weight, 22, 23, SIGNS_ID, weight]
             .into_iter()
             .filter_map(|id| Self(id).loaded())
@@ -1092,7 +1103,7 @@ pub fn layout_beside(
     for s in spans {
         if s.range.start < prev
             || text.get(s.range.clone()).is_none()
-            || !(1.0..=512.).contains(&s.style.size)
+            || !(1.0..=MAX_SIZE).contains(&s.style.size)
             || !(0.0..=4096.).contains(&s.style.object_width)
             || !(-512.0..=512.).contains(&s.style.raised)
         {

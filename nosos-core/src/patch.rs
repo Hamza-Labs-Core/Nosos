@@ -2019,7 +2019,7 @@ impl<'a> Saver<'a> {
         if set!(underline) {
             ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
         }
-        if set!(color) {
+        if set!(color) || have.color_in_theme() != want.color_in_theme() {
             let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
             ops.push(match want.color {
                 Some(c) if crate::theme::written(named, c).is_some() => Op::Put(
@@ -2061,7 +2061,7 @@ impl<'a> Saver<'a> {
             (set!(cs_size), want.cs_size, "szCs"),
         ] {
             if let Some(size) = size.filter(|s| changed && s.is_finite()) {
-                let half = (size.clamp(4., 144.) * 2.).round() as u32;
+                let half = (size.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.).round() as u32;
                 ops.push(Op::val(tag, &half.to_string()))
             }
         }
