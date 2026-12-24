@@ -202,20 +202,46 @@ mod tests {
         for level in 0..3 {
             change(&mut doc, level, |f| f.level = level);
         }
-        let mut session = EditSession::from_document(doc);
-        session.set_list(0, 2, "decimal").unwrap();
-        let again = EditSession::open(&write_docx(session.document()).unwrap()).unwrap();
-        for doc in [session.document(), again.document()] {
-            for (i, p) in paragraphs(doc).iter().enumerate() {
-                assert_eq!(list_kind(doc, p), "decimal");
-                assert_eq!(p.format.level, i);
-                assert_eq!(p.format.indent, [36. * (i + 1) as f32, 0., -18.]);
+        // In a new document, and in a file that is opened, changed and saved.
+        let file = write_docx(&doc).unwrap();
+        for mut session in [
+            EditSession::from_document(doc),
+            EditSession::open(&file).unwrap(),
+        ] {
+            session.set_list(0, 2, "decimal").unwrap();
+            let again = EditSession::open(&write_docx(session.document()).unwrap()).unwrap();
+            for doc in [session.document(), again.document()] {
+                assert_eq!(paragraphs(doc).len(), 3);
+                for (i, p) in paragraphs(doc).iter().enumerate() {
+                    assert_eq!(list_kind(doc, p), "decimal");
+                    assert_eq!(p.format.level, i);
+                    assert_eq!(p.format.indent, [36. * (i + 1) as f32, 0., -18.]);
+                }
+            }
+            // Text without a list has no level.
+            session.set_list(0, 2, "").unwrap();
+            for p in paragraphs(session.document()) {
+                assert_eq!((p.format.level, p.format.indent), (0, [0.; 3]));
             }
         }
-        // Text without a list has no level.
-        session.set_list(0, 2, "").unwrap();
-        for p in paragraphs(session.document()) {
-            assert_eq!((p.format.level, p.format.indent), (0, [0.; 3]));
+    }
+
+    /// The number of an item can be stale until a join counts again, as in a
+    /// cell on its own. The place it gives is the one with the new number.
+    #[test]
+    fn a_join_gives_the_place_after_the_number_of_now() {
+        for old in ["10.  ", "1.  ", "viii.  "] {
+            let mut session = three("decimal");
+            session.set_list(1, 1, "").unwrap();
+            let mut doc = session.document().clone();
+            let Block::Paragraph(p) = &mut doc.blocks[0] else {
+                panic!()
+            };
+            p.runs[0].text = old.into();
+            let mut session = EditSession::from_document(doc);
+            let at = session.merge_with_previous(1).unwrap();
+            assert_eq!(session.paragraph_text(0).unwrap(), "1.  ab");
+            assert_eq!(at, DocPos::new(0, "1.  a".len()), "{old:?}");
         }
     }
 }

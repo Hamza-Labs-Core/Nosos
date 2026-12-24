@@ -433,12 +433,11 @@ fn a_list_in_a_cell_is_made_as_on_the_page() {
     }
 }
 
-/// A list with an item in each row counts on over the table, so the number of
-/// an item can be shorter than the one it has in its cell alone.
-#[test]
-fn the_caret_stays_in_the_text_when_the_number_is_shorter() {
+/// A file with a table of 12 rows, each with an empty item of one list, and the
+/// block the table is.
+fn numbered(format: &str) -> (Vec<u8>, usize) {
     let mut edit = EditSession::new_blank(false);
-    edit.insert_table(0, 9, 1).unwrap();
+    edit.insert_table(0, 12, 1).unwrap();
     let block = edit.block_count();
     let block = (0..block).find(|i| matches!(edit.document().blocks[*i], Block::Table(_)));
     let block = block.unwrap();
@@ -447,7 +446,7 @@ fn the_caret_stays_in_the_text_when_the_number_is_shorter() {
     let mut doc = edit.document().clone();
     let item = cell(&doc)[0].clone();
     for list in doc.lists.values_mut() {
-        list.levels[0].format = "lowerRoman".into()
+        list.levels[0].format = format.into()
     }
     let Block::Table(rows) = &mut doc.blocks[block] else {
         panic!()
@@ -455,7 +454,118 @@ fn the_caret_stays_in_the_text_when_the_number_is_shorter() {
     for row in rows {
         row[0].paragraphs = vec![item.clone()]
     }
-    let bytes = write_docx(&doc).unwrap();
+    (write_docx(&doc).unwrap(), block)
+}
+
+/// A list with an item in each row counts on over the table, so the number of
+/// an item can be shorter or longer than the one it has in its cell alone.
+/// What is typed after each change is where the caret is.
+#[test]
+fn the_caret_stays_in_the_text_when_the_numbers_change() {
+    let back = [("enter", ""), ("backspace", ""), ("backspace", "")];
+    type Steps = Vec<(&'static str, &'static str)>;
+    let cases: [(&str, usize, Steps, &[&str]); 9] = [
+        // Joined with Backspace.
+        (
+            "decimal",
+            9,
+            [&[("text", "one")][..], &back].concat(),
+            &["10.  onex"],
+        ),
+        (
+            "lowerRoman",
+            2,
+            [
+                &[
+                    ("text", "a"),
+                    ("enter", ""),
+                    ("text", "b"),
+                    ("enter", ""),
+                    ("text", "c"),
+                ][..],
+                &back,
+            ]
+            .concat(),
+            &["iii.  a", "iv.  b", "v.  cx"],
+        ),
+        // Joined with Delete at the end of the first.
+        (
+            "decimal",
+            9,
+            vec![
+                ("text", "one"),
+                ("enter", ""),
+                ("text", "two"),
+                ("up", ""),
+                ("end", ""),
+                ("delete", ""),
+            ],
+            &["10.  onextwo"],
+        ),
+        // Joined, undone and done again.
+        (
+            "decimal",
+            9,
+            [&[("text", "one")][..], &back, &[("undo", ""), ("redo", "")]].concat(),
+            &["10.  onex"],
+        ),
+        (
+            "decimal",
+            9,
+            [&[("text", "one")][..], &back, &[("undo", ""), ("undo", "")]].concat(),
+            &["10.  one", "11.  x"],
+        ),
+        // A selection that is replaced by Enter, by lines, and by nothing.
+        (
+            "decimal",
+            9,
+            vec![("text", "one two"), ("word-left", "extend"), ("enter", "")],
+            &["10.  one ", "11.  x"],
+        ),
+        (
+            "decimal",
+            9,
+            vec![("text", "one"), ("home", "extend"), ("commit", "a\nb")],
+            &["10.  a", "11.  bx"],
+        ),
+        (
+            "decimal",
+            9,
+            vec![("text", "one"), ("home", "extend"), ("delete", "")],
+            &["10.  x"],
+        ),
+        // Another kind of list.
+        (
+            "decimal",
+            9,
+            vec![("text", "one"), ("bullet", "")],
+            &["•  onex"],
+        ),
+    ];
+    for (format, row, steps, expected) in cases {
+        let (bytes, block) = numbered(format);
+        let (ui, editor) = show(EditSession::open(&bytes).unwrap());
+        send(&ui, "block", &block.to_string());
+        for _ in 0..row {
+            send(&ui, "down", "");
+        }
+        for (command, value) in steps.iter().chain([&("text", "x")]) {
+            send(&ui, command, value);
+            assert_eq!(ui.get_notice(), "", "{command} in {steps:?}");
+        }
+        let editor = editor.borrow();
+        let Block::Table(rows) = &editor.session().document().blocks[block] else {
+            panic!()
+        };
+        let words = |p: &Paragraph| p.runs.iter().map(|r| &*r.text).collect::<String>();
+        let words: Vec<_> = rows[row][0].paragraphs.iter().map(words).collect();
+        assert_eq!(words, expected, "{steps:?}");
+    }
+}
+
+#[test]
+fn the_caret_stays_in_the_text_when_the_number_is_shorter() {
+    let (bytes, block) = numbered("lowerRoman");
     for (row, number, next) in [(3, "iv.", "v."), (8, "ix.", "x.")] {
         let (ui, editor) = show(EditSession::open(&bytes).unwrap());
         send(&ui, "block", &block.to_string());
