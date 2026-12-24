@@ -624,6 +624,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا التعديل يحذف عنصرًا لا يظهر في الصفحة، مثل مخطط. تراجع عنه ثم احفظ.",
             "This edit would delete an object that the page does not show, such as a chart. Undo it, then save.",
         ),
+        nosos_core::edit::NO_LIST_IN_CELL => (
+            "لا يمكن إنشاء قائمة داخل خلية جدول بعد.",
+            "Lists can't be made in a table cell yet.",
+        ),
         "this edit would break a table inside a table cell" => (
             "هذا التعديل يفسد جدولًا داخل خلية. تراجع عنه ثم احفظ.",
             "This edit would break a table inside a cell. Undo it, then save.",
@@ -2837,9 +2841,6 @@ impl EditorController {
     }
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
-        if self.cursor.cell.is_some() {
-            return Err("formatting is available in body paragraphs");
-        }
         let f = self.run()?;
         let p = &self.paragraph()?.format;
         let mut run = RunFormatPatch::default();
@@ -2904,7 +2905,23 @@ impl EditorController {
             _ => return Err("unknown command"),
         }
         let range = self.cursor.range;
-        if !para.is_empty() {
+        if let Some(cell) = self
+            .cursor
+            .cell
+            .filter(|_| !(run.is_empty() || range.is_collapsed()))
+        {
+            let (start, end) = range.ordered();
+            let at = (start.block, Some(cell));
+            self.edit
+                .format_cell_text(at, start.offset..end.offset, &run)?;
+        } else if let Some(cell) = self.cursor.cell.filter(|_| !para.is_empty()) {
+            self.edit
+                .format_cell_paragraph((range.focus.block, Some(cell)), &para)?;
+            if let (Some(rtl), Some(f)) = (para.rtl, &mut self.typing) {
+                f.bidi = Some(rtl);
+                f.rtl = rtl;
+            }
+        } else if !para.is_empty() {
             let markers = [
                 self.marker_len(range.anchor.block),
                 self.marker_len(range.focus.block),
@@ -2939,14 +2956,19 @@ impl EditorController {
     /// Whether pieces of the selected text are at different heights.
     fn raised_differs(&self) -> bool {
         let (start, end) = self.cursor.range.ordered();
-        if start == end || self.cursor.cell.is_some() {
+        if start == end {
             return false;
         }
         let blocks = self.edit.document().blocks.iter().enumerate();
         let mut first = None;
         for (i, block) in blocks.take(end.block + 1).skip(start.block) {
-            let Block::Paragraph(p) = block else {
-                continue;
+            let p = match (block, self.cursor.cell) {
+                (Block::Paragraph(p), None) => p.as_ref(),
+                (_, Some(_)) => match self.paragraph() {
+                    Ok(p) => p,
+                    Err(_) => return false,
+                },
+                _ => continue,
             };
             let from = if i == start.block { start.offset } else { 0 };
             let to = if i == end.block {
@@ -3781,7 +3803,6 @@ impl EditorController {
             }
             "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
-            "formatting is available in body paragraphs" if ar => "التنسيق متاح لفقرات المستند.",
             "rich table cells cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
             }
