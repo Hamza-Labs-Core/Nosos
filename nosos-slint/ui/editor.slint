@@ -1830,7 +1830,7 @@ export component DocumentEditor inherits Rectangle {
             // are in reading order: Save, Keep editing, Discard changes.
             private property <bool> forwards: root.dialog == "close" && !root.ar;
             confirm := IconLabelButton {
-                primary: true; size: 32px; x: box.forwards ? cancel.x - 8px - self.width : parent.width - 18px - self.width; y: parent.height - 49px;
+                primary: true; size: 32px; x: parent.width - 18px - self.width - (box.forwards ? cancel.width + other.width + 16px : 0px); y: parent.height - 49px;
                 private property <bool> opens: root.dialog == "link" || root.dialog == "open";
                 private property <bool> inserts: root.dialog == "picture" || root.dialog == "picture-replace";
                 icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
@@ -1843,15 +1843,15 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             cancel := IconLabelButton {
-                size: 32px; x: box.forwards ? other.x - 8px - self.width : confirm.x - 8px - self.width; y: parent.height - 49px;
+                size: 32px; x: parent.width - 26px - self.width - (box.forwards ? other.width : confirm.width); y: parent.height - 49px;
                 icon: AppIcons.close; label: box.recover ? (root.ar ? "لاحقًا" : "Later") :
                     root.dialog == "close" && root.asking-update ? (root.ar ? "إلغاء التحديث" : "Cancel update") :
                     root.dialog == "close" ? (root.ar ? "متابعة التحرير" : "Keep editing") : (root.ar ? "إلغاء" : "Cancel");
                 clicked => { root.dispatch("cancel",""); }
             }
             other := IconLabelButton {
-                visible: box.asks && root.dialog != "link";
-                size: 32px; x: box.forwards ? parent.width - 18px - self.width : cancel.x - 8px - self.width; y: parent.height - 49px;
+                visible: box.asks && root.dialog != "link"; enabled: self.visible;
+                size: 32px; x: parent.width - 18px - self.width - (box.forwards ? 0px : confirm.width + cancel.width + 16px); y: parent.height - 49px;
                 icon: EditIcons.delete;
                 label: box.recover ? (root.ar ? "حذف النسخة" : "Delete the copy") : (root.ar ? "تجاهل التغييرات" : "Discard changes");
                 clicked => { root.dispatch(box.recover ? "forget" : "discard",""); }
