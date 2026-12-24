@@ -423,6 +423,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
         ),
+        saving::CHANGED_MEANWHILE => (
+            "غيّر برنامج آخر هذا الملف أثناء الحفظ، فلم يُستبدل. احفظ مرة أخرى لاستبداله، أو اختر اسمًا آخر.",
+            "Another program changed that file while you were saving, so it was not replaced. Save again to replace it, or choose another name.",
+        ),
         store::READ_ONLY_ERROR => (
             "الملف للقراءة فقط. احفظ نسختك باسم جديد.",
             "The file is read-only. Save your version under a new name.",
@@ -3188,12 +3192,14 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
-        self.write_to(path, false)
+        self.write_to(path, None)
     }
 
     /// Save or export to `path`. A text export takes the place of a file that
-    /// is there only with `replace`, a document never does here.
-    fn write_to(&mut self, path: &Path, replace: bool) -> Result<()> {
+    /// is there only when it was `chosen`: in the system's window, which has
+    /// asked, with what the file held then, if it was there. A document never
+    /// does here.
+    fn write_to(&mut self, path: &Path, chosen: Option<(Option<FileStamp>, bool)>) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 path = %path.display(),
@@ -3229,7 +3235,18 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        write_bytes_atomic(text.as_bytes(), path, source, replace)
+        let Some((Some(stamp), arabic)) = chosen else {
+            return write_bytes_atomic(text.as_bytes(), path, source, chosen.is_some());
+        };
+        if source.is_some_and(|source| same_file_identity(source, path)) {
+            return Err("refusing to overwrite protected input document");
+        }
+        let Err(refused) = saving::save(path, text.as_bytes(), stamp, arabic) else {
+            return Ok(());
+        };
+        let reason = saving::reason_elsewhere(&refused);
+        self.save_refused = Some(refused);
+        Err(reason)
     }
 
     /// The document was written to the file at `path`, as `bytes`. From here on
@@ -3314,7 +3331,12 @@ impl EditorController {
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         if !has_extension(path, &["docx", "docm"]) {
-            return self.write_to(path, true);
+            let seen = match std::fs::read(path) {
+                Ok(now) => Some(FileStamp::of(&now)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Err("failed to commit saved file"),
+            };
+            return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
         let own = self
             .place()
@@ -3340,7 +3362,11 @@ impl EditorController {
         let Some(refused) = refused else {
             return Ok(());
         };
-        let reason = saving::reason(&refused);
+        let reason = if own {
+            saving::reason(&refused)
+        } else {
+            saving::reason_elsewhere(&refused)
+        };
         self.save_refused = Some(refused);
         Err(reason)
     }

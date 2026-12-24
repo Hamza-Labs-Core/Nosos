@@ -2,6 +2,8 @@
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 mod markdown;
 mod styled;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::store::FileStamp;
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -1920,24 +1922,60 @@ fn write_temporary(
     Ok(temp)
 }
 
-/// Move a file over another one. On Windows a virus scanner or the search index
-/// can hold either of them for a moment, so this tries again for that long, and
-/// once when it is nothing.
+/// Whether Windows says that another program holds a file: access denied, a
+/// sharing violation or a lock violation.
 #[cfg(not(target_arch = "wasm32"))]
-fn move_over(from: &Path, to: &Path, patience: Duration) -> std::io::Result<()> {
-    let start = Instant::now();
+fn held(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// A virus scanner or the search index can hold a file for a moment, so this
+/// tries again until then, and at least once. Anything can happen to the file
+/// between two attempts, so `attempt` has to look at it each time.
+#[cfg(not(target_arch = "wasm32"))]
+fn while_held<T>(
+    until: Instant,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     loop {
-        let Err(error) = fs::rename(from, to) else {
-            return Ok(());
-        };
-        // Access denied, a sharing violation and a lock violation.
-        let held = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
-        let left = patience.saturating_sub(start.elapsed());
-        if !held || left.is_zero() {
-            return Err(error);
+        let result = attempt();
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || !result.as_ref().is_err_and(held) {
+            return result;
         }
         std::thread::sleep(left.min(Duration::from_millis(20)))
     }
+}
+
+/// How long a file that is written waits for another program.
+#[cfg(not(target_arch = "wasm32"))]
+const PATIENCE: Duration = Duration::from_millis(800);
+
+/// What a file holds now. Nothing when it is not there.
+#[cfg(not(target_arch = "wasm32"))]
+fn look(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(FileStamp::of(&bytes))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Move a file over another one that still holds what it held `before`. What
+/// another program wrote into it since stays.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_over(
+    from: &Path,
+    to: &Path,
+    before: Option<FileStamp>,
+    until: Instant,
+) -> std::io::Result<()> {
+    while_held(until, || {
+        if look(to)? != before {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
+    })
 }
 
 /// Write a new name in a folder through to the disk.
@@ -1953,11 +1991,14 @@ fn sync_parent(target: &Path) -> std::io::Result<()> {
 /// Put `bytes` in the place of the file at `target`, all of them or none. Waits
 /// this long for another program that holds the file, and gives the error of
 /// the system, so that the caller can tell whether trying again later helps.
+/// What that program writes meanwhile is lost: this is for a file whose writers
+/// take turns.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io::Result<()> {
     let permissions = fs::metadata(target).ok().map(|m| m.permissions());
     let temp = write_temporary(bytes, target, permissions).map_err(|(_, err)| err)?;
-    if let Err(err) = move_over(&temp, target, patience) {
+    let until = Instant::now() + patience;
+    if let Err(err) = while_held(until, || fs::rename(&temp, target)) {
         let _ = fs::remove_file(&temp);
         return Err(err);
     }
@@ -1981,6 +2022,15 @@ pub fn write_bytes_atomic(
     if !allow_overwrite && target.exists() {
         return Err("destination file already exists (pass --force to overwrite)");
     }
+    // The file may be replaced as it is now, and not what comes after.
+    let before = if allow_overwrite {
+        match while_held(Instant::now() + PATIENCE, || look(target)) {
+            Err(err) if held(&err) => return Err("failed to commit saved file"),
+            before => before.ok(),
+        }
+    } else {
+        None
+    };
     let permissions = if allow_overwrite {
         fs::metadata(target).ok().map(|m| m.permissions())
     } else {
@@ -1988,7 +2038,13 @@ pub fn write_bytes_atomic(
     };
     let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
     if allow_overwrite {
-        if move_over(&temp, target, Duration::from_millis(800)).is_err() {
+        let until = Instant::now() + PATIENCE;
+        let moved = match before {
+            Some(before) => move_over(&temp, target, before, until),
+            // One that may be replaced but not read.
+            None => while_held(until, || fs::rename(&temp, target)),
+        };
+        if moved.is_err() {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
@@ -2081,6 +2137,44 @@ mod tests {
         other.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         fs::remove_file(path).unwrap();
+    }
+
+    /// What another program saved since stays, also when it held the file.
+    #[test]
+    fn only_the_file_that_was_seen_is_replaced() {
+        let folder = std::env::temp_dir().join(format!("nosos-seen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let (ours, file) = (folder.join("ours"), folder.join("file"));
+        fs::write(&ours, "ours").unwrap();
+        fs::write(&file, "before").unwrap();
+        let before = look(&file).unwrap();
+        let until = || Instant::now() + Duration::from_secs(60);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            let mut options = OpenOptions::new();
+            options.write(true).share_mode(FILE_SHARE_READ);
+            let mut theirs = options.open(&file).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    // Before it lets go, so that nothing comes between.
+                    theirs.write_all(b"theirs").unwrap();
+                    drop(theirs)
+                });
+                assert!(move_over(&ours, &file, before, until()).is_err());
+            });
+        }
+        #[cfg(not(windows))]
+        fs::write(&file, "theirs").unwrap();
+        assert!(move_over(&ours, &file, before, until()).is_err());
+        assert!(move_over(&ours, &file, None, until()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        move_over(&ours, &file, look(&file).unwrap(), until()).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"ours");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     /// A DOCX package with the given numbering definitions and body.

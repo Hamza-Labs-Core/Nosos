@@ -36,8 +36,8 @@ const AT_ONCE: Duration = Duration::from_millis(20);
 /// how long when it closes.
 const TURN: Duration = Duration::from_millis(500);
 const LAST_TURN: Duration = Duration::from_secs(2);
-/// How often Windows may refuse the dictionary before it is no longer taken for
-/// one that another program holds.
+/// How often in a row Windows may refuse the dictionary, at the tries from time
+/// to time, before it is no longer taken for one that another program holds.
 const DENIALS: u32 = 6;
 /// Words a search gives, as some may be on no page.
 const CHOICES: usize = 50;
@@ -148,7 +148,7 @@ pub(super) struct Spelling {
     waiting: Vec<(String, bool)>,
     /// The user was told that they are not kept yet.
     told: bool,
-    /// How often in a row Windows refused it.
+    /// How often in a row Windows refused it at the tries from time to time.
     denied: u32,
     /// Words to leave alone in this document.
     ignored: HashSet<String>,
@@ -672,11 +672,11 @@ impl EditorController {
             None => Err(WORDS_NOT_KEPT),
         };
         match kept {
-            Err(WORDS_DENIED) if self.spelling.denied < DENIALS => {
-                self.spelling.denied += 1;
+            Err(WORDS_DENIED) if self.spelling.denied < DENIALS => return Err(WORDS_IN_USE),
+            Err(WORDS_IN_USE) => {
+                self.spelling.denied = 0;
                 return Err(WORDS_IN_USE);
             }
-            Err(WORDS_IN_USE) => return Err(WORDS_IN_USE),
             _ => {}
         }
         self.spelling.waiting.clear();
@@ -694,6 +694,11 @@ impl EditorController {
     /// The same from time to time. Gives what to tell the user: once, when the
     /// dictionary is still in use.
     pub(super) fn words_later(&mut self) -> Option<&'static str> {
+        if self.spelling.waiting.is_empty() {
+            return None;
+        }
+        // Only these are far enough apart to tell: words can be added quickly.
+        self.spelling.denied += 1;
         match self.keep_waiting(Duration::ZERO) {
             Err(WORDS_IN_USE) if self.spelling.told => None,
             Err(WORDS_IN_USE) => {
@@ -1222,6 +1227,10 @@ mod tests {
         let first = editor.remember("Zalthar", true);
         if cfg!(windows) {
             assert_eq!(first, Ok(()));
+            // Any number of words can come at once.
+            for _ in 0..DENIALS {
+                assert_eq!(editor.keep_waiting(Duration::ZERO), Err(WORDS_IN_USE));
+            }
             let told: Vec<_> = (0..DENIALS).filter_map(|_| editor.words_later()).collect();
             assert_eq!(told, [WORDS_IN_USE, WORDS_NOT_KEPT]);
         } else {
