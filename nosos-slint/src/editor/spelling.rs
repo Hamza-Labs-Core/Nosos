@@ -5,7 +5,10 @@
 //! Only the page on screen is checked, and what is known of a word is kept, so
 //! typing does not wait. The word lists are read on a thread of their own.
 use super::*;
-use crate::{SpellMark, SpellingState};
+use crate::{
+    settings::{keep_words, WORDS_IN_USE, WORDS_NOT_KEPT},
+    SpellMark, SpellingState,
+};
 use nosos_core::{
     edit::{ParagraphAt, TextMatch},
     Change, SymbolFont,
@@ -29,6 +32,10 @@ pub(super) const SEARCHING: &str = "the spelling is being checked";
 
 /// How long the window may wait for the next word.
 const AT_ONCE: Duration = Duration::from_millis(20);
+/// How long the window waits for another one that writes the dictionary, and
+/// how long when it closes.
+const TURN: Duration = Duration::from_millis(500);
+const LAST_TURN: Duration = Duration::from_secs(2);
 /// Words a search gives, as some may be on no page.
 const CHOICES: usize = 50;
 /// Words to choose from.
@@ -133,6 +140,11 @@ pub(super) struct Spelling {
     off: Option<bool>,
     /// The user's own dictionary, once it was read.
     own: Option<HashSet<String>>,
+    /// Words to add to it, or to take out where the second is false, that
+    /// could not be kept because it was in use. They are tried again.
+    waiting: Vec<(String, bool)>,
+    /// The user was told that they are not kept yet.
+    told: bool,
     /// Words to leave alone in this document.
     ignored: HashSet<String>,
     known: RefCell<HashMap<Language, HashMap<Box<str>, bool>>>,
@@ -631,11 +643,49 @@ impl EditorController {
         } else {
             own.retain(|w| *w != word && *w != word.to_lowercase());
         }
-        let folder = self.settings.as_deref();
-        let folder = folder.ok_or(crate::settings::WORDS_NOT_KEPT)?;
+        self.spelling.waiting.retain(|(w, _)| *w != word);
+        self.spelling.waiting.push((word, keep));
+        match self.keep_waiting(TURN) {
+            // It holds here, and is kept a little later.
+            Err(WORDS_IN_USE) => Ok(()),
+            done => done,
+        }
+    }
+
+    /// Keep the words that wait for it in the user's dictionary.
+    fn keep_waiting(&mut self, patience: Duration) -> Result<()> {
+        if self.spelling.waiting.is_empty() {
+            return Ok(());
+        }
+        let kept = match self.settings.as_deref() {
+            Some(folder) => keep_words(folder, &self.spelling.waiting, patience),
+            None => Err(WORDS_NOT_KEPT),
+        };
+        if !matches!(kept, Err(WORDS_IN_USE)) {
+            self.spelling.waiting.clear();
+            self.spelling.told = false
+        }
         // Another window may have added words since.
-        self.spelling.own = Some(crate::settings::keep_word(folder, &word, keep)?);
+        self.spelling.own = Some(kept?);
         Ok(())
+    }
+    /// The same from time to time. Gives what to tell the user: once, when the
+    /// dictionary is still in use.
+    pub(super) fn words_later(&mut self) -> Option<&'static str> {
+        match self.keep_waiting(Duration::ZERO) {
+            Err(WORDS_IN_USE) if self.spelling.told => None,
+            Err(WORDS_IN_USE) => {
+                self.spelling.told = true;
+                Some(WORDS_NOT_KEPT)
+            }
+            done => done.err(),
+        }
+    }
+    /// The same as the window closes.
+    pub(super) fn last_words(&mut self) {
+        if let Err(error) = self.keep_waiting(LAST_TURN) {
+            tracing::warn!("words were not added to the dictionary: {error}")
+        }
     }
 
     /// The commands about spelling. Gives nothing for the others.
@@ -1056,12 +1106,43 @@ mod tests {
                 scope.spawn(move || {
                     for i in 0..10 {
                         let word = format!("word{window}x{i}");
-                        crate::settings::keep_word(folder, &word, true).unwrap();
+                        // A slow disk is not what this is about.
+                        let patience = Duration::from_secs(60);
+                        keep_words(folder, &[(word, true)], patience).unwrap();
                     }
                 });
             }
         });
         assert_eq!(crate::settings::words(&folder).len(), 40);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A word that comes while another window has its turn is right here at
+    /// once, and is in the dictionary when that window is done.
+    #[test]
+    fn a_word_waits_for_another_window() {
+        let folder = folder("waits");
+        let (ui, editor) = show(vec![plain_text("Zalthar wrote.")], &folder);
+        assert_eq!(lines(&ui), 1);
+        std::fs::create_dir_all(&folder).unwrap();
+        let other = std::fs::File::create(folder.join("words.lock")).unwrap();
+        other.lock().unwrap();
+        ui.invoke_dispatch("spelling-next".into(), "".into());
+        settle(&ui);
+        ui.invoke_dispatch("spelling-add".into(), "".into());
+        settle(&ui);
+        assert_eq!(lines(&ui), 0);
+        assert!(crate::settings::words(&folder).is_empty());
+        // The user is told when it takes longer, but only once.
+        assert_eq!(editor.borrow_mut().words_later(), Some(WORDS_NOT_KEPT));
+        assert_eq!(editor.borrow_mut().words_later(), None);
+        // The other one has added a word of its own.
+        std::fs::write(folder.join("words.txt"), "Fooble\n").unwrap();
+        drop(other);
+        editor.borrow_mut().closed();
+        let kept = crate::settings::words(&folder);
+        assert_eq!(kept, HashSet::from(["Fooble", "Zalthar"].map(String::from)));
+        assert!(editor.borrow().spelling.waiting.is_empty());
         let _ = std::fs::remove_dir_all(folder);
     }
 

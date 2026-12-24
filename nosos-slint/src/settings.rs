@@ -3,8 +3,9 @@
 use nosos_core::{write::write_bytes_atomic, Color, Result};
 use std::{
     collections::HashSet,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// The file the author name is kept in.
@@ -120,6 +121,10 @@ const MOST_WORDS: usize = 50_000;
 const LONGEST_WORDS: u64 = 4 * 1024 * 1024;
 /// A word could not be added to the user's dictionary, or taken out.
 pub(crate) const WORDS_NOT_KEPT: &str = "the dictionary cannot be kept";
+/// Another window or program holds the dictionary now. Later it can be kept.
+pub(crate) const WORDS_IN_USE: &str = "the dictionary is in use";
+/// The time between two attempts.
+const PAUSE: Duration = Duration::from_millis(5);
 /// The choice to check spelling or not could not be kept.
 pub(crate) const SPELLING_NOT_KEPT: &str = "the choice of spelling cannot be kept";
 
@@ -130,58 +135,95 @@ pub fn words(folder: &Path) -> HashSet<String> {
         return HashSet::new();
     }
     let text = fs::read_to_string(path).unwrap_or_default();
-    text.trim_start_matches('\u{feff}')
-        .lines()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .take(MOST_WORDS)
-        .collect()
+    lines(&text).take(MOST_WORDS).collect()
+}
+fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
+    let lines = text.trim_start_matches('\u{feff}').lines();
+    lines.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty())
 }
 
-/// Add a word to the user's dictionary, or take it out. Gives all of its words.
-pub(crate) fn keep_word(folder: &Path, word: &str, keep: bool) -> Result<HashSet<String>> {
+/// Add words to the user's dictionary, or take them out where the second is
+/// false. Gives all of its words. Waits this long for another window that
+/// writes, and gives [`WORDS_IN_USE`] when that was not enough.
+pub(crate) fn keep_words(
+    folder: &Path,
+    changes: &[(String, bool)],
+    patience: Duration,
+) -> Result<HashSet<String>> {
     let path = folder.join(WORDS);
+    let until = Instant::now() + patience;
     fs::create_dir_all(folder).map_err(|_| WORDS_NOT_KEPT)?;
     // Another window may add a word at this moment: one after the other.
-    let _turn = turn(&folder.join(WORDS_LOCK)).ok_or(WORDS_NOT_KEPT)?;
-    // A file that is there but cannot be read is not written over.
-    if fs::metadata(&path).is_ok_and(|m| m.len() > LONGEST_WORDS)
-        || fs::read_to_string(&path).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
-    {
-        return Err(WORDS_NOT_KEPT);
-    }
-    let mut all = words(folder);
-    if keep {
-        if all.len() >= MOST_WORDS {
-            return Err(WORDS_NOT_KEPT);
+    let _turn = turn(&folder.join(WORDS_LOCK), until)?;
+    // What the others wrote until now is read again each time. A file that is
+    // there but cannot be read is not written over.
+    let mut all: HashSet<String> = match again(until, || fs::read_to_string(&path)) {
+        Ok(text) if text.len() as u64 > LONGEST_WORDS => return Err(WORDS_NOT_KEPT),
+        Ok(text) => lines(&text).collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => HashSet::new(),
+        Err(error) => return Err(refused(&error)),
+    };
+    for (word, keep) in changes {
+        if !keep {
+            all.retain(|w| w != word && *w != word.to_lowercase());
+        } else if !all.contains(word) {
+            if all.len() >= MOST_WORDS {
+                return Err(WORDS_NOT_KEPT);
+            }
+            all.insert(word.clone());
         }
-        all.insert(word.to_owned());
-    } else {
-        all.retain(|w| w != word && *w != word.to_lowercase());
     }
     let mut lines: Vec<&str> = all.iter().map(String::as_str).collect();
     lines.sort_unstable();
     let mut text = lines.join("\n");
     text.push('\n');
-    write_bytes_atomic(text.as_bytes(), &path, None, true).map_err(|_| WORDS_NOT_KEPT)?;
+    write_bytes_atomic(text.as_bytes(), &path, None, true).map_err(|error| {
+        // It has tried for a while to put the new file in the place of one
+        // that another program holds.
+        if cfg!(windows) && error == "failed to commit saved file" {
+            WORDS_IN_USE
+        } else {
+            WORDS_NOT_KEPT
+        }
+    })?;
     Ok(all)
 }
 
-/// Hold the file at `path` until the result is dropped. Gives nothing when
-/// another window does not let go of it: a word takes no time to write.
-fn turn(path: &Path) -> Option<fs::File> {
+/// Whether another program holds the file at this moment: a sharing violation
+/// or a lock violation of Windows.
+fn in_use(error: &io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33))
+}
+fn refused(error: &io::Error) -> &'static str {
+    if in_use(error) {
+        WORDS_IN_USE
+    } else {
+        WORDS_NOT_KEPT
+    }
+}
+/// Try until then while another program holds the file.
+fn again<T>(until: Instant, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match attempt() {
+            Err(error) if in_use(&error) && Instant::now() < until => std::thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+}
+
+/// Hold the file at `path` until the result is dropped.
+fn turn(path: &Path, until: Instant) -> Result<fs::File> {
     let mut options = fs::File::options();
-    let options = options.write(true).create(true).truncate(false);
-    let file = options.open(path).ok()?;
-    let start = std::time::Instant::now();
+    options.write(true).create(true).truncate(false);
+    let file = again(until, || options.open(path)).map_err(|error| refused(&error))?;
     loop {
         match file.try_lock() {
-            Err(fs::TryLockError::WouldBlock) if start.elapsed().as_secs() < 2 => {
-                std::thread::sleep(std::time::Duration::from_millis(5))
+            Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(PAUSE)
             }
-            Err(fs::TryLockError::WouldBlock) => return None,
+            Err(fs::TryLockError::WouldBlock) => return Err(WORDS_IN_USE),
             // Some file systems have no locks.
-            Ok(()) | Err(fs::TryLockError::Error(_)) => return Some(file),
+            Ok(()) | Err(fs::TryLockError::Error(_)) => return Ok(file),
         }
     }
 }
@@ -315,6 +357,41 @@ mod tests {
         let many: Vec<char> = ('a'..='z').chain('A'..='Z').collect();
         keep_symbols(&folder, &many);
         assert_eq!(symbols(&folder), many[..MOST_SYMBOLS]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Another program that looks at the file for a moment, as a virus scanner
+    /// does, is waited for. One that keeps it is told apart from a file that
+    /// cannot be written.
+    #[cfg(windows)]
+    #[test]
+    fn a_dictionary_that_is_held_is_in_use() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = std::env::temp_dir().join(format!("nosos-words-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let add = |word: &str, patience| keep_words(&folder, &[(word.into(), true)], patience);
+        add("one", Duration::from_secs(60)).unwrap();
+        let hold = || {
+            let mut options = fs::File::options();
+            options.read(true).share_mode(0);
+            again(Instant::now() + Duration::from_secs(60), || {
+                options.open(folder.join(WORDS))
+            })
+            .unwrap()
+        };
+        let held = hold();
+        assert_eq!(add("two", Duration::ZERO), Err(WORDS_IN_USE));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(held)
+            });
+            assert_eq!(add("two", Duration::from_secs(60)).unwrap().len(), 2);
+        });
+        assert_eq!(words(&folder).len(), 2);
+        // What is no text is not written over, and waiting does not help.
+        fs::write(folder.join(WORDS), [0xff, 0xfe, 0]).unwrap();
+        assert_eq!(add("two", Duration::ZERO), Err(WORDS_NOT_KEPT));
         fs::remove_dir_all(&folder).unwrap();
     }
 

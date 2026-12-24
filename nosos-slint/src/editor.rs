@@ -1260,8 +1260,10 @@ impl EditorController {
                 if editor.is_update_installing(&ui) {
                     return;
                 }
-                if editor.keep_copy() {
-                    editor.sync(&ui, None);
+                let copied = editor.keep_copy();
+                let told = editor.words_later();
+                if copied || told.is_some() {
+                    editor.sync(&ui, told);
                 }
             });
             shared.borrow_mut().timer = Some(timer);
@@ -3382,6 +3384,7 @@ impl EditorController {
     /// or discarded.
     pub fn closed(&mut self) {
         self.timer = None;
+        self.last_words();
         if let Some(updater) = self.updater.take() {
             updater.shutdown();
         }
