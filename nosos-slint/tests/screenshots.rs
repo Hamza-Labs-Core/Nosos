@@ -682,7 +682,8 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         let table = {
             let editor = controller.borrow();
             let blocks = &editor.session().document().blocks;
-            let found = blocks.iter().position(|b| matches!(b, Block::Table(_)));
+            // The first one is a quote in a box.
+            let found = blocks.iter().rposition(|b| matches!(b, Block::Table(_)));
             found.unwrap()
         };
         ui.invoke_dispatch("block".into(), table.to_string().into());
@@ -698,6 +699,26 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             ui.invoke_dispatch(command.into(), value.into());
             assert_eq!(ui.get_notice(), "", "{command}");
         }
+        // One cell, and nothing around it.
+        let raised = {
+            let editor = controller.borrow();
+            let blocks = &editor.session().document().blocks;
+            let is_raised =
+                |p: &nosos_core::Paragraph| p.runs.iter().any(|r| r.format.raised != 0.);
+            let count = |b: &Block| match b {
+                Block::Paragraph(p) => usize::from(is_raised(p)),
+                Block::Table(rows) => {
+                    let cells = rows.iter().flatten().flat_map(|c| &c.paragraphs);
+                    cells.filter(|p| is_raised(p)).count()
+                }
+                Block::Break => 0,
+            };
+            (
+                count(&blocks[table]),
+                blocks.iter().map(count).sum::<usize>(),
+            )
+        };
+        assert_eq!(raised, (1, 1));
         ui.invoke_dispatch("inspector".into(), "".into());
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {
