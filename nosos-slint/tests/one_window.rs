@@ -24,11 +24,11 @@ thread_local! {
 fn desktop() -> Desktop {
     Desktop {
         pick: true,
-        window: |path, arabic| {
+        window: |path| {
             let name = path.map_or("new".into(), |path| {
                 path.file_name().unwrap().to_string_lossy()
             });
-            ASKED.with_borrow_mut(|asked| asked.push(format!("{name} {arabic}")));
+            ASKED.with_borrow_mut(|asked| asked.push(name.into_owned()));
             true
         },
         browse: |url| {
@@ -374,7 +374,7 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     // The window is in use now: the next document gets its own.
     PICK.set(vec![odd.clone()]);
     send(&ui, "open", "");
-    assert_eq!(ASKED.take(), ["odd.docx false"]);
+    assert_eq!(ASKED.take(), ["odd.docx"]);
     assert_eq!(ui.get_state().name, "report.docx");
     // The one that is open here does not open again.
     PICK.set(vec![report.clone()]);
@@ -399,7 +399,7 @@ fn a_document_opens_in_an_untouched_window_and_beside_one_in_use() {
     PICK.set(vec![odd, report.clone(), third]);
     send(&ui, "open", "");
     assert_eq!(ui.get_state().name, "report.docx");
-    assert_eq!(ASKED.take(), ["third.docx false"]);
+    assert_eq!(ASKED.take(), ["third.docx"]);
     // A computer without such a window: the user types the path.
     files::stand_in(|_| Answer::Unavailable);
     send(&ui, "open", "");
@@ -584,7 +584,7 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
     for (key, arabic) in [("n", false), ("N", false), ("ى", true)] {
         ui.set_ui_rtl(arabic);
         hold_control(&ui, key);
-        assert_eq!(ASKED.take(), [format!("new {arabic}")], "{key}");
+        assert_eq!(ASKED.take(), ["new"], "{key}");
     }
     assert_eq!(editor.borrow().session().full_text(), before);
     assert!(ui.get_state().dirty);

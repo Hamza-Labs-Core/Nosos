@@ -6,7 +6,7 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
-    MissingFile, RecentFiles,
+    MissingFile, RecentFiles, MaktabSettings,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
@@ -367,6 +367,17 @@ export component DocumentEditor inherits Rectangle {
         keys.focus();
         root.blink = true;
     }
+    // The field that gets the keyboard back once a question is answered: "find",
+    // "replace" or "width", and the page without one.
+    private property <string> back;
+    private property <bool> typing-width;
+    private property <bool> width-on;
+    // A question came up from outside, while the user may be typing in a field.
+    // The keys answer it.
+    public function focus-question() {
+        root.back = find-field.has-focus ? "find" : replace-field.has-focus ? "replace" : root.typing-width && root.picture.shown && !keys.has-focus ? "width" : "";
+        root.focus-editor();
+    }
     public function focus-update-banner() -> bool {
         if !update-banner.shown || root.dialog != "" || (root.update-installing && root.update-phase != UpdatePhase.waiting) { return false; }
         if !root.flush-composition() { return false; }
@@ -407,6 +418,9 @@ export component DocumentEditor inherits Rectangle {
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
         else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
+        // With the shared settings both are one choice for all Maktab apps.
+        else if name == "theme" && MaktabSettings.ready { root.command("toggle-theme",""); }
+        else if name == "language" && MaktabSettings.ready { root.command("toggle-language",""); }
         else if name == "theme" { root.dark = !root.dark; root.command("refresh",""); }
         else if name == "language" { root.ui-rtl = !root.ui-rtl; root.command("language",""); }
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
@@ -447,7 +461,13 @@ export component DocumentEditor inherits Rectangle {
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
-        if root.dialog == "" { if root.spelling.shown { spell-card.start(); } else { root.focus-editor(); } }
+        if root.dialog == "" && root.back != "" && !root.update-installing {
+            if root.back == "find" { find-field.focus(); }
+            else if root.back == "replace" { replace-field.focus(); }
+            else { root.width-on = true; }
+            root.back = "";
+        }
+        else if root.dialog == "" { if root.spelling.shown { spell-card.start(); } else { root.focus-editor(); } }
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
@@ -657,7 +677,6 @@ export component DocumentEditor inherits Rectangle {
         saved: root.state.stored;
         unsaved: root.state.dirty;
         show-save: true;
-        show-language: true;
         can-rename: false;
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
@@ -674,8 +693,6 @@ export component DocumentEditor inherits Rectangle {
         launch(index) => { if !root.update-installing { root.launch(index); } }
         filter(items, query) => { return root.filter-commands(items, query); }
         save => { root.dispatch("save",""); }
-        toggle-theme => { root.dispatch("theme",""); }
-        toggle-language => { root.dispatch("language",""); }
         menu-closed => { root.focus-editor(); }
     }
     banner-scope := FocusScope {
@@ -1255,7 +1272,11 @@ export component DocumentEditor inherits Rectangle {
                     margin: root.margin; enabled: !root.update-installing;
                     run(name) => { root.dispatch(name, ""); }
                 }
-                if root.picture.shown && root.dialog == "": PictureBar {
+                // A question about a link leaves what is typed in its field.
+                if root.picture.shown && (root.dialog == "" || root.dialog == "link"): PictureBar {
+                    init => { root.typing-width = false; root.width-on = false; }
+                    type-on: root.width-on;
+                    changed typing => { root.typing-width = self.typing; if self.typing { root.width-on = false; } }
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
                     picture: root.picture; enabled: !root.update-installing;
                     run(name, value) => { root.dispatch(name, value); }

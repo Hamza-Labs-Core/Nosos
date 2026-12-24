@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Compiles the windows of Nosos. The Maktab chrome comes from the kit, whose
 //! `ui` folder Cargo hands over as `DEP_MAKTAB_KIT_UI_DIR`; the `.slint` files
-//! import it as `@maktab-kit/kit.slint`.
+//! import it as `@maktab-kit/kit.slint`. The user guide is checked and embedded
+//! for the help window.
 fn main() {
+    maktab_kit::guide::embed("../docs/guide");
     let kit = std::env::var_os("DEP_MAKTAB_KIT_UI_DIR").expect("maktab-kit is a dependency");
+    // For the test that the license of its icons is shipped.
+    println!(
+        "cargo::rustc-env=MAKTAB_KIT_UI={}",
+        std::path::Path::new(&kit).display()
+    );
     let font_size = std::path::Path::new(&kit)
         .join("fonts/Alexandria-UI.ttf")
         .metadata()

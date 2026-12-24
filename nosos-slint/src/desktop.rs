@@ -17,17 +17,16 @@ pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
 }
 
 /// The arguments that start the app on the document at `path`, or on a new one.
-pub fn arguments(path: Option<&Path>, arabic: bool) -> Vec<OsString> {
-    let language = if arabic { "--lang=ar" } else { "--lang=en" };
-    let path = path.map(|path| path.as_os_str().to_owned());
-    [language.into()].into_iter().chain(path).collect()
+/// A start with none at all could bring back a document an update closed.
+pub fn arguments(path: Option<&Path>) -> Vec<OsString> {
+    vec![path.map_or("--edit".into(), |path| path.as_os_str().to_owned())]
 }
 
-/// Starts the app again on the document at `path`, or on a new one, in the same
-/// language.
-pub(crate) fn window(path: Option<&Path>, arabic: bool) -> bool {
+/// Starts the app again on the document at `path`, or on a new one. The
+/// language and the theme are those of the shared settings.
+pub(crate) fn window(path: Option<&Path>) -> bool {
     std::env::current_exe()
-        .and_then(|exe| Command::new(exe).args(arguments(path, arabic)).spawn())
+        .and_then(|exe| Command::new(exe).args(arguments(path)).spawn())
         .is_ok()
 }
 

@@ -27,18 +27,23 @@ permissions:
 jobs:
   release:
     # kit-ref must name the same Maktab-Kit ref as `uses:`.
-    uses: Hamza-Labs-Core/Maktab-Kit/.github/workflows/release.yml@v0.9.19
+    uses: Hamza-Labs-Core/Maktab-Kit/.github/workflows/release.yml@v0.9.22
     permissions:
       contents: write
     with:
-      kit-ref: v0.9.19
+      kit-ref: v0.9.22
       app-name: Nosos
       app-name-ar: نصوص
       package: nosos
       icon: assets/nosos.ico
       logo: assets/logo.png
       accent: '#2563eb'
-      # All that Nosos keeps is in %LOCALAPPDATA%\Nosos, and no document is.
+      extra-files: |
+        LICENSE
+        THIRD-PARTY-NOTICES.txt
+      # All that Nosos keeps for itself is in %LOCALAPPDATA%\Nosos, and no
+      # document is. The language, theme and dark page of all Maktab apps are
+      # elsewhere and stay.
       delete-data: true
       publish-feed: true
       feed-public-key: packaging/release.pub

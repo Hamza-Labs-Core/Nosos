@@ -3,7 +3,8 @@
 // accessibility, suite and native window protocols while the kit is frozen.
 import { Tokens, KitText, Suite, SuiteApp, PaletteItem, IconPaths, Glyph, Tooltip,
     TooltipState, IconButton, AppIcons, EditIcons, NavIcons, Icon, PageView, PageSample,
-    FileCommand, FileMenu, RecentFiles, } from "@maktab-kit/kit.slint";
+    FileCommand, FileMenu, RecentFiles,
+    MaktabSettings, SettingsButton, MaktabHelp, HelpButton } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { Field } from "field.slint";
 
@@ -179,8 +180,6 @@ export component TitleBar inherits Rectangle {
     in property <bool> unsaved;
     /// Show the quick-save button (only for apps that save documents).
     in property <bool> show-save;
-    /// Show the language button (only for apps that switch Arabic and English).
-    in property <bool> show-language;
     /// Let the user rename the document by clicking its title.
     in property <bool> can-rename;
     /// The window is maximized: the maximize button shows restore. Bind it
@@ -209,8 +208,6 @@ export component TitleBar inherits Rectangle {
     callback chrome(string);
     callback save();
     callback rename(string);
-    callback toggle-theme();
-    callback toggle-language();
     /// Run the app command with this id.
     callback command(int);
     /// The File menu closed without running anything.
@@ -225,8 +222,12 @@ export component TitleBar inherits Rectangle {
     private property <[PaletteItem]> found: PageView.available
         ? PageView.commands(root.filter(root.commands, root.query), root.query, PageView.active > 0)
         : root.filter(root.commands, root.query);
+    private property <[PaletteItem]> with-settings: MaktabSettings.ready && root.commands.length > 0
+        ? MaktabSettings.commands(root.found, root.query) : root.found;
+    private property <[PaletteItem]> with-help: MaktabHelp.ready && root.commands.length > 0
+        ? MaktabHelp.commands(root.with-settings, root.query) : root.with-settings;
     private property <[PaletteItem]> results: RecentFiles.files.length > 0 && root.commands.length > 0
-        ? RecentFiles.commands(root.found, root.query, RecentFiles.first-command) : root.found;
+        ? RecentFiles.commands(root.with-help, root.query, RecentFiles.first-command) : root.with-help;
     // A window this wide has room for one more button.
     private property <bool> show-new: root.show-save && root.width >= 1360px;
     private property <bool> show-field: root.width >= 900px;
@@ -458,16 +459,8 @@ export component TitleBar inherits Rectangle {
         gap: 4px;
         pack: end;
         if PageView.available: PaperMenu { }
-        IconButton {
-            icon: Tokens.dark ? AppIcons.sun : AppIcons.moon;
-            text: Tokens.rtl ? "المظهر" : "Appearance";
-            clicked => { root.toggle-theme(); }
-        }
-        if root.show-language: IconButton {
-            icon: AppIcons.language;
-            text: Tokens.rtl ? "اللغة" : "Language";
-            clicked => { root.toggle-language(); }
-        }
+        if MaktabHelp.ready: HelpButton { }
+        if MaktabSettings.ready: SettingsButton { }
         // The window buttons, 32×28 with 2px between them.
         Row {
             width: 4px + 3 * 32px + 2 * 2px;
@@ -609,6 +602,16 @@ export component TitleBar inherits Rectangle {
                 }
             }
             capture-key-pressed(e) => {
+                // The keys of the window do not reach a popup.
+                let plain = !e.modifiers.shift && !e.modifiers.alt;
+                if e.text == Key.F1 {
+                    if MaktabHelp.ready && plain && !e.modifiers.control && !e.modifiers.meta { root.run(9201); }
+                    return accept;
+                }
+                if MaktabSettings.ready && plain && e.modifiers.control && (e.text == "," || e.text == "،" || e.text == "و") {
+                    root.run(9200);
+                    return accept;
+                }
                 if e.text == Key.Escape {
                     palette.close();
                     return accept;
@@ -726,6 +729,8 @@ export component TitleBar inherits Rectangle {
     function run(id: int) {
         palette.close();
         if PageView.available && id >= 9100 && id <= 9104 { PageView.choose(id - 9100); }
+        else if id == 9200 { MaktabSettings.open(); }
+        else if id == 9201 { MaktabHelp.open(""); }
         else if !RecentFiles.run(id) { root.command(id); }
     }
 

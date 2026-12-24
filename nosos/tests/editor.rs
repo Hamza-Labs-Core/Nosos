@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exercise the real editor scene with the same software renderer as the desktop.
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language, Theme},
+};
 use nosos_slint::{nosos_core::edit::EditSession, EditorController, EditorWindow, PageView};
 use slint::{
     platform::{
@@ -29,8 +33,15 @@ fn mirrored_maktab_shell_and_live_paper() {
     }
     let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform::set_platform(Box::new(Headless(surface.clone()))).unwrap();
+    settings::start_in(
+        None,
+        Choices {
+            language: Some(Language::Arabic),
+            theme: Some(Theme::Light),
+            ..Choices::default()
+        },
+    );
     let ui = EditorWindow::new().unwrap();
-    ui.set_ui_rtl(true);
     EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
         .with_recent(&settings)

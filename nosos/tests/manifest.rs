@@ -4,6 +4,23 @@
 // needs a desktop session and is not inspected here: this checks only that
 // the support is compiled in.
 
+/// The setup and the archives carry the licenses of the work of others.
+#[test]
+fn the_notices_are_shipped() {
+    let release = include_str!("../../.github/workflows/release.yml").replace('\r', "");
+    let (_, list) = release.split_once("extra-files: |\n").expect("extra-files");
+    let files: Vec<_> = list
+        .lines()
+        .take_while(|line| line.starts_with("        "))
+        .map(str::trim)
+        .collect();
+    assert_eq!(files, ["LICENSE", "THIRD-PARTY-NOTICES.txt"]);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for file in files {
+        assert!(root.join(file).is_file(), "{file}");
+    }
+}
+
 #[test]
 fn accessibility_is_compiled_in() {
     let manifest = include_str!("../Cargo.toml");
