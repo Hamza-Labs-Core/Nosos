@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The question about unsaved changes as the user meets it: with a pointer that is too
 //! fast, long names, another language while it is open, and a save that fails.
-use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+use i_slint_core::{
+    accessibility::AccessibleStringProperty,
+    items::{AccessibleRole, ItemRc},
+    window::WindowInner,
+};
 use nosos_core::{
     edit::{DocPos, EditSession},
     write::write_docx,
@@ -14,6 +18,7 @@ use slint::{
 use std::{
     cell::{Cell, RefCell},
     fs,
+    ops::ControlFlow,
     path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
@@ -66,6 +71,27 @@ fn close(ui: &EditorWindow) {
     ui.window().dispatch_event(WindowEvent::CloseRequested);
     wait(1);
     assert!(ui.get_unsaved_open() && ui.window().is_visible());
+    // It is on screen, not only asked for.
+    assert!(accessible(ui, "Save", AccessibleRole::Button).is_some());
+    wait(1);
+}
+
+/// The last item with this name and role. The element search of the test backend finds
+/// nothing in a release build, so this reads what a screen reader gets.
+fn accessible(ui: &EditorWindow, label: &str, role: AccessibleRole) -> Option<ItemRc> {
+    let mut found = None;
+    let window = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(window.component()).visit_descendants(|item| {
+        if item.accessible_role() == role
+            && item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .is_some_and(|name| name == label)
+        {
+            found = Some(item.clone());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
 }
 
 fn press(ui: &EditorWindow, key: impl Into<SharedString>) {
@@ -79,12 +105,10 @@ fn press(ui: &EditorWindow, key: impl Into<SharedString>) {
 
 /// The middle of an answer. The title bar has a Save too, which is an icon.
 fn answer(ui: &EditorWindow, label: &str) -> LogicalPosition {
-    let button = ElementHandle::find_by_accessible_label(ui, label)
-        .filter(|e| e.accessible_role() == Some(AccessibleRole::Button))
-        .last()
+    let button = accessible(ui, label, AccessibleRole::Button)
         .unwrap_or_else(|| panic!("no answer {label:?}"));
-    let (at, size) = (button.absolute_position(), button.size());
-    LogicalPosition::new(at.x + size.width / 2., at.y + size.height / 2.)
+    let middle = button.map_to_window(button.geometry().center());
+    LogicalPosition::new(middle.x, middle.y)
 }
 
 fn click(ui: &EditorWindow, position: LogicalPosition) {
@@ -97,9 +121,8 @@ fn click(ui: &EditorWindow, position: LogicalPosition) {
 }
 
 /// The box with this title, if it shows.
-fn question(ui: &EditorWindow, title: &str) -> Option<ElementHandle> {
-    ElementHandle::find_by_accessible_label(ui, title)
-        .find(|e| e.accessible_role() == Some(AccessibleRole::Groupbox))
+fn question(ui: &EditorWindow, title: &str) -> Option<ItemRc> {
+    accessible(ui, title, AccessibleRole::Groupbox)
 }
 
 #[test]
@@ -173,8 +196,12 @@ fn the_question_names_the_file_also_when_the_name_is_long() {
         close(&ui);
         let title = format!("Save changes to “\u{2068}{short}\u{2069}” before closing?");
         let shown = question(&ui, &title).unwrap_or_else(|| panic!("no question {title:?}"));
-        let (at, size) = (shown.absolute_position(), shown.size());
-        assert!(at.x >= 0. && at.x + size.width <= 1360.);
+        let place = shown.geometry();
+        let (at, end) = (
+            shown.map_to_window(place.origin),
+            shown.map_to_window(place.max()),
+        );
+        assert!(at.x >= 0. && end.x <= 1360. && at.x < end.x);
         press(&ui, Key::Escape);
         assert!(ui.get_state().dirty && !ui.get_unsaved_open());
         ui.hide().unwrap();

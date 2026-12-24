@@ -309,8 +309,14 @@ fn a_save_that_fails_keeps_the_window_open() {
     key(&ui, "A");
     let other = fs::File::open(&path).unwrap();
     other.lock().unwrap();
+    let step = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     ui.window().dispatch_event(WindowEvent::CloseRequested);
-    act(&ui, "save-close", "");
+    step();
+    assert!(ui.get_unsaved_open());
+    // Save has the keyboard.
+    key(&ui, Key::Return);
+    step();
+    assert!(!ui.get_unsaved_open());
     assert!(ui.window().is_visible() && ui.get_state().dirty);
     assert_eq!(ui.get_dialog(), "");
     assert!(!ui.get_notice().is_empty());
