@@ -7,7 +7,9 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod cells;
 mod links;
+pub use cells::NO_LIST_IN_CELL;
 mod signs;
 pub use signs::signs_in;
 mod pages;

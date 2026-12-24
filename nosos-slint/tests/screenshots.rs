@@ -6,7 +6,7 @@
 //!
 //! Arabic and English, dark and light, and a tooltip on a ribbon button.
 use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
-use nosos_core::edit::EditSession;
+use nosos_core::{edit::EditSession, Block};
 use nosos_slint::{EditorController, EditorWindow};
 use slint::{
     platform::{
@@ -676,6 +676,42 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         }
         ui.invoke_dispatch("inspector".into(), "".into());
         while ui.get_state().undo && ui.get_state().words > words {
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
+        // Text in a cell of a table, with looks of its own.
+        let table = {
+            let editor = controller.borrow();
+            let blocks = &editor.session().document().blocks;
+            let found = blocks.iter().position(|b| matches!(b, Block::Table(_)));
+            found.unwrap()
+        };
+        ui.invoke_dispatch("block".into(), table.to_string().into());
+        ui.invoke_dispatch("next".into(), "".into());
+        ui.invoke_dispatch("all".into(), "".into());
+        let looks = [
+            ("center", ""),
+            ("italic", ""),
+            ("underline", ""),
+            ("raise", ""),
+        ];
+        for (command, value) in looks {
+            ui.invoke_dispatch(command.into(), value.into());
+            assert_eq!(ui.get_notice(), "", "{command}");
+        }
+        ui.invoke_dispatch("inspector".into(), "".into());
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-cells-{lang}-{theme}.png")),
+            );
+        }
+        ui.invoke_dispatch("inspector".into(), "".into());
+        for _ in looks {
             ui.invoke_dispatch("undo".into(), "".into());
         }
         // The window of symbols, with a group and with what was searched for.
