@@ -175,7 +175,8 @@ fn latin_and_arabic_text_take_a_font_and_a_size_of_their_own() {
 #[test]
 fn arabic_text_stays_when_only_latin_text_changes() {
     let mut edit = EditSession::new_blank(false);
-    edit.insert_text(DocPos::new(0, 0), "one", None, false).unwrap();
+    edit.insert_text(DocPos::new(0, 0), "one", None, false)
+        .unwrap();
     let both = |font: &str, size| RunFormatPatch {
         font: Some(font.into()),
         cs_font: Some(font.into()),

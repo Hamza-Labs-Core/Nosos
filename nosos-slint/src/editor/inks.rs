@@ -114,7 +114,7 @@ impl EditorController {
             _ => patch.color = Some(Some(read(arg).ok_or(BAD_INK)?)),
         }
         let own = patch.color.flatten();
-        self.change(patch, Default::default())?;
+        self.restyle(patch, Default::default())?;
         if ui.get_dialog() == "colors" {
             ui.set_dialog("".into());
             let own = own.filter(|own| COMMON.iter().all(|(common, ..)| common != own));

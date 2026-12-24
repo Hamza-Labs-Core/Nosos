@@ -201,8 +201,7 @@ everyday editing, then what people expect of a word processor.
    default, with a switch for an exact match.
 4. **Continuous pages.** Scrolling through the whole document, drawing only the
    pages in view. Later batches with handles on the page need it.
-5. **Text and paragraph formatting.** System fonts, any size and colour,
-   highlight, superscript, indents, spacing, list levels with Tab, clear and
+5. **Text and paragraph formatting.** Highlight, indents, spacing, list levels with Tab, clear and
    copy formatting, and typing that marks Arabic as Arabic. *Choice:* Tab at
    the start of a list item changes its level, and anywhere else it is a tab.
 6. **Styles.** The file's own styles in a list that shows their look, applied

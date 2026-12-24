@@ -2913,11 +2913,11 @@ impl EditorController {
             }
             _ => return Err("unknown command"),
         }
-        self.change(run, para)
+        self.restyle(run, para)
     }
 
     /// Change the selected text, or the text typed next, and its paragraphs.
-    fn change(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
+    fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
         let range = self.cursor.range;
         if let Some(cell) = self
             .cursor

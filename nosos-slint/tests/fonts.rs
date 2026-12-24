@@ -174,7 +174,8 @@ fn a_missing_font_is_named_and_kept() {
     let _turn = turn();
     for rtl in [false, true] {
         let mut edit = EditSession::new_blank(false);
-        edit.insert_text(DocPos::new(0, 0), "words", None, false).unwrap();
+        edit.insert_text(DocPos::new(0, 0), "words", None, false)
+            .unwrap();
         let patch = RunFormatPatch {
             font: Some("Nowhere Sans".into()),
             cs_font: Some("Nowhere Sans".into()),

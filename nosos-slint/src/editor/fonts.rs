@@ -140,7 +140,7 @@ impl EditorController {
                     .into_iter()
                     .find(|name| name.eq_ignore_ascii_case(arg.trim()))
                     .unwrap_or_else(|| arg.trim().to_owned());
-                self.change(Self::font_patch(script, &name)?, Default::default())?;
+                self.restyle(Self::font_patch(script, &name)?, Default::default())?;
                 ui.set_dialog("".into());
                 if let Some(folder) = self.settings.as_deref() {
                     let mut recent = crate::settings::fonts(folder);
@@ -166,7 +166,7 @@ impl EditorController {
                         ..Default::default()
                     },
                 };
-                self.change(patch, Default::default())?;
+                self.restyle(patch, Default::default())?;
                 self.tell_font(ui);
             }
         }
