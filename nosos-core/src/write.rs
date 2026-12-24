@@ -1929,27 +1929,43 @@ fn held(error: &std::io::Error) -> bool {
     cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
-/// A virus scanner or the search index can hold a file for a moment, so this
-/// tries again until then, and at least once. Anything can happen to the file
-/// between two attempts, so `attempt` has to look at it each time.
+/// A virus scanner or the search index can hold a file for a moment, so a save
+/// tries again for this long, in all its steps together. Only the waiting
+/// counts, not how long a slow drive takes to write.
 #[cfg(not(target_arch = "wasm32"))]
-fn while_held<T>(
-    until: Instant,
-    mut attempt: impl FnMut() -> std::io::Result<T>,
-) -> std::io::Result<T> {
-    loop {
-        let result = attempt();
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() || !result.as_ref().is_err_and(held) {
-            return result;
+pub(crate) struct Patience(Duration);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Patience {
+    pub(crate) fn new() -> Self {
+        Self(Duration::from_millis(800))
+    }
+
+    /// Tries at least once. Anything can happen to the file between two
+    /// attempts, so `attempt` has to look at it each time.
+    pub(crate) fn run<T>(
+        &mut self,
+        mut attempt: impl FnMut() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let mut since = None;
+        let result = loop {
+            let result = attempt();
+            if !result.as_ref().is_err_and(held) {
+                break result;
+            }
+            let waited = since.get_or_insert_with(Instant::now).elapsed();
+            let left = self.0.saturating_sub(waited);
+            if left.is_zero() {
+                break result;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)))
+        };
+        if let Some(since) = since {
+            self.0 = self.0.saturating_sub(since.elapsed());
         }
-        std::thread::sleep(left.min(Duration::from_millis(20)))
+        result
     }
 }
-
-/// How long a file that is written waits for another program.
-#[cfg(not(target_arch = "wasm32"))]
-const PATIENCE: Duration = Duration::from_millis(800);
 
 /// What a file holds now. Nothing when it is not there.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1968,9 +1984,9 @@ fn move_over(
     from: &Path,
     to: &Path,
     before: Option<FileStamp>,
-    until: Instant,
+    patience: &mut Patience,
 ) -> std::io::Result<()> {
-    while_held(until, || {
+    patience.run(|| {
         if look(to)? != before {
             return Err(std::io::ErrorKind::AlreadyExists.into());
         }
@@ -1978,14 +1994,15 @@ fn move_over(
     })
 }
 
-/// Write a new name in a folder through to the disk.
+/// Write a new name in a folder through to the disk. The file is there, also
+/// on a drive that cannot do that, so it is no failed save.
 #[cfg(unix)]
-fn sync_parent(target: &Path) -> std::io::Result<()> {
+fn sync_parent(target: &Path) {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::File::open(parent)?.sync_all()
+    let _ = fs::File::open(parent).and_then(|dir| dir.sync_all());
 }
 
 /// Put `bytes` in the place of the file at `target`, all of them or none. Waits
@@ -1997,13 +2014,12 @@ fn sync_parent(target: &Path) -> std::io::Result<()> {
 pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io::Result<()> {
     let permissions = fs::metadata(target).ok().map(|m| m.permissions());
     let temp = write_temporary(bytes, target, permissions).map_err(|(_, err)| err)?;
-    let until = Instant::now() + patience;
-    if let Err(err) = while_held(until, || fs::rename(&temp, target)) {
+    if let Err(err) = Patience(patience).run(|| fs::rename(&temp, target)) {
         let _ = fs::remove_file(&temp);
         return Err(err);
     }
     #[cfg(unix)]
-    sync_parent(target)?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2011,8 +2027,7 @@ pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io:
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write_new_file(bytes: &[u8], target: &Path) -> Result<()> {
     let temp = write_temporary(bytes, target, None).map_err(|(what, _)| what)?;
-    // Not with a hard link: the file systems of USB drives have none.
-    move_into_place(&temp, target, None, Instant::now() + PATIENCE)
+    publish_new(&temp, target, CHANGED_MEANWHILE)
 }
 
 /// Move the finished file at `temp` over one that still is as `before`, or
@@ -2022,9 +2037,9 @@ fn move_into_place(
     temp: &Path,
     target: &Path,
     before: Option<FileStamp>,
-    until: Instant,
+    patience: &mut Patience,
 ) -> Result<()> {
-    if let Err(err) = move_over(temp, target, before, until) {
+    if let Err(err) = move_over(temp, target, before, patience) {
         let _ = fs::remove_file(temp);
         return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
             CHANGED_MEANWHILE
@@ -2033,7 +2048,24 @@ fn move_into_place(
         });
     }
     #[cfg(unix)]
-    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    sync_parent(target);
+    Ok(())
+}
+
+/// Give the finished file at `temp` the name `target`. When that name is
+/// `taken`, this removes `temp` and says so.
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_new(temp: &Path, target: &Path, taken: &'static str) -> Result<()> {
+    if let Err(err) = crate::new_name::publish(temp, target) {
+        let _ = fs::remove_file(temp);
+        return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
+            taken
+        } else {
+            "failed to commit saved file"
+        });
+    }
+    #[cfg(unix)]
+    sync_parent(target);
     Ok(())
 }
 
@@ -2053,10 +2085,10 @@ pub fn write_bytes_atomic(
         return Err("destination file already exists (pass --force to overwrite)");
     }
     // For reading and replacing together.
-    let until = Instant::now() + PATIENCE;
+    let mut patience = Patience::new();
     // The file may be replaced as it is now, and not what comes after.
     let before = if allow_overwrite {
-        match while_held(until, || look(target)) {
+        match patience.run(|| look(target)) {
             Err(err) if held(&err) => return Err("failed to commit saved file"),
             before => before.ok(),
         }
@@ -2071,29 +2103,19 @@ pub fn write_bytes_atomic(
     let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
     if allow_overwrite {
         if let Some(before) = before {
-            return move_into_place(&temp, target, before, until);
+            return move_into_place(&temp, target, before, &mut patience);
         }
         // One that may be replaced but not read.
-        if while_held(until, || fs::rename(&temp, target)).is_err() {
+        if patience.run(|| fs::rename(&temp, target)).is_err() {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
     } else {
-        // Atomic no-replace commit: hard_link fails with AlreadyExists under concurrent races!
-        match fs::hard_link(&temp, target) {
-            Ok(()) => {
-                let _ = fs::remove_file(&temp);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&temp);
-                return Err("destination file already exists (pass --force to overwrite)");
-            }
-            // The file systems of USB drives have no hard links.
-            Err(_) => return move_into_place(&temp, target, None, until),
-        }
+        let taken = "destination file already exists (pass --force to overwrite)";
+        return publish_new(&temp, target, taken);
     }
     #[cfg(unix)]
-    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    sync_parent(target);
     Ok(())
 }
 
@@ -2142,8 +2164,64 @@ pub fn same_file_identity(a: &Path, b: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch};
+    use crate::new_name::stick;
 
     const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// USB sticks with exFAT or FAT32 refuse every hard link.
+    #[test]
+    fn a_new_file_is_saved_without_hard_links() {
+        let folder = std::env::temp_dir().join(format!("nosos-stick-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let count = || fs::read_dir(&folder).unwrap().count();
+        let (first, second) = (folder.join("عقد.docx"), folder.join("عقد.txt"));
+        stick::pretend(|| write_bytes_atomic(b"first", &first, None, false)).unwrap();
+        stick::pretend(|| write_new_file(b"second", &second)).unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"first");
+        // One that is there stays, and nothing is left beside it.
+        assert!(write_bytes_atomic(b"late", &first, None, false).is_err());
+        let late = stick::pretend(|| write_new_file(b"late", &second));
+        assert_eq!(late, Err(CHANGED_MEANWHILE));
+        assert_eq!(fs::read(&second).unwrap(), b"second");
+        assert_eq!(count(), 2);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_new_file_is_saved_in_a_folder_with_a_long_path() {
+        let root = std::env::temp_dir().join(format!("nosos-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let folder = (0..6).fold(root.clone(), |path, _| {
+            path.join("long name ".repeat(5) + "x")
+        });
+        assert!(folder.as_os_str().len() > 300);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("new.docx");
+        write_bytes_atomic(b"whole", &file, None, false).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"whole");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A slow USB stick takes longer to write than this waits for others.
+    #[cfg(windows)]
+    #[test]
+    fn only_waiting_for_another_program_counts() {
+        const HELD: i32 = 32;
+        let mut tries = 0;
+        let result = Patience(Duration::from_millis(50)).run(|| {
+            tries += 1;
+            if tries > 1 {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            Err(std::io::Error::from_raw_os_error(HELD))
+        });
+        assert!(result.is_ok());
+        assert_eq!(tries, 2);
+    }
 
     /// Another program that looks at the file for a moment, as a virus scanner
     /// does, is no reason to say that it cannot be saved.
@@ -2177,7 +2255,7 @@ mod tests {
         fs::write(&ours, "ours").unwrap();
         fs::write(&file, "before").unwrap();
         let before = look(&file).unwrap();
-        let until = || Instant::now() + Duration::from_secs(60);
+        let patience = || Patience(Duration::from_secs(60));
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
@@ -2192,13 +2270,13 @@ mod tests {
                     theirs.write_all(b"theirs").unwrap();
                     drop(theirs)
                 });
-                assert!(move_over(&ours, &file, before, until()).is_err());
+                assert!(move_over(&ours, &file, before, &mut patience()).is_err());
             });
         }
         #[cfg(not(windows))]
         fs::write(&file, "theirs").unwrap();
-        assert!(move_over(&ours, &file, before, until()).is_err());
-        assert!(move_over(&ours, &file, None, until()).is_err());
+        assert!(move_over(&ours, &file, before, &mut patience()).is_err());
+        assert!(move_over(&ours, &file, None, &mut patience()).is_err());
         assert_eq!(fs::read(&file).unwrap(), b"theirs");
         // The same where nothing was before.
         assert_eq!(write_new_file(b"new", &file), Err(CHANGED_MEANWHILE));
@@ -2206,7 +2284,7 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
         write_new_file(b"new", &folder.join("new")).unwrap();
         assert_eq!(fs::read(folder.join("new")).unwrap(), b"new");
-        move_over(&ours, &file, look(&file).unwrap(), until()).unwrap();
+        move_over(&ours, &file, look(&file).unwrap(), &mut patience()).unwrap();
         assert_eq!(fs::read(&file).unwrap(), b"ours");
         fs::remove_dir_all(folder).unwrap();
     }

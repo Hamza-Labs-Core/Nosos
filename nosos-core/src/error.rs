@@ -136,7 +136,6 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("failed to finish zip archive", ErrorKind::Other),
     ("failed to inspect docx zip entry", ErrorKind::Other),
     ("failed to start zip entry", ErrorKind::Other),
-    ("failed to sync parent directory", ErrorKind::Other),
     ("failed to verify docx zip", ErrorKind::Other),
     ("failed to write temporary file", ErrorKind::Other),
     ("failed to write zip entry", ErrorKind::Other),
