@@ -361,6 +361,8 @@ impl<'a> Saver<'a> {
                 still.insert(*i);
             } else {
                 let outer = around(rows[*i].0, table, "tr", &HashSet::new());
+                // What is around the row goes with it.
+                self.placed.insert(outer.range().start);
                 texts[*i] = Some(self.taken(outer.range()))
             }
         }
@@ -441,7 +443,7 @@ impl<'a> Saver<'a> {
         for node in nodes.iter().filter(|n| goes.contains(&n.range().start)) {
             let outer = around(*node, within, tag, &goes);
             // A mark with its other end elsewhere stays.
-            let marks = if outer == *node && self.placed.contains(&node.range().start) {
+            let marks = if self.placed.contains(&outer.range().start) {
                 String::new()
             } else {
                 self.marks_left(outer)
@@ -472,7 +474,8 @@ impl<'a> Saver<'a> {
                 gone.push(node)
             }
             for n in gone {
-                marks.extend(self.own_marks(n))
+                marks.extend(self.own_marks(n));
+                self.comments_go(n)
             }
         }
         self.unmarked.extend(pairs(&marks));
@@ -481,24 +484,51 @@ impl<'a> Saver<'a> {
 
     /// The markup of the marks in a table that goes whose other end is not in
     /// it.
-    pub(super) fn marks_of_table(&self, unit: &Unit<'a>) -> String {
+    pub(super) fn marks_of_table(&mut self, unit: &Unit<'a>) -> String {
         let is_table = matches!(unit.read.first(), Some(Piece::Table(_)));
-        let table = self.elements.get(&unit.range.start).filter(|_| is_table);
-        let marks = table.map_or(vec![], |table| self.own_marks(*table));
-        let gone = pairs(&marks);
-        let marks = marks.iter().filter(|n| !gone.contains(&n.range().start));
-        marks.map(|n| self.slice(*n)).collect()
+        let table = self.elements.get(&unit.range.start).copied();
+        let Some(table) = table.filter(|_| is_table) else {
+            return String::new();
+        };
+        self.comments_go(table);
+        let gone = pairs(&self.own_marks(table));
+        self.unmarked.extend(gone);
+        self.marks_left(table)
     }
 
-    /// The marks in a row or a cell that goes, but for those in cells that
-    /// only move away from there.
+    /// Without its mark a comment is gone, and so is its range, wherever the
+    /// ends of that are.
+    fn comments_go(&mut self, outer: Node<'a>) {
+        let gone = self.own(outer, |n| name(n) == "commentReference");
+        let gone: HashSet<&str> = gone.into_iter().map(|n| attribute(n, "id")).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let ends = |n: &Node<'a>| {
+            matches!(name(*n), "commentRangeStart" | "commentRangeEnd")
+                && gone.contains(attribute(*n, "id"))
+        };
+        let tree = self.tree;
+        for n in tree.descendants().filter(ends) {
+            self.unmarked.insert(n.range().start);
+            self.edits.push((n.range(), String::new()))
+        }
+        self.uncommented.extend(gone)
+    }
+
     fn own_marks(&self, outer: Node<'a>) -> Vec<Node<'a>> {
+        self.own(outer, |n| mark(n).is_some())
+    }
+
+    /// What is in a row or a cell that goes, but for what is in cells that
+    /// only move away from there.
+    fn own(&self, outer: Node<'a>, wanted: impl Fn(Node<'a>) -> bool) -> Vec<Node<'a>> {
         let stays = |n: &Node<'a>| {
             let mut around = n.ancestors().take_while(|a| *a != outer);
             !around.any(|a| self.placed.contains(&a.range().start))
         };
-        let marks = outer.descendants().filter(|n| mark(*n).is_some());
-        marks.filter(stays).collect()
+        let all = outer.descendants().filter(|n| wanted(*n));
+        all.filter(stays).collect()
     }
 
     /// The markup of the marks that stay when this goes.
@@ -527,6 +557,7 @@ impl<'a> Saver<'a> {
         if cell.own {
             let row = cell.node.ancestors().find(|a| name(*a) == "tr");
             let outer = around(cell.node, row.ok_or(UNSAFE)?, "tc", &HashSet::new());
+            self.placed.insert(outer.range().start);
             return Ok(self.taken(outer.range()));
         }
         let mut text = String::from("<w:tc>");

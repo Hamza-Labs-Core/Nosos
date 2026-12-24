@@ -327,6 +327,8 @@ struct Saver<'a> {
     /// they start, and the marks that go with those that are not.
     placed: HashSet<usize>,
     unmarked: HashSet<usize>,
+    /// The comments whose mark was in one of those that are not.
+    uncommented: HashSet<&'a str>,
     lists: Vec<(String, String)>,
     abstracts: String,
     numbers: String,
@@ -1612,7 +1614,7 @@ impl<'a> Saver<'a> {
                     }
                 }
                 Kind::Mark(Mark::Start("comment") | Mark::Stop("comment")) => {
-                    out[i] = gone_comments.contains(id)
+                    out[i] = gone_comments.contains(id) || self.uncommented.contains(id)
                 }
                 Kind::Mark(Mark::Start(kind)) => {
                     open.insert((kind, id), i);
@@ -3661,6 +3663,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         kept: vec![],
         placed: HashSet::new(),
         unmarked: HashSet::new(),
+        uncommented: HashSet::new(),
         lists: vec![],
         abstracts: String::new(),
         numbers: String::new(),

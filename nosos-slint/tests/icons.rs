@@ -530,6 +530,7 @@ fn ribbon_preserves_quick_commands() {
                 "Smaller text by 1 pt",
                 "Styles…",
                 "Clear formatting",
+                "Print or save as PDF…",
                 "Table: add a row above",
                 "Table: add a row below",
                 "Table: add a column to the left",

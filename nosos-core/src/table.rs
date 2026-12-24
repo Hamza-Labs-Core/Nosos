@@ -332,6 +332,7 @@ fn like(cell: &Cell, new_row: bool) -> Cell {
     format.page_break = false;
     format.break_after = false;
     format.graphics = None;
+    format.undrawn = false;
     format.bookmarks = None;
     Cell {
         column: cell.column,

@@ -69,6 +69,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
 | <kbd>Ctrl+Shift+S</kbd>, <kbd>F12</kbd> | Save as |
+| <kbd>Ctrl+P</kbd> | Print or save as PDF |
 | <kbd>Enter</kbd> | Confirm the path in a box that asks for one |
 | <kbd>Alt+F4</kbd> | Close |
 

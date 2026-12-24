@@ -1125,10 +1125,15 @@ impl<'a> Reader<'a> {
             match tag(n) {
                 "object" | "oleObject" | "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
+                    p.format.undrawn = true;
                     return Ok(());
                 }
-                "pPr" | "rPr" | "object" | "oleObject" | "control" | "script" | "scripts"
-                | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
+                "object" | "oleObject" | "control" => {
+                    p.format.undrawn = true;
+                    return Ok(());
+                }
+                "pPr" | "rPr" | "script" | "scripts" | "binary-data" | "tracked-changes"
+                | "annotation-end" => return Ok(()),
                 "instrText" => {
                     if let Some((instr, false, ..)) = self.fields.last_mut() {
                         let s = n.text().unwrap_or_default();
@@ -1205,6 +1210,8 @@ impl<'a> Reader<'a> {
                 "AlternateContent" => {
                     if let Some(x) = self.branch(n) {
                         self.inline(x, &f, p)?
+                    } else {
+                        p.format.undrawn = true
                     }
                     return Ok(());
                 }
@@ -1423,6 +1430,7 @@ impl<'a> Reader<'a> {
                                     graphic.preserve_on_text_edit = true;
                                 }
                             }
+                            p.format.undrawn |= undrawn_count > 0;
                             for _ in 0..undrawn_count {
                                 self.note_undrawn(UndrawnKind::Shape);
                             }
@@ -1453,6 +1461,7 @@ impl<'a> Reader<'a> {
                         else {
                             let kind = classify_undrawn(n);
                             self.note_undrawn(kind);
+                            p.format.undrawn = true;
                             if let Some(ph) = undrawn_placeholder(n, kind) {
                                 let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
                                 let source_id = self.graphic_source(n);
@@ -1543,6 +1552,9 @@ impl<'a> Reader<'a> {
             }
         }
         if f.hidden {
+            let shown =
+                |x: Node<'_>| matches!(tag(x), "t" | "tab" | "sym" | "drawing" | "pict" | "object");
+            p.format.undrawn |= !text.is_empty() || n.descendants().any(shown);
             return Ok(());
         }
         if !text.is_empty() {

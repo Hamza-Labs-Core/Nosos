@@ -351,6 +351,46 @@ fn a_mark_that_ends_elsewhere_stays_when_its_cell_goes() {
 }
 
 #[test]
+fn a_comment_goes_with_its_mark() {
+    // It begins in the paragraph before, and ends in the second row.
+    let start = r#"<w:commentRangeStart w:id="5"/>"#;
+    let end = r#"<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>"#;
+    let run = "<w:r><w:t>a2</w:t></w:r>";
+    let table = styled().replace(run, &format!("{run}{end}"));
+    let body = format!("<w:p>{start}<w:r><w:t>before</w:t></w:r></w:p>{table}");
+    let mut edit = open(&body);
+    edit.delete_rows(1, 1..2).unwrap();
+    let (_, xml) = saved(&edit, "comment-of-a-row");
+    assert!(!xml.contains("<w:comment"), "{xml}");
+    assert!(xml.contains("<w:t>before</w:t>"));
+    // With another row all of it stays.
+    let mut edit = open(&body);
+    edit.delete_rows(1, 2..3).unwrap();
+    let (_, xml) = saved(&edit, "");
+    assert!(xml.contains(start) && xml.contains(end), "{xml}");
+}
+
+#[test]
+fn a_control_around_a_row_moves_with_what_is_in_it() {
+    let mark = r#"<w:bookmarkStart w:id="1" w:name="mark"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="1"/>"#;
+    let rows = styled();
+    let at = rows.rfind("<w:tr>").unwrap();
+    let to = rows.rfind("</w:tbl>").unwrap();
+    let body = format!(
+        r#"{}<w:sdt><w:sdtPr><w:tag w:val="row"/></w:sdtPr><w:sdtContent>{mark}{}</w:sdtContent></w:sdt></w:tbl><w:p><w:r><w:t>after</w:t></w:r>{end}</w:p>"#,
+        &rows[..at],
+        &rows[at..to]
+    );
+    let mut edit = open(&body);
+    edit.move_rows(0, 2..3, 1).unwrap();
+    let (_, xml) = saved(&edit, "a-control-moves");
+    for text in [mark, end, "<w:sdt>"] {
+        assert_eq!(xml.matches(text).count(), 1, "{xml}");
+    }
+}
+
+#[test]
 fn text_that_only_moves_keeps_its_markup() {
     let body = styled().replace(
         "<w:p><w:r><w:t>a1",

@@ -456,8 +456,17 @@ impl EditorController {
         if let Some((block, cells)) = self.chosen_cells() {
             let rows = self.edit.table(block).unwrap_or(&[]);
             let paragraphs = cells.iter().flat_map(|&(r, at)| &rows[r][at].paragraphs);
-            let mut runs = paragraphs.flat_map(|p| &p.runs);
-            if runs.any(|r| r.picture.is_some() || r.text.contains('\u{FFFC}')) {
+            // The number of a page is only text.
+            let object = |r: &nosos_core::Run| {
+                r.format.object != 0 && r.format.field.is_none()
+                    || r.format.note.is_some()
+                    || r.picture.is_some()
+                    || r.text.contains('\u{FFFC}')
+            };
+            let mut more = paragraphs.map(|p| {
+                p.format.undrawn || p.format.graphics.is_some() || p.runs.iter().any(object)
+            });
+            if more.any(|more| more) {
                 return Err(NOT_CUT);
             }
         }

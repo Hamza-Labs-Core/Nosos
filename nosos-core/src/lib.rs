@@ -167,6 +167,9 @@ pub struct Format {
     /// Vector graphics (e.g. VML shapes, dividers, and text boxes) and quiet
     /// placeholders attached to a paragraph.
     pub graphics: Option<Arc<[Graphic]>>,
+    /// The paragraph holds, or held, something that nothing here stands for,
+    /// such as an embedded object, a drawing without a size or hidden text.
+    pub undrawn: bool,
     /// Run-level character spacing (`w:rPr/w:spacing/@w:val`), in points.
     pub letter_spacing: f32,
     /// Whether positive `spacing[2]` uses `atLeast` rather than `exact`.

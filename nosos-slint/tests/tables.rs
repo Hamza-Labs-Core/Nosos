@@ -683,6 +683,59 @@ fn cutting_cells_loses_nothing() {
     assert_eq!(texts(&editor), before);
 }
 
+#[test]
+fn what_is_not_copied_is_not_cut() {
+    let w = r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships""#;
+    let chart = |size: &str| {
+        format!(
+            r#"<w:drawing {w}><wp:inline>{size}<wp:docPr id="1" name="Chart 1"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId9"/></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let things = [
+        chart(r#"<wp:extent cx="1270000" cy="635000"/>"#),
+        chart(""),
+        r#"<w:object w:dxaOrig="1440" w:dyaOrig="1440"/>"#.into(),
+        r#"<w:footnoteReference w:id="2"/>"#.into(),
+        r#"</w:r><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x+1</m:t></m:r></m:oMath><w:r>"#.into(),
+        r#"<w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t>"#.into(),
+    ];
+    let cell = |text: &str, more: &str| {
+        format!("<w:tc><w:p><w:r><w:t>{text}</w:t></w:r><w:r>{more}</w:r></w:p></w:tc>")
+    };
+    let rows = things.iter().map(|thing| {
+        let cells = cell("a", thing) + &cell("b", "");
+        format!("<w:tr>{cells}</w:tr>")
+    });
+    let rows: String = rows.collect();
+    let (ui, editor) = show(opened(&format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl><w:p/>"#
+    )));
+    // The window tells what it does not show all the while.
+    let run = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    let before = texts(&editor);
+    assert_eq!(before.len(), things.len());
+    for (row, thing) in things.iter().enumerate() {
+        run("block", "0");
+        for _ in 0..row * 2 {
+            press(&ui, &[], Key::Tab)
+        }
+        let place = format!("Table: row {} of {}, column 1 of 2", row + 1, things.len());
+        assert_eq!(ui.get_table().place, place.as_str());
+        for command in ["table-select-row", "table-select-cell"] {
+            run(command, "");
+            ui.invoke_dispatch("cut".into(), "".into());
+            assert!(ui.get_notice().contains("Nothing was cut"), "{thing}");
+            assert_eq!(texts(&editor), before);
+        }
+    }
+    // A row beside such a one has none of it.
+    run("block", "0");
+    run("table-row-below", "");
+    let (_, rows) = editor_table(&editor);
+    assert!(rows[0][0].paragraphs[0].format.undrawn);
+    assert!(!rows[1][0].paragraphs[0].format.undrawn);
+}
+
 /// Two rows of three columns: `a` is two columns wide, and `c` two rows high.
 fn merged() -> EditSession {
     use std::io::{Cursor, Write};

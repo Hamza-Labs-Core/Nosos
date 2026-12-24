@@ -2,6 +2,7 @@
 //! The editor owns the journal. Slint receives only a view of the current revision.
 use maktab_kit::{
     files::{self, Answer, Ask, Save},
+    print::session::{Outcome, Printers},
     recent::Shown,
     settings,
     store::Refused,
@@ -323,6 +324,8 @@ pub struct Desktop {
     pub window: fn(Option<&Path>) -> bool,
     /// Opens a web or mail address the user confirmed. Whether it started.
     pub browse: fn(&str) -> bool,
+    /// The printers to offer.
+    pub printers: fn() -> Arc<dyn Printers>,
 }
 impl Default for Desktop {
     fn default() -> Self {
@@ -330,6 +333,7 @@ impl Default for Desktop {
             pick: false,
             window: super::desktop::window,
             browse: super::desktop::browse,
+            printers: || Arc::new(maktab_kit::print::session::System),
         }
     }
 }
@@ -633,8 +637,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Put the cursor in a cell of a table first.",
         ),
         tables::NOT_CUT => (
-            "في الخلايا المحددة صورة أو عنصر آخر لا يُنسخ مع النص، فلم يُقص شيء.",
-            "The selected cells hold a picture or another object that isn't copied with the text. Nothing was cut.",
+            "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية، فلم يُقص شيء.",
+            "The selected cells hold something that isn't copied with the text, such as a picture, a chart or a note. Nothing was cut.",
         ),
         "invalid table dimensions" => (
             "يتسع الجدول لما بين 1 و63 عمودًا. يمكن إضافة 500 صف و10,000 خلية على الأكثر في المرة الواحدة.",
@@ -1291,6 +1295,27 @@ impl EditorController {
         let weak = ui.as_weak();
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
+                if cmd == "print" {
+                    // Opening it again would end the job that is running.
+                    if ui.global::<crate::PrintState>().get_open() {
+                        return;
+                    }
+                    let mut editor = c.borrow_mut();
+                    if editor.is_update_installing(&ui) {
+                        return;
+                    }
+                    // The document is printed, not the header that is open.
+                    if editor.in_margin() {
+                        let closed = editor.close_margin();
+                        editor.sync(&ui, closed.err());
+                        if closed.is_err() {
+                            return;
+                        }
+                    }
+                    drop(editor);
+                    crate::print::open(&ui, Rc::downgrade(&c));
+                    return;
+                }
                 // The choice is for every window of every Maktab app. It comes
                 // back through `follow_look`, so the editor is not held.
                 match cmd.as_str() {
@@ -1564,6 +1589,10 @@ impl EditorController {
                 // A window that agreed to close for an update has nothing left
                 // to save, and takes no more input.
                 let agreed = updater.as_ref().is_some_and(|updater| updater.is_frozen());
+                // A job on its way to the printer: the print window asks first.
+                if !agreed && crate::print_window::hold_close(&ui) {
+                    return CloseRequestResponse::KeepWindowShown;
+                }
                 if !agreed && !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
@@ -1572,6 +1601,11 @@ impl EditorController {
                         updater.shutdown();
                     }
                     return CloseRequestResponse::HideWindow;
+                }
+                // The question must not end up under the print window.
+                let print = ui.global::<crate::PrintState>();
+                if print.get_open() {
+                    print.invoke_close();
                 }
                 ui.set_dialog("close".into());
                 CloseRequestResponse::KeepWindowShown
@@ -1685,7 +1719,8 @@ impl EditorController {
             return;
         };
         let missing = ui.global::<crate::RecentFiles>().get_missing();
-        let free = ui.get_dialog().is_empty() && missing.is_empty();
+        let printing = ui.global::<crate::PrintState>().get_open();
+        let free = ui.get_dialog().is_empty() && missing.is_empty() && !printing;
         if !free || !ui.invoke_flush_composition() {
             Self::again(shared, ui, Self::ask_waiting);
             return;
@@ -1721,6 +1756,7 @@ impl EditorController {
         };
         let changed = weak.clone();
         let busy = weak.clone();
+        let printing = ui.as_weak();
         HostGuards {
             document: Box::new(document),
             has_unsaved_changes: Box::new(move || {
@@ -1730,6 +1766,7 @@ impl EditorController {
             }),
             is_busy: Box::new(move || {
                 files::asking()
+                    || printing.upgrade().is_some_and(|ui| crate::print::busy(&ui))
                     || busy
                         .upgrade()
                         .is_some_and(|editor| editor.try_borrow_mut().is_err())
@@ -2027,7 +2064,8 @@ impl EditorController {
             return;
         }
         let missing = ui.global::<crate::RecentFiles>().get_missing();
-        let free = ui.get_dialog().is_empty() && missing.is_empty();
+        let printing = ui.global::<crate::PrintState>().get_open();
+        let free = ui.get_dialog().is_empty() && missing.is_empty() && !printing;
         if !free && !ui.window().is_visible() {
             // The answer to the dialog closed the window.
             return;
@@ -3365,6 +3403,42 @@ impl EditorController {
         }
         out.push('.');
         out
+    }
+
+    /// The name of the document without its ending.
+    pub(crate) fn title(&self, arabic: bool) -> String {
+        self.saved
+            .as_ref()
+            .or(self.source.as_ref())
+            .and_then(|p| p.file_stem())
+            .map_or_else(
+                || untitled(arabic).into(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+    }
+
+    pub(crate) fn desktop(&self) -> Desktop {
+        self.desktop
+    }
+
+    /// Where a PDF of the document would go: beside it, unless it is a copy
+    /// that is about to go or lies in the folder of the app.
+    pub(crate) fn pdf_path(&self, arabic: bool) -> PathBuf {
+        let name = format!("{}.pdf", self.title(arabic));
+        self.place()
+            .filter(|p| !passing(p) && !self.is_in_managed_install_dir(p))
+            .and_then(|p| Some(p.parent()?.to_path_buf()))
+            .or_else(documents)
+            .unwrap_or_default()
+            .join(name)
+    }
+
+    /// The print window closed.
+    pub(crate) fn printed(&mut self, ui: &EditorWindow, outcome: &Outcome) {
+        self.sync(ui, None);
+        if let Some(told) = crate::print::told(outcome, ui.get_ui_rtl()) {
+            ui.set_notice(told.into());
+        }
     }
 
     /// The kind of file this document can be saved as.

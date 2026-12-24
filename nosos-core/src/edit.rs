@@ -1229,6 +1229,7 @@ impl EditSession {
                     head_fmt.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
                 }
             } else {
+                head_fmt.undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
                 let middle_graphics: Vec<crate::Graphic> = self.doc.blocks
                     [start.block + 1..end.block]
                     .iter()
@@ -1414,6 +1415,7 @@ impl EditSession {
                 Block::Paragraph(para) if own_tail => para.format.clone(),
                 _ => next_para_fmt.clone(),
             };
+            end_para_fmt.undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
             end_para_fmt.graphics = (!end_graphics.is_empty()).then(|| Arc::from(end_graphics));
 
             let head_run_fmt = format
@@ -1730,11 +1732,13 @@ impl EditSession {
             .cloned()
             .collect();
         let new_text = self.mark_follows(start, end, None);
+        let undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
         {
             let Document { blocks, lists, .. } = self.doc_mut();
             let Block::Paragraph(ref mut p_start) = blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
+            p_start.format.undrawn = undrawn;
             let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
             let mut merged_graphics: Vec<crate::Graphic> = p_start
                 .format
@@ -3248,6 +3252,12 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     f.stands_in = false;
     f.change_author = Some(author());
     f
+}
+
+/// Whether one of these paragraphs holds something that is not shown.
+fn undrawn_in(blocks: &[Block]) -> bool {
+    let undrawn = |b: &Block| matches!(b, Block::Paragraph(p) if p.format.undrawn);
+    blocks.iter().any(undrawn)
 }
 
 /// The paragraph after a heading does not go on with the look of its mark. An

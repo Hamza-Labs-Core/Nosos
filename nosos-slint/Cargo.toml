@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-slint"
-version = "0.1.58"
+version="0.1.59"
 edition="2021"
 rust-version="1.95"
 
@@ -17,7 +17,7 @@ nosos-spell.workspace=true
 slint={workspace=true,features=["renderer-software"]}
 # The Maktab chrome shared by every suite app: title bar, tokens, window
 # behaviour, suite switcher, command field, Snap Layouts and signed self-update.
-maktab-kit={workspace=true,features=["winit","update","save","files","settings","help"]}
+maktab-kit={workspace=true,features=["winit","update","save","files","settings","help","print"]}
 tracing={version="0.1",default-features=false,features=["std"]}
 arboard={version="3",default-features=false,features=["image-data"]}
 image={version="0.25",default-features=false,features=["png","jpeg","gif","bmp"]}
@@ -33,7 +33,7 @@ maktab-kit.workspace=true
 [dev-dependencies]
 # Send real Slint composition events through the headless backend.
 i-slint-core={version="=1.19.1",default-features=false}
-i-slint-backend-testing="=1.19.1"
+i-slint-backend-testing={version="=1.19.1",features=["renderer-software"]}
 zip={version="9.9",default-features=false}
 # Screenshots drawn by the software renderer (tests/screenshots.rs).
 png="0.18"

@@ -903,6 +903,7 @@ impl UpdateHost for EditorWindow {
         }
     }
     fn flush_before_update(&self) -> bool {
+        crate::print::dismiss(self);
         self.invoke_flush_composition()
     }
     fn set_installing(&self, installing: bool) {
@@ -1752,6 +1753,27 @@ mod tests {
         );
         cfg.authenticode_policy = AuthenticodePolicy::RequireValid;
         cfg
+    }
+
+    #[test]
+    fn an_update_waits_for_a_print_job_and_closes_an_idle_print_window() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let state = ui.global::<crate::PrintState>();
+        let weak = ui.as_weak();
+        state.on_close(move || weak.unwrap().global::<crate::PrintState>().set_open(false));
+        state.set_open(true);
+        state.set_printing(true);
+        assert!(crate::print::busy(&ui));
+        ui.flush_before_update();
+        assert!(state.get_open(), "a running job lost its window");
+        state.set_printing(false);
+        state.set_saving(true);
+        assert!(crate::print::busy(&ui));
+        state.set_saving(false);
+        assert!(!crate::print::busy(&ui));
+        assert!(ui.flush_before_update());
+        assert!(!state.get_open(), "the question would be under it");
     }
 
     #[test]
