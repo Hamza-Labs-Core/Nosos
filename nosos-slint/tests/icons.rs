@@ -262,9 +262,19 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
                 "Font size",
                 "Paragraph style",
                 "Line spacing",
+                "Text position",
             ],
         ),
-        (true, ["نوع الخط", "حجم الخط", "نمط الفقرة", "تباعد الأسطر"]),
+        (
+            true,
+            [
+                "نوع الخط",
+                "حجم الخط",
+                "نمط الفقرة",
+                "تباعد الأسطر",
+                "موضع النص من السطر",
+            ],
+        ),
     ] {
         ui.set_ui_rtl(rtl);
         wait(1);
@@ -499,6 +509,9 @@ fn ribbon_preserves_quick_commands() {
                 "End of the document",
                 "Insert a symbol…",
                 "Character from its code, or the code",
+                "Raise text by 1 pt",
+                "Lower text by 1 pt",
+                "Put text back on the line",
             ]
         );
     }

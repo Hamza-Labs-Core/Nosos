@@ -2722,6 +2722,12 @@ impl EditorController {
                     script
                 })
             }
+            "raise" => run.raised_by = Some(1.),
+            "lower" => run.raised_by = Some(-1.),
+            "position" => {
+                let points = arg.parse::<f32>().ok().filter(|n| n.is_finite());
+                run.raised = Some(points.ok_or("invalid position")?)
+            }
             "caps" => run.caps = Some(!f.caps),
             "small-caps" => run.small_caps = Some(!f.small_caps),
             "font" => {
@@ -2789,6 +2795,39 @@ impl EditorController {
             self.edit.apply_run_format(range, &run)?;
         }
         Ok(())
+    }
+
+    /// Whether pieces of the selected text are at different heights.
+    fn raised_differs(&self) -> bool {
+        let (start, end) = self.cursor.range.ordered();
+        if start == end || self.cursor.cell.is_some() {
+            return false;
+        }
+        let blocks = self.edit.document().blocks.iter().enumerate();
+        let mut first = None;
+        for (i, block) in blocks.take(end.block + 1).skip(start.block) {
+            let Block::Paragraph(p) = block else {
+                continue;
+            };
+            let from = if i == start.block { start.offset } else { 0 };
+            let to = if i == end.block {
+                end.offset
+            } else {
+                usize::MAX
+            };
+            let mut at = 0;
+            for run in &p.runs {
+                let begin = at;
+                at += run.text.len();
+                if begin >= to || at <= from || run.format.generated_marker {
+                    continue;
+                }
+                if *first.get_or_insert(run.format.raised) != run.format.raised {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn copy(&mut self) -> Result<()> {
@@ -3707,6 +3746,8 @@ impl EditorController {
         state.strike = run.strike || run.double_strike;
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
+        state.raised = run.raised;
+        state.raised_mixed = self.raised_differs();
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;
         state.rtl = para.bidi.unwrap_or(row.line.rtl);
