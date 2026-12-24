@@ -126,7 +126,7 @@ impl EditSession {
                     picture: None,
                 };
                 para.runs.insert(0, mark);
-                if !listed && mark::has_text(para) {
+                if !listed && mark::has_text(&para.runs) {
                     mark::dress(para, styles, None)
                 }
             }

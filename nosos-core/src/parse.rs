@@ -1687,18 +1687,32 @@ impl<'a> Reader<'a> {
                 }
             }
             let mut lvl_color = None;
-            let mut lvl_size = None;
-            let mut lvl_bold = None;
+            // For Latin letters, and for Arabic ones.
+            let mut sizes = [None; 2];
+            let mut bolds = [None; 2];
+            let mut italics = [None; 2];
             for src in [def, custom].into_iter().flatten() {
                 if let Some(rpr) = child(src, "rPr") {
-                    if let Some(c) = child(rpr, "color").and_then(|c| self.theme.ink(c)) {
-                        lvl_color = Some(c);
+                    if let Some(c) = child(rpr, "color") {
+                        let color = self.theme.ink(c);
+                        if color.is_some() || attr(c, "val") == "auto" {
+                            lvl_color = Some(color)
+                        }
                     }
-                    if let Some(sz) = child(rpr, "sz").and_then(|s| self::num(attr(s, "val"))) {
-                        lvl_size = Some((sz / 2.).clamp(crate::SIZES[0], crate::SIZES[1]));
+                    for (size, tag) in sizes.iter_mut().zip(["sz", "szCs"]) {
+                        let own = child(rpr, tag).and_then(|s| self::num(attr(s, "val")));
+                        if let Some(own) = own {
+                            *size = Some((own / 2.).clamp(crate::SIZES[0], crate::SIZES[1]))
+                        }
                     }
-                    if let Some(b) = child(rpr, "b") {
-                        lvl_bold = Some(on(attr(b, "val")));
+                    for (toggles, tags) in
+                        [(&mut bolds, ["b", "bCs"]), (&mut italics, ["i", "iCs"])]
+                    {
+                        for (toggle, tag) in toggles.iter_mut().zip(tags) {
+                            if let Some(own) = child(rpr, tag) {
+                                *toggle = Some(on(attr(own, "val")))
+                            }
+                        }
                     }
                 }
             }
@@ -1715,8 +1729,12 @@ impl<'a> Reader<'a> {
                 after_text: after_text.into(),
                 indent: lvl_indent,
                 color: lvl_color,
-                size: lvl_size,
-                bold: lvl_bold,
+                size: sizes[0],
+                bold: bolds[0],
+                italic: italics[0],
+                cs_size: sizes[1],
+                cs_bold: bolds[1],
+                cs_italic: italics[1],
             };
         }
         Ok(style)
