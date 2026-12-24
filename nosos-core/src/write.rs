@@ -2215,7 +2215,7 @@ mod tests {
                     assert_eq!(&*mark.format.font, font);
                     let typed = &p.runs.iter().find(|r| r.text == "Joy").unwrap().format;
                     let look = |f: &Format| {
-                        let fonts = crate::edit::fonts(f).map(Arc::clone);
+                        let fonts = crate::edit::fonts(f).map(|name| name.to_string());
                         (fonts, f.color, f.size, f.bold)
                     };
                     assert_eq!(look(typed), look(&p.format), "{font}");

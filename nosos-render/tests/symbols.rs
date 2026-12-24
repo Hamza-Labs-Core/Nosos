@@ -204,8 +204,9 @@ fn an_edit_beside_a_sign_keeps_it_as_it_is_in_the_file() {
 
 #[test]
 fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
-    let fonts =
-        |font: &str| format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}"/></w:rPr>"#);
+    let fonts = |font: &str| {
+        format!(r#"<w:rPr><w:rFonts w:ascii="{font}" w:hAnsi="{font}" w:cs="{font}"/></w:rPr>"#)
+    };
     let signs = fonts("Wingdings");
     let styles = |default: &str| {
         format!(
@@ -238,7 +239,7 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             ]);
             let mut edit = EditSession::open(&source).unwrap();
             assert_eq!(edit.paragraph_text(0).unwrap(), "✔");
-            edit.insert_text(DocPos::new(0, '✔'.len_utf8()), "J©", None, false)
+            edit.insert_text(DocPos::new(0, '✔'.len_utf8()), "J©ب", None, false)
                 .unwrap();
             let saved = write_docx(edit.document()).unwrap();
             let written = xml(&saved);
@@ -248,10 +249,10 @@ fn text_typed_beside_a_sign_is_not_saved_in_its_font() {
             } else {
                 font
             };
-            assert!(
-                written.contains(&format!(r#"w:ascii="{font}""#)),
-                "{written}"
-            );
+            for script in ["ascii", "hAnsi", "cs"] {
+                let name = format!(r#"w:{script}="{font}""#);
+                assert!(written.contains(&name), "{name}: {written}");
+            }
             for doc in [edit.document(), &parse(&saved).unwrap()] {
                 let glyphs = all(&layout(doc).unwrap().remove(0));
                 for (g, c) in glyphs.iter().zip(['✔', 'J', '©']) {
