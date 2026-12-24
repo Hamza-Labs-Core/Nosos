@@ -2,9 +2,11 @@
 //! Paragraph layout in caller units. Offsets are UTF-8 bytes in the original string.
 mod look;
 mod registry;
+mod symbols;
 pub use look::{Caps, Script};
 pub use registry::{FontRegistry, Metrics};
 pub use rustybuzz::Feature;
+pub use symbols::{SymbolFont, Symbols};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -118,6 +120,11 @@ static FACES: LazyLock<Vec<Face<'static>>> = LazyLock::new(|| {
 // Keep both variable instances stable for the lifetime of cached display lists.
 const ALEXANDRIA_BASE: u8 = 56;
 static ALEXANDRIA: std::sync::OnceLock<[Face<'static>; 2]> = std::sync::OnceLock::new();
+/// Signs no other font here has: Nosos Symbols.
+const SIGNS_ID: u8 = 58;
+#[cfg(feature = "bundled-fonts")]
+static SIGNS: LazyLock<Option<Face<'static>>> =
+    LazyLock::new(|| Face::from_slice(include_bytes!("../fonts/NososSymbols.ttf"), 0));
 
 /// Share a trusted, already embedded Alexandria variable font with documents.
 /// Call before opening files. Hosts without the UI font keep normal substitution.
@@ -189,11 +196,19 @@ impl Font {
             return Ok(primary);
         }
         let weight = self.bold() as u8;
-        Ok([Self(16 + weight), Self(8 + weight), Self(22), Self(23)]
+        Ok([16 + weight, 8 + weight, 22, 23, SIGNS_ID, weight]
             .into_iter()
-            .filter_map(Self::loaded)
+            .filter_map(|id| Self(id).loaded())
             .find(|&font| covers(font))
             .unwrap_or(primary))
+    }
+    /// Whether one of the fonts has a picture of this character.
+    pub fn draws(c: char) -> bool {
+        Self(0)
+            .fallback(c.encode_utf8(&mut [0; 4]))
+            .ok()
+            .and_then(Self::try_face)
+            .is_some_and(|f| f.glyph_index(c).is_some())
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +238,8 @@ pub struct Style {
     /// How far the text is raised, or lowered below 0. The line makes room.
     pub raised: f32,
     pub caps: Caps,
+    /// The text is set in a font of signs, such as Wingdings.
+    pub symbols: Option<Symbols>,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -239,6 +256,7 @@ impl Default for Style {
             script: Script::None,
             raised: 0.,
             caps: Caps::None,
+            symbols: None,
         }
     }
 }
@@ -1100,7 +1118,7 @@ pub fn layout_beside(
         if first.is_alphabetic() {
             arabic = matches!(unicode_bidi::bidi_class(first), unicode_bidi::BidiClass::AL)
         }
-        let digit_base = if options.eastern_digits && arabic {
+        let digit_base = if options.eastern_digits && arabic && style.symbols.is_none() {
             if style
                 .language
                 .or(options.language)
@@ -1154,11 +1172,14 @@ pub fn layout_beside(
             style,
             scale: style.scale(g),
             level: Level::ltr(),
-            font: if style.caps == Caps::None {
-                style.font.fallback(&display[offset..])?
-            } else {
-                let shown: String = display[offset..].chars().map(|c| style.letter(c)).collect();
-                style.font.fallback(&shown)?
+            font: {
+                let text = &display[offset..];
+                if text.chars().all(|c| style.letter(c) == c) {
+                    style.font.fallback(text)?
+                } else {
+                    let shown: String = text.chars().map(|c| style.letter(c)).collect();
+                    style.font.fallback(&shown)?
+                }
             },
         });
     }
@@ -1303,7 +1324,9 @@ pub fn layout_beside(
             if b == 2 {
                 break;
             }
-            if b == 1 || b == 3 && width + u.style.size * 0.4 <= available {
+            // A break inside a word shows a hyphen, which needs its room.
+            let hyphen = b == 3 || text[u.start..u.end].ends_with('\u{ad}');
+            if b != 0 && (!hyphen || width + u.style.size * 0.4 <= available) {
                 best = end
             }
         }

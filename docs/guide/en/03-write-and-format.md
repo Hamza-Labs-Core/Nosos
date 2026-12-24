@@ -25,7 +25,7 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - The font box lists **Noto Naskh Arabic**, **Alexandria**, **Carlito**, **Caladea**, **Liberation Sans**, **Liberation Serif** and **Liberation Mono**.
 - The size box lists sizes from 8 to 72 pt.
-- To set the colour of the text, open the format panel. Click **Inspector** in the status bar, then choose a colour under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
+- To set the color of the text, open the format panel. Click **Inspector** in the status bar, then choose a color under **Ink**: **Black**, **Gray**, **Blue**, **Purple** or **Green**.
 
 ## Change a paragraph
 
@@ -47,6 +47,19 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next. While a header or footer is open, only that one is checked.
 - Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
 - To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
+
+## Insert a symbol
+
+1. Click **Insert symbol** in the **More** row.
+2. Type a name, such as **arrow** or **check mark**, or choose a group: arrows, currency, mathematics, Greek letters, Arabic marks and more.
+3. Double-click the symbol. With the keyboard, press the arrow keys to choose it and <kbd>Enter</kbd> to insert it.
+
+- **Recent** keeps the symbols you inserted last.
+- Search in Arabic or in English. Both find every symbol in the list.
+- Any other character has a code. Type the code in the search box, such as **2713** or **U+2713**.
+- You can also type the code in the text and press <kbd>Alt+X</kbd> right after it: **2713** turns into ✓. Press <kbd>Alt+X</kbd> after a character to see its code.
+- A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
+- Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 
 ## Insert a table or a page break
 

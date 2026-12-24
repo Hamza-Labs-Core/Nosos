@@ -14,7 +14,8 @@ import { NososIcons } from "icons.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
-export { PrintState, PrintRow, PrintRowKind, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+import { SymbolTile } from "symbols.slint";
+export { PrintState, PrintRow, PrintRowKind, SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -98,6 +99,11 @@ export component EditorWindow inherits Window {
     in property <[LinkRow]> link-places <=> view.link-places;
     in-out property <int> link-place <=> view.link-place;
     in property <bool> link-exists <=> view.link-exists;
+    in-out property <string> symbol-query <=> view.symbol-query;
+    in property <[string]> symbol-groups <=> view.symbol-groups;
+    in-out property <int> symbol-group <=> view.symbol-group;
+    in property <[SymbolTile]> symbol-tiles <=> view.symbol-tiles;
+    in-out property <int> symbol-chosen <=> view.symbol-chosen;
     in property <PictureState> picture <=> view.picture;
     in property <MarginState> margin <=> view.margin;
     in property <[SpellMark]> spelling-marks <=> view.spelling-marks;

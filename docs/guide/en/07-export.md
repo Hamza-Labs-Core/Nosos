@@ -28,16 +28,16 @@ A name without an ending becomes a Word file.
 
 1. Press <kbd>Ctrl+P</kbd>, click **Print** in the ribbon, or run **Print or save as PDF…** from the command field.
 2. Look at the pages. They are the pages that will come out.
-3. Choose the printer, copies, pages, paper, orientation, margins, scale, sides and colour. For some pages only, type them like `1-3, 7`.
+3. Choose the printer, copies, pages, paper, orientation, margins, scale, sides and color. For some pages only, type them like `1-3, 7`.
 4. Click **Print**, or click **Save as PDF** and choose a name.
 
 The first choice for the paper, the orientation and the margins is **As in the document**. The PDF keeps the text, so you can search and copy it, in Arabic too. Links and headings work in it as well.
 
-A dark page prints in the real colours of the document.
+A dark page prints in the real colors of the document.
 
 ## What to know
 
 - Exporting to `.docx` works like **Save as**: the new file becomes the one you are editing, and <kbd>Ctrl+S</kbd> saves over it from then on. A document that holds macros is written as `.docm`.
 - A text export (`.md`, `.html`, `.txt`) does not save your work. The document still has unsaved changes. Use <kbd>Ctrl+S</kbd> to save. See [Save and Save As](04-save-and-save-as.md#save-and-save-as).
 - You cannot export into the Nosos program folder. Choose your Documents folder or another one.
-- The colours of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).
+- The colors of the page are for the screen only. A dark page does not change what you export. See [Settings and themes](08-settings-and-themes.md#dark-page).

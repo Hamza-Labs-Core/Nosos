@@ -16,7 +16,7 @@ mod vml;
 pub mod write;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
-pub use nosos_text::Script;
+pub use nosos_text::{Script, SymbolFont};
 pub use parse::parse;
 pub use patch::pages::Story;
 use std::sync::Arc;

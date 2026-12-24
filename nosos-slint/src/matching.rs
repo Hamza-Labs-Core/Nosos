@@ -22,6 +22,23 @@ fn is_mark(c: char) -> bool {
         && UnicodeSegmentation::graphemes(format!("a{c}").as_str(), true).count() == 1
 }
 
+/// The text without the places where a word may be divided, which nobody sees,
+/// and where each byte of it comes from.
+fn undivided(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::new();
+    let mut offsets = Vec::<(usize, usize)>::new();
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        if c != '\u{ad}' {
+            out.push(c);
+            offsets.resize(out.len(), (i, end))
+        } else if let Some(pair) = offsets.last_mut() {
+            pair.1 = end
+        }
+    }
+    (out, offsets)
+}
+
 impl Query {
     pub fn new(words: &str, exact: bool, whole: bool) -> Option<Self> {
         let words = if exact {
@@ -39,12 +56,17 @@ impl Query {
     /// Every place in `text`, in order, none reaching into the one before.
     pub fn ranges(&self, text: &str) -> Vec<Range<usize>> {
         let len = self.words.len();
-        let mut found: Vec<Range<usize>> = if self.exact {
+        let divided = text.contains('\u{ad}') && !self.words.contains('\u{ad}');
+        let mut found: Vec<Range<usize>> = if self.exact && !divided {
             text.match_indices(&self.words)
                 .map(|(i, _)| i..i + len)
                 .collect()
         } else {
-            let (text, map) = super::normalize(text);
+            let (text, map) = if self.exact {
+                undivided(text)
+            } else {
+                super::normalize(text)
+            };
             text.match_indices(&self.words)
                 // One letter that stands for two, as ß does, is found whole.
                 .filter(|(i, _)| {
@@ -101,6 +123,21 @@ mod tests {
     fn found<'a>(text: &'a str, words: &str, exact: bool, whole: bool) -> Vec<&'a str> {
         let query = Query::new(words, exact, whole).unwrap();
         query.ranges(text).into_iter().map(|r| &text[r]).collect()
+    }
+
+    #[test]
+    fn a_word_that_may_be_divided_is_found_as_it_is_read() {
+        let text = "Co\u{ad}operate, co\u{ad}op\u{ad}erate cooperate";
+        for whole in [false, true] {
+            assert_eq!(found(text, "cooperate", false, whole).len(), 3);
+            assert_eq!(
+                found(text, "cooperate", true, whole),
+                ["co\u{ad}op\u{ad}erate", "cooperate"]
+            );
+        }
+        assert_eq!(found("ور\u{ad}شة é", "ورشة", true, true), ["ور\u{ad}شة"]);
+        // The place itself can be looked for.
+        assert_eq!(found(text, "Co\u{ad}op", true, false), ["Co\u{ad}op"]);
     }
 
     #[test]

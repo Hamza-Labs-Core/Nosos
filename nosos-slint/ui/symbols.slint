@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MPL-2.0
+// The window that finds a character and inserts it.
+import { ScrollView } from "std-widgets.slint";
+import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
+
+// A character: its code, its name, its picture, or letters for one that has
+// nothing to see.
+export struct SymbolTile { code: string, name: string, mark: string, picture: image }
+
+export component SymbolDialog inherits Rectangle {
+    in property <bool> open;
+    in-out property <string> query <=> field.text;
+    in property <[string]> groups;
+    in-out property <int> group;
+    in property <[SymbolTile]> tiles;
+    in-out property <int> chosen;
+    in property <string> notice;
+    // Fill the list again, for another group or other words.
+    callback show();
+    callback insert(string);
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> searching: root.query != "";
+    private property <int> columns: 10;
+    private property <length> cell: 42px;
+    private property <SymbolTile> current: root.chosen >= 0 && root.chosen < root.tiles.length ? root.tiles[root.chosen] : { code: "" };
+
+    public function start() { field.focus(); }
+    function choose(index: int) {
+        root.chosen = clamp(index, 0, max(0, root.tiles.length - 1));
+        let top = floor(root.chosen / root.columns) * root.cell;
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - root.cell, -top),
+            min(0px, rows.visible-height - rows.content-height), 0px);
+    }
+    function pick(group: int) {
+        root.query = "";
+        root.group = clamp(group, 0, root.groups.length - 1);
+        root.show();
+        rows.content-y = 0px;
+    }
+    function use() {
+        if root.current.code != "" { root.insert(root.current.code); }
+    }
+    pure function side(left: length, span: length) -> length { return root.ar ? root.width - left - span : left; }
+
+    width: 642px; height: 486px;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    title := Text {
+        x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
+        font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
+        text: root.ar ? "إدراج رمز" : "Insert a symbol";
+    }
+    Rectangle {
+        x: 18px; y: 48px; width: parent.width - 36px; height: 32px; border-radius: 6px; border-width: 1px;
+        background: Tokens.base; border-color: field.has-focus ? Tokens.accent : Tokens.border-control;
+        if field.text == "": Text {
+            x: 9px; width: parent.width - 18px; overflow: elide; color: Tokens.ink-body; font-size: 12.5px;
+            text: root.ar ? "ابحث بالاسم أو الرمز الرقمي، مثل: سهم أو 2713" : "Search by name or code, such as arrow or 2713";
+            vertical-alignment: center; horizontal-alignment: root.ar ? right : left; accessible-role: none;
+        }
+        field := Field {
+            x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open;
+            horizontal-alignment: root.ar ? right : left;
+            accessible-role: text-input; accessible-label: root.ar ? "ابحث عن رمز" : "Search for a symbol";
+            edited => { root.show(); rows.content-y = 0px; }
+            accepted => { root.use(); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                if e.text == Key.DownArrow { grid.focus(); return accept; }
+                return reject;
+            }
+        }
+    }
+    // The groups.
+    Rectangle {
+        x: root.side(18px, self.width); y: 90px; width: 158px; height: 316px;
+        border-radius: 6px; border-width: 1px;
+        border-color: names.has-focus ? Tokens.accent : transparent;
+        accessible-role: list; accessible-label: root.ar ? "المجموعات" : "Groups";
+        names := FocusScope {
+            enabled: root.open; focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.DownArrow { root.pick(root.searching ? root.group : root.group + 1); return accept; }
+                if e.text == Key.UpArrow { root.pick(root.searching ? root.group : root.group - 1); return accept; }
+                if e.text == Key.Return { grid.focus(); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+        for name[i] in root.groups: Rectangle {
+            private property <bool> on: i == root.group && !root.searching;
+            x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px; border-radius: 5px;
+            background: self.on ? Tokens.accent-soft : over.has-hover ? Tokens.control : transparent;
+            accessible-role: list-item; accessible-label: name; accessible-item-index: i;
+            accessible-item-selectable: true; accessible-item-selected: self.on;
+            accessible-action-default => { root.pick(i); }
+            Text {
+                x: 9px; width: parent.width - 18px; text: name; overflow: elide; font-size: 12.5px;
+                font-weight: parent.on ? 600 : 400; color: parent.on ? Tokens.accent-ink : Tokens.ink;
+                horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+            }
+            over := TouchArea { clicked => { root.pick(i); names.focus(); } }
+        }
+    }
+    // The characters.
+    Rectangle {
+        x: root.side(186px, self.width); y: 90px; width: 438px; height: 316px; clip: true;
+        border-radius: 6px; border-width: 1px; background: Tokens.base;
+        border-color: grid.has-focus ? Tokens.accent : Tokens.border-control;
+        accessible-role: list; accessible-label: root.ar ? "الرموز" : "Symbols";
+        if root.tiles.length == 0: Text {
+            x: 24px; width: parent.width - 48px; height: parent.height; wrap: word-wrap;
+            text: root.searching ? (root.ar ? "لا يوجد رمز بهذا الاسم." : "No symbol has this name.")
+                : root.ar ? "تظهر هنا الرموز التي أدرجتها مؤخرًا." : "The symbols you insert appear here.";
+            color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
+        }
+        grid := FocusScope {
+            enabled: root.open && root.tiles.length > 0; focus-on-click: false;
+            key-pressed(e) => {
+                let after = root.ar ? Key.LeftArrow : Key.RightArrow;
+                let before = root.ar ? Key.RightArrow : Key.LeftArrow;
+                if e.text == after { root.choose(root.chosen + 1); return accept; }
+                if e.text == before { root.choose(root.chosen - 1); return accept; }
+                if e.text == Key.DownArrow {
+                    if root.chosen + root.columns < root.tiles.length { root.choose(root.chosen + root.columns); }
+                    return accept;
+                }
+                if e.text == Key.UpArrow {
+                    if root.chosen < root.columns { field.focus(); } else { root.choose(root.chosen - root.columns); }
+                    return accept;
+                }
+                if e.text == Key.Home { root.choose(0); return accept; }
+                if e.text == Key.End { root.choose(root.tiles.length - 1); return accept; }
+                if e.text == Key.PageDown { root.choose(root.chosen + 7 * root.columns); return accept; }
+                if e.text == Key.PageUp { root.choose(root.chosen - 7 * root.columns); return accept; }
+                if e.text == Key.Return || e.text == " " { root.use(); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+        rows := ScrollView {
+            x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+            content-width: self.visible-width;
+            content-height: max(self.visible-height, ceil(root.tiles.length / root.columns) * root.cell);
+            for tile[i] in root.tiles: Rectangle {
+                private property <bool> on: i == root.chosen;
+                private property <length> along: mod(i, root.columns) * root.cell;
+                x: root.ar ? rows.visible-width - self.along - root.cell : self.along;
+                y: floor(i / root.columns) * root.cell; width: root.cell; height: root.cell; border-radius: 6px;
+                background: self.on ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
+                border-width: self.on ? 1px : 0px; border-color: Tokens.accent;
+                accessible-role: list-item; accessible-label: tile.name; accessible-item-index: i;
+                accessible-item-selectable: true; accessible-item-selected: self.on;
+                accessible-action-default => { root.choose(i); root.use(); }
+                if tile.mark == "": Image {
+                    x: 1px; y: 1px; width: 40px; height: 40px; source: tile.picture;
+                    colorize: Tokens.ink; accessible-role: none;
+                }
+                if tile.mark != "": Rectangle {
+                    x: 3px; y: 12px; width: parent.width - 6px; height: 18px; border-radius: 3px;
+                    border-width: 1px; border-color: Tokens.border-control;
+                    Text {
+                        text: tile.mark; color: Tokens.ink-body; font-size: tile.mark == "NNBSP" ? 8.5px : 9.5px;
+                        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+                    }
+                }
+                touch := TouchArea {
+                    clicked => { root.choose(i); grid.focus(); }
+                    double-clicked => { root.choose(i); root.use(); }
+                }
+            }
+        }
+    }
+    // What is chosen, and how to type it.
+    if root.current.code != "" && root.notice == "": Text {
+        x: 18px; y: 412px; width: parent.width - 36px; height: 24px; overflow: elide;
+        text: root.current.name + (root.ar ? "، اكتب " + root.current.code + " ثم اضغط Alt+X" : ": type " + root.current.code + ", then press Alt+X");
+        color: Tokens.ink; font-size: 12.5px; horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    if root.notice != "": Text {
+        x: 18px; y: 412px; width: parent.width - 36px; height: 24px; text: root.notice; overflow: elide;
+        color: Tokens.info-ink; font-size: 12px; horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    confirm := IconLabelButton {
+        primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 47px;
+        enabled: root.open && root.current.code != ""; icon: NososIcons.symbol; label: root.ar ? "إدراج" : "Insert";
+        clicked => { root.use(); }
+    }
+    IconLabelButton {
+        size: 32px; x: confirm.x - 8px - self.width; y: parent.height - 47px;
+        enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
+        clicked => { root.cancel(); }
+    }
+}
