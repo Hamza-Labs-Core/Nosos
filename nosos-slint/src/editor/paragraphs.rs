@@ -136,7 +136,7 @@ impl EditorController {
 
     /// Align the text to the left or right of the page, whichever way each of
     /// the paragraphs runs.
-    pub(super) fn to_side(&mut self, right: bool) -> Result<()> {
+    pub(super) fn align_to_side(&mut self, right: bool) -> Result<()> {
         let (start, end) = self.cursor.range.ordered();
         let align = |f: &Format, block| -> Arc<str> {
             let starts = self.runs_rtl(f, block) == right;

@@ -2909,7 +2909,7 @@ impl EditorController {
             "start" | "center" | "end-align" | "justify" => {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
-            "to-left" | "to-right" => return self.to_side(cmd == "to-right"),
+            "to-left" | "to-right" => return self.align_to_side(cmd == "to-right"),
             "bullet" | "decimal" => {
                 para.list = Some(if p.list.as_ref() == cmd { "" } else { cmd }.into())
             }
