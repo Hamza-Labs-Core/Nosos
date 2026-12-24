@@ -372,12 +372,13 @@ fn a_look_reaches_all_selected_cells() {
         ("center", ""),
         ("bullet", ""),
     ] {
-        let before = editor_table(&editor);
+        let looks = || format!("{:?}", editor_table(&editor));
+        let before = looks();
         send(&ui, command, value);
         assert!(ui.get_table().selected, "{command}");
-        assert!(editor_table(&editor) != before, "{command}");
+        assert!(looks() != before, "{command}");
         send(&ui, "undo", "");
-        assert!(editor_table(&editor) == before, "{command}: one step");
+        assert!(looks() == before, "{command}: one step");
         send(&ui, "table-select-column", "");
     }
     send(&ui, "bold", "");
