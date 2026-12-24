@@ -179,6 +179,8 @@ export component TitleBar inherits Rectangle {
     in property <bool> unsaved;
     /// Show the quick-save button (only for apps that save documents).
     in property <bool> show-save;
+    /// The print window covers the document: it cannot be saved now.
+    in property <bool> can-save: true;
     /// Let the user rename the document by clicking its title.
     in property <bool> can-rename;
     /// The window is maximized: the maximize button shows restore. Bind it
@@ -334,6 +336,7 @@ export component TitleBar inherits Rectangle {
         if root.show-save: IconButton {
             icon: AppIcons.save;
             text: KitText.save;
+            enabled: root.can-save;
             clicked => { root.save(); }
         }
         title := Rectangle {

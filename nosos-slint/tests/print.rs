@@ -9,7 +9,7 @@ use maktab_kit::print::{
     Cancel, Error, Printout, Result, Setup, Source,
 };
 use nosos_core::{
-    edit::EditSession, layout_for_editing, Block, Document, Format, Item, Paragraph, Run,
+    edit::EditSession, layout_for_editing, Block, Document, Format, Item, PageField, Paragraph, Run,
 };
 use nosos_slint::{
     print::{to_pdf, Paper},
@@ -21,7 +21,10 @@ use slint::{
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -150,6 +153,67 @@ fn lines_of_text_are_printed() {
         }
     }
     assert_eq!(lines, 4);
+}
+
+/// "Page 1 of 9": the file keeps the count it had when it was saved. Printed
+/// is the count of the pages that come out.
+#[test]
+fn the_number_of_pages_is_the_real_one() {
+    let words = |text: &str, field| {
+        let run = Run {
+            text: text.into(),
+            format: Format {
+                size: Some(24.),
+                field,
+                ..Format::default()
+            },
+            picture: None,
+        };
+        Paragraph {
+            runs: vec![run],
+            ..Paragraph::default()
+        }
+    };
+    let document = |total: &str, field| Document {
+        blocks: vec![
+            Block::Paragraph(Box::new(words("one", None))),
+            Block::Break,
+            Block::Paragraph(Box::new(words("two", None))),
+            Block::Break,
+            Block::Paragraph(Box::new(words("three", None))),
+        ],
+        footer: vec![words(total, field)],
+        ..Document::default()
+    };
+    for margins in [Margins::Document, Margins::Wide] {
+        let setup = Setup {
+            margins,
+            ..Setup::default()
+        };
+        let print = |total, field| {
+            let paper = Paper::new(document(total, field), "Loom Yard".into());
+            let job = paper.build(&setup, &Cancel::default()).unwrap();
+            assert_eq!(job.sheets.len(), 3);
+            preview(&job)
+        };
+        let stored = print("9", Some(PageField::NumPages));
+        let (three, nine) = (print("3", None), print("9", None));
+        for page in 0..3 {
+            let look = |job: &Preview| job.page(page, 2., &Cancel::default()).unwrap().rgba;
+            assert!(look(&stored) == look(&three), "{setup:?}, page {page}");
+            assert!(look(&stored) != look(&nine), "{setup:?}, page {page}");
+        }
+    }
+}
+
+/// What the document says it could not draw is said before printing too.
+#[test]
+fn a_part_that_is_not_drawn_is_told() {
+    let document = Document {
+        undrawn: true,
+        ..nosos_core::parse(SAMPLES[1].1).unwrap()
+    };
+    assert!(to_pdf(document, "Loom Yard").unwrap().partial);
 }
 
 #[test]
@@ -312,6 +376,86 @@ fn ctrl_p_prints_and_saves() {
     assert!(state.get_open());
     ui.window().dispatch_event(WindowEvent::CloseRequested);
     assert!(!state.get_open() && ui.get_dialog() == "close");
+}
+
+static SLOW_JOBS: AtomicUsize = AtomicUsize::new(0);
+static STOPPED: AtomicBool = AtomicBool::new(false);
+static GO: AtomicBool = AtomicBool::new(false);
+/// A printer that takes its time.
+struct Slow;
+impl Printers for Slow {
+    fn list(&self) -> Result<Vec<Printer>> {
+        Notes.list()
+    }
+    fn print(&self, _: &Printout, _: &JobOptions, cancel: &Cancel) -> Result<()> {
+        SLOW_JOBS.fetch_add(1, Ordering::SeqCst);
+        while !GO.load(Ordering::SeqCst) {
+            if let Err(e) = cancel.check() {
+                STOPPED.store(true, Ordering::SeqCst);
+                return Err(e);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+/// The document behind the print window keeps its text, whatever is pressed,
+/// and "Print" does not start again over a job that is running.
+#[test]
+fn the_document_rests_behind_the_print_window() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let edit = EditSession::open(SAMPLES[1].1).unwrap();
+    let controller = EditorController::new(edit, Some(Path::new("Loom Yard.docx").into()))
+        .unwrap()
+        .with_desktop(Desktop {
+            printers: || Arc::new(Slow),
+            ..Desktop::default()
+        })
+        .attach(&ui);
+    ui.set_ui_rtl(false);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    ui.invoke_command("all".into(), "".into());
+    let state = ui.global::<PrintState>();
+    ctrl_p(&ui);
+    wait(&ui, |s| !s.get_busy() && s.get_can_print());
+    // Save in the title bar, commands of its menu, and what they give the
+    // keyboard back to.
+    let press = |text: slint::SharedString| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    for name in ["save", "save-as", "export", "bold", "all"] {
+        ui.invoke_dispatch(name.into(), "".into());
+        ui.invoke_focus_editor();
+        assert_eq!(ui.get_dialog(), "", "{name}");
+    }
+    assert!(!ui.get_editor_has_focus());
+    press("x".into());
+    press(Key::Return.into());
+    assert!(!controller.borrow().session().is_dirty());
+    if !state.get_printing() {
+        state.invoke_print();
+    }
+    wait(&ui, |s| {
+        s.get_printing() && SLOW_JOBS.load(Ordering::SeqCst) == 1
+    });
+    ui.invoke_command("print".into(), "".into());
+    ui.invoke_dispatch("print".into(), "".into());
+    ctrl_p(&ui);
+    press(Key::Return.into());
+    assert!(state.get_open() && state.get_printing());
+    GO.store(true, Ordering::SeqCst);
+    wait(&ui, |s| !s.get_open());
+    assert_eq!(ui.get_notice(), "Sent to the printer.");
+    assert_eq!(SLOW_JOBS.load(Ordering::SeqCst), 1);
+    assert!(!STOPPED.load(Ordering::SeqCst));
+    assert!(!controller.borrow().session().is_dirty());
+    assert!(ui.get_editor_has_focus());
 }
 
 /// The print window at twice the size, in both languages and appearances.

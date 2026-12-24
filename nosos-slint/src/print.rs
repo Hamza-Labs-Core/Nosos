@@ -12,8 +12,10 @@ use maktab_kit::print::{
 };
 use nosos_core::{
     Block, BodyLine, Color, Document, DocumentLayout, Item, Page, PathCommand, Rect, TextLine,
+    TruncationKind,
 };
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
+use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Weak, sync::Arc};
 
 /// The document as it was when the print window opened.
@@ -42,6 +44,11 @@ impl Source for Paper {
             layout.ensure_page(document, target).map_err(failed)?;
             target += 32;
         }
+        if !layout.layout_stopped() {
+            // Only now is it known how many pages "Page 1 of 9" is about.
+            cancel.check()?;
+            layout.ensure_all(document).map_err(failed)?;
+        }
         let arabic = mostly_arabic(layout.pages());
         let info = Info {
             title: self.title.clone(),
@@ -58,7 +65,7 @@ impl Source for Paper {
             setup,
             cancel,
         )?;
-        printout.partial |= layout.layout_stopped() || document.truncated;
+        printout.partial |= document.undrawn || layout.truncation(document) != TruncationKind::None;
         Ok(printout)
     }
 }
@@ -418,6 +425,21 @@ pub(crate) fn open(ui: &EditorWindow, editor: Weak<RefCell<EditorController>>) {
     };
     let config = Config::new(arabic, title);
     crate::print_window::open(ui, config, Arc::new(paper), hooks);
+}
+
+/// A job is on its way to the printer or a PDF to its file, or the user is
+/// choosing that file. The window must stay until it is done.
+pub(crate) fn busy(ui: &EditorWindow) -> bool {
+    let state = ui.global::<crate::PrintState>();
+    state.get_open() && (state.get_printing() || state.get_saving() || maktab_kit::files::asking())
+}
+
+/// Closes the print window, so that a question does not come up under it.
+pub(crate) fn dismiss(ui: &EditorWindow) {
+    let state = ui.global::<crate::PrintState>();
+    if state.get_open() && !busy(ui) {
+        state.invoke_close();
+    }
 }
 
 /// What to tell when the print window closed.

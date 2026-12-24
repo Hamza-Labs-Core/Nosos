@@ -39,6 +39,8 @@ Limits of printing:
 - On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
 
+Comments are printed at the end of the document, as on screen.
+
 A dark page prints in the real colors of the document.
 
 ## What to know

@@ -7,7 +7,7 @@ import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
     MissingFile, OpeningFile, RecentFiles, MaktabSettings,
-    Field,
+    Field, PrintState,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
@@ -454,7 +454,8 @@ export component DocumentEditor inherits Rectangle {
         }
     }
     public function focus-editor() {
-        if root.update-installing { return; }
+        // The keys belong to the print window while it is open.
+        if root.update-installing || PrintState.open { return; }
         if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
@@ -508,6 +509,9 @@ export component DocumentEditor inherits Rectangle {
             else if name == "window-maximize" { root.chrome("maximize"); }
             return;
         }
+        // The document is behind the print window: nothing there may change it.
+        if PrintState.open && name != "theme" && name != "language"
+            && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
@@ -561,6 +565,7 @@ export component DocumentEditor inherits Rectangle {
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
+        if PrintState.open { return; }
         if root.dialog == "" && root.back != "" && !root.update-installing {
             if root.back == "find" { find-field.focus(); }
             else if root.back == "replace" { replace-field.focus(); }
@@ -809,7 +814,8 @@ export component DocumentEditor inherits Rectangle {
         can-rename: false;
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
-        commands: root.dialog == "" && RecentFiles.missing == "" ? root.commands : [];
+        commands: root.dialog == "" && RecentFiles.missing == "" && !PrintState.open ? root.commands : [];
+        can-save: !PrintState.open;
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;

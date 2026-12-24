@@ -1271,6 +1271,10 @@ impl EditorController {
         ui.on_command(move |cmd, arg| {
             if let Some(ui) = weak.upgrade() {
                 if cmd == "print" {
+                    // Opening it again would end the job that is running.
+                    if ui.global::<crate::PrintState>().get_open() {
+                        return;
+                    }
                     let mut editor = c.borrow_mut();
                     if editor.is_update_installing(&ui) {
                         return;
@@ -1727,6 +1731,7 @@ impl EditorController {
         };
         let changed = weak.clone();
         let busy = weak.clone();
+        let printing = ui.as_weak();
         HostGuards {
             document: Box::new(document),
             has_unsaved_changes: Box::new(move || {
@@ -1736,6 +1741,7 @@ impl EditorController {
             }),
             is_busy: Box::new(move || {
                 files::asking()
+                    || printing.upgrade().is_some_and(|ui| crate::print::busy(&ui))
                     || busy
                         .upgrade()
                         .is_some_and(|editor| editor.try_borrow_mut().is_err())
