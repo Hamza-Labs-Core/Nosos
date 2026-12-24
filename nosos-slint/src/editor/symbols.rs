@@ -147,8 +147,8 @@ fn name(sign: char, arabic: bool) -> String {
     )
 }
 
-/// The signs of each line of a text.
-type Signs = Vec<Vec<(usize, Arc<Sign>)>>;
+/// The signs of a text, and where they are in it.
+type Signs = Vec<(usize, Arc<Sign>)>;
 /// The text copied last in this window, and its signs. The clipboard has only
 /// the text, and other windows are programs of their own.
 static COPIED: Mutex<(String, Signs)> = Mutex::new((String::new(), vec![]));
@@ -340,12 +340,24 @@ impl EditorController {
         para.map_or_else(Vec::new, |p| edit::signs_in(p, part))
     }
 
-    /// The text put in at `start` has these signs, line by line.
-    pub(super) fn put_signs(&mut self, start: DocPos, signs: &Signs) {
-        for (i, line) in signs.iter().enumerate() {
+    /// `text` was put in between these two places, and it has these signs.
+    pub(super) fn put_signs(&mut self, start: DocPos, end: DocPos, text: &str, signs: &Signs) {
+        if signs.is_empty() {
+            return;
+        }
+        let text = text.replace("\r\n", "\n");
+        let cell = self.cursor.cell;
+        // In a form field and in a cell, all of it is in one paragraph.
+        if start.block == end.block {
+            let from = end.offset.saturating_sub(text.len());
+            let all: Vec<_> = signs.iter().map(|(at, s)| (from + at, s.clone())).collect();
+            return self.edit.mark_signs(end.block, cell, &all);
+        }
+        // Each line is a paragraph now, also one that was not when copied.
+        let mut at = 0;
+        for (i, line) in text.split('\n').enumerate() {
             let block = start.block + i;
-            // In a form field, lines may have become one.
-            if block >= self.edit.block_count() {
+            if block > end.block {
                 break;
             }
             let from = if i == 0 {
@@ -353,8 +365,14 @@ impl EditorController {
             } else {
                 self.marker_len(block)
             };
-            let line: Vec<_> = line.iter().map(|(at, s)| (from + at, s.clone())).collect();
-            self.edit.mark_signs(block, self.cursor.cell, &line)
+            let here = at..at + line.len();
+            at = here.end + 1;
+            let line: Vec<_> = signs
+                .iter()
+                .filter(|(at, _)| here.contains(at))
+                .map(|(at, s)| (from + at - here.start, s.clone()))
+                .collect();
+            self.edit.mark_signs(block, cell, &line)
         }
     }
 
@@ -433,7 +451,7 @@ mod tests {
         let mut session = EditSession::new_blank(false);
         let table = session.insert_table(0, 1, 1).unwrap();
         session
-            .set_cell_text_as(table, 0, 0, "J", Some(&signs))
+            .set_cell_text_as(table, 0, 0, "J", None, Some(&signs))
             .unwrap();
         let mut ctrl = EditorController::new(session, None).unwrap();
         ctrl.cursor.cell = Some((0, 0, 0));
@@ -469,14 +487,18 @@ mod tests {
         session.mark_signs(0, None, &[(1, sign('□', "F041")), (5, sign('□', "F042"))]);
         let mut ctrl = EditorController::new(session, None).unwrap();
         // What copy keeps, for the text "□b□", and what paste does with it.
-        keep_copied("□b□".into(), vec![ctrl.signs(0, 1..8)]);
+        keep_copied("□b□".into(), ctrl.signs(0, 1..8));
         assert!(copied("other").is_empty());
         let end = DocRange::collapsed(DocPos::new(0, 8));
         ctrl.transact(|e| {
             e.replace_input(end, "\nx□b□", false)?;
             // Not where the text is another.
-            e.put_signs(DocPos::new(1, 0), &copied("□b□"));
-            e.put_signs(DocPos::new(1, 1), &copied("□b□"));
+            let mut put = |from, to| {
+                let (from, to) = (DocPos::new(1, from), DocPos::new(1, to));
+                e.put_signs(from, to, "□b□", &copied("□b□"))
+            };
+            put(0, 7);
+            put(1, 8);
             Ok(())
         })
         .unwrap();
@@ -499,6 +521,72 @@ mod tests {
         assert_eq!(ctrl.edit.document().blocks.len(), 1);
         assert!(ctrl.edit.redo());
         assert_eq!(codes(&ctrl.edit, 1), pasted);
+    }
+
+    #[test]
+    fn signs_after_a_line_break_are_pasted_where_they_were() {
+        let sign = |code: &str| {
+            Arc::new(Sign {
+                font: "Bookshelf Symbol 7".into(),
+                code: code.into(),
+                shown: '□',
+            })
+        };
+        let text = "a□\nb□";
+        let signs = vec![(1, sign("F041")), (6, sign("F042"))];
+        let mut ctrl = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        // The line break makes a paragraph of its own.
+        let start = DocRange::collapsed(DocPos::new(0, 0));
+        ctrl.transact(|e| {
+            e.replace_input(start, text, false)?;
+            let end = e.cursor.range.focus;
+            e.put_signs(DocPos::new(0, 0), end, "a□\r\nb□", &signs);
+            Ok(())
+        })
+        .unwrap();
+        for (block, code) in [(0, "F041"), (1, "F042")] {
+            let Block::Paragraph(p) = &ctrl.edit.document().blocks[block] else {
+                panic!()
+            };
+            let found = edit::signs_in(p, 0..99);
+            assert_eq!(found, [(1, sign(code))]);
+        }
+        assert_eq!(ctrl.edit.block_count(), 2);
+    }
+
+    #[test]
+    fn text_typed_in_a_cell_is_new_where_the_caret_is() {
+        let mut session = EditSession::new_blank(false);
+        let table = session.insert_table(0, 1, 1).unwrap();
+        session.set_cell_text(table, 0, 0, "book").unwrap();
+        let mut ctrl = EditorController::new(session, None).unwrap();
+        ctrl.cursor.cell = Some((0, 0, 0));
+        let mut put = |from, to, text: &str, bold| {
+            ctrl.cursor.range = DocRange::new(DocPos::new(table, from), DocPos::new(table, to));
+            let mut look = ctrl.run().unwrap();
+            look.bold = bold;
+            ctrl.typing = Some(look);
+            ctrl.transact(|e| e.replace_input(e.cursor.range, text, false))
+                .unwrap();
+            let Block::Table(rows) = &ctrl.edit.document().blocks[table] else {
+                panic!()
+            };
+            let runs = &rows[0][0].paragraphs[0].runs;
+            let runs = runs.iter().map(|r| (r.text.clone(), r.format.bold));
+            runs.collect::<Vec<_>>()
+        };
+        let bold = |text: &str| (text.to_owned(), true);
+        let plain = |text: &str| (text.to_owned(), false);
+        assert_eq!(put(0, 0, "b", true), [bold("b"), plain("book")]);
+        assert_eq!(
+            put(3, 3, "o", true),
+            [bold("b"), plain("bo"), bold("o"), plain("ok")]
+        );
+        // The same letter, with another look.
+        assert_eq!(
+            put(0, 1, "b", false),
+            [plain("bbo"), bold("o"), plain("ok")]
+        );
     }
 
     #[test]

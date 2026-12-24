@@ -17,7 +17,8 @@ use crate::{
         is_safe_link, is_zero_list_id, script_name, shading_xml, sign_xml, table_xml,
         MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
-    Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, SymbolFont,
+    Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
+    SymbolFont,
 };
 pub(crate) mod pages;
 use std::{
@@ -180,6 +181,9 @@ struct Unit<'b> {
 enum Token {
     /// A character and the number of its run.
     Char(char, u32),
+    /// The same for a sign the file names by its font and code: many that
+    /// nobody knows look alike. Only [`by_sign`] makes these.
+    Sign(u32, u32),
     PageBreak,
     Object(u32),
     /// The end of a paragraph, by its number.
@@ -256,6 +260,7 @@ struct Out {
     xml: String,
 }
 
+#[derive(Clone, Copy)]
 struct NewToken<'b> {
     token: Token,
     format: &'b Format,
@@ -530,6 +535,22 @@ fn links_of(doc: &Document) -> HashSet<Arc<str>> {
     out.into_inner()
 }
 
+/// A character that stands for a sign, told apart from the other signs that
+/// look the same and from the character itself.
+fn by_sign<'s>(
+    token: Token,
+    sign: Option<&'s Sign>,
+    numbers: &mut HashMap<&'s Sign, u32>,
+) -> Token {
+    match (token, sign) {
+        (Token::Char(c, run), Some(sign)) if sign.shown == c => {
+            let next = numbers.len() as u32;
+            Token::Sign(*numbers.entry(sign).or_insert(next), run)
+        }
+        _ => token,
+    }
+}
+
 /// The longest run of equal tokens, as the source token of each new one.
 /// Shared ends are matched first. The rest is compared in full when it is not
 /// too different, and piece by piece when it is: between the objects and the
@@ -561,7 +582,7 @@ fn align(old: &[Token], new: &[NewToken<'_>]) -> Vec<Option<usize>> {
 /// The run a token is text of; zero for a page break or typed text.
 fn run_of(token: &Token) -> u32 {
     match token {
-        Token::Char(_, run) => *run,
+        Token::Char(_, run) | Token::Sign(_, run) => *run,
         _ => 0,
     }
 }
@@ -1652,7 +1673,29 @@ impl<'a> Saver<'a> {
         new: &[NewToken<'a>],
         ids: &[u32],
     ) -> Result<(Vec<Vec<Out>>, Vec<Out>)> {
-        let matched = align(old, new);
+        let matched = {
+            // The sign each token stands for, if it is one.
+            let mut signs = vec![None; old.len()];
+            for item in items.iter().filter(|i| matches!(i.kind, Kind::Text)) {
+                if let Some(sign) = &self.trace.leaves[item.leaf].format.symbol {
+                    signs[item.at..item.at + item.len].fill(Some(&**sign))
+                }
+            }
+            let mut numbers = HashMap::new();
+            let old: Vec<_> = old
+                .iter()
+                .zip(signs)
+                .map(|(t, sign)| by_sign(*t, sign, &mut numbers))
+                .collect();
+            let new: Vec<_> = new
+                .iter()
+                .map(|t| NewToken {
+                    token: by_sign(t.token, t.format.symbol.as_deref(), &mut numbers),
+                    ..*t
+                })
+                .collect();
+            align(&old, &new)
+        };
         let mut removed = vec![true; old.len()];
         for m in matched.iter().flatten() {
             removed[*m] = false
@@ -2804,6 +2847,8 @@ impl<'a> Placing<'_, 'a> {
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
+            // Written below by its font and code.
+            Token::Sign(..) => new.format.symbol.as_ref().ok_or("invalid selection")?.shown,
         };
         let to = self.paragraph();
         let home = self
@@ -2900,7 +2945,8 @@ impl<'a> Placing<'_, 'a> {
         }
         let start = home.and_then(|h| h.run).map(|r| r.range().start);
         let run = Some((start, properties));
-        let sign = sign_xml(new.format, c).filter(|_| matches!(new.token, Token::Char(..)));
+        let sign = sign_xml(new.format, c)
+            .filter(|_| matches!(new.token, Token::Char(..) | Token::Sign(..)));
         let (text, xml) = match c {
             _ if sign.is_some() => (false, sign.unwrap_or_default()),
             '\t' => (false, "<w:tab/>".to_owned()),

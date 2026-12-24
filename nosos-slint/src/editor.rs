@@ -2601,9 +2601,16 @@ impl EditorController {
             if text.get(start.offset..end.offset).is_none() {
                 return Err("invalid selection");
             }
-            text.replace_range(start.offset..end.offset, value);
-            self.edit
-                .set_cell_text_as(start.block, r, c, &text, self.typing.as_ref())?;
+            let part = start.offset..end.offset;
+            text.replace_range(part.clone(), value);
+            self.edit.set_cell_text_as(
+                start.block,
+                r,
+                c,
+                &text,
+                Some(part),
+                self.typing.as_ref(),
+            )?;
             DocPos::new(start.block, start.offset + value.len())
         } else if value.is_empty() {
             self.edit.delete_range(range)?
@@ -2827,8 +2834,10 @@ impl EditorController {
             };
             let lo = if block == a.block { a.offset } else { 0 };
             let hi = if block == b.block { b.offset } else { s.len() };
+            let from = out.len();
             out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
-            signs.push(self.signs(block, lo..hi));
+            let here = self.signs(block, lo..hi).into_iter();
+            signs.extend(here.map(|(at, sign)| (from + at, sign)));
         }
         self.clipboard()?
             .set_text(out.as_str())
@@ -3365,7 +3374,8 @@ impl EditorController {
                     self.paste_picture(ui)?;
                 } else {
                     self.replace(range, &text)?;
-                    self.put_signs(range.ordered().0, &symbols::copied(&text));
+                    let (start, end) = (range.ordered().0, self.cursor.range.focus);
+                    self.put_signs(start, end, &text, &symbols::copied(&text));
                 }
             }
             "open" => {
