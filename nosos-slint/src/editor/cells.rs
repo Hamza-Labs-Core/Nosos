@@ -106,10 +106,8 @@ impl EditorController {
         }
         let [from, to] = [start, end].map(|pos| DocPos::new(p, pos.offset.max(marker)));
         self.in_cell(|cell| {
-            if from != to {
-                cell.delete_range(DocRange::new(from, to))?;
-            }
-            cell.split_paragraph(from)
+            let at = cell.delete_range(DocRange::new(from, to))?;
+            cell.split_paragraph(at)
         })?;
         self.typing = None;
         Ok(())

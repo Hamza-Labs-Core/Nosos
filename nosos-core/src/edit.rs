@@ -1903,7 +1903,8 @@ impl EditSession {
         let Block::Paragraph(ref mut prev) = self.doc_mut().blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
-        let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
+        // Without the number: the item can have another one after this.
+        let mut join_offset = paragraph_text_bytes(prev) - marker_len(prev);
         // The joined paragraph's marker goes with it: its text is the item's now.
         let lists = [prev.format.list.clone(), removed.format.list.clone()];
         if let Some(extra) = removed.format.graphics.as_deref() {
@@ -1929,6 +1930,9 @@ impl EditSession {
         prev.runs = coalesce_runs(std::mem::take(&mut prev.runs));
         // Items after it count one fewer.
         let markers = relabel_list_markers(self.doc_mut(), &lists, block - 1..block);
+        if let Block::Paragraph(prev) = &self.doc.blocks[block - 1] {
+            join_offset += marker_len(prev)
+        }
         let new_bytes = block_text_bytes(&self.doc.blocks[block - 1]);
         let new_words = block_word_count(&self.doc.blocks[block - 1]);
         self.text_bytes = self
