@@ -391,7 +391,7 @@ fn end_tag(raw: &str) -> String {
 }
 
 /// Whether two paragraph formats say the same of the paragraph itself.
-fn same_paragraph_format(a: &Format, b: &Format) -> bool {
+pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
@@ -2382,7 +2382,7 @@ impl<'a> Saver<'a> {
     fn list_number(&mut self, format: &Format) -> Result<String> {
         let key = format.list.to_string();
         let style = self.doc.lists.get(&format.list);
-        if style.is_some() && style == self.read.lists.get(&format.list) {
+        if style.is_some() && style == self.lists_of_file(&format.list).get(&format.list) {
             return Ok(key);
         }
         let paragraph = Paragraph {

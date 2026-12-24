@@ -13,19 +13,34 @@ const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const OWN: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="a"><w:name w:val="Normal"/><w:qFormat/><w:rPr><w:sz w:val="22"/></w:rPr></w:style><w:style w:type="character" w:default="1" w:styleId="Policepardfaut"><w:name w:val="Default Paragraph Font"/><w:semiHidden/></w:style><w:style w:type="paragraph" w:styleId="Titre1"><w:name w:val="heading 1"/><w:basedOn w:val="a"/><w:next w:val="Rapport"/><w:link w:val="Titre1Car"/><w:pPr><w:keepNext/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="character" w:customStyle="1" w:styleId="Titre1Car"><w:name w:val="Titre 1 Car"/><w:link w:val="Titre1"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Rapport"><w:name w:val="Report &amp; notes"/><w:basedOn w:val="a"/><w:pPr><w:spacing w:before="120"/><w:jc w:val="both"/></w:pPr><w:rPr><w:color w:val="1F4E79"/></w:rPr></w:style><w:style w:type="character" w:customStyle="1" w:styleId="Cle"><w:name w:val="Key word"/><w:rPr><w:b/><w:color w:val="C00000"/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Cache"><w:name w:val="Old style"/><w:semiHidden/></w:style>"#;
 
 fn package(styles: &str, body: &str) -> Vec<u8> {
+    zipped(&parts(styles, body))
+}
+fn zipped(parts: &[(&str, String)]) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
-    for (name, xml) in [
+    for (name, xml) in parts {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(xml.as_bytes()).unwrap()
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn parts(styles: &str, body: &str) -> Vec<(&'static str, String)> {
+    vec![
         ("[Content_Types].xml", r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#.to_owned()),
         ("_rels/.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned()),
         ("word/_rels/document.xml.rels", r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.to_owned()),
         ("word/styles.xml", format!(r#"<w:styles xmlns:w="{W}">{styles}</w:styles>"#)),
         ("word/document.xml", format!(r#"<w:document xmlns:w="{W}"><w:body>{body}</w:body></w:document>"#)),
-    ] {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(xml.as_bytes()).unwrap()
-    }
-    zip.finish().unwrap().into_inner()
+    ]
+}
+/// A file with a numbering part.
+fn numbered(styles: &str, body: &str, numbering: &str) -> Vec<u8> {
+    let mut all = parts(styles, body);
+    all[0].1 = all[0].1.replace("</Types>", r#"<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#);
+    all[2].1 = all[2].1.replace("</Relationships>", r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#);
+    let numbering = format!(r#"<w:numbering xmlns:w="{W}">{numbering}</w:numbering>"#);
+    all.push(("word/numbering.xml", numbering));
+    zipped(&all)
 }
 fn part(bytes: &[u8], name: &str) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -383,4 +398,283 @@ fn strange_styles_do_no_harm() {
         assert_eq!(refused.unwrap_err(), NO_STYLE, "{key}");
     }
     assert_eq!(edit.revision(), revision);
+}
+
+/// Word hides the headings that a file does not use yet.
+#[test]
+fn the_usual_styles_are_never_hidden() {
+    let hidden = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="9"/><w:semiHidden/><w:unhideWhenUsed/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>"#;
+    let edit = EditSession::open(&package(hidden, &text("one"))).unwrap();
+    let heading = style(&edit, "heading 2");
+    assert_eq!((&*heading.key, heading.hidden), ("=Heading2", false));
+}
+
+/// The mark and the indent of an item are there before the file is read again.
+#[test]
+fn a_style_with_a_list_of_its_own_numbers_the_paragraph() {
+    let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:numPr><w:numId w:val="2"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr></w:style><w:style w:type="paragraph" w:customStyle="1" w:styleId="Intro"><w:name w:val="Intro"/><w:basedOn w:val="Normal"/><w:next w:val="ListBullet"/></w:style>"#;
+    let numbering = r#"<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:pStyle w:val="ListBullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum><w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="singleLevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="432" w:hanging="432"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num><w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>"#;
+    let body = ["one", "two", "three", "four"].map(text).concat();
+    let mut edit = EditSession::open(&numbered(styles, &body, numbering)).unwrap();
+    let before = format!("{:?}", edit.document().blocks);
+    let names = ["heading 1", "List Bullet", "heading 1", "Intro"];
+    for (block, name) in names.into_iter().enumerate() {
+        let key = key(&edit, name);
+        edit.apply_style(range((block, 0), (block, 0)), &key)
+            .unwrap()
+    }
+    let seen = |doc: &Document| -> Vec<_> {
+        let all = paragraphs(doc).into_iter();
+        all.map(|p| (p.runs[0].text.trim().to_owned(), p.format.indent))
+            .collect()
+    };
+    let (again, xml, _) = saved(&edit, "numbered");
+    let now = seen(edit.document());
+    assert_eq!(now, seen(again.document()));
+    assert_eq!((&*now[0].0, &*now[1].0, &*now[2].0), ("1)", "•", "2)"));
+    assert!(now[1].1.iter().any(|side| *side > 0.), "{now:?}");
+    // The style says it all.
+    assert!(!xml.contains("w:numPr") && !xml.contains("w:ind"), "{xml}");
+    let texts: Vec<_> = paragraphs(edit.document())
+        .iter()
+        .map(|p| p.runs[1..].iter().map(|r| &*r.text).collect::<String>())
+        .collect();
+    assert_eq!(texts, ["one", "two", "three", ""]);
+
+    // Enter starts an item where that is the style that comes after.
+    let mut typed = again;
+    let next = typed.split_paragraph(DocPos::new(3, 4)).unwrap();
+    typed.insert_text(next, "five", None, false).unwrap();
+    let (again, ..) = saved(&typed, "numbered-enter");
+    let now = seen(typed.document());
+    assert_eq!(&*now[4].0, "•");
+    assert_eq!(now, seen(again.document()));
+
+    for _ in names {
+        assert!(edit.undo())
+    }
+    assert_eq!(format!("{:?}", edit.document().blocks), before);
+}
+
+/// Files from before the first marked version have the spacing of a new
+/// document without saying so.
+#[test]
+fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
+    let mut new = EditSession::new_blank(false);
+    let mut at = DocPos::new(0, 0);
+    for word in ["one", "two", "three"] {
+        let end = new.insert_text(at, word, None, false).unwrap();
+        at = new.split_paragraph(end).unwrap()
+    }
+    let bytes = write_docx(new.document()).unwrap();
+    let remove = |name: &'static str, start: &str, end: &str| {
+        let mut text = part(&bytes, name);
+        let from = text.find(start).unwrap();
+        let to = from + text[from..].find(end).unwrap() + end.len();
+        text.replace_range(from..to, "");
+        (name, text)
+    };
+    let old = [
+        remove("word/styles.xml", "<w:docDefaults>", "</w:docDefaults>"),
+        remove("_rels/.rels", r#"<Relationship Id="rId2""#, "/>"),
+        remove(
+            "[Content_Types].xml",
+            r#"<Override PartName="/docProps/app.xml""#,
+            "/>",
+        ),
+    ];
+    let with = |changed: &[(&str, String)]| -> Vec<u8> {
+        let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+        let mut names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+        names.retain(|n| n != "docProps/app.xml");
+        let all: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let new = changed.iter().rev().find(|(n, _)| n == name);
+                let mut xml = String::new();
+                zip.by_name(name).unwrap().read_to_string(&mut xml).unwrap();
+                (&**name, new.map_or(xml, |(_, new)| new.clone()))
+            })
+            .collect();
+        zipped(&all)
+    };
+    let spacing = |edit: &EditSession| -> Vec<_> {
+        let all = paragraphs(edit.document());
+        all[1..3].iter().map(|p| p.format.spacing).collect()
+    };
+    let comfortable = vec![[None, Some(8.), Some(-1.15)]; 2];
+    let open = |bytes: &[u8]| EditSession::open(bytes).unwrap();
+    let legacy = with(&old);
+    assert_eq!(spacing(&open(&legacy)), comfortable);
+
+    let mut titled = open(&legacy);
+    titled.apply_style(range((0, 0), (0, 0)), "+Title").unwrap();
+    let (mut again, _, styles) = saved(&titled, "old");
+    assert!(styles.contains(r#"w:styleId="Title""#), "{styles}");
+    assert_eq!(spacing(&titled), comfortable);
+    assert_eq!(spacing(&again), comfortable);
+    // And once more, with another one.
+    again.apply_style(range((0, 0), (0, 0)), "+Quote").unwrap();
+    assert_eq!(spacing(&saved(&again, "old-twice").0), comfortable);
+    // The first list and the first picture.
+    let mut listed = open(&legacy);
+    listed.set_list(0, 0, "bullet").unwrap();
+    assert_eq!(spacing(&saved(&listed, "old-list").0), comfortable);
+    let mut more = old.to_vec();
+    let types = old[2].1.replace(
+        "</Types>",
+        r#"<Default Extension="png" ContentType="image/png"/></Types>"#,
+    );
+    more.push(("[Content_Types].xml", types));
+    assert_eq!(spacing(&open(&with(&more))), comfortable);
+    // Another app may have changed what is there, or said what it wants.
+    for (from, to) in [
+        ("w:val=\"24\"", "w:val=\"22\""),
+        ("</w:styles>", "<w:docDefaults/></w:styles>"),
+        ("</w:styles>", "</w:styles> "),
+    ] {
+        let mut more = old.to_vec();
+        more.push(("word/styles.xml", old[0].1.replace(from, to)));
+        assert_eq!(spacing(&open(&with(&more))), [[None; 3]; 2], "{to}");
+    }
+}
+
+/// Their color and line are of the link and the change, and the rest is of
+/// the text.
+#[test]
+fn links_and_tracked_text_take_the_font_of_a_style() {
+    let body = r#"<w:p><w:hyperlink w:anchor="there"><w:r><w:rPr><w:color w:val="0563C1"/><w:sz w:val="40"/><w:u w:val="single"/></w:rPr><w:t>link</w:t></w:r></w:hyperlink></w:p><w:p><w:ins w:id="7" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"/><w:sz w:val="40"/></w:rPr><w:t>new</w:t></w:r></w:ins></w:p>"#;
+    let mut edit = EditSession::open(&package(OWN, body)).unwrap();
+    let colors = |doc: &Document| -> Vec<_> {
+        let runs = paragraphs(doc).into_iter().map(|p| &p.runs[0].format);
+        runs.map(|f| (f.color, f.underline)).collect()
+    };
+    let before = colors(edit.document());
+    assert_eq!(before[0], (Some([5, 0x63, 0xc1]), true));
+    let report = key(&edit, "Report & notes");
+    edit.apply_style(range((0, 0), (1, 0)), &report).unwrap();
+    let (again, xml, _) = saved(&edit, "links");
+    for doc in [edit.document(), again.document()] {
+        assert_eq!(colors(doc), before);
+        for p in paragraphs(doc) {
+            assert_eq!(p.runs[0].format.size, Some(11.));
+            assert_ne!(&*p.runs[0].format.font, "Georgia");
+        }
+    }
+    assert!(!xml.contains("Georgia") && !xml.contains("w:sz"), "{xml}");
+    assert!(xml.contains("w:ins ") && xml.contains("0563C1"), "{xml}");
+}
+
+/// The place of a drop cap is not of its look. Its borders and shade are.
+#[test]
+fn a_frame_on_the_page_stays_and_borders_go() {
+    let body = r#"<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:pBdr><w:top w:val="single" w:sz="8" w:space="1" w:color="FF0000"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="FFFF00"/></w:pPr><w:r><w:t>D</w:t></w:r></w:p>"#.to_owned()
+        + &text("rop");
+    let mut edit = EditSession::open(&package(OWN, &body)).unwrap();
+    assert!(paragraphs(edit.document())[0].format.frame.is_some());
+    let report = key(&edit, "Report & notes");
+    edit.apply_style(range((0, 0), (0, 0)), &report).unwrap();
+    let (again, xml, _) = saved(&edit, "frame");
+    for doc in [edit.document(), again.document()] {
+        assert!(paragraphs(doc)[0].format.frame.is_none());
+    }
+    assert!(xml.contains(r#"<w:framePr w:dropCap="drop""#), "{xml}");
+    assert!(!xml.contains("w:pBdr") && !xml.contains("w:shd"), "{xml}");
+}
+
+#[test]
+fn clearing_takes_what_is_not_on_the_page_too() {
+    let body = r#"<w:p><w:r><w:rPr><w:b/><w:outline/><w:shadow/><w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:em w:val="dot"/></w:rPr><w:t>one</w:t></w:r><w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>two</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&package(OWN, body)).unwrap();
+    edit.clear_formatting(range((0, 0), (0, 0))).unwrap();
+    // A second time there is nothing to take away.
+    let revision = edit.revision();
+    edit.clear_formatting(range((0, 0), (0, 0))).unwrap();
+    assert_eq!(edit.revision(), revision);
+    let (again, xml, _) = saved(&edit, "unseen");
+    for gone in ["<w:b/>", "w:outline", "w:shadow", "w:bdr", "<w:em "] {
+        assert!(!xml.contains(gone), "{gone} in {xml}");
+    }
+    let hidden = paragraphs(again.document())[0].runs.iter();
+    let hidden: Vec<_> = hidden.map(|r| r.format.hidden).collect();
+    assert_eq!(hidden, [false, true], "{xml}");
+}
+
+#[test]
+fn the_same_style_again_is_nothing_to_undo() {
+    let mut edit = EditSession::open(&package(OWN, &text("one"))).unwrap();
+    let plain = key(&edit, "Normal");
+    edit.apply_style(range((0, 0), (0, 0)), &plain).unwrap();
+    assert!(!edit.can_undo() && !edit.is_dirty());
+    for name in ["Report & notes", "heading 1", "Title"] {
+        let key = key(&edit, name);
+        edit.apply_style(range((0, 0), (0, 0)), &key).unwrap();
+        let revision = edit.revision();
+        edit.apply_style(range((0, 0), (0, 0)), &key).unwrap();
+        assert_eq!(edit.revision(), revision, "{name}");
+        // And in the file that was saved.
+        let (mut again, ..) = saved(&edit, "same");
+        let key = self::key(&again, name);
+        again.apply_style(range((0, 0), (0, 0)), &key).unwrap();
+        assert!(!again.can_undo(), "{name}");
+    }
+}
+
+/// As in Word, the cells of a table between the ends of the selection too.
+#[test]
+fn a_selection_across_a_table_styles_its_cells() {
+    let cell = |words: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>{}</w:tc>"#,
+            text(words)
+        )
+    };
+    let table = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
+        cell("left"),
+        cell("right")
+    );
+    let body = text("one") + &table + &text("two");
+    let mut edit = EditSession::open(&package(OWN, &body)).unwrap();
+    let before = format!("{:?}", edit.document().blocks);
+    let all = |doc: &Document| -> Vec<Paragraph> {
+        let blocks = doc.blocks.iter().flat_map(|block| match block {
+            Block::Paragraph(p) => vec![(**p).clone()],
+            Block::Table(rows) => {
+                let cells = rows.iter().flatten();
+                cells.flat_map(|c| c.paragraphs.clone()).collect()
+            }
+            _ => vec![],
+        });
+        blocks.collect()
+    };
+    let report = key(&edit, "Report & notes");
+    edit.apply_style(range((0, 0), (2, 3)), &report).unwrap();
+    let word = key(&edit, "Key word");
+    edit.apply_style(range((0, 1), (2, 1)), &word).unwrap();
+    let (again, xml, _) = saved(&edit, "across");
+    assert_eq!(xml.matches(r#"w:val="Rapport""#).count(), 4, "{xml}");
+    for doc in [edit.document(), again.document()] {
+        let all = all(doc);
+        assert_eq!(all.len(), 4);
+        assert!(all.iter().all(|p| &*p.format.style_id == "Rapport"));
+        assert!(all[1..3].iter().all(|p| p.runs[0].format.bold));
+        assert!(!all[0].runs[0].format.bold && all[0].runs[1].format.bold);
+    }
+    assert!(edit.undo() && edit.undo());
+    assert_eq!(format!("{:?}", edit.document().blocks), before);
+}
+
+/// Only a heading stays with the next paragraph without saying so.
+#[test]
+fn a_style_with_an_outline_level_says_itself_what_it_keeps() {
+    let chapter = r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Chapter"><w:name w:val="Chapter"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>"#;
+    let mut edit = EditSession::open(&package(&(OWN.to_owned() + chapter), &text("one"))).unwrap();
+    let chapter = key(&edit, "Chapter");
+    edit.apply_style(range((0, 0), (0, 0)), &chapter).unwrap();
+    let (again, xml, _) = saved(&edit, "outline");
+    assert!(!xml.contains("w:keepNext"), "{xml}");
+    for doc in [edit.document(), again.document()] {
+        assert!(!paragraphs(doc)[0].format.keep);
+    }
 }

@@ -193,7 +193,8 @@ fn sample(name: &str, look: &Format, arabic: bool) -> Option<Page> {
         let laid = |top: f32| {
             let section = Section {
                 width,
-                height,
+                // The engine takes no page as low as the strip.
+                height: height + top + 72.,
                 margins: [top, 0., 0., 0.],
                 ..Default::default()
             };
@@ -221,7 +222,11 @@ fn sample(name: &str, look: &Format, arabic: bool) -> Option<Page> {
         // In the middle of the strip.
         let room = height - lines.first()?.bounds.h;
         let mut pages = laid((room / 2. - 0.5).max(0.)).ok()?;
-        return (!pages.is_empty()).then(|| pages.swap_remove(0));
+        let page = (!pages.is_empty()).then(|| pages.swap_remove(0));
+        return page.map(|mut page| {
+            page.height = height;
+            page
+        });
     }
     None
 }
@@ -295,7 +300,8 @@ impl EditorController {
         let mut found: Vec<(usize, Entry)> = styles
             .list()?
             .into_iter()
-            .filter(|style| !style.hidden || used.contains(&style.id))
+            // A search finds those too that the file does not want to offer.
+            .filter(|style| !style.hidden || !wanted.is_empty() || used.contains(&style.id))
             .filter_map(|style| {
                 // Both languages find it, and the name in the file.
                 let name = called(&style.name, arabic);
@@ -362,9 +368,19 @@ impl EditorController {
             here.extend(self.paragraph().map(|p| Self::style_of(styles, &p.format)))
         } else {
             let blocks = self.edit.document().blocks.iter();
+            let blocks = blocks.take(end.block + 1).skip(start.block);
+            let paragraphs = blocks.flat_map(|block| {
+                let (one, rows) = match block {
+                    Block::Paragraph(p) => (Some(&**p), None),
+                    Block::Table(rows) => (None, Some(rows)),
+                    Block::Break => (None, None),
+                };
+                let cells = rows.into_iter().flatten().flatten();
+                one.into_iter()
+                    .chain(cells.flat_map(|cell| &cell.paragraphs))
+            });
             let mut last: Option<&Format> = None;
-            for block in blocks.take(end.block + 1).skip(start.block) {
-                let Block::Paragraph(p) = block else { continue };
+            for p in paragraphs {
                 // Most are like the one before.
                 let same = last.is_some_and(|f| {
                     f.style_id == p.format.style_id && f.heading == p.format.heading

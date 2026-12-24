@@ -756,6 +756,8 @@ impl<'a> TableStyle<'a> {
         }
     }
 }
+/// How much reading a document may take.
+const MOST_WORK: usize = 20_000_000;
 #[derive(Default)]
 struct Reader<'a> {
     table_styles: HashMap<&'a str, Arc<TableStyle<'a>>>,
@@ -835,7 +837,7 @@ pub(crate) struct TraceUnit {
 impl<'a> Reader<'a> {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.work += n;
-        if self.work > 20_000_000 {
+        if self.work > MOST_WORK {
             Err("document work limit")
         } else {
             Ok(())
@@ -1624,6 +1626,36 @@ impl<'a> Reader<'a> {
         // One absurd label costs its own marker, not the document.
         self.charge(label.len())?;
         Ok(label)
+    }
+    /// The lists that styles number their paragraphs in. A paragraph can get
+    /// such a style, also when none of the file has it.
+    fn style_lists(&mut self) -> crate::write::Lists {
+        // Both are only an aid: a file that asks for more opens without them.
+        const WORK: usize = 5_000_000;
+        const BYTES: usize = 8 << 20;
+        let own = |s: &Node<'a>| child(child(*s, "pPr")?, "numPr");
+        let ids = self.styles.values().filter_map(own);
+        let mut ids: Vec<&'a str> = ids.map(|n| value(n, "numId")).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let work = std::mem::replace(&mut self.work, MOST_WORK - WORK);
+        let (mut lists, mut bytes) = (crate::write::Lists::new(), 0);
+        for id in ids {
+            let Some(num) = self.numbering.get(id) else {
+                continue;
+            };
+            let base = self.abstracts.get(value(*num, "abstractNumId"));
+            bytes += num.range().len() + base.map_or(0, |n| n.range().len());
+            if bytes > BYTES {
+                break;
+            }
+            let Ok(style) = self.list_style(id) else {
+                break;
+            };
+            lists.insert(id.into(), style);
+        }
+        self.work = work;
+        lists
     }
     /// The levels of a DOCX list, read once and kept: editors label markers again
     /// from them, and the writer saves them.
@@ -2771,7 +2803,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .iter()
             .position(|tree| tag(tree.root_element()) == "styles");
         let text = own.map(|i| String::from_utf8_lossy(&extra_bytes[i]));
-        let styles = styles::Styles::of(&reader, text.as_deref().unwrap_or_default());
+        let styles = styles::Styles::of(&mut reader, text.as_deref().unwrap_or_default());
         reader.doc.styles = Some(Arc::new(styles));
         // Picture bullets keep their pictures, which the numbering part's own
         // relationships name.

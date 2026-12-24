@@ -193,6 +193,9 @@ pub struct Format {
     /// The paragraph, or this text, was given a style here. A save writes the
     /// style, and what is different from it.
     pub restyled: bool,
+    /// The look of this text was taken away here. A save leaves out what the
+    /// app does not show of it too, such as its border.
+    pub cleared: bool,
 }
 
 /// The space between two paragraphs of which one asks for space after it and

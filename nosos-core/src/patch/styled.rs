@@ -25,6 +25,10 @@ const DIRECT: [&str; 17] = [
     "textAlignment",
     "outlineLvl",
 ];
+/// What text can say of its look that is not on the page.
+const UNSEEN: [&str; 9] = [
+    "outline", "shadow", "emboss", "imprint", "w", "kern", "effect", "bdr", "em",
+];
 /// The attributes that name the fonts of each script.
 const FONTS: [[&str; 2]; 3] = [
     ["ascii", "asciiTheme"],
@@ -44,6 +48,14 @@ impl<'a> Saver<'a> {
         }
     }
 
+    /// Where the file has a list: one that only a style names is with those.
+    pub(super) fn lists_of_file(&self, list: &str) -> &'a crate::write::Lists {
+        match &self.read.styles {
+            Some(styles) if !self.read.lists.contains_key(list) => styles.lists(),
+            _ => &self.read.lists,
+        }
+    }
+
     /// What the style that a paragraph was given says, if it was given one.
     pub(super) fn goal(&self, id: u32, want: Option<&Format>) -> Result<Option<Rc<Format>>> {
         let Some(want) = want.filter(|f| f.restyled) else {
@@ -57,7 +69,8 @@ impl<'a> Saver<'a> {
             id => self.base(id).under.as_deref(),
         };
         let mut goal = self.sheet.borrow_mut().look(under, &style)?;
-        list_indents(&mut goal, &self.read.lists);
+        let lists = self.lists_of_file(&goal.list);
+        list_indents(&mut goal, lists);
         Ok(Some(Rc::new(goal)))
     }
 
@@ -166,6 +179,9 @@ impl<'a> Saver<'a> {
             })
         }
         self.use_style(&style);
+        if want.cleared {
+            ops.extend(UNSEEN.map(Op::Remove))
+        }
         let mut now = have.clone();
         for part in &PARTS_OF_LOOK {
             if part.tag == "rFonts" && want.symbol.is_some() {

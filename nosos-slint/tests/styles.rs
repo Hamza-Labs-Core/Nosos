@@ -21,6 +21,7 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
+    io::{Cursor, Read, Write},
     ops::ControlFlow,
     rc::Rc,
 };
@@ -248,5 +249,43 @@ fn an_item_and_a_cell_take_a_style_at_the_caret() {
     assert_eq!(ui.get_state().style_name, "Normal");
     send(&ui, "style", "+nothing");
     assert_eq!(ui.get_notice(), "This style is not in the document.");
+    ui.hide().unwrap();
+}
+
+/// Word hides the headings that are not in use yet. They are in the list all
+/// the same, and a search finds what else a file hides.
+#[test]
+fn hidden_styles_are_found_and_headings_are_always_there() {
+    let mut new = EditSession::new_blank(false);
+    new.insert_text(DocPos::new(0, 0), "one", None, false)
+        .unwrap();
+    let bytes = write_docx(new.document()).unwrap();
+    let mut old = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
+    for i in 0..old.len() {
+        let mut file = old.by_index(i).unwrap();
+        let mut xml = String::new();
+        file.read_to_string(&mut xml).unwrap();
+        if file.name() == "word/styles.xml" {
+            let name = r#"<w:name w:val="heading 2"/>"#;
+            assert!(xml.contains(name), "{xml}");
+            let hides = format!("{name}<w:semiHidden/><w:unhideWhenUsed/>");
+            xml = xml.replace(name, &hides).replace("</w:styles>", r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Old"><w:name w:val="Old style"/><w:semiHidden/></w:style></w:styles>"#);
+        }
+        out.start_file(file.name(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(xml.as_bytes()).unwrap()
+    }
+    let bytes = out.finish().unwrap().into_inner();
+    let (ui, _editor) = show(EditSession::open(&bytes).unwrap(), false);
+    send(&ui, "styles", "");
+    let all = names(&ui);
+    assert!(all.iter().any(|n| n == "Heading 2"), "{all:?}");
+    assert!(!all.iter().any(|n| n == "Old style"), "{all:?}");
+    for (query, name) in [("heading 2", "Heading 2"), ("old", "Old style")] {
+        ui.set_style_query(query.into());
+        ui.invoke_command("styles-show".into(), "".into());
+        assert!(names(&ui).iter().any(|n| n == name), "{:?}", names(&ui));
+    }
     ui.hide().unwrap();
 }

@@ -2,7 +2,7 @@
 //! Giving paragraphs and text a style of the document, and taking away what
 //! they say beside it.
 use super::*;
-use crate::{parse::styles::Open, write::Lists, StyleKind, Styles};
+use crate::{parse::styles::Open, patch::same_paragraph_format, write::Lists, StyleKind, Styles};
 use std::ops::Range;
 
 /// What a style works on: a mark of a list, an object and a note have a look
@@ -99,7 +99,19 @@ impl EditSession {
         )
     }
 
-    /// Change paragraphs that have a mark of their list again afterwards.
+    /// The lists that paragraphs can be in, also by their style alone.
+    fn all_lists(&self, styles: &Styles) -> Lists {
+        let mut all = self.doc.lists.clone();
+        for (id, list) in styles.lists() {
+            if !all.contains_key(id) {
+                all.insert(id.clone(), list.clone());
+            }
+        }
+        all
+    }
+
+    /// Change paragraphs, those in the cells of tables too, that have a mark of
+    /// their list again afterwards. Nothing is to undo when none looks new.
     fn restyle(
         &mut self,
         styles: Arc<Styles>,
@@ -108,40 +120,58 @@ impl EditSession {
     ) -> Result<()> {
         let mut new = self.doc.blocks[blocks.clone()].to_vec();
         let mut lists: Vec<Arc<str>> = vec![];
-        let known = &self.doc.lists;
+        let known = &self.all_lists(&styles);
         styles.open(|open| {
-            for (i, block) in new.iter_mut().enumerate() {
-                let Block::Paragraph(para) = block else {
-                    continue;
-                };
+            let mut one = |at: usize, para: &mut Paragraph| -> Result<()> {
                 let was = para.format.list.clone();
-                change(open, blocks.start + i, para, known)?;
+                change(open, at, para, known)?;
                 if para.format.list == was && marker_len(para) == 0 {
-                    continue;
+                    return Ok(());
                 }
                 // The mark is that of the new list, and looks like the text.
                 let marker = marker_len(para);
                 cut_graphics(para, 0..marker, 0);
                 para.runs.retain(|r| !r.format.generated_marker);
                 lists.extend([was, para.format.list.clone()]);
-                if !matches!(&*para.format.list, "" | "0") {
-                    let level = known.get(&para.format.list);
-                    let level = level.map(|s| &s.levels[para.format.level.min(8)]);
-                    let mark = Run {
-                        text: String::new(),
-                        format: mark::mark_format(&para.format, level),
-                        picture: None,
-                    };
+                if let Some(mark) = new_mark(&para.format, known) {
                     para.runs.insert(0, mark)
+                }
+                Ok(())
+            };
+            for (i, block) in new.iter_mut().enumerate() {
+                match block {
+                    Block::Paragraph(para) => one(blocks.start + i, para)?,
+                    Block::Table(rows) => {
+                        let cells = rows.iter_mut().flatten();
+                        for para in cells.flat_map(|c| &mut c.paragraphs) {
+                            // All of a table is selected with the text around it.
+                            one(usize::MAX, para)?
+                        }
+                    }
+                    Block::Break => {}
                 }
             }
             Ok(())
         })?;
+        let old = self.doc.blocks[blocks.clone()].iter();
+        if old.zip(&new).all(|(old, new)| same_block(old, new)) {
+            return Ok(());
+        }
+        let mut needed: Vec<_> = lists
+            .iter()
+            .filter_map(|l| known.get_key_value(l))
+            .collect();
+        needed.retain(|(id, _)| !self.doc.lists.contains_key(*id));
+        let needed: Lists = needed
+            .into_iter()
+            .map(|(i, l)| (i.clone(), l.clone()))
+            .collect();
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         let old_blocks = self.doc.blocks[blocks.clone()].to_vec();
         self.break_typing_coalesce();
         let doc = self.doc_mut();
         doc.styles = Some(styles);
+        doc.lists.extend(needed);
         for (block, new) in doc.blocks[blocks.clone()].iter_mut().zip(new) {
             *block = new
         }
@@ -151,12 +181,20 @@ impl EditSession {
         let mut markers = vec![];
         if !lists.is_empty() {
             markers = relabel_list_markers(doc, &lists, blocks.clone());
+            let shift = |para: &mut Paragraph| {
+                if lists.contains(&para.format.list) {
+                    let marker = marker_len(para);
+                    shift_graphics(para, 0, marker)
+                }
+            };
             for block in &mut doc.blocks[blocks.clone()] {
-                if let Block::Paragraph(para) = block {
-                    if lists.contains(&para.format.list) {
-                        let marker = marker_len(para);
-                        shift_graphics(para, 0, marker)
+                match block {
+                    Block::Paragraph(para) => shift(para),
+                    Block::Table(rows) => {
+                        let cells = rows.iter_mut().flatten();
+                        cells.flat_map(|c| &mut c.paragraphs).for_each(shift)
                     }
+                    Block::Break => {}
                 }
             }
         }
@@ -184,7 +222,8 @@ impl EditSession {
         if format.style_id.is_empty() || listed && !format.restyled {
             return None;
         }
-        let next = self.styles().open(|open| {
+        let styles = self.styles();
+        let next = styles.open(|open| {
             let Some(id) = open.next(&format.style_id) else {
                 return Ok(None);
             };
@@ -192,10 +231,22 @@ impl EditSession {
                 format: format.clone(),
                 runs: vec![],
             };
-            open.restyle(&mut para, &id, &self.doc.lists)?;
+            open.restyle(&mut para, &id, &self.all_lists(&styles))?;
             Ok(Some(para.format))
         });
         next.ok().flatten()
+    }
+
+    /// The same, with its mark where that style numbers its paragraphs.
+    pub(super) fn start_style(&mut self, format: &Format) -> Option<(Format, Option<Run>)> {
+        let next = self.next_style(format)?;
+        if !self.doc.lists.contains_key(&next.list) {
+            if let Some(list) = self.styles().lists().get(&next.list) {
+                self.doc_mut().lists.insert(next.list.clone(), list.clone());
+            }
+        }
+        let mark = new_mark(&next, &self.doc.lists);
+        Some((next, mark))
     }
 
     /// How text typed at `offset` of a paragraph looks in a character style,
@@ -214,6 +265,58 @@ impl EditSession {
         self.doc_mut().styles = Some(styles);
         Ok(format)
     }
+}
+
+/// The mark of a paragraph of a list, which has yet to get its number.
+fn new_mark(f: &Format, lists: &Lists) -> Option<Run> {
+    if matches!(&*f.list, "" | "0") {
+        return None;
+    }
+    let level = lists.get(&f.list).map(|s| &s.levels[f.level.min(8)]);
+    Some(Run {
+        text: String::new(),
+        format: mark::mark_format(f, level),
+        picture: None,
+    })
+}
+
+fn same_block(a: &Block, b: &Block) -> bool {
+    match (a, b) {
+        (Block::Paragraph(a), Block::Paragraph(b)) => same_look(a, b),
+        (Block::Table(a), Block::Table(b)) => {
+            let a = a.iter().flatten().flat_map(|c| &c.paragraphs);
+            let b = b.iter().flatten().flat_map(|c| &c.paragraphs);
+            a.zip(b).all(|(a, b)| same_look(a, b))
+        }
+        _ => true,
+    }
+}
+/// Whether a paragraph has the style and the look that it had. The number of
+/// an item may still be missing.
+fn same_look(a: &Paragraph, b: &Paragraph) -> bool {
+    let as_before = |a: &Format, b: &Format| Format {
+        restyled: a.restyled,
+        ..b.clone()
+    };
+    let (f, g) = (&a.format, &as_before(&a.format, &b.format));
+    let tabs = |f: &Format| format!("{:?}", f.tab_stops);
+    let text = |p: &Paragraph| {
+        let own = p.runs.iter().filter(|r| !r.format.generated_marker);
+        own.cloned().collect::<Vec<_>>()
+    };
+    let (own, new) = (text(a), text(b));
+    same_paragraph_format(f, g)
+        && f.style_id == g.style_id
+        && f.frame == g.frame
+        && f.contextual_spacing == g.contextual_spacing
+        && f.hyphenate == g.hyphenate
+        && tabs(f) == tabs(g)
+        && own.len() == new.len()
+        && own.iter().zip(&new).all(|(a, b)| {
+            a.text == b.text
+                && a.format.char_style == b.format.char_style
+                && formats_match(&a.format, &as_before(&a.format, &b.format))
+        })
 }
 
 /// The part of a paragraph that is between two places.

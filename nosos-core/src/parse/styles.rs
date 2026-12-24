@@ -157,14 +157,17 @@ pub struct Styles {
     /// Styles that were chosen here and are not in the file: the id of each
     /// and its element.
     added: Vec<(Arc<str>, Arc<str>)>,
+    /// The lists that the styles number their paragraphs in.
+    lists: Arc<Lists>,
     /// The names of the styles by their ids, once asked for.
     names: OnceLock<HashMap<Arc<str>, Arc<str>>>,
 }
 
 impl Styles {
     /// The styles `reader` has read, from the part `xml`.
-    pub(super) fn of(reader: &Reader<'_>, xml: &str) -> Self {
+    pub(super) fn of(reader: &mut Reader<'_>, xml: &str) -> Self {
         Self {
+            lists: Arc::new(reader.style_lists()),
             xml: xml.into(),
             theme: reader.theme.clone(),
             default: reader.default.clone(),
@@ -188,7 +191,7 @@ impl Styles {
             for n in tree.iter().flat_map(|t| t.descendants()) {
                 reader.metadata(n)
             }
-            let mut new = Self::of(&reader, &text);
+            let mut new = Self::of(&mut reader, &text);
             new.fresh = true;
             Arc::new(new)
         };
@@ -213,6 +216,10 @@ impl Styles {
     /// The style of paragraphs that name none. Empty when the file has none.
     pub fn plain(&self) -> &Arc<str> {
         &self.plain
+    }
+    /// The lists that paragraphs are in by their style alone.
+    pub(crate) fn lists(&self) -> &Lists {
+        &self.lists
     }
     /// Whether these are the styles of a new document.
     pub(crate) fn is_new(&self) -> bool {
@@ -252,11 +259,12 @@ impl Styles {
                     }
                 }?;
                 let known = usual().find(|u| u.name.eq_ignore_ascii_case(name));
+                let usual_place = known.map(|u| u.place);
                 let place = match num(value(n, "uiPriority")) {
                     _ if *id == *self.plain => 0,
                     Some(place) if place > 0. => place as u32,
                     // Those of the user stand before the headings.
-                    _ => known.map_or(5, |u| u.place),
+                    _ => usual_place.unwrap_or(5),
                 };
                 let style = Style {
                     key: format!("={id}").into(),
@@ -264,7 +272,8 @@ impl Styles {
                     name: if name.is_empty() { id } else { name }.into(),
                     kind,
                     look,
-                    hidden: is("hidden") || is("semiHidden"),
+                    // The usual ones are for every document.
+                    hidden: usual_place.is_none() && (is("hidden") || is("semiHidden")),
                 };
                 found.push((place, style))
             }
@@ -548,7 +557,10 @@ impl<'a> Open<'a> {
             .collect();
         let all: usize = own.iter().map(|i| letters(&p.runs[*i])).sum();
         for part in &PARTS_OF_LOOK {
-            let differs = |i: &&usize| !(part.same)(&p.runs[**i].format, &looks[**i]);
+            // Not the color of a link: that is not of the text.
+            let differs = |i: &&usize| {
+                part.is_of(&p.runs[**i]) && !(part.same)(&p.runs[**i].format, &looks[**i])
+            };
             let much: usize = own
                 .iter()
                 .filter(differs)
@@ -556,7 +568,9 @@ impl<'a> Open<'a> {
                 .sum();
             if much * 2 > all {
                 for i in &own {
-                    (part.take)(&mut p.runs[*i].format, &looks[*i])
+                    if part.is_of(&p.runs[*i]) {
+                        (part.take)(&mut p.runs[*i].format, &looks[*i])
+                    }
                 }
             }
         }
@@ -573,6 +587,7 @@ impl<'a> Open<'a> {
     /// says beside the style of its paragraph.
     pub(crate) fn restyle_text(&mut self, base: &Format, id: &str, f: &mut Format) -> Result<()> {
         let had = f.clone();
+        let clears = id.is_empty();
         // A link goes on looking like one.
         let link = had.link.is_some() && id.is_empty();
         let id = if link { &*had.char_style } else { id };
@@ -594,6 +609,7 @@ impl<'a> Open<'a> {
         }
         f.char_style = id.into();
         f.restyled = true;
+        f.cleared |= clears;
         Ok(())
     }
 
@@ -610,8 +626,9 @@ impl<'a> Open<'a> {
         // The direction is that of the words.
         f.bidi = had.bidi.or(new.bidi);
         list_indents(f, lists);
-        // A heading stays with the text under it.
-        f.keep |= (1..=6).contains(&f.heading);
+        // A heading stays with the text under it. Another style with a level in
+        // the outline says for itself whether it does.
+        f.keep |= (1..=6).contains(&self.reader.heading_level(&new.style_id));
         f.restyled = true
     }
 }
@@ -625,13 +642,11 @@ pub(crate) fn list_indents(f: &mut Format, lists: &Lists) {
     }
 }
 
-/// Text whose look is that of the paragraph or its own: links, tracked
-/// changes, objects and signs have one for another reason.
-pub(crate) fn own_look(r: &Run) -> bool {
+/// Text whose look is that of the paragraph or its own: objects and signs have
+/// one for another reason.
+fn own_look(r: &Run) -> bool {
     let f = &r.format;
     !f.generated_marker
-        && f.link.is_none()
-        && f.change.is_none()
         && f.object == 0
         && f.note.is_none()
         && f.symbol.is_none()
@@ -649,6 +664,14 @@ pub(crate) struct Part {
     pub tag: &'static str,
     pub same: fn(&Format, &Format) -> bool,
     pub take: fn(&mut Format, &Format),
+}
+impl Part {
+    /// Whether some text says this itself. Links and tracked changes have their
+    /// color and lines for another reason.
+    fn is_of(&self, r: &Run) -> bool {
+        let marked = r.format.link.is_some() || r.format.change.is_some();
+        !marked || !matches!(self.tag, "color" | "u" | "strike")
+    }
 }
 macro_rules! part {
     ($tag:literal, $field:ident) => {

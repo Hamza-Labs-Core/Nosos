@@ -1337,9 +1337,13 @@ impl EditSession {
             next_para_fmt.graphics = None;
             let styled = tail_runs
                 .is_empty()
-                .then(|| self.next_style(&next_para_fmt));
-            if let Some(styled) = styled.flatten() {
-                next_para_fmt = styled
+                .then(|| self.start_style(&next_para_fmt))
+                .flatten();
+            let is_styled = styled.is_some();
+            let mut styled_mark = None;
+            if let Some((styled, mark)) = styled {
+                next_para_fmt = styled;
+                styled_mark = mark
             } else if tail_runs.is_empty() && next_para_fmt.heading > 0 && !next_para_fmt.restyled {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
@@ -1444,7 +1448,11 @@ impl EditSession {
 
             // Each line pasted into a list is an item of it, as with Enter.
             let mark = first_runs.iter().find(|r| r.format.generated_marker);
-            let mark = mark.cloned();
+            let mark = if is_styled {
+                styled_mark
+            } else {
+                mark.cloned()
+            };
             let end_mark = match &self.doc.blocks[end.block] {
                 Block::Paragraph(para) if own_tail => {
                     para.runs.iter().find(|r| r.format.generated_marker)
@@ -1851,11 +1859,11 @@ impl EditSession {
             Block::Paragraph(p) => {
                 let marker = marker_len(p);
                 let rest = split_runs_at(p, clamped.offset.max(marker)).1;
-                rest.is_empty().then(|| self.next_style(&p.format))
+                rest.is_empty().then(|| p.format.clone())
             }
             _ => None,
         };
-        let styled = styled.flatten();
+        let styled = styled.and_then(|format| self.start_style(&format));
 
         let (new_para, list) = {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
@@ -1887,7 +1895,10 @@ impl EditSession {
                 para.format.graphics = (!left_g.is_empty()).then(|| Arc::from(left_g));
                 next_fmt.graphics = (!right_g.is_empty()).then(|| Arc::from(right_g));
             }
-            if let Some(styled) = styled {
+            let is_styled = styled.is_some();
+            let mut styled_mark = None;
+            if let Some((styled, mark)) = styled {
+                styled_mark = mark;
                 let graphics = next_fmt.graphics.take();
                 next_fmt = styled;
                 next_fmt.page_break = false;
@@ -1900,9 +1911,13 @@ impl EditSession {
             }
             let mut runs = coalesce_runs(right);
             // Enter in a list item starts the next item, numbered, as in Word.
-            let goes_on = marker > 0 && next_fmt.list == para.format.list;
-            let list = goes_on.then(|| para.format.list.clone());
-            if list.is_some() {
+            let goes_on = !is_styled && marker > 0 && next_fmt.list == para.format.list;
+            let mut list = goes_on.then(|| para.format.list.clone());
+            if let Some(mark) = styled_mark {
+                // The style that comes after numbers its paragraphs.
+                list = Some(next_fmt.list.clone());
+                runs.insert(0, mark)
+            } else if list.is_some() {
                 if let Some(first) = para.runs.iter().find(|r| r.format.generated_marker) {
                     let m_len = first.text.len();
                     if let Some(rg) = next_fmt.graphics.as_deref() {
@@ -3425,6 +3440,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.field == b.field
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
         && a.restyled == b.restyled
+        && a.cleared == b.cleared
         && (!a.restyled || a.char_style == b.char_style)
 }
 

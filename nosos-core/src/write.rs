@@ -1100,10 +1100,32 @@ pub(crate) fn legacy_nosos(parts: &crate::package::Parts) -> bool {
             .is_some_and(|b| b.as_ref() == root_relationships("").as_bytes())
         && parts
             .get("[Content_Types].xml")
-            .is_some_and(|b| b.as_ref() == content_types_xml("", "").as_bytes())
+            .is_some_and(|b| extends(b, &content_types_xml("", ""), &["Default", "Override"]))
         && parts
             .get("word/styles.xml")
-            .is_some_and(|b| b.as_ref() == styles_xml("").as_bytes())
+            .is_some_and(|b| extends(b, &styles_xml(""), &["style"]))
+}
+
+/// Whether `data` is `own` as it was written, or with some elements of these
+/// names added at its end, as a save adds them.
+fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
+    let (head, close) = own.split_at(own.rfind("</").unwrap_or(own.len()));
+    let data = std::str::from_utf8(data).ok();
+    let added = data.and_then(|d| d.strip_prefix(head)?.strip_suffix(close));
+    let (Some(data), Some(added)) = (data, added) else {
+        return false;
+    };
+    if added.is_empty() {
+        return true;
+    }
+    let read = |text: &str| -> Option<Vec<String>> {
+        let tree = roxmltree::Document::parse(text).ok()?;
+        let all = tree.root_element().children();
+        Some(all.map(|n| n.tag_name().name().to_owned()).collect())
+    };
+    let known = read(own).map_or(0, |all| all.len());
+    let all = read(data).unwrap_or_default();
+    all.len() > known && all[known..].iter().all(|n| names.contains(&&**n))
 }
 
 /// Serialize `doc` into an OOXML `.docx` ZIP package. A document read from one is
