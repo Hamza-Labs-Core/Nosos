@@ -523,7 +523,7 @@ fn paragraph_formatting_keeps_borders_and_styles() {
     );
     assert!(xml.contains(r#"<w:jc w:val="center"/><w:rPr>"#), "{xml}");
     assert!(
-        xml.contains(r#"w:before="120""#) && !xml.contains("beforeAutospacing"),
+        xml.contains(r#"w:before="120""#) && !xml.contains(r#"beforeAutospacing="1""#),
         "{xml}"
     );
     // The heading level of another paragraph uses the file's own style.

@@ -14,6 +14,7 @@ import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
+import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { Field } from "field.slint";
 
@@ -28,6 +29,8 @@ export struct EditorState {
     // Parts of what is selected are at different heights.
     raised-mixed: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
+    // The line spacing is in points, not a number of lines.
+    spacing-points: bool,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
     // The document is shown and not edited. The notice says why.
@@ -224,6 +227,7 @@ export component DocumentEditor inherits Rectangle {
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
     in-out property <PageForm> page-form <=> page-dialog.form;
+    in-out property <ParagraphForm> paragraph-form <=> paragraph-dialog.form;
     // The page and the point a link was asked for at, in points.
     callback link-at(int,float,float);
     callback about();
@@ -321,6 +325,7 @@ export component DocumentEditor inherits Rectangle {
     callback dismiss-update();
     in property <[bool]> installed;
     pure callback filter-commands([PaletteItem], string) -> [PaletteItem];
+    pure callback order-commands([PaletteItem], string) -> [PaletteItem];
     // Hover and press of the maximize button, from the Snap Layouts handler.
     in-out property <bool> maximize-hovered;
     in-out property <bool> maximize-pressed;
@@ -479,8 +484,8 @@ export component DocumentEditor inherits Rectangle {
             || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
-        // A field of the page setup that was refused keeps the keyboard.
-        if root.dialog != "page-setup" || name == "page-setup" { root.focus-dialog(); }
+        // A field that was refused keeps the keyboard.
+        if (root.dialog != "page-setup" && root.dialog != "paragraph") || name == root.dialog { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
@@ -495,6 +500,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
+        else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
     }
     // Opens the command palette (Alt+Q).
@@ -511,7 +517,8 @@ export component DocumentEditor inherits Rectangle {
             : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
-            : key == "ح" ? "p" : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
+            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" ? "r" : key == "ح" ? "p"
+            : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
@@ -538,10 +545,10 @@ export component DocumentEditor inherits Rectangle {
         { id: 16, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4" },
         { id: 17, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5" },
         { id: 18, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6" },
-        { id: 19, ar: "محاذاة إلى البداية", en: "Align start" },
-        { id: 20, ar: "توسيط", en: "Center" },
-        { id: 21, ar: "محاذاة إلى النهاية", en: "Align end" },
-        { id: 22, ar: "ضبط النص", en: "Justify" },
+        { id: 19, ar: "محاذاة إلى البداية", en: "Align start", keys: root.state.rtl ? "Ctrl+R" : "Ctrl+L" },
+        { id: 20, ar: "توسيط", en: "Center", keys: "Ctrl+E" },
+        { id: 21, ar: "محاذاة إلى النهاية", en: "Align end", keys: root.state.rtl ? "Ctrl+L" : "Ctrl+R" },
+        { id: 22, ar: "ضبط النص", en: "Justify", keys: "Ctrl+J" },
         { id: 23, ar: "اتجاه الفقرة: من اليمين إلى اليسار", en: "Paragraph direction: right to left" },
         { id: 24, ar: "اتجاه الفقرة: من اليسار إلى اليمين", en: "Paragraph direction: left to right" },
         { id: 25, ar: "قائمة نقطية", en: "Bulleted list" },
@@ -606,7 +613,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 84, ar: "رفع النص نقطة واحدة", en: "Raise text by 1 pt" },
         { id: 85, ar: "خفض النص نقطة واحدة", en: "Lower text by 1 pt" },
         { id: 86, ar: "إعادة النص إلى السطر", en: "Put text back on the line" },
-        { id: 87, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
+        { id: 87, ar: "إعدادات الفقرة…", en: "Paragraph settings…" },
+        { id: 88, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -697,6 +705,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "raise", value: "" },
         { id: "lower", value: "" },
         { id: "position", value: "0" },
+        { id: "paragraph", value: "" },
         { id: "print", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
@@ -724,6 +733,7 @@ export component DocumentEditor inherits Rectangle {
         command(i) => { root.dispatch(root.actions[i].id, root.actions[i].value); }
         launch(index) => { if !root.update-installing { root.launch(index); } }
         filter(items, query) => { return root.filter-commands(items, query); }
+        order(items, query) => { return root.order-commands(items, query); }
         save => { root.dispatch("save",""); }
         menu-closed => { root.focus-editor(); }
     }
@@ -1130,6 +1140,11 @@ export component DocumentEditor inherits Rectangle {
                             else if key == "n" { root.dispatch("new",""); }
                             else if key == "f" { root.dispatch("find",""); }
                             else if key == "h" { root.dispatch("replace-open",""); }
+                            // To the left or right of the page, whichever way the text runs.
+                            else if key == "l" && !shift { root.dispatch("to-left",""); }
+                            else if key == "r" && !shift { root.dispatch("to-right",""); }
+                            else if key == "e" && !shift { root.dispatch("center",""); }
+                            else if key == "j" && !shift { root.dispatch("justify",""); }
                             else if key == "p" { root.dispatch("print",""); }
                             else { return reject; }
                         }
@@ -1482,7 +1497,7 @@ export component DocumentEditor inherits Rectangle {
                             p: root.p; x: root.ar ? 14px : 125px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
                             choices: ["1","1.15","1.5","1.9","2","2.5"];
                             hint: root.ar ? "تباعد الأسطر" : "Line spacing";
-                            value: root.state.spacing + ""; picked(i,v) => { root.dispatch("spacing",v); }
+                            value: root.state.spacing + (!root.state.spacing-points ? "" : root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("spacing",v); }
                         }
                         Rectangle {
                             x: 14px; y: 117px; width: 215px; height: 30px; border-radius: 6px;
@@ -1514,6 +1529,11 @@ export component DocumentEditor inherits Rectangle {
                         }
                         for pos in [199,322,398]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
                         Caption { x: 14px; width: 215px; height: 17px; y: 213px; text: root.ar ? "الفقرة" : "Paragraph"; }
+                        IconButton {
+                            x: root.ar ? 14px : 229px - self.width; y: 221px - self.height / 2; enabled: !root.update-installing;
+                            icon: NososIcons.paragraph; text: root.ar ? "إعدادات الفقرة" : "Paragraph settings";
+                            clicked => { root.dispatch("paragraph",""); }
+                        }
                         Rectangle {
                             x: 14px; y: 240px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
@@ -1638,7 +1658,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "symbols"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1766,6 +1786,19 @@ export component DocumentEditor inherits Rectangle {
             paper(row) => { root.command("page-paper", row + ""); }
             turn(wide) => { root.command("page-turn", wide ? "wide" : "tall"); }
             save => { root.dispatch("page-setup-save",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "paragraph"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        paragraph-dialog := ParagraphDialog {
+            x: (parent.width - self.width)/2; y: max(8px, (parent.height - self.height)/2);
+            open: root.dialog == "paragraph" && !root.update-installing;
+            notice: root.notice;
+            rule(i) => { root.command("paragraph-rule", i + ""); }
+            save => { root.dispatch("paragraph-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

@@ -778,6 +778,41 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             );
             ui.invoke_dispatch("cancel".into(), "".into());
         }
+        // The settings of a paragraph of the text.
+        ui.invoke_dispatch("block".into(), "0".into());
+        ui.invoke_dispatch("paragraph".into(), "".into());
+        assert_eq!(ui.get_dialog(), "paragraph", "{}", ui.get_notice());
+        let label = if lang == "ar" {
+            "بالضبط"
+        } else {
+            "Exactly"
+        };
+        let (x, y) = find(ui.window(), label).unwrap();
+        let position = LogicalPosition::new(x, y);
+        let button = slint::platform::PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerPressed { position, button },
+            WindowEvent::PointerReleased { position, button },
+        ] {
+            ui.window().dispatch_event(event)
+        }
+        assert_eq!(ui.get_paragraph_form().rule, 2);
+        let mut form = ui.get_paragraph_form();
+        (form.before, form.after) = ("12".into(), "6".into());
+        (form.next, form.together) = (1, 2);
+        ui.set_paragraph_form(form);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-paragraph-{lang}-{theme}.png")),
+            );
+        }
+        ui.invoke_dispatch("cancel".into(), "".into());
         // The footer open on the page with its number, and the page setup.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

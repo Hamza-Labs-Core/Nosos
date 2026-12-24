@@ -127,15 +127,18 @@ export component MarginBar inherits Rectangle {
     }
 }
 
-component Label inherits Text {
+export component Label inherits Text {
     color: Tokens.ink-body; font-size: 12px; font-weight: 500;
     vertical-alignment: center; horizontal-alignment: Tokens.rtl ? right : left;
 }
 
-// A length in centimeters, under its name.
-component Length inherits Rectangle {
+// A length in centimeters, or in another unit, under its name.
+export component Length inherits Rectangle {
     in-out property <string> value <=> input.text;
     in property <string> label;
+    in property <string> unit: Tokens.rtl ? "سم" : "cm";
+    in property <string> unit-name: Tokens.rtl ? "بالسنتيمتر" : "in centimeters";
+    private property <length> unit-width: max(20px, unit-text.preferred-width);
     in property <bool> enabled;
     callback edited();
     callback accepted();
@@ -147,11 +150,11 @@ component Length inherits Rectangle {
         y: 20px; height: 32px; border-radius: 6px; border-width: 1px; background: Tokens.base;
         border-color: input.has-focus ? Tokens.accent : Tokens.border-control;
         input := Field {
-            x: Tokens.rtl ? 30px : 9px; width: parent.width - 39px; enabled: root.enabled;
+            x: Tokens.rtl ? 10px + root.unit-width : 9px; width: parent.width - 19px - root.unit-width; enabled: root.enabled;
             color: Tokens.ink; font-size: 12.5px; single-line: true; vertical-alignment: center;
             horizontal-alignment: Tokens.rtl ? right : left;
             accessible-role: text-input;
-            accessible-label: root.label + (Tokens.rtl ? "، بالسنتيمتر" : ", in centimeters");
+            accessible-label: root.label + (root.unit-name == "" ? "" : (Tokens.rtl ? "، " : ", ") + root.unit-name);
             edited => { root.edited(); }
             accepted => { root.accepted(); }
             key-pressed(e) => {
@@ -159,15 +162,15 @@ component Length inherits Rectangle {
                 return reject;
             }
         }
-        Text {
-            x: Tokens.rtl ? 8px : parent.width - 28px; width: 20px; text: Tokens.rtl ? "سم" : "cm";
+        unit-text := Text {
+            x: Tokens.rtl ? 8px : parent.width - 8px - self.width; width: root.unit-width; text: root.unit;
             font-size: 11.5px; color: Tokens.ink-body; vertical-alignment: center; accessible-role: none;
         }
     }
 }
 
 // One of a few choices, of which one holds.
-component Choice inherits Rectangle {
+export component Choice inherits Rectangle {
     in property <string> label;
     in property <bool> chosen;
     in property <bool> enabled;

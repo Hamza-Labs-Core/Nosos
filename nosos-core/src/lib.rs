@@ -96,6 +96,8 @@ pub struct Format {
     pub align: Arc<str>,
     pub heading: u8,
     pub keep: bool,
+    /// All lines of the paragraph are on one page (`w:keepLines`).
+    pub keep_lines: bool,
     pub page_break: bool,
     pub break_after: bool,
     pub hyphenate: bool,

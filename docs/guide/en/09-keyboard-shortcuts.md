@@ -38,6 +38,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+Shift+A</kbd> | All capitals |
 | <kbd>Ctrl+Shift+K</kbd> | Small capitals |
 | <kbd>Ctrl+K</kbd> | Add or change a link |
+| <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd>, <kbd>Ctrl+R</kbd> | Align to the left, center, align to the right |
+| <kbd>Ctrl+J</kbd> | Justify |
 | <kbd>Alt+X</kbd> | Turn the code before the caret into its character, or the character into its code |
 
 ## Files
