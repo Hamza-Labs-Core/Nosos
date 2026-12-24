@@ -288,7 +288,7 @@ impl EditorController {
     }
 
     /// Which fonts of the document this computer does not have, in words.
-    fn missing_fonts(&self, arabic: bool) -> String {
+    pub(super) fn missing_fonts(&self, arabic: bool) -> String {
         let named = self.body().document().fonts();
         let mut missing: Vec<&str> = named
             .iter()
