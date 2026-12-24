@@ -23,6 +23,10 @@ export struct EditorState {
     w: float, h: float, x: float, y: float, caret-height: float,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
+    // How far the text is above the line, or below 0 under it, in points.
+    raised: float,
+    // Parts of what is selected are at different heights.
+    raised-mixed: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
     protection: string,
@@ -327,6 +331,18 @@ export component DocumentEditor inherits Rectangle {
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
+    pure function position-label(points: float) -> string {
+        if points == 0 { return root.ar ? "على السطر" : "On the line"; }
+        let far = abs(points);
+        if root.ar {
+            return (points > 0 ? "مرفوع " : "مخفوض ") + (
+                far == 1 ? "نقطة واحدة" :
+                far == 2 ? "نقطتين" :
+                (far >= 3 && far <= 10 && far == round(far)) ? (far + " نقاط") :
+                (far + " نقطة"));
+        }
+        return (points > 0 ? "Raised " : "Lowered ") + far + " pt";
+    }
     pure function status-bar-text(page: int, pages: int, words: int, ar: bool) -> string {
         if ar {
             return "الصفحة " + (page + 1) + " من " + pages + " · " + (
@@ -579,6 +595,9 @@ export component DocumentEditor inherits Rectangle {
         { id: 81, ar: "نهاية المستند", en: "End of the document", keys: "Ctrl+End" },
         { id: 82, ar: "إدراج رمز…", en: "Insert a symbol…" },
         { id: 83, ar: "محرف من رمزه الرقمي، أو العكس", en: "Character from its code, or the code", keys: "Alt+X" },
+        { id: 84, ar: "رفع النص نقطة واحدة", en: "Raise text by 1 pt" },
+        { id: 85, ar: "خفض النص نقطة واحدة", en: "Lower text by 1 pt" },
+        { id: 86, ar: "إعادة النص إلى السطر", en: "Put text back on the line" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -666,6 +685,9 @@ export component DocumentEditor inherits Rectangle {
         { id: "document-end", value: "" },
         { id: "symbols", value: "" },
         { id: "symbol-code", value: "" },
+        { id: "raise", value: "" },
+        { id: "lower", value: "" },
+        { id: "position", value: "0" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1416,11 +1438,11 @@ export component DocumentEditor inherits Rectangle {
                 x: root.ar ? 0px : parent.width - self.width; width: 244px;
                 Rectangle { x: root.ar ? 243px : 0px; width: 1px; background: root.p.outer; }
                 ScrollView {
-                    content-height: max(self.height, 364px);
+                    content-height: max(self.height, 402px);
                     content-width: self.width;
                     Rectangle {
                         x: root.ar ? 0px : 1px; y: 0px;
-                        width: 243px; height: max(workspace.height, 364px); background: root.p.page;
+                        width: 243px; height: max(workspace.height, 402px); background: root.p.page;
                         Caption { x: 14px; width: 215px; height: 17px; y: 13px; text: root.ar ? "الخط" : "Typography"; }
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
@@ -1460,10 +1482,21 @@ export component DocumentEditor inherits Rectangle {
                                 clicked => { root.dispatch(look.id,""); }
                             }
                         }
-                        for pos in [161,284,360]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
-                        Caption { x: 14px; width: 215px; height: 17px; y: 175px; text: root.ar ? "الفقرة" : "Paragraph"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 155px; width: 215px; height: 30px; rtl: root.ar;
+                            private property <[float]> points: [10,6,3,1,0,-1,-3,-6,-10];
+                            choices: [
+                                root.position-label(10), root.position-label(6), root.position-label(3), root.position-label(1), root.position-label(0),
+                                root.position-label(-1), root.position-label(-3), root.position-label(-6), root.position-label(-10)
+                            ];
+                            hint: root.ar ? "موضع النص من السطر" : "Text position";
+                            value: root.state.raised-mixed ? "—" : root.position-label(root.state.raised); picked(i,v) => { root.dispatch("position",self.points[i]); }
+                        }
+                        for pos in [199,322,398]: Rectangle { y: pos * 1px; height: 1px; background: root.p.divider; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 213px; text: root.ar ? "الفقرة" : "Paragraph"; }
                         Rectangle {
-                            x: 14px; y: 202px; width: 215px; height: 30px; border-radius: 6px;
+                            x: 14px; y: 240px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
                             for lang[i] in [0,1]: IconButton {
                                 enabled: !root.update-installing;
@@ -1475,7 +1508,7 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                         Rectangle {
-                            x: 14px; y: 240px; width: 215px; height: 30px; border-radius: 6px;
+                            x: 14px; y: 278px; width: 215px; height: 30px; border-radius: 6px;
                             border-width: 1px; border-color: root.p.divider; background: root.p.subtle;
                             for align[i] in [
                                 {id:"start",icon:root.state.rtl ? {path:FormatIcons.align-start.mirrored} : FormatIcons.align-start},
@@ -1491,12 +1524,12 @@ export component DocumentEditor inherits Rectangle {
                                 clicked => { root.dispatch(align.id,""); }
                             }
                         }
-                        Caption { x: 14px; width: 215px; height: 17px; y: 298px; text: root.ar ? "لون النص" : "Ink"; }
+                        Caption { x: 14px; width: 215px; height: 17px; y: 336px; text: root.ar ? "لون النص" : "Ink"; }
                         for swatch[i] in [
                             {hex:"080808",ink:#080808},{hex:"555555",ink:#555555},{hex:"2686eb",ink:#2686eb},
                             {hex:"7058e8",ink:#7058e8},{hex:"3f8f52",ink:#3f8f52}
                         ]: Rectangle {
-                            x: root.ar ? 205px - i * 28px : 11px + i * 28px; y: 322px;
+                            x: root.ar ? 205px - i * 28px : 11px + i * 28px; y: 360px;
                             accessible-role: button;
                             private property <string> color-name: root.ar ? ["أسود","رمادي","أزرق","بنفسجي","أخضر"][i] : ["Black","Gray","Blue","Purple","Green"][i];
                             accessible-action-default => { root.dispatch("ink",swatch.hex); }
