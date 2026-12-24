@@ -694,6 +694,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             ("italic", ""),
             ("underline", ""),
             ("raise", ""),
+            ("bullet", ""),
         ];
         for (command, value) in looks {
             ui.invoke_dispatch(command.into(), value.into());

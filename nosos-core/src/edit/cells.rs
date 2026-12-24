@@ -4,9 +4,6 @@ use super::replace::paragraph_at;
 use super::*;
 use std::ops::Range;
 
-/// Lists count over the paragraphs of the page, not yet over those of cells.
-pub const NO_LIST_IN_CELL: &str = "lists cannot be made in a table cell yet";
-
 /// The same place, or the start or end of the object it is inside of.
 fn clear_of_objects(para: &Paragraph, offset: usize, end: bool) -> usize {
     let mut at = 0;
@@ -30,6 +27,86 @@ fn same_runs(a: &[Run], b: &[Run]) -> bool {
 }
 
 impl EditSession {
+    /// Edit the paragraphs of a cell as if they were all of a document, so what
+    /// works on the page works in a cell too. One step to undo.
+    pub fn edit_cell<T>(
+        &mut self,
+        block: usize,
+        (row, col): (usize, usize),
+        edit: impl FnOnce(&mut EditSession) -> Result<T>,
+    ) -> Result<T> {
+        self.ensure_editable()?;
+        let cell = match self.doc.blocks.get(block) {
+            Some(Block::Table(rows)) => rows.get(row).and_then(|r| r.get(col)),
+            _ => None,
+        };
+        let cell = cell.ok_or("table cell out of bounds")?;
+        let list = |p: &Paragraph| p.format.list.clone();
+        let mut lists: Vec<_> = cell.paragraphs.iter().map(list).collect();
+        let paragraphs = cell.paragraphs.iter().cloned();
+        let mut inside = EditSession::from_document(Document {
+            blocks: paragraphs.map(|p| Block::Paragraph(Box::new(p))).collect(),
+            lists: self.doc.lists.clone(),
+            has_revisions: self.doc.has_revisions,
+            directed_runs: self.doc.directed_runs,
+            ..Default::default()
+        });
+        let out = edit(&mut inside)?;
+        if inside.revision == 0 {
+            return Ok(out);
+        }
+        let edited = inside.doc.blocks.into_iter().map(|block| match block {
+            Block::Paragraph(p) => Ok(*p),
+            _ => Err("select text without crossing a table"),
+        });
+        let edited = edited.collect::<Result<Vec<_>>>()?;
+        lists.extend(edited.iter().map(list));
+        lists.retain(|list| !list.is_empty());
+        let bytes = |all: &[Paragraph]| all.iter().map(paragraph_text_bytes).sum::<usize>();
+        if self.text_bytes - bytes(&cell.paragraphs) + bytes(&edited) > MAX_DOC_BYTES {
+            return Err("document text exceeds size limit");
+        }
+        let old_blocks = vec![self.doc.blocks[block].clone()];
+        let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
+        self.break_typing_coalesce();
+        let doc = self.doc_mut();
+        doc.lists = inside.doc.lists;
+        if let Some(Block::Table(rows)) = doc.blocks.get_mut(block) {
+            rows[row][col].paragraphs = edited
+        }
+        // The numbers go on over the whole document.
+        let markers = relabel_list_markers(doc, &lists, block..block + 1);
+        self.text_bytes = document_text_bytes(&self.doc);
+        self.word_count = document_word_count(&self.doc);
+        self.record_change(
+            UndoPayload::Blocks {
+                start: block,
+                old_blocks,
+                new_len: 1,
+                old_sections: None,
+                old_text_bytes,
+                old_word_count,
+                markers,
+            },
+            true,
+        );
+        Ok(out)
+    }
+
+    /// Whether these two paragraphs of a cell, one after the other, can become
+    /// one: not when a table inside the cell begins or ends between them.
+    pub fn joins_in_cell(&self, at: ParagraphAt) -> bool {
+        let Some((r, c, p)) = at.1 else { return false };
+        let inner = |p: usize| {
+            Some(
+                paragraph_at(&self.doc, (at.0, Some((r, c, p))))?
+                    .format
+                    .inner,
+            )
+        };
+        inner(p).is_some() && inner(p) == inner(p + 1)
+    }
+
     /// Change how a part of the text of a cell looks.
     pub fn format_cell_text(
         &mut self,
@@ -155,16 +232,13 @@ impl EditSession {
     }
 
     /// Change the alignment, the direction, the spacing or the style of a
-    /// paragraph of a cell.
+    /// paragraph of a cell. For a list, see [`set_list`](Self::set_list).
     pub fn format_cell_paragraph(
         &mut self,
         at: ParagraphAt,
         patch: &ParaFormatPatch,
     ) -> Result<()> {
         self.ensure_editable()?;
-        if patch.list.is_some() || patch.level.is_some() {
-            return Err(NO_LIST_IN_CELL);
-        }
         let old = paragraph_at(&self.doc, at).ok_or("invalid selection")?;
         let mut para = old.clone();
         patch.apply_to(&mut para.format);

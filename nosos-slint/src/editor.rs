@@ -6,7 +6,7 @@ use maktab_kit::{
     store::Refused,
 };
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
+    edit::{list_kind, DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
@@ -36,6 +36,7 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod cells;
 mod flow;
 mod links;
 mod pages;
@@ -624,10 +625,6 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا التعديل يحذف عنصرًا لا يظهر في الصفحة، مثل مخطط. تراجع عنه ثم احفظ.",
             "This edit would delete an object that the page does not show, such as a chart. Undo it, then save.",
         ),
-        nosos_core::edit::NO_LIST_IN_CELL => (
-            "لا يمكن تغيير القوائم داخل خلية جدول بعد.",
-            "Lists can't be changed in a table cell yet.",
-        ),
         "this edit would break a table inside a table cell" => (
             "هذا التعديل يفسد جدولًا داخل خلية. تراجع عنه ثم احفظ.",
             "This edit would break a table inside a cell. Undo it, then save.",
@@ -635,10 +632,6 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         "this edit would damage an object in the text" => (
             "هذا التعديل يفسد عنصرًا في النص. تراجع عنه ثم احفظ.",
             "This edit would damage an object in the text. Undo it, then save.",
-        ),
-        "use one line per cell" => (
-            "لا يمكن وضع نص من عدة أسطر داخل خلية جدول بعد. الصقه سطرًا سطرًا.",
-            "Text of several lines can't go in a table cell yet. Paste it line by line.",
         ),
         m if m.contains("saved into this file yet")
             || m.contains("cannot be edited safely")
@@ -889,7 +882,7 @@ impl EditorController {
                     _ => None,
                 };
                 text.is_some_and(|text| text.is_char_boundary(at.offset))
-                    && at.offset >= self.marker_len(at.block)
+                    && at.offset >= self.marker_at(at.block, view.cell)
             };
             fits(focus) && fits(anchor)
         });
@@ -2062,15 +2055,20 @@ impl EditorController {
     }
 
     fn marker_len(&self, block: usize) -> usize {
-        match &self.edit.document().blocks[block] {
-            Block::Paragraph(p) => p
-                .runs
-                .iter()
-                .take_while(|r| r.format.generated_marker)
-                .map(|r| r.text.len())
-                .sum(),
-            _ => 0,
-        }
+        self.marker_at(block, None)
+    }
+
+    fn marker_at(&self, block: usize, cell: Option<(usize, usize, usize)>) -> usize {
+        let para = match (&self.edit.document().blocks[block], cell) {
+            (Block::Paragraph(p), None) => Some(&**p),
+            (Block::Table(rows), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
+            _ => None,
+        };
+        let marks = para.into_iter().flat_map(|p| &p.runs);
+        marks
+            .take_while(|r| r.format.generated_marker)
+            .map(|r| r.text.len())
+            .sum()
     }
 
     fn go(
@@ -2086,9 +2084,9 @@ impl EditorController {
             .ok_or("no editable text at this location")?;
         // Imported list labels are synthesized runs. Keep typed text outside them.
         let requested = offset;
-        let offset = offset.max(self.marker_len(src.block));
-        let pos = DocPos::new(src.block, offset);
         let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
+        let offset = offset.max(self.marker_at(src.block, cell));
+        let pos = DocPos::new(src.block, offset);
         if extend
             && (cell != self.cursor.cell
                 || (cell.is_some() && pos.block != self.cursor.range.focus.block))
@@ -2282,6 +2280,8 @@ impl EditorController {
                 candidates.filter(|(k, _)| *k < here).max()
             }
             .map(|(_, loc)| loc)
+        } else if matches!(cmd, "up" | "down") {
+            self.line_beyond((page, li), cur_bounds.x + cur_x, forward)
         } else if forward {
             self.layout.next_line(page, li)
         } else {
@@ -2332,6 +2332,15 @@ impl EditorController {
             }
             let caret = next.line.hit(cur_bounds.x + cur_x - next.bounds.x);
             self.go(tp, tli, caret.byte, Some(caret.x), extend)?;
+        } else if cmd == "down"
+            && !extend
+            && self.cursor.cell.is_some()
+            && self.view_only.is_none()
+            && !self.restricted
+        {
+            // A file can end with a table. There is a way to go on below it.
+            self.cursor = Cursor::at(self.edit.exit_table(cur_src.block)?);
+            self.typing = None;
         }
         Ok(())
     }
@@ -2365,7 +2374,7 @@ impl EditorController {
     fn select_offsets(&mut self, anchor: i32, caret: i32) -> Result<()> {
         let text = self.text()?;
         let block = self.cursor.range.focus.block;
-        let marker = self.marker_len(block);
+        let marker = self.marker_at(block, self.cursor.cell);
         let position = |offset: i32| {
             let byte = (offset.max(0) as usize).clamp(marker, text.len());
             let aligned = Self::clamp_grapheme_boundary(&text, byte).max(marker);
@@ -2460,7 +2469,7 @@ impl EditorController {
     fn replace_paragraph_text(&mut self, arg: &str) -> Result<()> {
         let pos = self.cursor.range.focus;
         let old = self.text()?;
-        let marker = self.marker_len(pos.block);
+        let marker = self.marker_at(pos.block, self.cursor.cell);
         let old_body = &old[marker..];
         let new_body = if marker > 0 {
             arg.strip_prefix(&old[..marker]).unwrap_or(arg)
@@ -2565,7 +2574,9 @@ impl EditorController {
                 .find(|&(i, _)| i > raw_end)
                 .map_or(old.len(), |(i, _)| i)
         };
-        if start < self.marker_len(focus.block) || range.anchor.block != focus.block {
+        if start < self.marker_at(focus.block, self.cursor.cell)
+            || range.anchor.block != focus.block
+        {
             return Err("invalid input replacement");
         }
         let mut replacement = prefix[start..].to_string();
@@ -2598,7 +2609,19 @@ impl EditorController {
         {
             return Err("select text without crossing a table");
         }
-        let next = if let Some(cell) = self.cursor.cell {
+        let next = if let Some(cell) = self.cursor.cell.filter(|_| value.contains(['\n', '\r'])) {
+            let part = [start, end].map(|pos| DocPos::new(cell.2, pos.offset));
+            let mut typing = self.typing.take();
+            self.in_cell(|cell| {
+                cell.replace_selection(DocRange::new(part[0], part[1]), value, typing.as_ref())
+            })?;
+            // A link ends with its line, as on the page.
+            if let Some(f) = &mut typing {
+                f.link = None
+            }
+            self.typing = typing;
+            self.cursor.range.focus
+        } else if let Some(cell) = self.cursor.cell {
             let next = self.edit.replace_cell_text(
                 (start.block, Some(cell)),
                 start.offset..end.offset,
@@ -2651,11 +2674,9 @@ impl EditorController {
             }
         }
         if back && self.cursor.cell.is_some() {
-            // Nothing stands before the number of a list.
-            let marks = self.paragraph()?.runs.iter();
-            let marks = marks.take_while(|r| r.format.generated_marker);
-            if pos.offset <= marks.map(|r| r.text.len()).sum() {
-                return Ok(());
+            let marker = self.marker_at(pos.block, self.cursor.cell);
+            if marker > 0 && pos.offset <= marker {
+                return self.list_in_cell("");
             }
         }
         let text = self.text()?;
@@ -2695,13 +2716,22 @@ impl EditorController {
             if block > 0 && block < self.edit.block_count() {
                 self.cursor = Cursor::at(self.edit.merge_with_previous(block)?);
             }
+        } else if let Some((r, c, p)) = self.cursor.cell {
+            let second = p + usize::from(!back);
+            let joins = |first| self.edit.joins_in_cell((pos.block, Some((r, c, first))));
+            if second.checked_sub(1).is_some_and(joins) {
+                self.in_cell(|cell| cell.merge_with_previous(second))?
+            }
         }
         Ok(())
     }
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
         let f = self.run()?;
-        let p = &self.paragraph()?.format;
+        let kind = list_kind(self.edit.document(), self.paragraph()?);
+        if self.cursor.cell.is_some() && matches!(cmd, "bullet" | "decimal") {
+            return self.list_in_cell(if kind == cmd { "" } else { cmd });
+        }
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
         match cmd {
@@ -2752,9 +2782,7 @@ impl EditorController {
             "start" | "center" | "end-align" | "justify" => {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
-            "bullet" | "decimal" => {
-                para.list = Some(if p.list.as_ref() == cmd { "" } else { cmd }.into())
-            }
+            "bullet" | "decimal" => para.list = Some(if kind == cmd { "" } else { cmd }.into()),
             "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
             "spacing" => {
                 let lines = arg.parse().map_err(|_| "invalid spacing")?;
@@ -3361,8 +3389,8 @@ impl EditorController {
                 }
             }
             "enter" => {
-                let next = if self.cursor.cell.is_some() {
-                    self.edit.exit_table(pos.block)?
+                let next = if let Some(cell) = self.cursor.cell {
+                    return self.enter_in_cell(cell.2);
                 } else if range.is_collapsed() {
                     self.edit.split_paragraph(pos)?
                 } else {
@@ -3375,6 +3403,12 @@ impl EditorController {
             "backspace" | "delete" => self.erase(cmd == "backspace")?,
             "table" => {
                 let block = self.edit.insert_table(pos.block, 2, 2)?;
+                // There is always a place to go on after it, as in Word.
+                let after = self.edit.document().blocks.get(block + 1);
+                if !matches!(after, Some(Block::Paragraph(_))) {
+                    self.edit.exit_table(block)?;
+                    self.edit.join_steps()
+                }
                 self.cursor = Cursor::at(DocPos::new(block, 0));
                 self.cursor.cell = Some((0, 0, 0));
                 self.typing = None;
@@ -3425,9 +3459,10 @@ impl EditorController {
                 if text.is_empty() {
                     self.paste_picture(ui)?;
                 } else {
+                    let before = self.cursor.cell;
                     self.replace(range, &text)?;
                     let (start, end) = (range.ordered().0, self.cursor.range.focus);
-                    self.put_signs(start, end, &text, &symbols::copied(&text));
+                    self.put_signs(start, before, end, &text, &symbols::copied(&text));
                 }
             }
             "open" => {
@@ -3777,7 +3812,7 @@ impl EditorController {
             _ => "start",
         }
         .into();
-        state.list = para.list.as_ref().into();
+        state.list = list_kind(self.edit.document(), self.paragraph()?).into();
         state.heading = para.heading.into();
         state.font = if run.font.is_empty() {
             if state.rtl {
