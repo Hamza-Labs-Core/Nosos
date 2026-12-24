@@ -353,6 +353,58 @@ fn copies(folder: &Path) -> usize {
 }
 
 #[test]
+fn the_end_of_the_session_keeps_the_newest_words_at_once() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("session");
+    let kept = folder.join("recovery");
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    let start = || {
+        let bytes = fs::read(&path).unwrap();
+        let edit = EditSession::open(&bytes).unwrap();
+        show(
+            EditorController::for_file(edit, path.clone(), &bytes, false)
+                .unwrap()
+                .with_recovery(&kept),
+        )
+    };
+    let long = Duration::from_secs(60);
+    let (ui, editor) = start();
+    // Nothing is unsaved: no copy.
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 0);
+    // No time passes for the regular copy, and nothing waits here.
+    key(&ui, "A");
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 1);
+    // Another program called the shutdown off, and the person goes on.
+    key(&ui, "B");
+    // It comes in the middle of a command: it neither waits nor fails.
+    {
+        let _busy = editor.borrow_mut();
+        assert!(!EditorController::keep_now(&editor, &ui, long));
+    }
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 1);
+    // No question is open, and the file is as it was.
+    assert_eq!(ui.get_dialog(), "");
+    assert_eq!(text(&fs::read(&path).unwrap()), "text");
+    ui.hide().unwrap();
+    drop((ui, editor));
+
+    let (ui, editor) = start();
+    assert_eq!(ui.get_dialog(), "recover");
+    act(&ui, "restore", "");
+    assert_eq!(editor.borrow().session().full_text(), "ABtext");
+    save(&ui);
+    assert_eq!(text(&fs::read(&path).unwrap()), "ABtext");
+    assert_eq!(copies(&kept), 0);
+    ui.hide().unwrap();
+    drop((ui, editor));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn unsaved_work_comes_back_after_a_crash() {
     i_slint_backend_testing::init_no_event_loop();
     let folder = folder("crash");

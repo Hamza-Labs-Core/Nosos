@@ -243,6 +243,28 @@ impl Recovery {
         }
     }
 
+    /// The session of the computer ends: keep a copy of the document as it is
+    /// now, and return when it is written, or when `left` is over. Whether it
+    /// is written.
+    pub fn copy_now(
+        &mut self,
+        edit: &EditSession,
+        part: u64,
+        path: Option<&Path>,
+        stamp: Option<FileStamp>,
+        left: std::time::Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        // The copy being written may be of an older state.
+        if !self.settle(left) {
+            return false;
+        }
+        self.copy_with(edit, part, path, stamp);
+        self.settle(left.saturating_sub(start.elapsed()))
+            && self.failed().is_none()
+            && self.copied == Some((edit.revision(), part))
+    }
+
     /// The work is saved, or not wanted.
     pub fn clear(&mut self) {
         self.copied = None;
@@ -541,6 +563,34 @@ mod tests {
         let copy = EditSession::open(&found.read().unwrap()).unwrap();
         assert_eq!(copy.full_text(), "عمل جديد first words");
         found.discard();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_end_of_the_session_waits_for_the_newest_copy_but_not_for_ever() {
+        use std::time::{Duration, Instant};
+        let folder = folder("session");
+        let mut window = Recovery::start(&folder).unwrap();
+        // A copy of an older state is being written.
+        let mut edit = typed("first ");
+        window.copy(&edit, None, None);
+        edit.insert_text(Default::default(), "newest ", None, false)
+            .unwrap();
+        assert!(window.copy_now(&edit, 0, None, None, Duration::from_secs(60)));
+        // Nothing waits here: the file is there already.
+        let bytes = fs::read(window.place.file("docx")).unwrap();
+        let copy = EditSession::open(&bytes).unwrap();
+        assert_eq!(copy.full_text(), "newest first ");
+        // The same state again is there already.
+        assert!(window.copy_now(&edit, 0, None, None, Duration::ZERO));
+        // A drive that does not answer holds nothing up.
+        window.busy.store(true, Ordering::Release);
+        let start = Instant::now();
+        assert!(!window.copy_now(&edit, 0, None, None, Duration::from_millis(20)));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        window.busy.store(false, Ordering::Release);
+        window.clear();
+        drop(window);
         fs::remove_dir_all(folder).unwrap();
     }
 

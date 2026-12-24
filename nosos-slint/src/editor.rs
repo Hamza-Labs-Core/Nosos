@@ -1107,6 +1107,40 @@ impl EditorController {
         warn
     }
 
+    /// The session of the computer ends: a copy of unsaved work is written when
+    /// this returns, or `left` is over. Whether nothing is missing. It asks
+    /// nothing, and the window can go on after it.
+    pub fn keep_now(editor: &RefCell<Self>, ui: &EditorWindow, left: Duration) -> bool {
+        // In the middle of a command, the last regular copy is what is left.
+        let Ok(held) = editor.try_borrow_mut() else {
+            return false;
+        };
+        // An update that closes the window has asked about the changes.
+        if held.is_update_installing(ui) {
+            return true;
+        }
+        drop(held);
+        // The word that the input method has not finished is typed text too.
+        ui.invoke_flush_composition();
+        let Ok(mut held) = editor.try_borrow_mut() else {
+            return false;
+        };
+        if !held.dirty() {
+            return true;
+        }
+        let place = held.place().map(Path::to_owned);
+        let (whole, part) = held.whole();
+        // A header that does not go into the document is not in the copy.
+        let complete = whole.is_some() || part == 0;
+        let Some(mut recovery) = held.recovery.take() else {
+            return false;
+        };
+        let edit = whole.as_ref().unwrap_or_else(|| held.body());
+        let kept = recovery.copy_now(edit, part, place.as_deref(), held.stamp, left);
+        held.recovery = Some(recovery);
+        kept && complete
+    }
+
     fn offer(&self, ui: &EditorWindow) {
         match self.offers.first() {
             Some(found) => {

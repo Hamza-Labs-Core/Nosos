@@ -409,6 +409,17 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     window.set_app_menu(cfg!(target_os = "macos"));
     frame::shadow(&window);
     drop::accept(&window);
+    // Shutdown, sign-out and Quit from the Dock do not close the window.
+    let editor = Rc::downgrade(&controller);
+    maktab_kit::session::install(
+        &window,
+        move |window, left| {
+            editor
+                .upgrade()
+                .is_none_or(|editor| EditorController::keep_now(&editor, window, left))
+        },
+        |window| window.get_unsaved_open(),
+    );
     window.invoke_focus_editor();
     // The window outlives the terminal the app was started from.
     console::detach();
