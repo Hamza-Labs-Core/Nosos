@@ -89,17 +89,11 @@ impl EditSession {
                 run.format.bidi = Some(rtl)
             }
         }
-        let looks = |f: &Format| {
-            (
-                (f.bidi, f.rtl, f.align.clone(), f.heading),
-                (f.keep, f.page_break, f.indent, f.spacing),
-            )
-        };
         let turned = old.runs.iter().zip(&para.runs);
         let turned = turned
             .into_iter()
             .any(|(a, b)| a.format.bidi != b.format.bidi);
-        if !turned && looks(&old.format) == looks(&para.format) {
+        if !turned && paragraphs::looks(&old.format) == paragraphs::looks(&para.format) {
             return Ok(());
         }
         self.put_paragraphs(vec![(at, para)], self.text_bytes, self.word_count);

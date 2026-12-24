@@ -512,6 +512,7 @@ fn ribbon_preserves_quick_commands() {
                 "Raise text by 1 pt",
                 "Lower text by 1 pt",
                 "Put text back on the line",
+                "Paragraph settings…",
             ]
         );
     }

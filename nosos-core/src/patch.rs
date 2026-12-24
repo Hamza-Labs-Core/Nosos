@@ -381,6 +381,8 @@ fn end_tag(raw: &str) -> String {
 fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.heading == b.heading
         && a.keep == b.keep
+        && a.keep_lines == b.keep_lines
+        && widows(a) == widows(b)
         && a.page_break == b.page_break
         && (a.list == b.list || is_no_list(&a.list) && is_no_list(&b.list))
         && a.level == b.level
@@ -388,7 +390,17 @@ fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.align == b.align
         && a.indent == b.indent
         && a.spacing == b.spacing
+        && a.auto_spacing == b.auto_spacing
+        && at_least(a) == at_least(b)
         && a.bookmarks == b.bookmarks
+}
+/// Whether the first and last lines may not stand alone, as when nothing is said.
+fn widows(f: &Format) -> bool {
+    f.widow_control.unwrap_or(true)
+}
+/// Whether the height of a line is the least one, where it is in points.
+fn at_least(f: &Format) -> bool {
+    f.line_rule_at_least && f.spacing[2].is_some_and(|v| v >= 0.)
 }
 fn is_no_list(list: &str) -> bool {
     list.is_empty() || is_zero_list_id(list)
@@ -2185,6 +2197,12 @@ impl<'a> Saver<'a> {
             if have.page_break != want.page_break {
                 ops.push(Op::toggle("pageBreakBefore", want.page_break))
             }
+            if have.keep_lines != want.keep_lines {
+                ops.push(Op::toggle("keepLines", want.keep_lines))
+            }
+            if widows(&have) != widows(want) {
+                ops.push(Op::toggle("widowControl", widows(want)))
+            }
             let (listed, lists) = (!is_no_list(&have.list), !is_no_list(&want.list));
             if lists && (have.list != want.list || have.level != want.level) {
                 let number = self.list_number(want)?;
@@ -2208,24 +2226,35 @@ impl<'a> Saver<'a> {
                         .map_or(Op::Remove("bidi"), |on| Op::toggle("bidi", on)),
                 )
             }
-            if have.spacing != want.spacing {
+            if have.spacing != want.spacing
+                || have.auto_spacing != want.auto_spacing
+                || at_least(&have) != at_least(want)
+            {
                 let (mut set, mut gone) = (vec![], vec![]);
                 for (i, key, automatic) in [
                     (0, "before", "beforeAutospacing"),
                     (1, "after", "afterAutospacing"),
                     (2, "line", "lineRule"),
                 ] {
-                    if have.spacing[i] == want.spacing[i] {
+                    if i < 2 && have.auto_spacing[i] != want.auto_spacing[i] {
+                        // The style may ask for it too, so this says "no".
+                        let on = u8::from(want.auto_spacing[i]);
+                        set.push((automatic, on.to_string()))
+                    } else if have.spacing[i] == want.spacing[i]
+                        && (i < 2 || at_least(&have) == at_least(want))
+                    {
                         continue;
+                    } else {
+                        gone.push(automatic)
                     }
-                    gone.push(automatic);
                     match want.spacing[i].filter(|v| v.is_finite()) {
                         None => gone.push(key),
                         Some(v) if i == 2 => {
                             let (value, rule) = if v < 0. {
                                 ((-v).clamp(0.1, 10.) * 240., "auto")
                             } else {
-                                (v.clamp(0., 1000.) * 20., "exact")
+                                let rule = if at_least(want) { "atLeast" } else { "exact" };
+                                (v.clamp(0., 1000.) * 20., rule)
                             };
                             set.push((key, format!("{}", value.round() as i64)));
                             set.push(("lineRule", rule.into()))

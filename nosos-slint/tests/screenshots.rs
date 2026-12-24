@@ -758,6 +758,26 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             );
             ui.invoke_dispatch("cancel".into(), "".into());
         }
+        // The settings of a paragraph.
+        ui.invoke_dispatch("paragraph".into(), "".into());
+        assert_eq!(ui.get_dialog(), "paragraph", "{}", ui.get_notice());
+        ui.invoke_command("paragraph-rule".into(), "2".into());
+        let mut form = ui.get_paragraph_form();
+        (form.before, form.after) = ("12".into(), "6".into());
+        (form.next, form.together) = (1, 2);
+        ui.set_paragraph_form(form);
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_command("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-paragraph-{lang}-{theme}.png")),
+            );
+        }
+        ui.invoke_dispatch("cancel".into(), "".into());
         // The footer open on the page with its number, and the page setup.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

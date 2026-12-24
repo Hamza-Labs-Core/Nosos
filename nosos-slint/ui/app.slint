@@ -13,9 +13,10 @@ import { LinkRow } from "link-dialog.slint";
 import { NososIcons } from "icons.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
+import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
-export { SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+export { SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -109,6 +110,7 @@ export component EditorWindow inherits Window {
     in property <[SpellMark]> spelling-marks <=> view.spelling-marks;
     in property <SpellingState> spelling <=> view.spelling;
     in-out property <PageForm> page-form <=> view.page-form;
+    in-out property <ParagraphForm> paragraph-form <=> view.paragraph-form;
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.
     in property <string> version;

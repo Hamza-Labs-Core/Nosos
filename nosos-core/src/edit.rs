@@ -13,11 +13,13 @@ pub use cells::NO_LIST_IN_CELL;
 mod signs;
 pub use signs::signs_in;
 mod pages;
+mod paragraphs;
 mod pictures;
 mod replace;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
+pub use paragraphs::{Pitch, LINES, MAX_SPACE};
 pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
@@ -214,6 +216,15 @@ pub struct ParaFormatPatch {
     pub page_break: Option<bool>,
     pub indent: Option<[f32; 3]>,
     pub spacing: Option<[Option<f32>; 3]>,
+    /// The space above and below the paragraph, in points. Each leaves the
+    /// other as it is, unlike `spacing`.
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    pub line: Option<Pitch>,
+    /// All lines of the paragraph are on one page.
+    pub keep_lines: Option<bool>,
+    /// The first or last line does not stand alone on a page.
+    pub widow_control: Option<bool>,
 }
 
 impl ParaFormatPatch {
@@ -227,6 +238,11 @@ impl ParaFormatPatch {
             && self.page_break.is_none()
             && self.indent.is_none()
             && self.spacing.is_none()
+            && self.before.is_none()
+            && self.after.is_none()
+            && self.line.is_none()
+            && self.keep_lines.is_none()
+            && self.widow_control.is_none()
     }
 
     pub fn apply_to(&self, f: &mut Format) {
@@ -280,6 +296,20 @@ impl ParaFormatPatch {
                     f.auto_spacing[i] = false
                 }
             }
+        }
+        for (side, points) in [self.before, self.after].into_iter().enumerate() {
+            if let Some(points) = points {
+                paragraphs::set_space(f, side, points)
+            }
+        }
+        if let Some(line) = self.line {
+            line.apply_to(f)
+        }
+        if let Some(on) = self.keep_lines {
+            f.keep_lines = on
+        }
+        if let Some(on) = self.widow_control {
+            f.widow_control = Some(on)
         }
     }
 }
@@ -2038,17 +2068,7 @@ impl EditSession {
             if let Block::Paragraph(para) = block {
                 let mut after = para.format.clone();
                 patch.apply_to(&mut after);
-                if after.bidi != para.format.bidi
-                    || after.rtl != para.format.rtl
-                    || after.align != para.format.align
-                    || after.heading != para.format.heading
-                    || after.list != para.format.list
-                    || after.level != para.format.level
-                    || after.keep != para.format.keep
-                    || after.page_break != para.format.page_break
-                    || after.indent != para.format.indent
-                    || after.spacing != para.format.spacing
-                {
+                if paragraphs::looks(&after) != paragraphs::looks(&para.format) {
                     any_change = true;
                     break;
                 }

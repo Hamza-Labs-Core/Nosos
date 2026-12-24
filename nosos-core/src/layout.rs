@@ -2361,9 +2361,13 @@ impl<'a> Pager<'a> {
         self.y += before;
         let widow = p.format.widow_control.unwrap_or(true);
         self.before_applied = true;
-        if p.format.keep {
+        if p.format.keep || p.format.keep_lines {
             let before_keep = self.pages.len();
-            self.room(rows.iter().map(|r| r.h).sum::<f32>() + 26.)?;
+            let mut room = rows.iter().map(|r| r.h).sum::<f32>();
+            if p.format.keep {
+                room += self.start_of_next(p, around, room)?
+            }
+            self.room(room)?;
             if self.pages.len() != before_keep {
                 self.maybe_stop_at_clean_page()?;
             }
@@ -2452,6 +2456,41 @@ impl<'a> Pager<'a> {
             self.new_page()?;
         }
         Ok(())
+    }
+    /// The room the start of the paragraph after `p` takes, which has to be on
+    /// the page of `p`. `room` is what the lines of `p` take.
+    fn start_of_next(&mut self, p: &Paragraph, around: Around<'_>, room: f32) -> Result<f32> {
+        // A line of text and a little space, where nothing more is known.
+        const LEAST: f32 = 26.;
+        let spaces = self.spaces();
+        let Some((next, block)) = around[1].filter(|n| n.direct).zip(self.block) else {
+            return Ok(LEAST);
+        };
+        let format = &next.paragraph.format;
+        let left = self.bottom - self.y - room;
+        // The next one is shaped twice, so not where it surely fits.
+        if left < LEAST || format.page_break || left > 200. && !format.keep_lines {
+            return Ok(LEAST);
+        }
+        let this = Near {
+            paragraph: p,
+            direct: true,
+        };
+        let gap = spaces.below(p, around[1]) + spaces.above(next.paragraph, Some(this));
+        let fields = next.paragraph.runs.iter().any(|r| r.format.field.is_some());
+        self.block = Some(block + 1);
+        let rows = self.flow_body_cached(next.paragraph, fields);
+        self.block = Some(block);
+        let rows = rows?;
+        let all: f32 = rows.iter().map(|r| r.h).sum();
+        // One that is longer than a page starts on this one all the same.
+        let start = if format.keep_lines && room + gap + all <= self.bottom - self.top {
+            all
+        } else {
+            let first = 1 + usize::from(format.widow_control.unwrap_or(true));
+            rows.iter().take(first).map(|r| r.h).sum()
+        };
+        Ok(LEAST.max(gap + start))
     }
     /// Shape what a cell holds into the rows it is drawn in. `pending` counts
     /// what the cells of one table row have waiting.
@@ -3058,7 +3097,11 @@ impl DocumentLayout {
                 self.para_cache = vec![None; doc.blocks.len()];
             }
         }
-        let dirty_block = change.start_block.saturating_sub(1);
+        let mut dirty_block = change.start_block.saturating_sub(1);
+        // Where a paragraph is that is kept with the changed one depends on it.
+        if matches!(doc.blocks.get(dirty_block), Some(Block::Paragraph(p)) if p.format.keep) {
+            dirty_block = dirty_block.saturating_sub(1)
+        }
         let resume_page = self
             .page_starts
             .iter()

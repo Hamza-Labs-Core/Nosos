@@ -688,8 +688,18 @@ fn write_para_xml(
     if f.keep {
         ppr.push_str("<w:keepNext/>");
     }
+    if f.keep_lines {
+        ppr.push_str("<w:keepLines/>");
+    }
     if f.page_break {
         ppr.push_str("<w:pageBreakBefore/>");
+    }
+    if let Some(on) = f.widow_control {
+        ppr.push_str(if on {
+            "<w:widowControl/>"
+        } else {
+            "<w:widowControl w:val=\"0\"/>"
+        });
     }
     if !f.list.is_empty() && !is_zero_list_id(f.list.as_ref()) {
         let num_id = resolve_num_id(p, num);

@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MPL-2.0
+// The space around the lines of a paragraph, and how pages divide it.
+import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Label, Length, Choice } from "pages.slint";
+
+// The paragraph settings as they are typed, in points.
+export struct ParagraphForm {
+    // 0 a number of lines, 1 at least and 2 exactly so many points, or -1
+    // where the selected paragraphs differ.
+    rule: int,
+    line: string,
+    // Empty where the selected paragraphs differ.
+    before: string, after: string,
+    // 0 off, 1 on, 2 where the selected paragraphs differ.
+    next: int, together: int, page: int, alone: int,
+    // The text is on the pages of the document, not in a cell or a header.
+    paged: bool,
+}
+
+// A setting that is on, off or mixed.
+component Check inherits Rectangle {
+    in property <string> label;
+    in-out property <int> value;
+    in property <bool> enabled;
+    callback escaped();
+    private property <bool> ar: Tokens.rtl;
+    function turn() { if root.enabled { root.value = root.value == 1 ? 0 : 1; } }
+    height: 28px;
+    opacity: root.enabled ? 1 : 0.55;
+    accessible-role: checkbox;
+    accessible-label: root.label + (root.value == 2 ? (root.ar ? "، مختلف بين الفقرات" : ", differs between the paragraphs") : "");
+    accessible-checkable: true; accessible-checked: root.value == 1; accessible-enabled: root.enabled;
+    accessible-action-default => { root.turn(); }
+    Rectangle {
+        x: root.ar ? parent.width - self.width : 0px; y: 5px; width: 18px; height: 18px;
+        border-radius: 4px; border-width: 1px;
+        background: root.value == 0 ? (touch.has-hover ? Tokens.control : Tokens.base) : Tokens.accent-soft;
+        border-color: keys.has-focus ? Tokens.focus : root.value == 0 ? Tokens.border-control : Tokens.accent;
+        if root.value != 0: Path {
+            x: 3px; y: 3px; width: 12px; height: 12px; viewbox-width: 12; viewbox-height: 12;
+            commands: root.value == 1 ? "M2 6.5 L5 9.25 L10 3" : "M2.5 6 H9.5";
+            stroke: Tokens.accent-ink; stroke-width: 1.75px;
+        }
+    }
+    Rectangle {
+        x: root.ar ? 0px : 27px; width: parent.width - 27px;
+        Text {
+            width: parent.width; height: parent.height; text: root.label; overflow: elide;
+            font-size: 12.5px; color: Tokens.ink; accessible-role: none;
+            vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
+        }
+    }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.turn(); } }
+    keys := FocusScope {
+        enabled: root.enabled; focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == " " { root.turn(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            visible: keys.has-focus; x: -4px; width: parent.width + 8px;
+            border-width: 2px; border-color: Tokens.focus; border-radius: 6px;
+        }
+    }
+}
+
+export component ParagraphDialog inherits Rectangle {
+    in property <bool> open;
+    in-out property <ParagraphForm> form;
+    in property <string> notice;
+    callback rule(int);
+    callback save();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <string> points: root.ar ? "نقطة" : "pt";
+    private property <string> points-name: root.ar ? "بالنقاط" : "in points";
+    public function start() { line.start(); }
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? root.width - offset - span : offset;
+    }
+    width: 520px; height: 426px;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        title := Text {
+            x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
+            font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
+            text: root.ar ? "الفقرة" : "Paragraph";
+        }
+        Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.ar ? "تباعد الأسطر" : "Line spacing"; font-weight: 600; }
+        line := Length {
+            x: root.place(18px, self.width); y: 68px;
+            label: root.form.rule <= 0 ? (root.ar ? "عدد الأسطر" : "Lines") : (root.ar ? "ارتفاع السطر" : "Line height");
+            unit: root.form.rule <= 0 ? "" : root.points;
+            unit-name: root.form.rule <= 0 ? "" : root.points-name;
+            enabled: root.open; value <=> root.form.line;
+            edited => { if root.form.rule < 0 { root.form.rule = 0; } }
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        for i in 3: Choice {
+            x: root.place(142px + i * 122px, self.width); y: 89px; width: 114px;
+            label: root.ar ? ["مضاعف","على الأقل","بالضبط"][i] : ["Multiple","At least","Exactly"][i];
+            enabled: root.open; chosen: root.form.rule == i;
+            clicked => { root.rule(i); }
+        }
+        Rectangle { x: 18px; y: 134px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
+        Label { x: 18px; y: 144px; width: parent.width - 36px; height: 18px; text: root.ar ? "المسافة" : "Space"; font-weight: 600; }
+        Length {
+            x: root.place(18px, self.width); y: 166px; label: root.ar ? "قبل الفقرة" : "Before";
+            unit: root.points; unit-name: root.points-name;
+            enabled: root.open; value <=> root.form.before;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(142px, self.width); y: 166px; label: root.ar ? "بعد الفقرة" : "After";
+            unit: root.points; unit-name: root.points-name;
+            enabled: root.open; value <=> root.form.after;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Rectangle { x: 18px; y: 230px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
+        Label { x: 18px; y: 240px; width: parent.width - 36px; height: 18px; text: root.ar ? "عند نهاية الصفحة" : "At the end of a page"; font-weight: 600; }
+        Check {
+            x: 18px; y: 262px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            label: root.ar ? "إبقاء الفقرة مع التالية" : "Keep with the next paragraph"; value <=> root.form.next;
+        }
+        Check {
+            x: 18px; y: 290px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            label: root.ar ? "إبقاء أسطرها معًا" : "Keep its lines together"; value <=> root.form.together;
+        }
+        Check {
+            x: 18px; y: 318px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            label: root.ar ? "عدم ترك سطر وحيد في صفحة" : "Leave no single line alone on a page"; value <=> root.form.alone;
+        }
+        Check {
+            x: 18px; y: 346px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            label: root.ar ? "بدء الفقرة في صفحة جديدة" : "Start on a new page"; value <=> root.form.page;
+        }
+        Text {
+            x: root.place(18px, self.width); y: parent.height - 52px; width: 290px; height: 40px; text: root.notice;
+            color: Tokens.info-ink; font-size: 12px; wrap: word-wrap; overflow: elide;
+            horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+        }
+        confirm := IconLabelButton {
+            primary: true; size: 32px; x: root.place(root.width - 18px - self.width, self.width); y: parent.height - 45px;
+            enabled: root.open; icon: AppIcons.check; label: root.ar ? "تطبيق" : "Apply";
+            clicked => { root.save(); }
+        }
+        IconLabelButton {
+            size: 32px; x: root.ar ? confirm.x + confirm.width + 8px : confirm.x - 8px - self.width; y: parent.height - 45px;
+            enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
+            clicked => { root.cancel(); }
+        }
+    }
+}
