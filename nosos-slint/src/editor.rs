@@ -570,6 +570,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب المسافة بالنقاط، من 0 إلى 1000، مثل 6.",
             "Type the space in points, from 0 to 1000, such as 6.",
         ),
+        paragraphs::BAD_INDENT => (
+            "اكتب المسافة البادئة بالسنتيمتر، حتى 55.88، مثل 1.27.",
+            "Type the indent in centimeters, up to 55.88, such as 1.27.",
+        ),
         paragraphs::BAD_LINES => (
             "اكتب عدد الأسطر من 0.1 إلى 10، مثل 1.5.",
             "Type a number of lines from 0.1 to 10, such as 1.5.",
@@ -2232,9 +2236,9 @@ impl EditorController {
     }
 
     fn marker_at(&self, block: usize, cell: Option<(usize, usize, usize)>) -> usize {
-        let para = match (&self.edit.document().blocks[block], cell) {
-            (Block::Paragraph(p), None) => Some(&**p),
-            (Block::Table(rows), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
+        let para = match (self.edit.document().blocks.get(block), cell) {
+            (Some(Block::Paragraph(p)), None) => Some(&**p),
+            (Some(Block::Table(rows)), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
             _ => None,
         };
         let marks = para.into_iter().flat_map(|p| &p.runs);
@@ -2831,25 +2835,10 @@ impl EditorController {
             return self.replace(range, "");
         }
         let pos = range.focus;
-        if back && self.cursor.cell.is_none() {
-            let marker = self.marker_len(pos.block);
-            if marker > 0 && pos.offset <= marker {
-                self.edit.apply_paragraph_format(
-                    pos.block,
-                    pos.block,
-                    &ParaFormatPatch {
-                        list: Some("".into()),
-                        ..Default::default()
-                    },
-                )?;
-                self.cursor = Cursor::at(DocPos::new(pos.block, 0));
-                return Ok(());
-            }
-        }
-        if back && self.cursor.cell.is_some() {
+        if back {
             let marker = self.marker_at(pos.block, self.cursor.cell);
             if marker > 0 && pos.offset <= marker {
-                return self.list_in_cell("");
+                return self.make_list("");
             }
         }
         let text = self.text()?;
@@ -2901,9 +2890,9 @@ impl EditorController {
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
         let f = self.run()?;
-        let kind = list_kind(self.edit.document(), self.paragraph()?);
-        if self.cursor.cell.is_some() && matches!(cmd, "bullet" | "decimal") {
-            return self.list_in_cell(if kind == cmd { "" } else { cmd });
+        if matches!(cmd, "bullet" | "decimal") {
+            let kind = list_kind(self.edit.document(), self.paragraph()?);
+            return self.make_list(if kind == cmd { "" } else { cmd });
         }
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
@@ -2955,7 +2944,6 @@ impl EditorController {
             "start" | "center" | "end-align" | "justify" => {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
-            "bullet" | "decimal" => para.list = Some(if kind == cmd { "" } else { cmd }.into()),
             "to-left" | "to-right" => return self.align_to_side(cmd == "to-right"),
             "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
             "spacing" => {
@@ -2982,25 +2970,12 @@ impl EditorController {
                 f.rtl = rtl;
             }
         } else if !para.is_empty() {
-            let markers = [
-                self.marker_len(range.anchor.block),
-                self.marker_len(range.focus.block),
-            ];
             self.edit
                 .apply_paragraph_format(range.anchor.block, range.focus.block, &para)?;
             if let Some(rtl) = para.rtl {
                 if let Some(f) = &mut self.typing {
                     f.bidi = Some(rtl);
                     f.rtl = rtl;
-                }
-            }
-            // Removing generated list markers can shorten the paragraph.
-            if para.list.is_some() {
-                for (pos, removed) in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus]
-                    .into_iter()
-                    .zip(markers)
-                {
-                    pos.offset = pos.offset.saturating_sub(removed);
                 }
             }
         } else if range.is_collapsed() {
@@ -3602,6 +3577,11 @@ impl EditorController {
                 let next = if let Some(cell) = self.cursor.cell {
                     return self.enter_in_cell(cell.2);
                 } else if range.is_collapsed() {
+                    // In an item without text, the end of its list, as in Word.
+                    let marker = self.marker_len(pos.block);
+                    if marker > 0 && self.text()?.len() == marker {
+                        return self.make_list("");
+                    }
                     self.edit.split_paragraph(pos)?
                 } else {
                     self.replace(range, "\n")?;
@@ -3695,7 +3675,7 @@ impl EditorController {
                 self.follow(ui, link.to_string())?;
             }
             "link-edit" => self.edit_link(ui)?,
-            "paragraph" | "paragraph-rule" | "paragraph-save" => {
+            "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
             }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,

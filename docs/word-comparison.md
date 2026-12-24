@@ -66,7 +66,7 @@ or more.
 | Line spacing | Six steps | Exact values, space before and after | Medium | S | R |
 | Space between paragraphs | Drawn as in Word: the larger of the space after one and before the next, or both where the file asks for that, and none between paragraphs of one style that say so. In cells, headers and notes too | Changing it | Medium | S | T `paragraphs_stand_where_word_puts_them` (drawing); the rest R |
 | Height of Arabic lines | As with the font the file names, also when its letters are drawn in the bundled one | The letters of that font | Medium | M | T `arabic_lines_are_as_high_as_in_word` |
-| Indents | Drawn as the file has them | Any way to change them | High | S | T `indentation_applied` (drawing); the rest R |
+| Indents | Start, end, first line and hanging, in the paragraph window | The ruler, buttons and shortcuts | Medium | S | T `a_paragraph_takes_its_indents_from_the_dialog`, `an_indent_that_was_not_touched_stays_as_the_file_has_it` |
 | Headings | Levels 1 to 6. Enter after a heading starts body text | The text does not take the look of a heading until the file is opened again | High | M | T `heading_enter_resets_heading_and_table_and_page_break_work`; the look R |
 | The file's own styles | Drawn | A list to pick from, changing a style, making one from the selection | High | L | T `inheritance_review_and_links` (drawing); the rest R |
 | Shading of words | Drawn. A pattern is drawn as one even colour | Changing it | Medium | S | T `run_shading_is_drawn_under_the_text_and_highlight_goes_before_it` (drawing); the rest R |

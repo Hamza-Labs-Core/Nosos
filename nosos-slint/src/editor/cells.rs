@@ -71,19 +71,26 @@ impl EditorController {
         Some(found)
     }
 
-    /// Make the paragraph of a cell with the caret an item of a `bullet` or
-    /// `decimal` list, or of none.
-    pub(super) fn list_in_cell(&mut self, kind: &str) -> Result<()> {
-        let Some((r, c, p)) = self.cursor.cell else {
-            return Ok(());
-        };
-        let block = self.cursor.range.focus.block;
-        let before = self.marker_at(block, self.cursor.cell);
-        self.edit
-            .edit_cell(block, (r, c), |cell| cell.set_list(p, p, kind))?;
-        let after = self.marker_at(block, self.cursor.cell);
-        for pos in [&mut self.cursor.range.anchor, &mut self.cursor.range.focus] {
-            pos.offset = pos.offset.saturating_sub(before) + after
+    /// Make the selected paragraphs items of a `bullet` or `decimal` list, or
+    /// of none.
+    pub(super) fn make_list(&mut self, kind: &str) -> Result<()> {
+        let (start, end) = self.cursor.range.ordered();
+        let cell = self.cursor.cell;
+        let ends = [self.cursor.range.anchor, self.cursor.range.focus];
+        let before = ends.map(|pos| self.marker_at(pos.block, cell));
+        match cell {
+            Some((r, c, p)) => self
+                .edit
+                .edit_cell(end.block, (r, c), |cell| cell.set_list(p, p, kind))?,
+            None => self.edit.set_list(start.block, end.block, kind)?,
+        }
+        let after = ends.map(|pos| self.marker_at(pos.block, cell));
+        let range = &mut self.cursor.range;
+        for (i, pos) in [&mut range.anchor, &mut range.focus]
+            .into_iter()
+            .enumerate()
+        {
+            pos.offset = pos.offset.saturating_sub(before[i]) + after[i]
         }
         self.cursor.visual = None;
         Ok(())
@@ -95,7 +102,7 @@ impl EditorController {
         let (start, end) = self.cursor.range.ordered();
         let marker = self.marker_at(start.block, self.cursor.cell);
         if marker > 0 && self.text()?.len() == marker {
-            return self.list_in_cell("");
+            return self.make_list("");
         }
         let [from, to] = [start, end].map(|pos| DocPos::new(p, pos.offset.max(marker)));
         self.in_cell(|cell| {
