@@ -64,6 +64,21 @@ fn set(ui: &EditorWindow, change: impl FnOnce(&mut ParagraphForm)) {
     ui.set_paragraph_form(form);
     send(ui, "paragraph-save", "");
 }
+/// Take one of the choices, as a screen reader does.
+fn choose(ui: &EditorWindow, label: &str) {
+    let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    let choice = root.visit_descendants(|item| {
+        let name = item.accessible_string_property(AccessibleStringProperty::Label);
+        let named = name.is_some_and(|name| name == label);
+        if named && item.accessible_role() == AccessibleRole::RadioButton && item.is_visible() {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    let choice = choice.expect(label);
+    choice.accessible_action(&AccessibilityAction::Default);
+}
 fn package(styles: &str, body: &str) -> Vec<u8> {
     const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
@@ -171,6 +186,11 @@ fn what_is_refused_stays_in_the_dialog() {
     assert!(ui.get_notice().contains("number of lines"));
     let mut form = ui.get_paragraph_form();
     form.line = "1".into();
+    form.start = "60".into();
+    ui.set_paragraph_form(form.clone());
+    send(&ui, "paragraph-save", "");
+    assert!(ui.get_notice().contains("indent"), "{}", ui.get_notice());
+    form.start = "0".into();
     form.before = "2000".into();
     ui.set_paragraph_form(form);
     ui.set_ui_rtl(true);
@@ -288,18 +308,7 @@ fn a_choice_of_the_line_spacing_takes_the_number_typed_next() {
     for (rtl, label) in [(false, "Exactly"), (true, "بالضبط")] {
         let (ui, _editor) = show(EditSession::new_blank(rtl), rtl);
         send(&ui, "paragraph", "");
-        let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
-        let choice = root.visit_descendants(|item| {
-            let name = item.accessible_string_property(AccessibleStringProperty::Label);
-            let named = name.is_some_and(|name| name == label);
-            if named && item.accessible_role() == AccessibleRole::RadioButton && item.is_visible() {
-                ControlFlow::Break(item.clone())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        let choice = choice.expect(label);
-        choice.accessible_action(&AccessibilityAction::Default);
+        choose(&ui, label);
         assert_eq!(ui.get_paragraph_form().rule, 2);
         press(&ui, "1");
         press(&ui, "8");
@@ -308,6 +317,117 @@ fn a_choice_of_the_line_spacing_takes_the_number_typed_next() {
         assert_eq!((&*ui.get_dialog(), &*ui.get_notice()), ("", ""));
         assert_eq!(ui.get_state().spacing, 18.);
     }
+}
+
+/// The points in so many centimeters, as a file has them.
+fn cm(value: f32) -> f32 {
+    (value * 72. / 2.54 * 20.).round() / 20.
+}
+fn near(found: [f32; 3], wanted: [f32; 3]) {
+    let differs = found.iter().zip(wanted).any(|(a, b)| (a - b).abs() > 0.01);
+    assert!(!differs, "{found:?} is not {wanted:?}")
+}
+
+#[test]
+fn a_paragraph_takes_its_indents_from_the_dialog() {
+    for (rtl, first, hanging, none) in [
+        (false, "First line", "Hanging", "None"),
+        (true, "السطر الأول", "معلقة", "بلا"),
+    ] {
+        let (ui, editor) = show(EditSession::new_blank(rtl), rtl);
+        send(&ui, "text", "one");
+        send(&ui, "paragraph", "");
+        let form = ui.get_paragraph_form();
+        assert_eq!((&*form.start, &*form.end), ("0", "0"));
+        assert_eq!((form.special, &*form.by), (0, "0"));
+        // A choice brings a size, and takes the one that is typed next.
+        choose(&ui, first);
+        let form = ui.get_paragraph_form();
+        assert_eq!((form.special, &*form.by), (1, "1.27"));
+        press(&ui, "2");
+        choose(&ui, hanging);
+        let mut form = ui.get_paragraph_form();
+        assert_eq!((form.special, &*form.by), (2, "2"));
+        (form.start, form.end) = ("1".into(), "-0.5".into());
+        ui.set_paragraph_form(form);
+        send(&ui, "paragraph-save", "");
+        assert_eq!((&*ui.get_dialog(), &*ui.get_notice()), ("", ""));
+        let (doc, xml) = saved(&editor, if rtl { "indents-ar" } else { "indents" });
+        // The first line is at the start, and the others are further in.
+        near(formats(&doc)[0].indent, [cm(3.), cm(-0.5), cm(-2.)]);
+        assert!(xml.contains("w:hanging"), "{xml}");
+        send(&ui, "paragraph", "");
+        let form = ui.get_paragraph_form();
+        assert_eq!((&*form.start, &*form.end), ("1", "-0.5"));
+        choose(&ui, none);
+        send(&ui, "paragraph-save", "");
+        let (doc, _) = saved(&editor, "no-indents");
+        near(formats(&doc)[0].indent, [cm(1.), cm(-0.5), 0.]);
+        send(&ui, "undo", "");
+        send(&ui, "undo", "");
+        let editor = editor.borrow();
+        assert_eq!(formats(editor.session().document())[0].indent, [0.; 3]);
+    }
+}
+
+/// Only the indent that was changed is written, over the one of the style.
+#[test]
+fn an_indent_that_was_not_touched_stays_as_the_file_has_it() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="In"><w:name w:val="In"/><w:pPr><w:ind w:left="720" w:right="300" w:hanging="360"/></w:pPr></w:style>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="In"/></w:pPr><w:r><w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:ind w:firstLine="201" w:end="111"/></w:pPr><w:r><w:t>two</w:t></w:r></w:p>"#;
+    let (ui, editor) = show(EditSession::open(&package(styles, body)).unwrap(), false);
+    send(&ui, "all", "");
+    send(&ui, "paragraph", "");
+    let form = ui.get_paragraph_form();
+    assert_eq!((&*form.start, &*form.end), ("", ""));
+    assert_eq!((form.special, &*form.by), (-1, ""));
+    send(&ui, "cancel", "");
+    set(&ui, |form| form.start = "2".into());
+    assert_eq!(ui.get_notice(), "");
+    let (doc, xml) = saved(&editor, "indents-style");
+    near(formats(&doc)[0].indent, [cm(2.) + 18., 15., -18.]);
+    near(formats(&doc)[1].indent, [cm(2.), 5.55, 10.05]);
+    assert_eq!(xml.matches("w:hanging").count(), 0, "{xml}");
+    assert_eq!(xml.matches("w:right").count(), 0, "{xml}");
+    assert!(xml.contains(r#"w:firstLine="201""#), "{xml}");
+    assert!(xml.contains(r#"w:end="111""#), "{xml}");
+    // Against the style, "none" is said in the file.
+    let (ui, editor) = show(EditSession::open(&package(styles, body)).unwrap(), false);
+    set(&ui, |form| (form.special, form.end) = (0, "0".into()));
+    let (doc, _) = saved(&editor, "indents-against-style");
+    near(formats(&doc)[0].indent, [18., 0., 0.]);
+}
+
+/// The number of a list item stays where it is while its text moves, and an
+/// item without indents has none when the file is opened again.
+#[test]
+fn a_list_item_keeps_its_number_in_place() {
+    let (ui, editor) = show(EditSession::new_blank(false), false);
+    send(&ui, "table", "");
+    send(&ui, "text", "cell");
+    send(&ui, "decimal", "");
+    assert_eq!(ui.get_notice(), "");
+    let indent = |doc: &Document| {
+        let mut tables = doc.blocks.iter().filter_map(|b| match b {
+            Block::Table(rows) => Some(rows),
+            _ => None,
+        });
+        tables.next().unwrap()[0][0].paragraphs[0].format.indent
+    };
+    send(&ui, "paragraph", "");
+    let form = ui.get_paragraph_form();
+    assert!(form.start.starts_with("0.6") && form.special == 2);
+    send(&ui, "cancel", "");
+    set(&ui, |form| form.by = "2".into());
+    let (doc, _) = saved(&editor, "indents-list");
+    near(indent(&doc), [18. + cm(2.), 0., cm(-2.)]);
+    set(&ui, |form| {
+        (form.start, form.special, form.by) = ("0".into(), 0, "0".into())
+    });
+    assert_eq!(ui.get_notice(), "");
+    let (doc, xml) = saved(&editor, "indents-list-none");
+    near(indent(&doc), [0.; 3]);
+    assert!(xml.contains("w:numPr"), "{xml}");
 }
 
 /// A heading of a file without that style is on the page with the text under
