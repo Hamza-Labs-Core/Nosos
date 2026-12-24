@@ -97,8 +97,8 @@ fn text_in_a_cell_takes_every_look() {
         ("Caladea", 16., 4.)
     );
     // The paragraph.
-    send(&ui, "center", "");
     send(&ui, "heading", "2");
+    send(&ui, "center", "");
     send(&ui, "spacing", "1.5");
     send(&ui, "rtl", "");
     assert_eq!(ui.get_notice(), "");

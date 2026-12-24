@@ -49,6 +49,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod spelling;
+mod styles;
 mod symbols;
 use super::matching::Query;
 
@@ -520,6 +521,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         fonts::BAD_FONT => (
             "لا يصلح هذا اسمًا لخط.",
             "This can't be the name of a font.",
+        ),
+        nosos_core::NO_STYLE => (
+            "هذا النمط ليس في المستند.",
+            "This style is not in the document.",
         ),
         inks::BAD_INK => (
             "اكتب رمز اللون بستة رموز، مثل ‎#2F5496.",
@@ -1334,6 +1339,13 @@ impl EditorController {
                     editor.show_fonts(&ui);
                     return;
                 }
+                // Words to find a style by.
+                if cmd == "styles-show" {
+                    if let Err(error) = editor.show_styles(&ui) {
+                        editor.sync(&ui, Some(error));
+                    }
+                    return;
+                }
                 // The words to choose from came.
                 if cmd == "spelling-words" {
                     editor.take_answers();
@@ -1602,6 +1614,9 @@ impl EditorController {
                 ui.set_symbol_chosen(chosen);
             } else if dialog == "fonts" {
                 ui.set_font_missing(editor.missing_fonts(look.0).into());
+            } else if dialog == "styles" {
+                // The list is as it was if it cannot be filled again.
+                let _ = editor.show_styles(ui);
             } else if dialog == "colors" {
                 let chosen = ui.get_ink_chosen();
                 editor.show_inks(ui);
@@ -2394,6 +2409,10 @@ impl EditorController {
         if !self.cursor.range.is_collapsed() || at < len || p.format.heading > 0 {
             return None;
         }
+        // The style of the next paragraph says how its text looks.
+        if self.edit.next_style(&p.format).is_some() {
+            return None;
+        }
         let mut chosen = self.typing.clone();
         if let Some(f) = &mut chosen {
             f.link = None
@@ -2888,7 +2907,6 @@ impl EditorController {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
             "to-left" | "to-right" => return self.align_to_side(cmd == "to-right"),
-            "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
             "spacing" => {
                 let lines = arg.parse().map_err(|_| "invalid spacing")?;
                 para.line = Some(Pitch::Lines(lines));
@@ -2901,11 +2919,6 @@ impl EditorController {
     /// Change the selected text, or the text typed next, and its paragraphs.
     fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
         let range = self.cursor.range;
-        // A style says how the text of a new paragraph looks, also in an item.
-        let marker = self.marker_at(range.focus.block, self.cursor.cell);
-        if para.heading.is_some() && self.text().is_ok_and(|text| text.len() == marker) {
-            self.typing = None
-        }
         if let Some(cell) = self
             .cursor
             .cell
@@ -3047,7 +3060,7 @@ impl EditorController {
     fn took(&mut self, path: &Path, bytes: &[u8]) {
         self.saved = Some(path.to_owned());
         self.protection = None;
-        self.recent.opened(path);
+        self.recent.saved(path);
         self.in_place(bytes);
     }
 
@@ -3596,6 +3609,7 @@ impl EditorController {
             }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
+            "styles" | "style" | "heading" | "clear-format" => self.style_command(ui, cmd, arg)?,
             "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,
@@ -3925,6 +3939,7 @@ impl EditorController {
         .into();
         state.list = list_kind(self.edit.document(), self.paragraph()?).into();
         state.heading = para.heading.into();
+        state.style_name = self.style_shown(ui.get_ui_rtl()).into();
         let arabic = self.in_arabic(&run);
         let (font, size) = Self::font_of(&run, arabic);
         let shown = nosos_text::Font::stand_in(&font, arabic);

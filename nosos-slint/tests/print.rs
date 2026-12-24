@@ -211,10 +211,14 @@ fn ctrl_p_prints_and_saves() {
     });
     let corner = state.get_preview().to_rgba8().unwrap().as_slice()[0];
     assert_eq!((corner.r, corner.g, corner.b), (255, 255, 255));
-    // Typing goes to the window and not into the document.
+    // Typing goes to the window and not into the document, and a file that is
+    // dropped there does nothing: this one is not even looked for.
     ui.window()
         .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
+    let before = ui.get_notice();
+    ui.invoke_dispatch("drop".into(), "nowhere.png".into());
     assert!(!controller.borrow().session().is_dirty());
+    assert_eq!(ui.get_notice(), before);
     state.invoke_write("copies".into(), "2".into());
     state.invoke_print();
     wait(&ui, |s| !s.get_open());

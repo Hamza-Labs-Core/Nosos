@@ -47,6 +47,7 @@ impl EditSession {
         let mut inside = EditSession::from_document(Document {
             blocks: paragraphs.map(|p| Block::Paragraph(Box::new(p))).collect(),
             lists: self.doc.lists.clone(),
+            styles: self.doc.styles.clone(),
             has_revisions: self.doc.has_revisions,
             directed_runs: self.doc.directed_runs,
             ..Default::default()
@@ -71,6 +72,7 @@ impl EditSession {
         self.break_typing_coalesce();
         let doc = self.doc_mut();
         doc.lists = inside.doc.lists;
+        doc.styles = inside.doc.styles;
         if let Some(Block::Table(rows)) = doc.blocks.get_mut(block) {
             rows[row][col].paragraphs = edited
         }

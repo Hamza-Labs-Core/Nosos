@@ -427,7 +427,7 @@ fn ribbon_preserves_quick_commands() {
         (9, "Italic"),
         (10, "Underline"),
         (11, "Strikethrough"),
-        (12, "Paragraph style: Body text"),
+        (12, "Paragraph style: Normal"),
         (13, "Paragraph style: Heading 1"),
         (14, "Paragraph style: Heading 2"),
         (15, "Paragraph style: Heading 3"),
@@ -528,6 +528,8 @@ fn ribbon_preserves_quick_commands() {
                 "Text color…",
                 "Larger text by 1 pt",
                 "Smaller text by 1 pt",
+                "Styles…",
+                "Clear formatting",
                 "Print or save as PDF…",
             ]
         );

@@ -10,7 +10,7 @@
 use crate::{
     edit::{coalesce_runs, formats_match},
     package::{unpack, xml, Parts},
-    parse::{directory, link_target, main_part, parse_traced, part_rels, Trace},
+    parse::{directory, link_target, main_part, parse_traced, part_rels, styles::Open, Trace},
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
         escape_xml_text, half_points, heading_style_xml, highlight_name, infer_list_abstract_kind,
@@ -21,7 +21,9 @@ use crate::{
     SymbolFont,
 };
 pub(crate) mod pages;
+mod styled;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     fmt::Write as _,
     io::{Cursor, Write as _},
@@ -39,7 +41,7 @@ const TYPES: &str = "[Content_Types].xml";
 const REL_NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
 /// Paragraph properties in schema order.
-const PPR: [&str; 37] = [
+pub(crate) const PPR: [&str; 37] = [
     "pStyle",
     "keepNext",
     "keepLines",
@@ -79,7 +81,7 @@ const PPR: [&str; 37] = [
     "pPrChange",
 ];
 /// Run properties in schema order.
-const RPR: [&str; 40] = [
+pub(crate) const RPR: [&str; 40] = [
     "rStyle",
     "rFonts",
     "b",
@@ -123,7 +125,7 @@ const RPR: [&str; 40] = [
 ];
 
 /// A change to one property element.
-enum Op {
+pub(crate) enum Op {
     /// The whole element.
     Put(&'static str, String),
     Remove(&'static str),
@@ -131,15 +133,15 @@ enum Op {
     Attrs(&'static str, Vec<(&'static str, String)>, Vec<&'static str>),
 }
 impl Op {
-    fn tag(&self) -> &'static str {
+    pub(crate) fn tag(&self) -> &'static str {
         match self {
             Op::Put(tag, _) | Op::Remove(tag) | Op::Attrs(tag, ..) => tag,
         }
     }
-    fn val(tag: &'static str, value: &str) -> Self {
+    pub(crate) fn val(tag: &'static str, value: &str) -> Self {
         Op::Put(tag, format!("<w:{tag} w:val=\"{value}\"/>"))
     }
-    fn toggle(tag: &'static str, on: bool) -> Self {
+    pub(crate) fn toggle(tag: &'static str, on: bool) -> Self {
         Op::Put(
             tag,
             if on {
@@ -325,6 +327,13 @@ struct Saver<'a> {
     numbers: String,
     headings: [Option<String>; 7],
     styles: String,
+    /// The styles of the document, to see what each says.
+    sheet: RefCell<Open<'a>>,
+    /// The ids of the styles that text was given here.
+    used: HashSet<Arc<str>>,
+    /// What the style of each paragraph being written says, for those that
+    /// were given one.
+    goals: Vec<Option<Rc<Format>>>,
     /// The names of the bookmarks written here, in small letters.
     bookmarked: HashSet<String>,
     /// The next free number for a tracked change; zero until it is needed.
@@ -382,7 +391,7 @@ fn end_tag(raw: &str) -> String {
 }
 
 /// Whether two paragraph formats say the same of the paragraph itself.
-fn same_paragraph_format(a: &Format, b: &Format) -> bool {
+pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
     a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
@@ -398,6 +407,8 @@ fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && at_least(a) == at_least(b)
         && a.bookmarks == b.bookmarks
         && a.mark == b.mark
+        && a.restyled == b.restyled
+        && (!a.restyled || a.style_id == b.style_id)
 }
 /// Whether the first and last lines may not stand alone, as when nothing is said.
 fn widows(f: &Format) -> bool {
@@ -1124,6 +1135,13 @@ impl<'a> Saver<'a> {
                 _ => None,
             })
             .collect();
+        self.goals = outputs
+            .iter()
+            .filter_map(|o| match o {
+                Output::Group(g) => Some(self.goal(g.id, g.format)),
+                _ => None,
+            })
+            .collect::<Result<_>>()?;
         let (mut contents, mut rest) = self.place(&items, &old, &wrappers, &fresh, &ids)?;
         if !rest.is_empty() {
             // What was not deleted goes with the last paragraph that is left.
@@ -1326,8 +1344,12 @@ impl<'a> Saver<'a> {
                 field: None,
                 picture: None,
             });
-            let result = self
-                .place(&[], &[], &[], &tokens, &[0])
+            let goal = self.goal(0, Some(&p.format));
+            let result = goal
+                .and_then(|goal| {
+                    self.goals = vec![goal];
+                    self.place(&[], &[], &[], &tokens, &[0])
+                })
                 .and_then(|(contents, _)| {
                     let content = contents.into_iter().next().unwrap_or_default();
                     self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
@@ -1925,172 +1947,8 @@ impl<'a> Saver<'a> {
         from: u32,
         to: u32,
     ) -> String {
-        let (a, b) = (self.base(from), self.base(to));
-        let moved = from != to;
-        let mut ops = vec![];
-        // Where the two paragraphs differ, the text says for itself what it is:
-        // a style of its own may turn the paragraph's property the other way.
-        macro_rules! set {
-            ($field:ident) => {
-                have.$field != want.$field || moved && a.$field != b.$field
-            };
-        }
-        let mut fonts = vec![];
-        let mut gone = vec![];
-        // Without a font of its own, text that is no longer in a font of signs
-        // needs a name to leave it: what Word uses where nothing is said.
-        let real: Arc<str> = "Times New Roman".into();
-        let named = |have: &str, want: &Arc<str>| {
-            if want.is_empty() && SymbolFont::named(have).is_some() {
-                real.clone()
-            } else {
-                want.clone()
-            }
-        };
-        for (script, (changed, font, key, theme)) in [
-            (
-                set!(font),
-                named(&have.font, &want.font),
-                "ascii",
-                "asciiTheme",
-            ),
-            (
-                set!(western_font),
-                named(&have.western_font, &want.western_font),
-                "hAnsi",
-                "hAnsiTheme",
-            ),
-            (
-                set!(cs_font),
-                named(&have.cs_font, &want.cs_font),
-                "cs",
-                "cstheme",
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if !changed || font.is_empty() {
-                continue;
-            }
-            // A font the text still has from the theme keeps its name there.
-            match want.theme.as_ref().and_then(|t| t.font(script, &font)) {
-                Some(name) => {
-                    fonts.push((theme, name.to_owned()));
-                    gone.push(key)
-                }
-                None => {
-                    fonts.push((key, font.to_string()));
-                    gone.push(theme)
-                }
-            }
-        }
-        if !fonts.is_empty() {
-            ops.push(Op::Attrs("rFonts", fonts, gone))
-        }
-        for (changed, on, tag) in [
-            (set!(bold), want.bold, "b"),
-            (set!(italic), want.italic, "i"),
-            (set!(strike), want.strike, "strike"),
-            (set!(double_strike), want.double_strike, "dstrike"),
-            (set!(caps), want.caps, "caps"),
-            (set!(small_caps), want.small_caps, "smallCaps"),
-            (set!(hidden), want.hidden, "vanish"),
-            (set!(rtl), want.rtl, "rtl"),
-        ] {
-            if changed {
-                ops.push(Op::toggle(tag, on))
-            }
-        }
-        for (changed, on, tag) in [
-            (set!(cs_bold), want.cs_bold, "bCs"),
-            (set!(cs_italic), want.cs_italic, "iCs"),
-        ] {
-            if changed {
-                ops.push(on.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)))
-            }
-        }
-        if set!(script) {
-            ops.push(Op::val("vertAlign", script_name(want.script)))
-        }
-        if set!(raised) {
-            ops.push(Op::val("position", &half_points(want.raised)))
-        }
-        if set!(underline) {
-            ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
-        }
-        if set!(color) || have.color_in_theme() != want.color_in_theme() {
-            let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
-            ops.push(match want.color {
-                Some(c) if crate::theme::written(named, c).is_some() => Op::Put(
-                    "color",
-                    format!(
-                        "<w:color{}/>",
-                        crate::theme::written(named, c).unwrap_or_default()
-                    ),
-                ),
-                Some([r, g, b]) => Op::val("color", &format!("{r:02X}{g:02X}{b:02X}")),
-                None => Op::val("color", "auto"),
-            })
-        }
-        if set!(highlight) {
-            match want.highlight {
-                None => ops.push(Op::val("highlight", "none")),
-                Some(c) => {
-                    if let Some(name) = highlight_name(c) {
-                        ops.push(Op::val("highlight", name))
-                    }
-                }
-            }
-        }
-        if set!(shade) {
-            let named = want.theme.as_ref().and_then(|t| t.shade.as_ref());
-            ops.push(Op::Put(
-                "shd",
-                match want.shade {
-                    Some(c) => match crate::theme::written(named, c) {
-                        Some(attributes) => format!("<w:shd{attributes}/>"),
-                        None => shading_xml(c),
-                    },
-                    None => "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".into(),
-                },
-            ))
-        }
-        for (changed, size, tag) in [
-            (set!(size), want.size, "sz"),
-            (set!(cs_size), want.cs_size, "szCs"),
-        ] {
-            if let Some(size) = size.filter(|s| changed && s.is_finite()) {
-                let half = (size.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.).round() as u32;
-                ops.push(Op::val(tag, &half.to_string()))
-            }
-        }
-        let mut languages = vec![];
-        if have.proofing != want.proofing {
-            let had = have.proofing.as_deref().cloned().unwrap_or_default();
-            let proof = want.proofing.as_deref().cloned().unwrap_or_default();
-            if had.off != proof.off {
-                ops.push(Op::toggle("noProof", proof.off))
-            }
-            for (name, old, new) in [
-                ("val", had.latin, proof.latin),
-                ("bidi", had.complex, proof.complex),
-            ] {
-                if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
-                    let mut value = String::new();
-                    escape_xml_attr(&new, &mut value);
-                    languages.push((name, value))
-                }
-            }
-        }
-        if have.language != want.language && !languages.iter().any(|(name, _)| *name == "bidi") {
-            if let Some(language) = want.language {
-                languages.push(("bidi", language.into()))
-            }
-        }
-        if !languages.is_empty() {
-            ops.push(Op::Attrs("lang", languages, vec![]))
-        }
+        let moved = (from != to).then(|| (self.base(from), self.base(to)));
+        let ops = text_ops(have, want, moved);
         self.properties(run.and_then(|r| find(r, "rPr")), "rPr", &RPR, ops)
     }
 
@@ -2193,8 +2051,11 @@ impl<'a> Saver<'a> {
         section: Option<usize>,
     ) -> Result<String> {
         let source = self.paragraph_node(id).and_then(|p| find(p, "pPr"));
-        let have = self.base(id).clone();
+        let mut have = self.base(id).clone();
         let mut ops = vec![];
+        if let Some((want, goal)) = want.zip(self.goal(id, want)?) {
+            have = self.restyled(id, want, &goal, &mut ops)
+        }
         if let Some(want) = want {
             let mut kept = have.keep;
             if have.heading != want.heading {
@@ -2218,15 +2079,7 @@ impl<'a> Saver<'a> {
             if kept != want.keep {
                 ops.push(Op::toggle("keepNext", want.keep))
             }
-            if have.page_break != want.page_break {
-                ops.push(Op::toggle("pageBreakBefore", want.page_break))
-            }
-            if have.keep_lines != want.keep_lines {
-                ops.push(Op::toggle("keepLines", want.keep_lines))
-            }
-            if widows(&have) != widows(want) {
-                ops.push(Op::toggle("widowControl", widows(want)))
-            }
+            paragraph_ops(&have, want, &mut ops);
             let (listed, lists) = (!is_no_list(&have.list), !is_no_list(&want.list));
             if lists && (have.list != want.list || have.level != want.level) {
                 let number = self.list_number(want)?;
@@ -2243,79 +2096,6 @@ impl<'a> Saver<'a> {
                     "numPr",
                     "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr>".into(),
                 ))
-            }
-            if have.bidi != want.bidi {
-                ops.push(
-                    want.bidi
-                        .map_or(Op::Remove("bidi"), |on| Op::toggle("bidi", on)),
-                )
-            }
-            if have.spacing != want.spacing
-                || have.auto_spacing != want.auto_spacing
-                || at_least(&have) != at_least(want)
-            {
-                let (mut set, mut gone) = (vec![], vec![]);
-                for (i, key, automatic) in [
-                    (0, "before", "beforeAutospacing"),
-                    (1, "after", "afterAutospacing"),
-                    (2, "line", "lineRule"),
-                ] {
-                    if i < 2 && have.auto_spacing[i] != want.auto_spacing[i] {
-                        // The style may ask for it too, so this says "no".
-                        let on = u8::from(want.auto_spacing[i]);
-                        set.push((automatic, on.to_string()))
-                    } else if have.spacing[i] == want.spacing[i]
-                        && (i < 2 || at_least(&have) == at_least(want))
-                    {
-                        continue;
-                    } else if i == 2 {
-                        gone.push(automatic)
-                    }
-                    // An attribute that says "no" to the automatic space of the
-                    // style stays.
-                    match want.spacing[i].filter(|v| v.is_finite()) {
-                        None => gone.push(key),
-                        Some(v) if i == 2 => {
-                            let (value, rule) = if v < 0. {
-                                ((-v).clamp(0.1, 10.) * 240., "auto")
-                            } else {
-                                let rule = if at_least(want) { "atLeast" } else { "exact" };
-                                (v.clamp(0., 1000.) * 20., rule)
-                            };
-                            set.push((key, format!("{}", value.round() as i64)));
-                            set.push(("lineRule", rule.into()))
-                        }
-                        Some(v) => {
-                            gone.push(if i == 0 { "beforeLines" } else { "afterLines" });
-                            set.push((key, format!("{}", (v.max(0.) * 20.).round() as i64)))
-                        }
-                    }
-                }
-                ops.push(Op::Attrs("spacing", set, gone))
-            }
-            if have.indent != want.indent {
-                let (mut set, mut gone) = (vec![], vec![]);
-                let twips = |v: f32| format!("{}", (v * 20.).round() as i64);
-                let [left, right, first] = want.indent;
-                if have.indent[0] != left {
-                    gone.extend(["start", "leftChars", "startChars"]);
-                    set.push(("left", twips(left)))
-                }
-                if have.indent[1] != right {
-                    gone.extend(["end", "rightChars", "endChars"]);
-                    set.push(("right", twips(right)))
-                }
-                if have.indent[2] != first {
-                    gone.extend(["firstLineChars", "hangingChars"]);
-                    if first < 0. {
-                        gone.push("firstLine");
-                        set.push(("hanging", twips(-first)))
-                    } else {
-                        gone.push("hanging");
-                        set.push(("firstLine", twips(first)))
-                    }
-                }
-                ops.push(Op::Attrs("ind", set, gone))
             }
             if have.mark != want.mark {
                 let look = |f: &Format| f.mark.as_deref().cloned().unwrap_or_default();
@@ -2361,22 +2141,6 @@ impl<'a> Saver<'a> {
                     Op::Remove("rPr")
                 } else {
                     Op::Put("rPr", xml)
-                })
-            }
-            if have.align != want.align {
-                ops.push(if want.align.is_empty() {
-                    Op::Remove("jc")
-                } else {
-                    Op::val(
-                        "jc",
-                        match &*want.align {
-                            "physical-right" | "right" | "end" => "right",
-                            "center" => "center",
-                            "both" | "justify" => "both",
-                            "distribute" | "kashida" => "distribute",
-                            _ => "left",
-                        },
-                    )
                 })
             }
         }
@@ -2585,7 +2349,7 @@ impl<'a> Saver<'a> {
             return Ok(id.clone());
         }
         let mut taken = HashSet::new();
-        let mut found = None;
+        let mut found = self.added_heading(level);
         if let Some(data) = self.parts.get("word/styles.xml") {
             let tree = xml(data)?;
             for style in tree.descendants().filter(|n| name(*n) == "style") {
@@ -2618,7 +2382,7 @@ impl<'a> Saver<'a> {
     fn list_number(&mut self, format: &Format) -> Result<String> {
         let key = format.list.to_string();
         let style = self.doc.lists.get(&format.list);
-        if style.is_some() && style == self.read.lists.get(&format.list) {
+        if style.is_some() && style == self.lists_of_file(&format.list).get(&format.list) {
             return Ok(key);
         }
         let paragraph = Paragraph {
@@ -2885,7 +2649,11 @@ impl<'a> Placing<'_, 'a> {
         let properties = match self.styles.get(&key) {
             Some(p) => p.clone(),
             None => {
-                let xml = Rc::new(saver.run_xml(item.run, have, want, have.source, to));
+                let xml = Rc::new(if new.token == Token::PageBreak {
+                    saver.run_xml(item.run, have, want, have.source, to)
+                } else {
+                    saver.text_xml(item.run, have, want, (have.source, to), self.done.len())?
+                });
                 self.styles.insert(key, xml.clone());
                 xml
             }
@@ -2986,7 +2754,8 @@ impl<'a> Placing<'_, 'a> {
                 let xml = match home {
                     Some(home) => {
                         let have = saver.trace.runs[new.format.run as usize - 1].clone();
-                        saver.run_xml(home.run, &have, new.format, have.source, to)
+                        let ids = (have.source, to);
+                        saver.text_xml(home.run, &have, new.format, ids, self.done.len())?
                     }
                     None => {
                         let from = new.format.source;
@@ -2995,7 +2764,7 @@ impl<'a> Placing<'_, 'a> {
                         if c == '\u{c}' && new.format.run == 0 {
                             String::new()
                         } else {
-                            saver.run_xml(None, &have, new.format, from, to)
+                            saver.text_xml(None, &have, new.format, (from, to), self.done.len())?
                         }
                     }
                 };
@@ -3119,9 +2888,286 @@ fn page_field(field: Option<crate::PageField>, result: Option<&str>) -> String {
     )
 }
 
+/// What to change so that text that reads as `have` reads as `want`. `moved`
+/// are the paragraph it was in and the one it goes to, if they are not one.
+pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Format)>) -> Vec<Op> {
+    let mut ops = vec![];
+    // Where the two paragraphs differ, the text says for itself what it is:
+    // a style of its own may turn the paragraph's property the other way.
+    macro_rules! set {
+        ($field:ident) => {
+            have.$field != want.$field || moved.is_some_and(|(a, b)| a.$field != b.$field)
+        };
+    }
+    let mut fonts = vec![];
+    let mut gone = vec![];
+    // Without a font of its own, text that is no longer in a font of signs
+    // needs a name to leave it: what Word uses where nothing is said.
+    let real: Arc<str> = "Times New Roman".into();
+    let named = |have: &str, want: &Arc<str>| {
+        if want.is_empty() && SymbolFont::named(have).is_some() {
+            real.clone()
+        } else {
+            want.clone()
+        }
+    };
+    for (script, (changed, font, key, theme)) in [
+        (
+            set!(font),
+            named(&have.font, &want.font),
+            "ascii",
+            "asciiTheme",
+        ),
+        (
+            set!(western_font),
+            named(&have.western_font, &want.western_font),
+            "hAnsi",
+            "hAnsiTheme",
+        ),
+        (
+            set!(cs_font),
+            named(&have.cs_font, &want.cs_font),
+            "cs",
+            "cstheme",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if !changed || font.is_empty() {
+            continue;
+        }
+        // A font the text still has from the theme keeps its name there.
+        match want.theme.as_ref().and_then(|t| t.font(script, &font)) {
+            Some(name) => {
+                fonts.push((theme, name.to_owned()));
+                gone.push(key)
+            }
+            None => {
+                fonts.push((key, font.to_string()));
+                gone.push(theme)
+            }
+        }
+    }
+    if !fonts.is_empty() {
+        ops.push(Op::Attrs("rFonts", fonts, gone))
+    }
+    for (changed, on, tag) in [
+        (set!(bold), want.bold, "b"),
+        (set!(italic), want.italic, "i"),
+        (set!(strike), want.strike, "strike"),
+        (set!(double_strike), want.double_strike, "dstrike"),
+        (set!(caps), want.caps, "caps"),
+        (set!(small_caps), want.small_caps, "smallCaps"),
+        (set!(hidden), want.hidden, "vanish"),
+        (set!(rtl), want.rtl, "rtl"),
+    ] {
+        if changed {
+            ops.push(Op::toggle(tag, on))
+        }
+    }
+    for (changed, on, tag) in [
+        (set!(cs_bold), want.cs_bold, "bCs"),
+        (set!(cs_italic), want.cs_italic, "iCs"),
+    ] {
+        if changed {
+            ops.push(on.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)))
+        }
+    }
+    if set!(script) {
+        ops.push(Op::val("vertAlign", script_name(want.script)))
+    }
+    if set!(raised) {
+        ops.push(Op::val("position", &half_points(want.raised)))
+    }
+    if set!(letter_spacing) && want.letter_spacing.is_finite() {
+        let twips = (want.letter_spacing.clamp(-1584., 1584.) * 20.).round() as i64;
+        ops.push(Op::val("spacing", &twips.to_string()))
+    }
+    if set!(underline) {
+        ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
+    }
+    if set!(color) || have.color_in_theme() != want.color_in_theme() {
+        let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
+        ops.push(match want.color {
+            Some(c) if crate::theme::written(named, c).is_some() => Op::Put(
+                "color",
+                format!(
+                    "<w:color{}/>",
+                    crate::theme::written(named, c).unwrap_or_default()
+                ),
+            ),
+            Some([r, g, b]) => Op::val("color", &format!("{r:02X}{g:02X}{b:02X}")),
+            None => Op::val("color", "auto"),
+        })
+    }
+    if set!(highlight) {
+        match want.highlight {
+            None => ops.push(Op::val("highlight", "none")),
+            Some(c) => {
+                if let Some(name) = highlight_name(c) {
+                    ops.push(Op::val("highlight", name))
+                }
+            }
+        }
+    }
+    if set!(shade) {
+        let named = want.theme.as_ref().and_then(|t| t.shade.as_ref());
+        ops.push(Op::Put(
+            "shd",
+            match want.shade {
+                Some(c) => match crate::theme::written(named, c) {
+                    Some(attributes) => format!("<w:shd{attributes}/>"),
+                    None => shading_xml(c),
+                },
+                None => "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".into(),
+            },
+        ))
+    }
+    for (changed, size, tag) in [
+        (set!(size), want.size, "sz"),
+        (set!(cs_size), want.cs_size, "szCs"),
+    ] {
+        if let Some(size) = size.filter(|s| changed && s.is_finite()) {
+            let half = (size.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.).round() as u32;
+            ops.push(Op::val(tag, &half.to_string()))
+        }
+    }
+    let mut languages = vec![];
+    if have.proofing != want.proofing {
+        let had = have.proofing.as_deref().cloned().unwrap_or_default();
+        let proof = want.proofing.as_deref().cloned().unwrap_or_default();
+        if had.off != proof.off {
+            ops.push(Op::toggle("noProof", proof.off))
+        }
+        for (name, old, new) in [
+            ("val", had.latin, proof.latin),
+            ("bidi", had.complex, proof.complex),
+        ] {
+            if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
+                let mut value = String::new();
+                escape_xml_attr(&new, &mut value);
+                languages.push((name, value))
+            }
+        }
+    }
+    if have.language != want.language && !languages.iter().any(|(name, _)| *name == "bidi") {
+        if let Some(language) = want.language {
+            languages.push(("bidi", language.into()))
+        }
+    }
+    if !languages.is_empty() {
+        ops.push(Op::Attrs("lang", languages, vec![]))
+    }
+    ops
+}
+
+/// The same for what a paragraph says of itself, but for its style, its list
+/// and its mark.
+pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
+    if have.page_break != want.page_break {
+        ops.push(Op::toggle("pageBreakBefore", want.page_break))
+    }
+    if have.keep_lines != want.keep_lines {
+        ops.push(Op::toggle("keepLines", want.keep_lines))
+    }
+    if widows(have) != widows(want) {
+        ops.push(Op::toggle("widowControl", widows(want)))
+    }
+    if have.bidi != want.bidi {
+        ops.push(
+            want.bidi
+                .map_or(Op::Remove("bidi"), |on| Op::toggle("bidi", on)),
+        )
+    }
+    if have.spacing != want.spacing
+        || have.auto_spacing != want.auto_spacing
+        || at_least(have) != at_least(want)
+    {
+        let (mut set, mut gone) = (vec![], vec![]);
+        for (i, key, automatic) in [
+            (0, "before", "beforeAutospacing"),
+            (1, "after", "afterAutospacing"),
+            (2, "line", "lineRule"),
+        ] {
+            if i < 2 && have.auto_spacing[i] != want.auto_spacing[i] {
+                // The style may ask for it too, so this says "no".
+                let on = u8::from(want.auto_spacing[i]);
+                set.push((automatic, on.to_string()))
+            } else if have.spacing[i] == want.spacing[i]
+                && (i < 2 || at_least(have) == at_least(want))
+            {
+                continue;
+            } else if i == 2 {
+                gone.push(automatic)
+            }
+            // An attribute that says "no" to the automatic space of the
+            // style stays.
+            match want.spacing[i].filter(|v| v.is_finite()) {
+                None => gone.push(key),
+                Some(v) if i == 2 => {
+                    let (value, rule) = if v < 0. {
+                        ((-v).clamp(0.1, 10.) * 240., "auto")
+                    } else {
+                        let rule = if at_least(want) { "atLeast" } else { "exact" };
+                        (v.clamp(0., 1000.) * 20., rule)
+                    };
+                    set.push((key, format!("{}", value.round() as i64)));
+                    set.push(("lineRule", rule.into()))
+                }
+                Some(v) => {
+                    gone.push(if i == 0 { "beforeLines" } else { "afterLines" });
+                    set.push((key, format!("{}", (v.max(0.) * 20.).round() as i64)))
+                }
+            }
+        }
+        ops.push(Op::Attrs("spacing", set, gone))
+    }
+    if have.indent != want.indent {
+        let (mut set, mut gone) = (vec![], vec![]);
+        let twips = |v: f32| format!("{}", (v * 20.).round() as i64);
+        let [left, right, first] = want.indent;
+        if have.indent[0] != left {
+            gone.extend(["start", "leftChars", "startChars"]);
+            set.push(("left", twips(left)))
+        }
+        if have.indent[1] != right {
+            gone.extend(["end", "rightChars", "endChars"]);
+            set.push(("right", twips(right)))
+        }
+        if have.indent[2] != first {
+            gone.extend(["firstLineChars", "hangingChars"]);
+            if first < 0. {
+                gone.push("firstLine");
+                set.push(("hanging", twips(-first)))
+            } else {
+                gone.push("hanging");
+                set.push(("firstLine", twips(first)))
+            }
+        }
+        ops.push(Op::Attrs("ind", set, gone))
+    }
+    if have.align != want.align {
+        ops.push(if want.align.is_empty() {
+            Op::Remove("jc")
+        } else {
+            Op::val(
+                "jc",
+                match &*want.align {
+                    "physical-right" | "right" | "end" => "right",
+                    "center" => "center",
+                    "both" | "justify" => "both",
+                    "distribute" | "kashida" => "distribute",
+                    _ => "left",
+                },
+            )
+        })
+    }
+}
+
 /// Add elements at the end of a part's root. `{}` in them is the prefix the
 /// root itself uses.
-fn append(data: &[u8], elements: &str) -> Result<String> {
+pub(crate) fn append(data: &[u8], elements: &str) -> Result<String> {
     let tree = xml(data)?;
     let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
     let range = tree.root_element().range();
@@ -3545,7 +3591,15 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             Block::Break => {}
         }
     }
+    let sheet = doc
+        .styles
+        .clone()
+        .unwrap_or_else(crate::Styles::new_document);
+    let sheet_tree = sheet.tree()?;
     let mut saver = Saver {
+        sheet: RefCell::new(Open::new(&sheet, &sheet_tree)),
+        used: HashSet::new(),
+        goals: vec![],
         live_graphics,
         raw,
         tree: &tree,
@@ -3996,6 +4050,7 @@ impl<'a> Saver<'a> {
                     field: None,
                     picture: None,
                 });
+                self.goals = vec![self.goal(0, Some(&p.format))?];
                 let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
                 let content = contents.into_iter().next().unwrap_or_default();
                 self.paragraph(0, Some(&p.format), content, None, &[], &[], out)

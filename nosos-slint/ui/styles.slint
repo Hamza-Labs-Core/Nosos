@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MPL-2.0
+// The styles of the document: a list to search, in which each has its own look.
+import { ListView } from "std-widgets.slint";
+import { Tokens, Field, IconButton } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+
+// A style of the list: what the app calls it, its name drawn in it on the
+// paper of the page, whether it is for text and not for paragraphs, and
+// whether the text has it now.
+export struct StyleRow { key: string, name: string, picture: image, for-text: bool, now: bool }
+
+export component StylePanel inherits Rectangle {
+    in property <bool> open;
+    in-out property <string> query <=> field.text;
+    in property <[StyleRow]> styles;
+    // -1 for nothing: the paragraphs have several styles.
+    in-out property <int> chosen;
+    in property <string> notice;
+    // Fill the list again, for other words.
+    callback show();
+    callback pick(string);
+    callback clear();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <length> pitch: 40px;
+    private property <length> told: root.notice != "" ? 44px : 0px;
+
+    public function start() {
+        if root.chosen >= 0 { root.choose(root.chosen); } else { rows.content-y = 0px; }
+        field.focus();
+    }
+    function choose(index: int) {
+        root.chosen = clamp(index, 0, max(0, root.styles.length - 1));
+        let top = root.chosen * root.pitch;
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - root.pitch, -top),
+            min(0px, rows.visible-height - root.styles.length * root.pitch), 0px);
+    }
+
+    width: 340px; height: 384px + root.told;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox; accessible-label: root.ar ? "الأنماط" : "Styles";
+    TouchArea {}
+    Rectangle {
+        x: root.ar ? 50px : 12px; y: 12px; width: parent.width - 62px; height: 32px; border-radius: 6px; border-width: 1px;
+        background: Tokens.base; border-color: field.has-focus ? Tokens.accent : Tokens.border-control;
+        if field.text == "": Text {
+            x: 9px; width: parent.width - 18px; overflow: elide; color: Tokens.ink-body; font-size: 12.5px;
+            text: root.ar ? "ابحث عن نمط" : "Search for a style";
+            vertical-alignment: center; horizontal-alignment: root.ar ? right : left; accessible-role: none;
+        }
+        field := Field {
+            x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open;
+            horizontal-alignment: root.ar ? right : left;
+            accessible-role: text-input; accessible-label: root.ar ? "ابحث عن نمط" : "Search for a style";
+            // What the arrows choose is said, though the keyboard stays here.
+            accessible-description: root.chosen >= 0 && root.chosen < root.styles.length ? root.styles[root.chosen].name : "";
+            edited => { root.show(); rows.content-y = 0px; }
+            accepted => {
+                if root.chosen >= 0 && root.chosen < root.styles.length { root.pick(root.styles[root.chosen].key); }
+            }
+            pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                if e.text == Key.DownArrow { root.choose(root.chosen + 1); return accept; }
+                if e.text == Key.UpArrow { root.choose(root.chosen - 1); return accept; }
+                if e.text == Key.PageDown { root.choose(root.chosen + 7); return accept; }
+                if e.text == Key.PageUp { root.choose(root.chosen - 7); return accept; }
+                return reject;
+            }
+        }
+    }
+    IconButton {
+        x: root.ar ? 12px : parent.width - self.width - 12px; y: 13px; enabled: root.open;
+        icon: NososIcons.clear-format; text: root.ar ? "مسح التنسيق" : "Clear formatting";
+        clicked => { root.clear(); }
+    }
+    if root.told > 0px: Text {
+        x: 12px; y: 48px; width: parent.width - 24px; height: root.told - 4px; wrap: word-wrap; overflow: elide;
+        text: root.notice; color: Tokens.info-ink; font-size: 12px;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    Rectangle {
+        x: 12px; y: 52px + root.told; width: parent.width - 24px; height: 320px; clip: true;
+        border-radius: 6px; border-width: 1px; border-color: Tokens.border-control; background: Tokens.base;
+        accessible-role: list; accessible-label: root.ar ? "الأنماط" : "Styles";
+        if root.styles.length == 0: Text {
+            x: 24px; width: parent.width - 48px; height: parent.height; wrap: word-wrap;
+            text: root.ar ? "لا يوجد نمط بهذا الاسم." : "No style has this name.";
+            color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
+        }
+        rows := ListView {
+            x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+            for style[i] in root.styles: Rectangle {
+                private property <bool> on: i == root.chosen;
+                height: root.pitch;
+                accessible-role: list-item; accessible-item-index: i;
+                accessible-label: style.for-text ? style.name + (root.ar ? "، للنص المحدد" : ", for selected text") : style.name;
+                accessible-item-selectable: true; accessible-item-selected: self.on;
+                accessible-action-default => { root.pick(style.key); }
+                // The paper is all of the row.
+                if style.picture.width > 0: Image {
+                    x: 0px; width: parent.width; height: parent.height;
+                    source: style.picture; image-fit: fill; accessible-role: none;
+                }
+                if style.picture.width == 0: Text {
+                    x: 14px; width: parent.width - 28px; text: style.name; overflow: elide; font-size: 13px; color: Tokens.ink;
+                    horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+                }
+                // What is chosen, and what the pointer is on.
+                Rectangle {
+                    border-radius: 4px; border-width: parent.on ? 1px : 0px; border-color: Tokens.accent;
+                    background: parent.on || touch.has-hover ? Tokens.accent-soft : transparent;
+                }
+                // The style in use has a mark of its own.
+                if style.now: Rectangle {
+                    x: root.ar ? parent.width - 6px : 3px; y: 10px; width: 3px; height: parent.height - 20px;
+                    border-radius: 1.5px; background: Tokens.accent;
+                }
+                // The page can be light in a dark window: this has its own ground.
+                if style.for-text: Rectangle {
+                    x: root.ar ? 10px : parent.width - self.width - 10px; y: 11px;
+                    width: word.preferred-width + 12px; height: 18px; border-radius: 4px; background: Tokens.popover;
+                    word := Text {
+                        text: root.ar ? "نص" : "Text"; font-size: 11px; color: Tokens.ink-body;
+                        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+                    }
+                }
+                touch := TouchArea { clicked => { root.pick(style.key); } }
+            }
+        }
+    }
+}

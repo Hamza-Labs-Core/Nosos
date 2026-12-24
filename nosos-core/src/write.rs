@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 mod markdown;
+mod styled;
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -476,6 +477,8 @@ struct Numbering<'d> {
     /// The images of the pictures in the text, and how many drawings show them.
     pictures: Vec<std::sync::Arc<[u8]>>,
     drawings: u32,
+    /// The styles that paragraphs and text can have.
+    sheet: styled::Sheet<'d>,
 }
 impl Numbering<'_> {
     fn unused_id(&self, preferred: &str) -> String {
@@ -673,16 +676,10 @@ fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
     out.push_str("</w:sectPr>");
 }
 
-fn write_para_xml(
-    p: &Paragraph,
-    hyperlinks: &mut Vec<(String, String)>,
-    num: &mut Numbering<'_>,
-    trailing_section: Option<&crate::Section>,
-    out: &mut String,
-) {
-    out.push_str("<w:p>");
+/// What a paragraph says of itself, but for its mark, in a file that knows
+/// none of its styles but those of headings.
+fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     let f = &p.format;
-    let mut ppr = String::new();
     if f.heading > 0 && f.heading <= 6 {
         ppr.push_str(&format!("<w:pStyle w:val=\"Heading{}\"/>", f.heading));
     }
@@ -713,7 +710,7 @@ fn write_para_xml(
         ));
     }
     if let Some(frame) = &f.frame {
-        write_frame(frame, &mut ppr);
+        write_frame(frame, ppr);
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
@@ -808,6 +805,25 @@ fn write_para_xml(
     if f.heading > 0 && f.heading <= 6 {
         ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", f.heading - 1));
     }
+}
+
+fn write_para_xml(
+    p: &Paragraph,
+    hyperlinks: &mut Vec<(String, String)>,
+    num: &mut Numbering<'_>,
+    trailing_section: Option<&crate::Section>,
+    out: &mut String,
+) {
+    out.push_str("<w:p>");
+    let f = &p.format;
+    let mut ppr = String::new();
+    if f.restyled {
+        let listed = !f.list.is_empty() && !is_zero_list_id(&f.list);
+        let number = listed.then(|| resolve_num_id(p, num));
+        ppr = num.sheet.paragraph(f, number)
+    } else {
+        write_look(p, num, &mut ppr)
+    }
     if let Some(mark) = &f.mark {
         ppr.push_str(&mark.xml());
     }
@@ -845,7 +861,11 @@ fn write_para_xml(
             None => {}
         }
         out.push_str("<w:r>");
-        write_run_props(&run.format, out);
+        if f.restyled || run.format.restyled {
+            out.push_str(&num.sheet.text(f, &run.format))
+        } else {
+            write_run_props(&run.format, out)
+        }
         if let Some(picture) = &run.picture {
             // Only pictures that can be written come this far.
             let known = num
@@ -1066,6 +1086,11 @@ fn styles_xml(defaults: &str) -> String {
     styles
 }
 
+/// The styles of a new file.
+pub(crate) fn new_styles_xml() -> String {
+    styles_xml(PARAGRAPH_DEFAULTS)
+}
+
 /// Older packages had no producer marker. Compare the writer's fixed parts
 /// as bytes, without trimming, normalizing XML or guessing from style names.
 pub(crate) fn legacy_nosos(parts: &crate::package::Parts) -> bool {
@@ -1075,10 +1100,32 @@ pub(crate) fn legacy_nosos(parts: &crate::package::Parts) -> bool {
             .is_some_and(|b| b.as_ref() == root_relationships("").as_bytes())
         && parts
             .get("[Content_Types].xml")
-            .is_some_and(|b| b.as_ref() == content_types_xml("", "").as_bytes())
+            .is_some_and(|b| extends(b, &content_types_xml("", ""), &["Default", "Override"]))
         && parts
             .get("word/styles.xml")
-            .is_some_and(|b| b.as_ref() == styles_xml("").as_bytes())
+            .is_some_and(|b| extends(b, &styles_xml(""), &["style"]))
+}
+
+/// Whether `data` is `own` as it was written, or with some elements of these
+/// names added at its end, as a save adds them.
+fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
+    let (head, close) = own.split_at(own.rfind("</").unwrap_or(own.len()));
+    let data = std::str::from_utf8(data).ok();
+    let added = data.and_then(|d| d.strip_prefix(head)?.strip_suffix(close));
+    let (Some(data), Some(added)) = (data, added) else {
+        return false;
+    };
+    if added.is_empty() {
+        return true;
+    }
+    let read = |text: &str| -> Option<Vec<String>> {
+        let tree = roxmltree::Document::parse(text).ok()?;
+        let all = tree.root_element().children();
+        Some(all.map(|n| n.tag_name().name().to_owned()).collect())
+    };
+    let known = read(own).map_or(0, |all| all.len());
+    let all = read(data).unwrap_or_default();
+    all.len() > known && all[known..].iter().all(|n| names.contains(&&**n))
 }
 
 /// Serialize `doc` into an OOXML `.docx` ZIP package. A document read from one is
@@ -1131,7 +1178,10 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();
+    let sheet = styled::of(doc);
+    let sheet_tree = sheet.tree()?;
     let mut num = Numbering {
+        sheet: styled::Sheet::new(&sheet, &sheet_tree),
         lists: &doc.lists,
         defs: Vec::new(),
         authored: [None, None, None],
@@ -1252,7 +1302,8 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     }
     doc_rels.push_str("</Relationships>");
 
-    let styles = styles_xml(PARAGRAPH_DEFAULTS);
+    let added = num.sheet.added() + "</w:styles>";
+    let styles = new_styles_xml().replace("</w:styles>", &added);
 
     // Picture bullets keep their pictures, with the namespaces their XML uses
     // declared on the numbering part's root. One that no longer fits what the
