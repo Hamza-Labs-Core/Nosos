@@ -96,7 +96,7 @@ impl EditorController {
         self.cursor = Cursor {
             range: DocRange::new(DocPos::new(at.0, offset), DocPos::new(at.0, offset + MARK)),
             cell: at.1,
-            visual: None,
+            ..Cursor::default()
         };
         self.viewed = None;
         self.typing = None;

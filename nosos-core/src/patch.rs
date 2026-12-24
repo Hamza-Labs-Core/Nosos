@@ -2331,6 +2331,27 @@ impl<'a> Saver<'a> {
                         )
                     }
                 }
+                let (mut set, mut gone) = (vec![], vec![]);
+                for (i, (key, theme)) in [
+                    ("ascii", "asciiTheme"),
+                    ("hAnsi", "hAnsiTheme"),
+                    ("cs", "cstheme"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let new = look(want).fonts[i].clone();
+                    if look(&have).fonts[i] != new {
+                        gone.push(theme);
+                        match new {
+                            Some(font) => set.push((key, font.to_string())),
+                            None => gone.push(key),
+                        }
+                    }
+                }
+                if !gone.is_empty() {
+                    changed.push(Op::Attrs("rFonts", set, gone))
+                }
                 // What a tracked change did to the paragraph mark goes first.
                 let mut order = vec!["ins", "del", "moveFrom", "moveTo"];
                 order.extend(RPR);

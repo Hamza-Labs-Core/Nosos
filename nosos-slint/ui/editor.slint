@@ -7,6 +7,7 @@ import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
     MissingFile, RecentFiles, MaktabSettings,
+    Field,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
@@ -16,7 +17,6 @@ import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
-import { Field } from "field.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
 import { InkTile, ColorPanel } from "colors.slint";
 
@@ -1178,6 +1178,7 @@ export component DocumentEditor inherits Rectangle {
                         let ctrl = e.modifiers.control;
                         let shift = e.modifiers.shift;
                         let extend = shift ? "extend" : "";
+                        let mac = Platform.os == OperatingSystemType.macos;
                         if e.text == Key.F6 {
                             if !root.focus-update-banner() { return reject; }
                         }
@@ -1186,10 +1187,11 @@ export component DocumentEditor inherits Rectangle {
                         }
                         // Option+X writes a sign of its own on a Mac.
                         else if e.modifiers.alt && !ctrl && (root.letter(e.text) == "x" || e.text == "≈") { root.dispatch("symbol-code",""); }
-                        else if e.text == Key.LeftArrow { root.dispatch(ctrl ? "word-left" : "left",extend); }
-                        else if e.text == Key.RightArrow { root.dispatch(ctrl ? "word-right" : "right",extend); }
-                        else if e.text == Key.UpArrow { root.dispatch("up",extend); }
-                        else if e.text == Key.DownArrow { root.dispatch("down",extend); }
+                        // A Mac goes by words with Option, and to the ends with Cmd.
+                        else if e.text == Key.LeftArrow { root.dispatch(mac && ctrl ? "line-left" : ctrl || (mac && e.modifiers.alt) ? "word-left" : "left",extend); }
+                        else if e.text == Key.RightArrow { root.dispatch(mac && ctrl ? "line-right" : ctrl || (mac && e.modifiers.alt) ? "word-right" : "right",extend); }
+                        else if e.text == Key.UpArrow { root.dispatch(mac && ctrl ? "document-start" : "up",extend); }
+                        else if e.text == Key.DownArrow { root.dispatch(mac && ctrl ? "document-end" : "down",extend); }
                         else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
@@ -1481,7 +1483,7 @@ export component DocumentEditor inherits Rectangle {
                             changed has-focus => { if self.has-focus { root.typing-in = "find"; } }
                             edited => { root.find-status = ""; }
                             accepted => { find-bar.run("find-next"); }
-                            key-pressed(e) => {
+                            pressed(e) => {
                                 if e.text == Key.Return && e.modifiers.shift { find-bar.run("find-previous"); return accept; }
                                 return find-bar.keys-of(e);
                             }
@@ -1527,7 +1529,7 @@ export component DocumentEditor inherits Rectangle {
                         accessible-label: root.ar ? "استبدال بـ" : "Replace with";
                         changed has-focus => { if self.has-focus { root.typing-in = "replace"; } }
                         accepted => { find-bar.run("replace"); }
-                        key-pressed(e) => { return find-bar.keys-of(e); }
+                        pressed(e) => { return find-bar.keys-of(e); }
                     }
                     if root.replacing: IconButton {
                         x: find-bar.place(find-bar.width - 168px,self.width); y: 43px;
@@ -1805,7 +1807,7 @@ export component DocumentEditor inherits Rectangle {
                 background: root.p.subtle; border-color: filename.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
                 filename := Field {
-                    x: 8px; width: parent.width - 16px; text <=> root.destination;
+                    x: 8px; width: parent.width - 16px; text <=> root.destination; horizontal-alignment: start;
                     color: root.p.primary; font-size: 12.5px; single-line: true; vertical-alignment: center;
                     accepted => { root.dispatch("write",self.text); }
                 }

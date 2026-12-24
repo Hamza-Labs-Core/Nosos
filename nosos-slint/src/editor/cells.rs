@@ -92,13 +92,14 @@ impl EditorController {
         {
             pos.offset = pos.offset.saturating_sub(before[i]) + after[i]
         }
-        self.cursor.visual = None;
+        self.cursor.forget();
         Ok(())
     }
 
     /// Enter: a new paragraph in the cell. In an item without text, the end of
     /// its list, as in Word.
     pub(super) fn enter_in_cell(&mut self, p: usize) -> Result<()> {
+        let look = self.next_look();
         let (start, end) = self.cursor.range.ordered();
         let marker = self.marker_at(start.block, self.cursor.cell);
         if marker > 0 && self.text()?.len() == marker {
@@ -109,7 +110,7 @@ impl EditorController {
             let at = cell.delete_range(DocRange::new(from, to))?;
             cell.split_paragraph(at)
         })?;
-        self.typing = None;
+        self.typing = look;
         Ok(())
     }
 }

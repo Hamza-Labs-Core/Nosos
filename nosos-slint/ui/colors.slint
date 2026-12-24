@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // The colour of the text: those of the document's theme first, then common
 // ones, those chosen last, and any other one, mixed or typed.
-import { Tokens, IconLabelButton, Tooltip } from "@maktab-kit/kit.slint";
+import { Tokens, IconLabelButton, Tooltip, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
-import { Field } from "field.slint";
 
 // A colour to choose: the command that sets it, and its value.
 export struct InkTile { ink: color, name: string, command: string, value: string, now: bool }
@@ -210,7 +209,7 @@ export component ColorPanel inherits Rectangle {
                     if read.ok { root.take(read.ink); }
                 }
                 accepted => { root.use-typed(); }
-                key-pressed(e) => {
+                pressed(e) => {
                     if e.text == Key.Escape { root.cancel(); return accept; }
                     return reject;
                 }

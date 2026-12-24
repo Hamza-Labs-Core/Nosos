@@ -306,7 +306,12 @@ fn language_theme_and_page_are_one_choice_for_all_maktab_apps() {
     assert!(!ui.get_state().rtl);
 
     // One arrives while a word is selected: it stays selected.
-    press(&ui, &[Key::Control, Key::Shift], Key::LeftArrow);
+    let by_word = if cfg!(target_os = "macos") {
+        Key::Alt
+    } else {
+        Key::Control
+    };
+    press(&ui, &[by_word, Key::Shift], Key::LeftArrow);
     another_app
         .change(&choose(Language::English, Theme::Light))
         .unwrap();

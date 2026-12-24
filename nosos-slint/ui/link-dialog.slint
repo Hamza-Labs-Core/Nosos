@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // The dialog that adds a link, or changes or removes one.
 import { ScrollView } from "std-widgets.slint";
-import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Tokens, IconLabelButton, AppIcons, Field as Line } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
-import { Field as Line } from "field.slint";
 
 // A heading (level 1 and up) or a bookmark (level 0) a link can lead to.
 export struct LinkRow { title: string, level: int }
@@ -39,7 +38,7 @@ component Field inherits Rectangle {
         accessible-role: text-input; accessible-label: root.label;
         edited => { root.edited(); }
         accepted => { root.accepted(); }
-        key-pressed(e) => {
+        pressed(e) => {
             if e.text == Key.Escape { root.escaped(); return accept; }
             return reject;
         }

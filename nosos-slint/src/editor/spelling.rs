@@ -511,7 +511,7 @@ impl EditorController {
         self.go(page, line, range.start, None, false)?;
         self.cursor.range =
             DocRange::new(DocPos::new(at.0, range.start), DocPos::new(at.0, range.end));
-        self.cursor.visual = None;
+        self.cursor.forget();
         let own = self
             .spelling
             .own

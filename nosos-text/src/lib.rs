@@ -254,6 +254,9 @@ pub struct Style {
     pub caps: Caps,
     /// The text is set in a font of signs, such as Wingdings.
     pub symbols: Option<Symbols>,
+    /// The number or bullet of a list item. It goes in the direction of the
+    /// paragraph, apart from the text after it.
+    pub mark: bool,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -272,6 +275,7 @@ impl Default for Style {
             fixed_line: false,
             caps: Caps::None,
             symbols: None,
+            mark: false,
         }
     }
 }
@@ -959,7 +963,7 @@ fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
             pieces.push((pos..s.range.start, false, 0))
         }
         pos = s.range.end;
-        let (rtl, run) = (s.style.rtl, s.style.run);
+        let (rtl, run) = (s.style.rtl || s.style.mark, s.style.run);
         let joined = pieces.last_mut().is_some_and(|last| {
             let same = run != 0 && last.2 == run && last.1 == rtl;
             if same {
@@ -1138,6 +1142,7 @@ pub fn layout_beside(
     let mut arabic = options.rtl.unwrap_or(true);
     // The span and source run of the previous grapheme.
     let mut run: Option<(Option<usize>, u32)> = None;
+    let mut mark = false;
     for (start, g) in text.grapheme_indices(true) {
         if g.len() > options.limits.grapheme.min(4096) {
             return Err(Error::Limit);
@@ -1154,6 +1159,12 @@ pub fn layout_beside(
             close(&mut display, &mut literal)
         }
         run = Some(here);
+        // The signs of a number take the direction of the paragraph, whatever
+        // the text after it is.
+        if mark && !style.mark {
+            display.push(if base { '\u{200f}' } else { '\u{200e}' })
+        }
+        mark = style.mark;
         while ltr.peek().is_some_and(|r| r.end <= start) {
             ltr.next();
         }
@@ -1164,7 +1175,7 @@ pub fn layout_beside(
         // resolution. A run in the paragraph direction needs none: nesting it
         // would lift it above the numbers and Latin words between such runs
         // and reverse the clause.
-        let embed = if separator {
+        let embed = if separator || style.mark {
             None
         } else if style.rtl {
             (!base).then_some('\u{202b}')
