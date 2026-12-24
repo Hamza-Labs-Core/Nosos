@@ -17,6 +17,8 @@ import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { Field } from "field.slint";
+import { FontRow, FontPanel, SizeField } from "fonts.slint";
+import { InkTile, ColorPanel } from "colors.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -29,6 +31,10 @@ export struct EditorState {
     // Parts of what is selected are at different heights.
     raised-mixed: bool,
     align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
+    // What is selected has more than one font, or more than one size.
+    font-mixed: bool, size-mixed: bool,
+    // The font shown in place of `font` when this computer does not have it.
+    font-shown: string,
     // The line spacing is in points, not a number of lines.
     spacing-points: bool,
     // Why a save goes to a new file: "format", "read-only", "copy" or nothing.
@@ -88,18 +94,27 @@ component Pick inherits Rectangle {
     in property <[string]> choices;
     in property <bool> rtl;
     in property <bool> chip;
+    // The value is not what is shown: a mark stands before it.
+    in property <string> alert;
+    // Only the arrow is shown, and the list is wider than it.
+    in property <length> menu-width: root.width;
     callback picked(int, string);
     callback before-open() -> bool;
     function open-menu() { if root.before-open() { popup.show(); } }
     background: tap.has-hover ? p.hover : chip ? p.chip : p.subtle;
     border-color: chip ? p.inner : p.divider; border-width: 1px; border-radius: Tokens.radius;
-    accessible-role: button; accessible-label: hint; accessible-value: value;
+    accessible-role: button; accessible-label: hint; accessible-value: root.alert == "" ? value : value + root.alert;
     accessible-action-default => { root.open-menu(); }
     Text {
-        x: root.rtl ? 20px : 9px; width: parent.width - 29px;
+        x: (root.rtl ? 20px : 9px) + (root.alert != "" && !root.rtl ? 18px : 0px); width: max(0px, parent.width - 29px - (root.alert != "" ? 18px : 0px));
         horizontal-alignment: root.rtl ? right : left;
         vertical-alignment: center; overflow: elide;
         text: root.value; font-size: 13px; font-weight: 500; color: root.p.primary;
+    }
+    if root.alert != "": Rectangle {
+        x: root.rtl ? parent.width - 25px : 9px; y: (parent.height - 16px) / 2; width: 16px; height: 16px; border-radius: 8px;
+        background: Tokens.info-ink;
+        Glyph { width: 14px; height: 14px; viewbox-width: 20; viewbox-height: 20; stroke: Tokens.surface; stroke-width: 2px; commands: NososIcons.exclaim.path; }
     }
     Path {
         x: root.rtl ? 6px : parent.width - 15px; y: 12px; width: 9px; height: 6px;
@@ -117,8 +132,8 @@ component Pick inherits Rectangle {
     tap := TouchArea { mouse-cursor: pointer; clicked => { root.open-menu(); } }
     tip := Tooltip { width: 100%; height: 100%; text: root.hint; hovered: tap.has-hover; focused: scope.has-focus; }
     popup := PopupWindow {
-        x: 0px; y: root.height + 2px;
-        width: root.width; height: 6px + root.choices.length * 30px;
+        x: root.rtl ? 0px : root.width - self.width; y: root.height + 2px;
+        width: root.menu-width; height: 6px + root.choices.length * 30px;
         Rectangle {
             background: Tokens.popover; border-color: root.p.inner; border-width: 1px; border-radius: 8px;
             for choice[i] in root.choices: Action {
@@ -127,6 +142,31 @@ component Pick inherits Rectangle {
                 clicked => { root.picked(i,choice); popup.close(); }
             }
         }
+    }
+}
+
+// The size: a number to type, and a list of common ones.
+component SizeBox inherits Rectangle {
+    in property <Palette> p;
+    in property <EditorState> state;
+    in property <bool> enabled: true;
+    callback picked(string);
+    callback leave();
+    private property <bool> ar: Tokens.rtl;
+    SizeField {
+        x: root.ar ? 24px : 0px; width: parent.width - 24px; enabled: root.enabled;
+        name: root.ar ? "حجم الخط" : "Font size";
+        value: root.state.size-mixed ? "" : root.state.size + "";
+        picked(size) => { root.picked(size); }
+        leave => { root.leave(); }
+    }
+    Pick {
+        x: root.ar ? 0px : parent.width - 22px; width: 22px; height: parent.height;
+        p: root.p; chip: true; rtl: root.ar; menu-width: 76px;
+        before-open => { return root.enabled; }
+        choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
+        hint: root.ar ? "أحجام شائعة" : "Common sizes";
+        picked(i,v) => { root.picked(v); }
     }
 }
 
@@ -207,18 +247,36 @@ export component DocumentEditor inherits Rectangle {
         blue-bg: Tokens.accent-soft, blue: Tokens.accent-ink,
     };
     callback command(string,string);
+    // What dialogs and panels only show, they take as `name: root.name` where
+    // they are used. Slint 1.19.1 inlines a component with a shadow, and seems to
+    // take an `in` value that comes through `<=>` for one that never changes.
     // The dialog that adds a link or changes one.
     in-out property <string> link-text <=> link-dialog.words;
-    in property <bool> link-text-fixed <=> link-dialog.words-fixed;
+    in property <bool> link-text-fixed;
     in-out property <string> link-address <=> link-dialog.address;
-    in property <[LinkRow]> link-places <=> link-dialog.places;
+    in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
-    in property <bool> link-exists <=> link-dialog.exists;
+    in property <bool> link-exists;
     in-out property <string> symbol-query <=> symbol-dialog.query;
-    in property <[string]> symbol-groups <=> symbol-dialog.groups;
+    in property <[string]> symbol-groups;
     in-out property <int> symbol-group <=> symbol-dialog.group;
-    in property <[SymbolTile]> symbol-tiles <=> symbol-dialog.tiles;
+    in property <[SymbolTile]> symbol-tiles;
     in-out property <int> symbol-chosen <=> symbol-dialog.chosen;
+    // The fonts of the computer, and the colours of text.
+    in-out property <string> font-query <=> font-panel.query;
+    in-out property <int> font-script <=> font-panel.script;
+    in property <[FontRow]> font-rows;
+    in-out property <int> font-chosen <=> font-panel.chosen;
+    in property <string> font-current;
+    in property <string> font-size;
+    in property <string> font-missing;
+    in property <[InkTile]> ink-tiles;
+    in property <int> ink-theme-rows;
+    in property <int> ink-rows;
+    in property <color> ink-now;
+    in-out property <int> ink-chosen <=> color-panel.chosen;
+    // The panel opens beside the format panel, not under the ribbon.
+    private property <bool> beside;
     // The picture that is chosen.
     in property <PictureState> picture;
     // Lines under words that may be wrong, and the card about one of them.
@@ -336,6 +394,11 @@ export component DocumentEditor inherits Rectangle {
     pure function direction-label(i: int) -> string {
         return root.ar ? ["من اليمين إلى اليسار","من اليسار إلى اليمين"][i] : ["Right to left","Left to right"][i];
     }
+    // What is said after the name of a font this computer does not have.
+    pure function font-alert() -> string {
+        return root.state.font-shown == "" || root.state.font-mixed ? ""
+            : (root.ar ? "، ليس في هذا الجهاز، ويظهر النص بخط " : ", not on this computer, shown in ") + root.state.font-shown;
+    }
     pure function position-label(points: float) -> string {
         if points == 0 { return root.ar ? "على السطر" : "On the line"; }
         let far = abs(points);
@@ -441,6 +504,7 @@ export component DocumentEditor inherits Rectangle {
         if !root.flush-composition() { return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
+        else if name == "fonts" || name == "colors" { root.beside = value == "beside"; root.command(name,""); }
         else if name == "thumbs" { root.thumbs = !root.thumbs; root.nav-open = true; }
         // With the shared settings both are one choice for all Maktab apps.
         else if name == "theme" && MaktabSettings.ready { root.command("toggle-theme",""); }
@@ -485,6 +549,7 @@ export component DocumentEditor inherits Rectangle {
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
+        if name == "font-size" && root.dialog == "fonts" { return; }
         if (root.dialog != "page-setup" && root.dialog != "paragraph") || name == root.dialog { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
@@ -502,6 +567,8 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
+        else if root.dialog == "fonts" { font-panel.start(); }
+        else if root.dialog == "colors" { color-panel.start(); }
     }
     // Opens the command palette (Alt+Q).
     public function open-palette() {
@@ -517,6 +584,7 @@ export component DocumentEditor inherits Rectangle {
             : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
+            : key == "ي" ? "d" : key == "ج" ? "[" : key == "د" ? "]"
             : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" ? "r" : key == "ح" ? "p"
             : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
@@ -614,7 +682,11 @@ export component DocumentEditor inherits Rectangle {
         { id: 85, ar: "خفض النص نقطة واحدة", en: "Lower text by 1 pt" },
         { id: 86, ar: "إعادة النص إلى السطر", en: "Put text back on the line" },
         { id: 87, ar: "إعدادات الفقرة…", en: "Paragraph settings…" },
-        { id: 88, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
+        { id: 88, ar: "الخط…", en: "Font…", keys: "Ctrl+D" },
+        { id: 89, ar: "لون النص…", en: "Text color…" },
+        { id: 90, ar: "تكبير الخط نقطة واحدة", en: "Larger text by 1 pt", keys: "Ctrl+]" },
+        { id: 91, ar: "تصغير الخط نقطة واحدة", en: "Smaller text by 1 pt", keys: "Ctrl+[" },
+        { id: 92, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -706,6 +778,10 @@ export component DocumentEditor inherits Rectangle {
         { id: "lower", value: "" },
         { id: "position", value: "0" },
         { id: "paragraph", value: "" },
+        { id: "fonts", value: "" },
+        { id: "colors", value: "" },
+        { id: "larger", value: "" },
+        { id: "smaller", value: "" },
         { id: "print", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
@@ -814,25 +890,30 @@ export component DocumentEditor inherits Rectangle {
         toolbar := Rectangle {
             y: 0px; height: root.more-open ? 90px : 46px; background: Tokens.surface;
             Pick {
-                before-open => { return !root.update-installing && root.flush-composition(); }
+                before-open => { root.dispatch("fonts",""); return false; }
                 p: root.p; chip: true; x: root.at(14px,self.width); y: 8px; width: 186px; height: 30px; rtl: root.ar;
-                choices: ["Noto Naskh Arabic","Alexandria","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                 hint: root.ar ? "نوع الخط" : "Font family";
-                value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
+                value: root.state.font-mixed ? "—" : root.state.font; alert: root.font-alert();
             }
-            Pick {
-                before-open => { return !root.update-installing && root.flush-composition(); }
-                p: root.p; chip: true; x: root.at(208px,self.width); y: 8px; width: 100px; height: 30px; rtl: root.ar;
-                choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
-                hint: root.ar ? "حجم الخط" : "Font size";
-                value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
+            SizeBox {
+                x: root.at(208px,self.width); y: 8px; width: 84px; height: 30px;
+                p: root.p; state: root.state; enabled: !root.update-installing;
+                picked(size) => { root.dispatch("size",size); }
+                leave => { root.focus-editor(); }
+            }
+            IconButton {
+                x: root.at(296px,self.width); y: 8px; enabled: !root.update-installing;
+                icon: NososIcons.text-color; text: root.ar ? "لون النص" : "Text color";
+                clicked => { root.dispatch("colors",""); }
+                // The colour the text has.
+                Rectangle { x: 6px; y: 21px; width: parent.width - 12px; height: 3px; border-radius: 1px; background: root.ink-now; }
             }
             for tool[i] in [
                 {id:"bold",on:root.state.bold,icon:FormatIcons.bold},
                 {id:"italic",on:root.state.italic,icon:FormatIcons.italic},
                 {id:"underline",on:root.state.underline,icon:FormatIcons.underline}
             ]: IconButton {
-                x: root.at(320px + i * 36px,self.width); y: 8px;
+                x: root.at(328px + i * 33px,self.width); y: 8px;
                 enabled: !root.update-installing;
                 icon: tool.icon; checked: tool.on;
                 text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
@@ -1138,8 +1219,11 @@ export component DocumentEditor inherits Rectangle {
                             else if key == "v" { root.dispatch("paste",""); }
                             else if key == "o" { root.dispatch("open",""); }
                             else if key == "n" { root.dispatch("new",""); }
-                            else if key == "f" { root.dispatch("find",""); }
+                            else if key == "f" && !shift { root.dispatch("find",""); }
                             else if key == "h" { root.dispatch("replace-open",""); }
+                            else if key == "d" || (key == "f" && shift) { root.dispatch("fonts",""); }
+                            else if key == "]" { root.dispatch("larger",""); }
+                            else if key == "[" { root.dispatch("smaller",""); }
                             // To the left or right of the page, whichever way the text runs.
                             else if key == "l" && !shift { root.dispatch("to-left",""); }
                             else if key == "r" && !shift { root.dispatch("to-right",""); }
@@ -1481,18 +1565,16 @@ export component DocumentEditor inherits Rectangle {
                         width: 243px; height: max(workspace.height, 402px); background: root.p.page;
                         Caption { x: 14px; width: 215px; height: 17px; y: 13px; text: root.ar ? "الخط" : "Typography"; }
                         Pick {
-                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            before-open => { root.dispatch("fonts","beside"); return false; }
                             p: root.p; x: 14px; y: 41px; width: 215px; height: 30px; rtl: root.ar;
-                            choices: ["Noto Naskh Arabic","Alexandria","Carlito","Caladea","Liberation Sans","Liberation Serif","Liberation Mono"];
                             hint: root.ar ? "نوع الخط" : "Font family";
-                            value: root.state.font; picked(i,v) => { root.dispatch("font",v); }
+                            value: root.state.font-mixed ? "—" : root.state.font; alert: root.font-alert();
                         }
-                        Pick {
-                            before-open => { return !root.update-installing && root.flush-composition(); }
-                            p: root.p; x: root.ar ? 125px : 14px; y: 79px; width: 104px; height: 30px; rtl: root.ar;
-                            choices: ["8","10","11","12","13.5","14","16","18","20","24","28","32","36","48","72"];
-                            hint: root.ar ? "حجم الخط" : "Font size";
-                            value: root.state.size + (root.ar ? " نقطة" : " pt"); picked(i,v) => { root.dispatch("size",v); }
+                        SizeBox {
+                            x: root.ar ? 125px : 14px; y: 79px; width: 104px; height: 30px;
+                            p: root.p; state: root.state; enabled: !root.update-installing;
+                            picked(size) => { root.dispatch("size",size); }
+                            leave => { root.focus-editor(); }
                         }
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
@@ -1582,6 +1664,11 @@ export component DocumentEditor inherits Rectangle {
                             pick := TouchArea { mouse-cursor: pointer; clicked => { root.dispatch("ink",swatch.hex); } }
                             Tooltip { width: 100%; height: 100%; text: color-name; hovered: pick.has-hover; }
                         }
+                        IconButton {
+                            x: root.ar ? 14px : 201px; y: 359px; enabled: !root.update-installing;
+                            icon: NososIcons.text-color; text: root.ar ? "ألوان أخرى" : "More colors";
+                            clicked => { root.dispatch("colors","beside"); }
+                        }
                     }
                 }
             }
@@ -1660,7 +1747,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "colors"; background: Tokens.scrim;
         // Closing and getting work back are questions: no file name to type.
         private property <bool> asks: root.dialog == "close" || root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1768,6 +1855,9 @@ export component DocumentEditor inherits Rectangle {
         visible: root.dialog == "link-edit"; background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         link-dialog := LinkDialog {
+            words-fixed: root.link-text-fixed;
+            places: root.link-places;
+            exists: root.link-exists;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             open: root.dialog == "link-edit" && !root.update-installing;
             in-margin: root.margin.shown;
@@ -1810,11 +1900,47 @@ export component DocumentEditor inherits Rectangle {
         visible: root.dialog == "symbols"; background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         symbol-dialog := SymbolDialog {
+            groups: root.symbol-groups;
+            tiles: root.symbol-tiles;
             x: (parent.width - self.width)/2; y: max(0px, (parent.height - self.height)/2);
             open: root.dialog == "symbols" && !root.update-installing;
             notice: root.notice;
             show => { root.command("symbols-show",""); }
             insert(code) => { root.dispatch("symbol-insert",code); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    // The panels of the font and of the colour, by the button that opens them.
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "fonts" || root.dialog == "colors";
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        font-panel := FontPanel {
+            fonts: root.font-rows;
+            current: root.font-current;
+            size: root.font-size;
+            missing: root.font-missing;
+            visible: root.dialog == "fonts";
+            x: root.at(root.beside ? root.width - self.width - 14px : 14px, self.width);
+            y: max(0px, min(root.beside ? 118px : update-banner.height + 42px, parent.height - self.height - 4px));
+            open: root.dialog == "fonts" && !root.update-installing;
+            notice: root.notice;
+            show => { root.command("fonts-show",""); }
+            pick(name) => { root.dispatch("font-pick",name); }
+            pick-size(size) => { root.dispatch("font-size",size); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+        color-panel := ColorPanel {
+            tiles: root.ink-tiles;
+            theme-rows: root.ink-theme-rows;
+            rows: root.ink-rows;
+            start-ink: root.ink-now;
+            visible: root.dialog == "colors";
+            x: root.at(root.beside ? root.width - self.width - 14px : 208px, self.width);
+            y: max(0px, min(root.beside ? 118px : update-banner.height + 42px, parent.height - self.height - 4px));
+            open: root.dialog == "colors" && !root.update-installing;
+            notice: root.notice;
+            pick(command,value) => { root.dispatch(command,value); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

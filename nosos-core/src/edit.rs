@@ -96,6 +96,9 @@ impl DocRange {
     }
 }
 
+/// The size of text that names none.
+const DEFAULT_SIZE: f32 = 12.;
+
 /// Partial inline character-formatting update applied across a selection range.
 #[derive(Clone, Debug, Default)]
 pub struct RunFormatPatch {
@@ -116,7 +119,16 @@ pub struct RunFormatPatch {
     pub font: Option<Arc<str>>,
     pub cs_font: Option<Arc<str>>,
     pub size: Option<f32>,
+    /// The size of Latin text alone, and of Arabic text alone.
+    pub latin_size: Option<f32>,
+    pub cs_size: Option<f32>,
+    /// How many points each piece of text gets larger, or smaller below 0.
+    pub size_by: Option<f32>,
+    /// A colour of its own, or `None` for automatic. It takes the place of a
+    /// colour of the theme.
     pub color: Option<Option<Color>>,
+    /// A colour of the theme, which goes before `color`.
+    pub theme_color: Option<crate::ThemeColor>,
     pub highlight: Option<Option<Color>>,
     pub link: Option<Option<Arc<str>>>,
 }
@@ -136,6 +148,10 @@ impl RunFormatPatch {
             && self.font.is_none()
             && self.cs_font.is_none()
             && self.size.is_none()
+            && self.latin_size.is_none()
+            && self.cs_size.is_none()
+            && self.size_by.is_none()
+            && self.theme_color.is_none()
             && self.color.is_none()
             && self.highlight.is_none()
             && self.link.is_none()
@@ -180,21 +196,50 @@ impl RunFormatPatch {
             f.rtl = r;
         }
         if let Some(ref font) = self.font {
+            // Arabic text without a font of its own has that of Latin text,
+            // and keeps it when only the Latin text gets another one.
+            if self.cs_font.is_none() && f.cs_font.is_empty() {
+                let old = [&f.font, &f.western_font];
+                if let Some(old) = old.into_iter().find(|name| !name.is_empty()) {
+                    f.cs_font = Arc::clone(old)
+                }
+            }
             f.font = Arc::clone(font);
             f.western_font = Arc::clone(font);
         }
         if let Some(ref cs) = self.cs_font {
             f.cs_font = Arc::clone(cs);
         }
-        if let Some(sz) = self.size {
-            if sz.is_finite() {
-                let clamped = sz.clamp(4.0, 144.0);
-                f.size = Some(clamped);
-                f.cs_size = Some(clamped);
+        // The file has half points.
+        let fits = |size: f32| {
+            let size = size.is_finite().then_some(size)?;
+            Some(((size * 2.).round() / 2.).clamp(crate::SIZES[0], crate::SIZES[1]))
+        };
+        if let Some(size) = self.latin_size.or(self.size).and_then(fits) {
+            // Arabic text without a size of its own has that of Latin text.
+            if self.size.is_none() && f.cs_size.is_none() {
+                f.cs_size = Some(f.size.unwrap_or(DEFAULT_SIZE))
             }
+            f.size = Some(size)
+        }
+        if let Some(size) = self.cs_size.or(self.size).and_then(fits) {
+            f.cs_size = Some(size)
+        }
+        if let Some(by) = self.size_by {
+            let latin = f.size.unwrap_or(DEFAULT_SIZE);
+            f.cs_size = fits(f.cs_size.unwrap_or(latin) + by).or(f.cs_size);
+            f.size = fits(latin + by).or(f.size);
         }
         if let Some(col) = self.color {
             f.color = col;
+            if f.theme.as_ref().is_some_and(|t| t.color.is_some()) {
+                Arc::make_mut(f.theme.get_or_insert_default()).color = None
+            }
+        }
+        if let Some(color) = &self.theme_color {
+            f.color = Some(color.color);
+            Arc::make_mut(f.theme.get_or_insert_default()).color =
+                Some((color.color, color.attributes()))
         }
         if let Some(hl) = self.highlight {
             f.highlight = hl;
@@ -3218,6 +3263,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.size == b.size
         && a.cs_size == b.cs_size
         && a.color == b.color
+        && a.color_in_theme() == b.color_in_theme()
         && a.highlight == b.highlight
         && a.shade == b.shade
         && a.link == b.link

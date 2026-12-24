@@ -20,9 +20,11 @@ pub use nosos_text::{Script, SymbolFont};
 pub use parse::parse;
 pub use patch::pages::Story;
 use std::sync::Arc;
-pub use theme::ThemeNames;
+pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+/// The smallest and the largest size of text, in points, as in Word.
+pub const SIZES: [f32; 2] = [1., 1638.];
 /// What a file says about checking the spelling of some text.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Proofing {
@@ -452,6 +454,10 @@ impl Default for Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    /// The colours the theme of the file offers for text, in the order Word
+    /// shows them: ten, then five rows of lighter and darker ones. Empty for a
+    /// file without a theme.
+    pub theme_colors: Arc<[ThemeColor]>,
     /// The input contains tracked changes, including revisions with no visible run.
     pub has_revisions: bool,
     pub truncated: bool,
@@ -597,7 +603,54 @@ impl ListStyle {
     }
 }
 
+impl Format {
+    /// What the colour of the text is called in the theme of its file, in the
+    /// attributes of `w:color`. `None` for a colour of its own.
+    pub fn color_in_theme(&self) -> Option<&str> {
+        theme::written(self.theme.as_ref()?.color.as_ref(), self.color?)
+            .filter(|name| name.contains("themeColor"))
+    }
+}
+
 impl Document {
+    /// The fonts the text of the document asks for: the ones of its Arabic
+    /// letters and of its other letters.
+    pub fn fonts(&self) -> Vec<Arc<str>> {
+        const MOST: usize = 200;
+        let all = std::cell::RefCell::new(Vec::<Arc<str>>::new());
+        let full = self.any_paragraph(|p| {
+            let mut all = all.borrow_mut();
+            for run in &p.runs {
+                let f = &run.format;
+                let latin = [&f.font, &f.western_font]
+                    .into_iter()
+                    .find(|name| !name.is_empty())
+                    .unwrap_or(&f.font);
+                let arabic = Some(&f.cs_font).filter(|name| !name.is_empty());
+                let arabic = arabic.unwrap_or(latin);
+                let (mut known, mut other) = (all.contains(arabic), all.contains(latin));
+                if known && other || f.symbol.is_some() || f.generated_marker {
+                    continue;
+                }
+                for c in run.text.chars().filter(|c| c.is_alphanumeric()) {
+                    let (name, there) = if f.rtl || is_arabic(c) {
+                        (arabic, &mut known)
+                    } else {
+                        (latin, &mut other)
+                    };
+                    if !std::mem::replace(there, true) && !name.is_empty() && !all.contains(name) {
+                        all.push(name.clone())
+                    }
+                }
+            }
+            all.len() >= MOST
+        });
+        let mut all = all.into_inner();
+        if full {
+            all.truncate(MOST)
+        }
+        all
+    }
     fn any_paragraph(&self, test: impl Fn(&Paragraph) -> bool) -> bool {
         self.blocks.iter().any(|block| match block {
             Block::Paragraph(p) => test(p),

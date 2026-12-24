@@ -31,6 +31,7 @@ slint::include_modules!();
 maktab_kit::print_window!(EditorWindow);
 pub use nosos_core;
 pub use nosos_spell;
+pub use nosos_text::use_installed_fonts;
 
 fn document_fonts() -> Result<()> {
     nosos_text::register_alexandria(&ALEXANDRIA).map_err(|_| "invalid Alexandria font")

@@ -7,13 +7,14 @@ use maktab_kit::print::{
     pdf::{Bookmark, Canvas, Clusters, Glyph, Paint, Stroke},
     session::{Config, Outcome},
     setup::{Margins, Orientation},
-    tiny_skia_path::PathBuilder,
+    tiny_skia_path::{Path, PathBuilder},
     Cancel, Error, Info, Pages, Printout, Result, Setup, Source,
 };
 use nosos_core::{
     Block, BodyLine, Color, Document, DocumentLayout, Item, Page, PathCommand, Rect, TextLine,
 };
-use std::{cell::RefCell, path::Path, rc::Weak, sync::Arc};
+use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
+use std::{cell::RefCell, rc::Weak, sync::Arc};
 
 /// The document as it was when the print window opened.
 pub struct Paper {
@@ -228,7 +229,8 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                             Some(Glyph {
                                 face: g.font.try_face()?,
                                 id: g.id,
-                                size: g.size,
+                                // Superscript, small capitals and the like.
+                                size: g.size * g.fit,
                                 x: origin[0] + g.x,
                                 y: origin[1] + g.y,
                                 advance: g.advance,
@@ -243,6 +245,14 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                         canvas.push_transform([1., 0., -lean, 1., lean * origin[1], 0.]);
                     }
                     canvas.text(&page.text, &drawn, &letters.clusters, &solid(*color));
+                    for g in piece.iter().filter(|g| g.font.heavy()) {
+                        let size = g.size * g.fit;
+                        if let Some(path) = letter(g, [origin[0] + g.x, origin[1] + g.y], size) {
+                            // As on screen: a line along the edge, for bold
+                            // letters of a font without them.
+                            canvas.stroke(&path, &solid(*color), &Stroke::new(size / 28.))
+                        }
+                    }
                     if slant {
                         canvas.pop();
                     }
@@ -322,6 +332,49 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
     Ok(())
 }
 
+/// The shape of a letter in its place on the page.
+fn letter(g: &nosos_text::Glyph, at: [f32; 2], size: f32) -> Option<Path> {
+    struct Shape {
+        path: PathBuilder,
+        at: [f32; 2],
+        scale: f32,
+    }
+    impl Shape {
+        fn to(&self, x: f32, y: f32) -> (f32, f32) {
+            (self.at[0] + x * self.scale, self.at[1] - y * self.scale)
+        }
+    }
+    impl OutlineBuilder for Shape {
+        fn move_to(&mut self, x: f32, y: f32) {
+            let (x, y) = self.to(x, y);
+            self.path.move_to(x, y)
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            let (x, y) = self.to(x, y);
+            self.path.line_to(x, y)
+        }
+        fn quad_to(&mut self, a: f32, b: f32, x: f32, y: f32) {
+            let ((a, b), (x, y)) = (self.to(a, b), self.to(x, y));
+            self.path.quad_to(a, b, x, y)
+        }
+        fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+            let ((a, b), (c, d), (x, y)) = (self.to(a, b), self.to(c, d), self.to(x, y));
+            self.path.cubic_to(a, b, c, d, x, y)
+        }
+        fn close(&mut self) {
+            self.path.close()
+        }
+    }
+    let face = g.font.try_face()?;
+    let mut shape = Shape {
+        path: PathBuilder::new(),
+        at,
+        scale: size / f32::from(face.units_per_em()),
+    };
+    face.outline_glyph(GlyphId(g.id), &mut shape)?;
+    shape.path.finish()
+}
+
 fn outline(canvas: &mut Canvas<'_>, r: Rect) {
     let mut path = PathBuilder::new();
     path.move_to(r.x, r.y);
@@ -370,7 +423,7 @@ pub(crate) fn open(ui: &EditorWindow, editor: Weak<RefCell<EditorController>>) {
 
 /// What to tell when the print window closed.
 pub(crate) fn told(outcome: &Outcome, arabic: bool) -> Option<String> {
-    let name = |path: &Path| {
+    let name = |path: &std::path::Path| {
         path.file_name()
             .unwrap_or_default()
             .to_string_lossy()

@@ -48,7 +48,7 @@ impl Page {
 
 /// Lay out the header or footer `story` in its place on the page `under`,
 /// which is drawn around it. The page of the layout is the whole page; its
-/// lines are those of the header.
+/// lines are those of the header. Large text may go past the page.
 pub fn story_layout(
     under: &Page,
     section: &Section,
@@ -56,6 +56,7 @@ pub fn story_layout(
     story: &Document,
 ) -> Result<DocumentLayout> {
     const LEAST: f32 = 32.;
+    const HIGHEST: f32 = 2400.;
     let mut doc = story.clone();
     doc.sections.clear();
     doc.section = Section {
@@ -66,6 +67,10 @@ pub fn story_layout(
         ..section.clone()
     };
     let tall = section.height;
+    let large = story.any_paragraph(super::large);
+    if large {
+        doc.section.height = HIGHEST
+    }
     doc.section.margins[2] = 0.;
     doc.section.margins[0] = section.header_distance.min(tall / 2.);
     let lay = |doc: &Document| -> Result<DocumentLayout> {
@@ -86,7 +91,7 @@ pub fn story_layout(
             .fold(0., f32::max)
     };
     let height = bottom(&layout) - doc.section.margins[0] + after;
-    if layout.pages.len() != 1 || layout.frontier.stopped || height > tall * 0.45 {
+    if layout.pages.len() != 1 || layout.frontier.stopped || !large && height > tall * 0.45 {
         return Err(STORY_TOO_TALL);
     }
     // The same place that a page gives it.
@@ -95,11 +100,11 @@ pub fn story_layout(
         let lowest = (foot - 44. - height).max(4.);
         section.header_distance.clamp(4., lowest)
     } else {
-        let lowest = tall - height - 4.;
+        let lowest = (tall - height - 4.).max(4.);
         let highest = (section.margins[0] + 44.).min(lowest);
         (tall - section.footer_distance - height).clamp(highest, lowest)
     };
-    let top = start.min(tall - LEAST - height).max(0.);
+    let top = start.min(doc.section.height - LEAST - height).max(0.);
     if (top - doc.section.margins[0]).abs() > 0.01 {
         doc.section.margins[0] = top;
         layout = lay(&doc)?;
@@ -109,6 +114,7 @@ pub fn story_layout(
     }
     let down = start - top;
     let page = &mut layout.pages[0];
+    page.height = tall;
     if down.abs() > 0.01 {
         for item in &mut page.items {
             lower(item, down)

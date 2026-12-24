@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: MPL-2.0
+// The colour of the text: those of the document's theme first, then common
+// ones, those chosen last, and any other one, mixed or typed.
+import { Tokens, IconLabelButton, Tooltip } from "@maktab-kit/kit.slint";
+import { NososIcons } from "icons.slint";
+import { Field } from "field.slint";
+
+// A colour to choose: the command that sets it, and its value.
+export struct InkTile { ink: color, name: string, command: string, value: string, now: bool }
+export struct TypedInk { ok: bool, ink: color }
+
+export global InkTools {
+    // The six digits of a colour, and the colour of digits that were typed.
+    pure callback digits(color) -> string;
+    pure callback read(string) -> TypedInk;
+}
+
+export component ColorPanel inherits Rectangle {
+    in property <bool> open;
+    // In rows of ten: those of the theme, the common ones, the last ones.
+    in property <[InkTile]> tiles;
+    in property <int> theme-rows;
+    in property <int> rows;
+    in property <string> notice;
+    // The colour the panel opens with.
+    in property <color> start-ink;
+    // A tile, -1 for automatic, or -2 for nothing.
+    in-out property <int> chosen;
+    callback pick(string, string);
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <length> step: 26px;
+    private property <length> line: 23px;
+    private property <length> head: 20px;
+    private property <float> hue;
+    private property <float> saturation;
+    private property <float> brightness;
+    private property <color> mixed: hsv(root.hue, root.saturation, root.brightness);
+    private property <bool> recent: root.rows > root.theme-rows + 2;
+    // Each group has its name above it.
+    private property <length> list-height: root.rows * root.line + (1 + (root.theme-rows > 0 ? 1 : 0) + (root.recent ? 1 : 0)) * root.head;
+
+    public function start() {
+        root.take(root.start-ink);
+        typed.text = "#" + InkTools.digits(root.start-ink);
+        if root.chosen == -1 { auto-keys.focus(); } else { grid.focus(); }
+    }
+    function take(ink: color) {
+        let parts = ink.to-hsv();
+        // Greys have no hue: the one there stays.
+        if parts.saturation > 0 { root.hue = parts.hue; }
+        root.saturation = parts.saturation;
+        root.brightness = parts.value;
+    }
+    function mix(hue: float, saturation: float, brightness: float) {
+        root.hue = clamp(hue, 0, 359);
+        root.saturation = clamp(saturation, 0, 1);
+        root.brightness = clamp(brightness, 0, 1);
+        typed.text = "#" + InkTools.digits(hsv(root.hue, root.saturation, root.brightness));
+    }
+    function use(i: int) {
+        if i >= 0 && i < root.tiles.length { root.pick(root.tiles[i].command, root.tiles[i].value); }
+    }
+    function use-typed() { root.pick("ink", typed.text); }
+
+    width: 284px; height: 56px + root.list-height + 138px + (root.notice != "" ? 22px : 0px);
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox; accessible-label: root.ar ? "لون النص" : "Text color";
+    TouchArea {}
+    Rectangle {
+        x: 12px; y: 12px; width: parent.width - 24px; height: 30px; border-radius: 6px;
+        background: auto-touch.has-hover ? Tokens.control : Tokens.card; border-width: 1px; border-color: Tokens.border-control;
+        accessible-role: button; accessible-label: root.ar ? "تلقائي" : "Automatic";
+        accessible-action-default => { root.pick("ink-auto", ""); }
+        Text {
+            text: root.ar ? "تلقائي" : "Automatic"; font-size: 12.5px; color: Tokens.ink;
+            horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+        }
+        auto-keys := FocusScope {
+            enabled: root.open; focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Return || e.text == " " { root.pick("ink-auto", ""); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: 6px; }
+        }
+        auto-touch := TouchArea { mouse-cursor: pointer; clicked => { root.pick("ink-auto", ""); } }
+    }
+    Rectangle {
+        x: 12px; y: 46px; width: parent.width - 24px; height: root.list-height;
+        accessible-role: list; accessible-label: root.ar ? "الألوان" : "Colors";
+        for title[i] in root.ar ? ["ألوان المستند", "ألوان شائعة", "الألوان الأخيرة"] : ["Colors of the document", "Common colors", "Recent colors"]: Text {
+            private property <int> at-row: i == 0 ? 0 : i == 1 ? root.theme-rows : root.theme-rows + 2;
+            visible: i == 0 ? root.theme-rows > 0 : i == 1 || root.recent;
+            y: self.at-row * root.line + (i == 0 ? 0 : (i - 1) + (root.theme-rows > 0 ? 1 : 0)) * root.head; width: parent.width; height: root.head; text: title;
+            font-size: 11px; font-weight: 600; color: Tokens.ink-body;
+            horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+        }
+        grid := FocusScope {
+            enabled: root.open; focus-on-click: false;
+            key-pressed(e) => {
+                let last = root.tiles.length - 1;
+                let after = root.ar ? Key.LeftArrow : Key.RightArrow;
+                let before = root.ar ? Key.RightArrow : Key.LeftArrow;
+                if e.text == after { root.chosen = clamp(root.chosen + 1, 0, last); return accept; }
+                if e.text == before { root.chosen = max(0, root.chosen - 1); return accept; }
+                if e.text == Key.DownArrow { if root.chosen < 0 { root.chosen = 0; } else if root.chosen + 10 <= last { root.chosen += 10; } return accept; }
+                if e.text == Key.UpArrow { if root.chosen >= 10 { root.chosen -= 10; } return accept; }
+                if e.text == Key.Home { root.chosen = 0; return accept; }
+                if e.text == Key.End { root.chosen = last; return accept; }
+                if e.text == Key.Return || e.text == " " { root.use(root.chosen); return accept; }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+        for tile[i] in root.tiles: Rectangle {
+            private property <int> column: mod(i, 10);
+            x: (root.ar ? 9 - self.column : self.column) * root.step;
+            private property <int> at-row: floor(i / 10);
+            y: self.at-row * root.line + (1 + (root.theme-rows > 0 && self.at-row >= root.theme-rows ? 1 : 0) + (self.at-row >= root.theme-rows + 2 ? 1 : 0)) * root.head;
+            width: root.step; height: root.line; border-radius: 5px;
+            border-width: i == root.chosen && grid.has-focus ? 2px : 0px; border-color: Tokens.focus;
+            accessible-role: list-item; accessible-label: tile.name; accessible-item-index: i;
+            accessible-item-selectable: true; accessible-item-selected: tile.now;
+            accessible-action-default => { root.use(i); }
+            Rectangle {
+                x: 4px; y: 3px; width: parent.width - 8px; height: parent.height - 6px; border-radius: 3px;
+                background: tile.ink; border-width: tile.now ? 2px : 1px;
+                border-color: tile.now ? Tokens.accent : over.has-hover ? Tokens.ink-secondary : Tokens.border-control;
+            }
+            over := TouchArea { mouse-cursor: pointer; clicked => { root.chosen = i; root.use(i); } }
+            Tooltip { width: 100%; height: 100%; text: tile.name; hovered: over.has-hover; }
+        }
+    }
+    mixer := Rectangle {
+        x: 12px; y: 54px + root.list-height; width: parent.width - 24px; height: 128px;
+        // The deeper the colour the further along, the darker the further down.
+        field := Rectangle {
+            y: 0px; x: 0px; width: parent.width; height: 62px; border-radius: 4px; clip: true;
+            background: hsv(root.hue, 1, 1);
+            accessible-role: slider; accessible-label: root.ar ? "عمق اللون وسطوعه" : "Depth and brightness";
+            accessible-value: round(root.saturation * 100) + "%, " + round(root.brightness * 100) + "%";
+            Rectangle { background: @linear-gradient(90deg, #ffffff 0%, #ffffff00 100%); }
+            Rectangle { background: @linear-gradient(180deg, #00000000 0%, #000000 100%); }
+            Rectangle {
+                x: root.saturation * parent.width - 6px; y: (1 - root.brightness) * parent.height - 6px;
+                width: 12px; height: 12px; border-radius: 6px; border-width: 2px; border-color: white; background: root.mixed;
+            }
+            shades := FocusScope {
+                enabled: root.open; focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == Key.RightArrow { root.mix(root.hue, root.saturation + 0.05, root.brightness); return accept; }
+                    if e.text == Key.LeftArrow { root.mix(root.hue, root.saturation - 0.05, root.brightness); return accept; }
+                    if e.text == Key.UpArrow { root.mix(root.hue, root.saturation, root.brightness + 0.05); return accept; }
+                    if e.text == Key.DownArrow { root.mix(root.hue, root.saturation, root.brightness - 0.05); return accept; }
+                    if e.text == Key.Return { root.use-typed(); return accept; }
+                    if e.text == Key.Escape { root.cancel(); return accept; }
+                    return reject;
+                }
+                Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: 4px; }
+            }
+            pad := TouchArea {
+                function here() { root.mix(root.hue, self.mouse-x / self.width, 1 - self.mouse-y / self.height); }
+                changed pressed => { if self.pressed { self.here(); } }
+                moved => { self.here(); }
+            }
+        }
+        Rectangle {
+            y: 70px; x: 0px; width: parent.width; height: 14px; border-radius: 4px; clip: true;
+            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 17%, #00ff00 33%, #00ffff 50%, #0000ff 67%, #ff00ff 83%, #ff0000 100%);
+            accessible-role: slider; accessible-label: root.ar ? "درجة اللون" : "Hue";
+            accessible-value: round(root.hue) + "°";
+            Rectangle {
+                x: clamp(root.hue / 360 * parent.width - 3px, 0px, parent.width - 6px); width: 6px; border-radius: 3px;
+                border-width: 2px; border-color: white; background: hsv(root.hue, 1, 1);
+            }
+            hues := FocusScope {
+                enabled: root.open; focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == Key.RightArrow || e.text == Key.UpArrow { root.mix(root.hue + 5, root.saturation, root.brightness); return accept; }
+                    if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.mix(root.hue - 5, root.saturation, root.brightness); return accept; }
+                    if e.text == Key.Return { root.use-typed(); return accept; }
+                    if e.text == Key.Escape { root.cancel(); return accept; }
+                    return reject;
+                }
+                Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: 4px; }
+            }
+            band := TouchArea {
+                function here() { root.mix(self.mouse-x / self.width * 360, root.saturation, root.brightness); }
+                changed pressed => { if self.pressed { self.here(); } }
+                moved => { self.here(); }
+            }
+        }
+        Rectangle {
+            x: root.ar ? parent.width - self.width : 0px; y: 94px; width: 32px; height: 32px; border-radius: 6px;
+            background: InkTools.read(typed.text).ok ? InkTools.read(typed.text).ink : transparent;
+            border-width: 1px; border-color: Tokens.border-control;
+        }
+        Rectangle {
+            x: root.ar ? parent.width - 40px - self.width : 40px; y: 94px; width: 100px; height: 32px;
+            border-radius: 6px; border-width: 1px;
+            background: Tokens.base; border-color: typed.has-focus ? Tokens.accent : Tokens.border-control;
+            typed := Field {
+                x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open; horizontal-alignment: left;
+                accessible-role: text-input; accessible-label: root.ar ? "رمز اللون، مثل #2F5496" : "Color code, such as #2F5496";
+                edited => {
+                    let read = InkTools.read(self.text);
+                    if read.ok { root.take(read.ink); }
+                }
+                accepted => { root.use-typed(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { root.cancel(); return accept; }
+                    return reject;
+                }
+            }
+        }
+        IconLabelButton {
+            primary: true; size: 32px; x: root.ar ? 0px : parent.width - self.width; y: 94px;
+            enabled: root.open && InkTools.read(typed.text).ok; icon: NososIcons.text-color; label: root.ar ? "تطبيق" : "Apply";
+            clicked => { root.use-typed(); }
+        }
+    }
+    if root.notice != "": Text {
+        x: 12px; y: parent.height - 28px; width: parent.width - 24px; height: 20px; text: root.notice; overflow: elide;
+        color: Tokens.info-ink; font-size: 12px; horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+}

@@ -9,7 +9,11 @@ use tiny_skia::{
 };
 mod bitmaps;
 mod sign;
+#[cfg(not(target_arch = "wasm32"))]
+mod words;
 pub use sign::sign;
+#[cfg(not(target_arch = "wasm32"))]
+pub use words::words;
 struct Outline(PathBuilder);
 impl OutlineBuilder for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
@@ -27,6 +31,13 @@ impl OutlineBuilder for Outline {
     fn close(&mut self) {
         self.0.close()
     }
+}
+/// Whether bold text is in a font of the computer without bold letters.
+fn heavy(_font: nosos_text::Font) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return _font.heavy();
+    #[cfg(target_arch = "wasm32")]
+    false
 }
 fn paint(c: Color) -> Paint<'static> {
     let mut p = Paint::default();
@@ -418,7 +429,15 @@ pub fn render_display(
                     let transform = Transform::from_row(k, 0., k * lean, -k, x, y);
                     canvas
                         .map
-                        .fill_path(path, &p, FillRule::Winding, transform, None)
+                        .fill_path(path, &p, FillRule::Winding, transform, None);
+                    if heavy(g.font) && spend(&mut canvas.budget.glyphs, cost) {
+                        // A line along the edge, for letters with no bold ones.
+                        let edge = Stroke {
+                            width: f32::from(face.units_per_em()) / 28.,
+                            ..Stroke::default()
+                        };
+                        canvas.map.stroke_path(path, &p, &edge, transform, None)
+                    }
                 }
             }
             Item::Leader(gap, baseline, leader, c) => {
