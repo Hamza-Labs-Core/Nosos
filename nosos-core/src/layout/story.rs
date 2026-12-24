@@ -148,7 +148,7 @@ fn lower(item: &mut Item, down: f32) {
         | Item::Image(r, _)
         | Item::Link(r, _)
         | Item::Placeholder(r) => r.y += down,
-        Item::Line(a, b, _) => {
+        Item::Line(a, b, _) | Item::TextLine(a, b, _) => {
             a[1] += down;
             b[1] += down
         }

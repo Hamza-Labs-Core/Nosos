@@ -2364,6 +2364,23 @@ impl EditorController {
             .collect())
     }
 
+    /// What is typed after Enter looks like the text before it, or as was
+    /// chosen for the next text. At the end of a paragraph the caret has no
+    /// text left to go by.
+    fn next_look(&self) -> Option<Format> {
+        let p = self.paragraph().ok()?;
+        let at = self.cursor.range.focus.offset;
+        let len: usize = p.runs.iter().map(|r| r.text.len()).sum();
+        if !self.cursor.range.is_collapsed() || at < len || p.format.heading > 0 {
+            return None;
+        }
+        let mut chosen = self.typing.clone();
+        if let Some(f) = &mut chosen {
+            f.link = None
+        }
+        chosen.or_else(|| nosos_core::edit::next_paragraph_format(p, at))
+    }
+
     fn run(&self) -> Result<Format> {
         if let Some(fmt) = &self.typing {
             return Ok(fmt.clone());
@@ -2942,6 +2959,10 @@ impl EditorController {
     /// Change the selected text, or the text typed next, and its paragraphs.
     fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
         let range = self.cursor.range;
+        // A style says how the text of a new paragraph looks.
+        if para.heading.is_some() && self.text().is_ok_and(|text| text.is_empty()) {
+            self.typing = None
+        }
         if let Some(cell) = self
             .cursor
             .cell
@@ -3489,6 +3510,7 @@ impl EditorController {
                 }
             }
             "enter" => {
+                let look = self.next_look();
                 let next = if let Some(cell) = self.cursor.cell {
                     return self.enter_in_cell(cell.2);
                 } else if range.is_collapsed() {
@@ -3503,7 +3525,7 @@ impl EditorController {
                     self.cursor.range.focus
                 };
                 self.cursor = Cursor::at(next);
-                self.typing = None;
+                self.typing = look;
             }
             "backspace" | "delete" => self.erase(cmd == "backspace")?,
             "table" => {

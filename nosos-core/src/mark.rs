@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The look of the mark of a list item. As in Word it is that of the paragraph
 //! mark (`w:pPr/w:rPr`), under what the level of the list says.
-use crate::{edit::RunFormatPatch, Color, Format, ListLevel, ListStyle, Paragraph, Run};
+use crate::{
+    edit::{fonts, RunFormatPatch},
+    Color, Format, ListLevel, ListStyle, Paragraph, Run, SymbolFont,
+};
 use std::sync::Arc;
 
 /// What the paragraph mark says for itself. The rest is as its paragraph.
@@ -15,6 +18,8 @@ pub struct MarkLook {
     pub cs_bold: Option<bool>,
     pub italic: Option<bool>,
     pub cs_italic: Option<bool>,
+    /// The fonts, by script: `ascii`, `hAnsi` and `cs`.
+    pub fonts: [Option<Arc<str>>; 3],
 }
 
 impl MarkLook {
@@ -40,9 +45,18 @@ impl MarkLook {
         f.cs_size = self.cs_size.or(f.cs_size);
         f.cs_bold = self.cs_bold.or(f.cs_bold);
         f.cs_italic = self.cs_italic.or(f.cs_italic);
+        for (own, font) in self
+            .fonts
+            .iter()
+            .zip([&mut f.font, &mut f.western_font, &mut f.cs_font])
+        {
+            if let Some(own) = own {
+                *font = own.clone()
+            }
+        }
     }
 
-    /// The elements that say it, in schema order, each with its attributes or
+    /// The elements that say it, without the fonts, in schema order, each with its attributes or
     /// nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
         let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
@@ -70,6 +84,17 @@ impl MarkLook {
     /// The properties of the paragraph mark in a new file.
     pub(crate) fn xml(&self) -> String {
         let mut out = String::from("<w:rPr>");
+        if self.fonts.iter().any(Option::is_some) {
+            out.push_str("<w:rFonts");
+            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&self.fonts) {
+                if let Some(font) = font {
+                    out.push_str(&format!(" w:{key}=\""));
+                    crate::write::escape_xml_attr(font, &mut out);
+                    out.push('"')
+                }
+            }
+            out.push_str("/>")
+        }
         for (tag, value) in self.elements() {
             if let Some(attributes) = value {
                 out.push_str(&format!("<w:{tag}{attributes}/>"))
@@ -118,6 +143,9 @@ fn texts(para: &Paragraph) -> impl Iterator<Item = &Format> {
             && f.object == 0
             && f.link.is_none()
             && f.change.is_none()
+            // Its letters are signs.
+            && f.symbol.is_none()
+            && fonts(f).iter().all(|name| SymbolFont::named(name).is_none())
             && !r.text.trim().is_empty()
     };
     para.runs.iter().filter(plain).map(|r| &r.format)
@@ -173,6 +201,15 @@ pub(crate) fn dress(
         shared!(weights, cs_bold, |f: &Format| f.cs_bold);
         shared!(slants, italic, |f: &Format| Some(f.italic));
         shared!(slants, cs_italic, |f: &Format| f.cs_italic);
+        if changes(|p| p.font.is_some() || p.cs_font.is_some()) {
+            for (i, own) in look.fonts.iter_mut().enumerate() {
+                let first = fonts(all[0])[i];
+                if all.iter().all(|f| fonts(f)[i] == first) {
+                    let other = !first.is_empty() && first != fonts(base)[i];
+                    *own = other.then(|| first.clone())
+                }
+            }
+        }
     }
     if para.format.mark.as_ref().and_then(|m| m.size) != look.size {
         para.format.para_mark_size = look.size

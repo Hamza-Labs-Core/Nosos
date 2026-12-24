@@ -3188,6 +3188,18 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
     }
 }
 
+/// The look that the paragraph Enter starts at `offset` has from the text
+/// before it, where that is another than its own. The one after a heading has
+/// the look of its style.
+pub fn next_paragraph_format(para: &Paragraph, offset: usize) -> Option<Format> {
+    let (left, right) = split_runs_at(para, offset);
+    if para.format.heading > 0 || !right.is_empty() {
+        return None;
+    }
+    let look = nearest_look((&left, &[]), &para.format);
+    (!formats_match(&look, &para.format)).then_some(look)
+}
+
 /// The format of text typed at `offset` of a paragraph.
 pub fn typed_format(para: &Paragraph, offset: usize) -> Format {
     let (left, right) = split_runs_at(para, offset);

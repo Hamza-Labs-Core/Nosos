@@ -335,6 +335,8 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     cs_bold: own.cs_bold,
                     italic: has("i").then_some(own.italic),
                     cs_italic: own.cs_italic,
+                    fonts: crate::edit::fonts(&own)
+                        .map(|name| (!name.is_empty()).then(|| name.clone())),
                 }
                 .kept();
                 if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
