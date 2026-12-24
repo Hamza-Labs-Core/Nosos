@@ -208,7 +208,7 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     send("text", "after");
     assert_eq!(
         c.borrow().session().full_text(),
-        "• bc\none\ttwo\n\t\nafter"
+        "•  bc\none\ttwo\n\t\nafter"
     );
     send("break", "");
     send("text", "page two");

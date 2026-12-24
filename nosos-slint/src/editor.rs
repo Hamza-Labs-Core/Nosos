@@ -2205,9 +2205,9 @@ impl EditorController {
     }
 
     fn marker_at(&self, block: usize, cell: Option<(usize, usize, usize)>) -> usize {
-        let para = match (&self.edit.document().blocks[block], cell) {
-            (Block::Paragraph(p), None) => Some(&**p),
-            (Block::Table(rows), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
+        let para = match (self.edit.document().blocks.get(block), cell) {
+            (Some(Block::Paragraph(p)), None) => Some(&**p),
+            (Some(Block::Table(rows)), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
             _ => None,
         };
         let marks = para.into_iter().flat_map(|p| &p.runs);
