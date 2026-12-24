@@ -10,8 +10,8 @@ use nosos_core::{
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
-    Block, BodyLine, Document, DocumentLayout, Format, Page, Paragraph, Result, Script, TextLine,
-    MAX_PAGES,
+    Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
+    TextLine, MAX_PAGES,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::{
@@ -636,9 +636,9 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا التعديل يفسد عنصرًا في النص. تراجع عنه ثم احفظ.",
             "This edit would damage an object in the text. Undo it, then save.",
         ),
-        "the cell holds a picture, a note or a comment" => (
-            "في الخلية صورة أو حاشية أو تعليق، ولا يمكن تعديل نصها هنا بعد.",
-            "The cell holds a picture, a note or a comment. Its text cannot be edited here yet.",
+        "use one line per cell" => (
+            "لا يمكن وضع نص من عدة أسطر داخل خلية جدول بعد. الصقه سطرًا سطرًا.",
+            "Text of several lines can't go in a table cell yet. Paste it line by line.",
         ),
         m if m.contains("saved into this file yet")
             || m.contains("cannot be edited safely")
@@ -2598,37 +2598,14 @@ impl EditorController {
         {
             return Err("select text without crossing a table");
         }
-        let next = if let Some((r, c, _)) = self.cursor.cell {
-            let Block::Table(rows) = &self.edit.document().blocks[start.block] else {
-                return Err("invalid table");
-            };
-            let cell = &rows[r][c];
-            let p = self.paragraph()?;
-            if cell.paragraphs.len() != 1
-                || p.runs
-                    .iter()
-                    .any(|run| run.picture.is_some() || run.format.generated_marker)
-            {
-                return Err("rich table cells cannot be replaced as plain text");
-            }
-            if value.contains(['\n', '\r']) {
-                return Err("use one line per cell");
-            }
-            let mut text = self.text()?;
-            if text.get(start.offset..end.offset).is_none() {
-                return Err("invalid selection");
-            }
-            let part = start.offset..end.offset;
-            text.replace_range(part.clone(), value);
-            self.edit.set_cell_text_as(
-                start.block,
-                r,
-                c,
-                &text,
-                Some(part),
+        let next = if let Some(cell) = self.cursor.cell {
+            let next = self.edit.replace_cell_text(
+                (start.block, Some(cell)),
+                start.offset..end.offset,
+                value,
                 self.typing.as_ref(),
             )?;
-            DocPos::new(start.block, start.offset + value.len())
+            DocPos::new(start.block, next)
         } else if value.is_empty() {
             self.edit.delete_range(range)?
         } else if range.is_collapsed() && !value.contains(['\r', '\n']) {
@@ -2670,6 +2647,14 @@ impl EditorController {
                     },
                 )?;
                 self.cursor = Cursor::at(DocPos::new(pos.block, 0));
+                return Ok(());
+            }
+        }
+        if back && self.cursor.cell.is_some() {
+            // Nothing stands before the number of a list.
+            let marks = self.paragraph()?.runs.iter();
+            let marks = marks.take_while(|r| r.format.generated_marker);
+            if pos.offset <= marks.map(|r| r.text.len()).sum() {
                 return Ok(());
             }
         }
@@ -3678,9 +3663,6 @@ impl EditorController {
             }
             "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
-            "rich table cells cannot be replaced as plain text" if ar => {
-                "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
-            }
             "inline pictures cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال الصور المضمّنة بنص عادي."
             }
@@ -3764,6 +3746,7 @@ impl EditorController {
                 w: r.w,
                 h: r.h,
                 label: SharedString::default(),
+                deep: false,
             }));
             ui.set_marks(model(marks));
             return Ok(());
@@ -3824,6 +3807,18 @@ impl EditorController {
             return;
         }
         let (a, b) = self.cursor.range.ordered();
+        // The colours that are under the text of the page.
+        let shown = self.layout.pages().get(page);
+        let grounds: Vec<_> = shown
+            .iter()
+            .flat_map(|page| &page.items)
+            .filter_map(|item| match item {
+                Item::Rect(r, c) | Item::Highlight(r, c) => {
+                    nosos_render::selection_fades(*c).then_some(r)
+                }
+                _ => None,
+            })
+            .collect();
         for s in self.layout.page_lines(page) {
             let l = self.line(s);
             if s.block < a.block
@@ -3839,7 +3834,13 @@ impl EditorController {
                 usize::MAX
             };
             for span in l.line.selection(start..end) {
+                let x = l.bounds.x + (span.start + span.end) / 2.;
+                let y = l.bounds.y + l.bounds.h / 2.;
+                let deep = grounds
+                    .iter()
+                    .any(|r| r.x <= x && x <= r.x + r.w && r.y <= y && y <= r.y + r.h);
                 marks.push(PaperMark {
+                    deep,
                     x: l.bounds.x + span.start,
                     y: l.bounds.y,
                     w: span.end - span.start,
@@ -3908,6 +3909,7 @@ impl EditorController {
                             } else {
                                 "•".into()
                             },
+                            deep: false,
                         });
                     }
                 }

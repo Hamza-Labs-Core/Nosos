@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
+mod markdown;
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -1561,36 +1562,12 @@ pub fn export_text_with_options(
                                 out.push_str("- ");
                             }
                         }
-                        for r in &p.runs {
-                            if r.text.is_empty()
-                                || (r.format.generated_marker
-                                    && !p.format.list.is_empty()
-                                    && p.format.list.as_ref() != "0")
-                            {
-                                continue;
-                            }
-                            let emit_bold = r.format.bold && p.format.heading == 0;
-                            if emit_bold {
-                                out.push_str("**");
-                            }
-                            if r.format.italic {
-                                out.push('*');
-                            }
-                            let strike = r.format.strike || r.format.double_strike;
-                            if strike {
-                                out.push_str("~~");
-                            }
-                            markdown_words(r, &mut out);
-                            if strike {
-                                out.push_str("~~");
-                            }
-                            if r.format.italic {
-                                out.push('*');
-                            }
-                            if emit_bold {
-                                out.push_str("**");
-                            }
-                        }
+                        let marked = !p.format.list.is_empty() && p.format.list.as_ref() != "0";
+                        let runs = p
+                            .runs
+                            .iter()
+                            .filter(|r| !(marked && r.format.generated_marker));
+                        markdown::paragraph(runs, p.format.heading == 0, &mut out);
                     }
                     Block::Break => out.push_str("---"),
                     Block::Table(rows) => {
@@ -1602,9 +1579,7 @@ pub fn export_text_with_options(
                                     if pi > 0 {
                                         out.push(' ');
                                     }
-                                    for r in &p.runs {
-                                        markdown_words(r, &mut out);
-                                    }
+                                    markdown::paragraph(p.runs.iter(), true, &mut out);
                                 }
                                 out.push_str(" |");
                             }

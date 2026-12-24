@@ -259,6 +259,15 @@ fn contrast(a: Color, b: Color) -> f32 {
     });
     a.max(b) / a.min(b)
 }
+/// Whether the blue laid over selected text hardly changes this colour.
+pub fn selection_fades(ground: Color) -> bool {
+    let blue = [38., 134., 235.];
+    let mut over = ground;
+    for i in 0..3 {
+        over[i] = (f32::from(ground[i]) * 0.75 + blue[i] * 0.25) as u8
+    }
+    contrast(over, ground) < 1.25
+}
 /// A fill on a dark `page`, in the hue of `c`. The more a colour stands out
 /// from white paper, the more it stands out from the dark page, up to twice
 /// the page, which leaves room for light text of 4.5:1 on it.

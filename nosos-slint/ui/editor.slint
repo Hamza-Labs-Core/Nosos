@@ -1153,6 +1153,7 @@ export component DocumentEditor inherits Rectangle {
                         left: scroll.content-width / 2 + mark.x * 1px; top: root.above + mark.y * 1px;
                         wide: mark.w * 1px; high: mark.h * 1px;
                         label: mark.label; match: root.finding; scale: root.scale;
+                        deep: mark.deep && root.paper-mode == 0;
                         ink: root.page-ink; selection: root.page-selection;
                     }
                     sheet := Paper {
@@ -1177,6 +1178,7 @@ export component DocumentEditor inherits Rectangle {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
                                 wide: mark.w * root.scale * 1px; high: mark.h * root.scale * 1px;
                                 label: mark.label; match: root.finding; scale: root.scale;
+                                deep: mark.deep && root.paper-mode == 0;
                                 ink: root.page-ink; selection: root.page-selection;
                             }
                             Rectangle {
