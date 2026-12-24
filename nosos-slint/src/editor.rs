@@ -1198,7 +1198,7 @@ impl EditorController {
             return false;
         };
         let edit = whole.as_ref().unwrap_or_else(|| self.body());
-        let kept = recovery.copy_now(edit, part, place.as_deref(), self.stamp, left);
+        let kept = recovery.copy_now(edit, part, place.as_deref(), self.stamp, &self.mark, left);
         self.recovery = Some(recovery);
         kept && complete
     }
@@ -4439,6 +4439,37 @@ mod tests {
                 editor.save_copy(&ui, &copy).unwrap();
                 assert_eq!(marked(&copy), downloaded, "{copy:?}");
             }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_copy_at_the_end_of_the_session_is_marked_like_its_document() {
+        use crate::download_mark::tests::{marked, put};
+        use std::fs;
+        let folder = std::env::temp_dir().join(format!("nosos-end-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let bytes = write_docx(EditSession::new_blank(false).document()).unwrap();
+        for downloaded in [true, false] {
+            let path = folder.join(format!("report-{downloaded}.docx"));
+            fs::write(&path, &bytes).unwrap();
+            if downloaded {
+                put(&path);
+            }
+            let kept = folder.join(format!("recovery-{downloaded}"));
+            let edit = EditSession::open(&bytes).unwrap();
+            let editor = EditorController::for_file(edit, path.clone(), &bytes, false).unwrap();
+            let mut editor = editor.with_recovery(&kept);
+            // The mark is known, though the file is gone.
+            fs::remove_file(&path).unwrap();
+            assert!(editor.copy_now(Duration::from_secs(60)));
+            let mut copies = fs::read_dir(&kept)
+                .unwrap()
+                .map(|file| file.unwrap().path());
+            let copy = copies.find(|file| file.extension().is_some_and(|e| e == "docx"));
+            assert_eq!(marked(&copy.unwrap()), downloaded);
         }
         fs::remove_dir_all(folder).unwrap();
     }

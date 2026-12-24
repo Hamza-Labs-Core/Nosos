@@ -259,6 +259,7 @@ impl Recovery {
         part: u64,
         path: Option<&Path>,
         stamp: Option<FileStamp>,
+        mark: &Mark,
         left: std::time::Duration,
     ) -> bool {
         let start = std::time::Instant::now();
@@ -266,7 +267,7 @@ impl Recovery {
         if !self.settle(left) {
             return false;
         }
-        self.copy_with(edit, part, path, stamp);
+        self.copy_with(edit, part, path, stamp, mark);
         self.settle(left.saturating_sub(start.elapsed()))
             && self.failed().is_none()
             && self.copied == Some((edit.revision(), part))
@@ -626,17 +627,18 @@ mod tests {
         window.copy(&edit, None, None);
         edit.insert_text(Default::default(), "newest ", None, false)
             .unwrap();
-        assert!(window.copy_now(&edit, 0, None, None, Duration::from_secs(60)));
+        let own = Mark::default();
+        assert!(window.copy_now(&edit, 0, None, None, &own, Duration::from_secs(60)));
         // Nothing waits here: the file is there already.
         let bytes = fs::read(window.place.file("docx")).unwrap();
         let copy = EditSession::open(&bytes).unwrap();
         assert_eq!(copy.full_text(), "newest first ");
         // The same state again is there already.
-        assert!(window.copy_now(&edit, 0, None, None, Duration::ZERO));
+        assert!(window.copy_now(&edit, 0, None, None, &own, Duration::ZERO));
         // A drive that does not answer holds nothing up.
         window.busy.store(true, Ordering::Release);
         let start = Instant::now();
-        assert!(!window.copy_now(&edit, 0, None, None, Duration::from_millis(20)));
+        assert!(!window.copy_now(&edit, 0, None, None, &own, Duration::from_millis(20)));
         assert!(start.elapsed() < Duration::from_secs(30));
         window.busy.store(false, Ordering::Release);
         window.clear();
