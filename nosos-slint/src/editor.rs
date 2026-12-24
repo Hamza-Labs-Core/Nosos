@@ -3366,7 +3366,10 @@ impl EditorController {
         };
         let bytes = self.written()?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
-        self.mark.settle_replaced(path, &bytes, &done);
+        // The open file itself keeps the mark it has, or that the user took away.
+        if !own || matches!(done, Err(Refused::Deleted(_))) {
+            self.mark.settle_replaced(path, &bytes, &done);
+        }
         let refused = done.err();
         // One that was kept is beside the file, and the notice says where.
         if matches!(refused, None | Some(Refused::Kept(_))) {
@@ -4373,6 +4376,10 @@ mod tests {
                 // The document is now the file that it was saved to.
                 editor.save_chosen(&ui, &old).unwrap();
                 assert_eq!(marked(&old), downloaded, "{old:?}");
+                // The user may take the mark away from the open file.
+                Mark::default().settle(&old, &fs::read(&old).unwrap());
+                editor.save_chosen(&ui, &old).unwrap();
+                assert!(!marked(&old), "{old:?}");
                 // The copy that is offered when the file cannot take the changes.
                 let copy = folder.join(format!("{ending}-{downloaded}-copy.docx"));
                 editor.copy = Some(PlainCopy {
@@ -4382,6 +4389,31 @@ mod tests {
                 editor.save_copy(&ui, &copy).unwrap();
                 assert_eq!(marked(&copy), downloaded, "{copy:?}");
             }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_other_version_of_a_downloaded_document_is_marked() {
+        use crate::download_mark::tests::{marked, put};
+        use std::fs;
+        let folder = std::env::temp_dir().join(format!("nosos-cut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let bytes = write_docx(EditSession::new_blank(false).document()).unwrap();
+        for downloaded in [true, false] {
+            let path = folder.join(format!("report-{downloaded}.docx"));
+            maktab_kit::store::simulate_interrupted(&path, &bytes, b"other").unwrap();
+            if downloaded {
+                put(&path);
+            }
+            let edit = EditSession::open(&bytes).unwrap();
+            let mut editor = EditorController::for_file(edit, path, &bytes, false).unwrap();
+            editor.tell_interrupted(false);
+            let found = editor.interrupted.as_ref().unwrap().path();
+            assert_eq!(fs::read(found).unwrap(), b"other");
+            assert_eq!(marked(found), downloaded);
         }
         fs::remove_dir_all(folder).unwrap();
     }
