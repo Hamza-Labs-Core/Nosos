@@ -2715,6 +2715,12 @@ impl EditorController {
                     script
                 })
             }
+            "raise" => run.raised = Some(f.raised + 1.),
+            "lower" => run.raised = Some(f.raised - 1.),
+            "position" => {
+                let points = arg.parse::<f32>().ok().filter(|n| n.is_finite());
+                run.raised = Some(points.ok_or("invalid position")?)
+            }
             "caps" => run.caps = Some(!f.caps),
             "small-caps" => run.small_caps = Some(!f.small_caps),
             "font" => {
@@ -3697,6 +3703,7 @@ impl EditorController {
         state.strike = run.strike || run.double_strike;
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
+        state.raised = run.raised;
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;
         state.rtl = para.bidi.unwrap_or(row.line.rtl);

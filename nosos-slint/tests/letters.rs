@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Superscript, subscript and capitals in the window: by command and by
 //! keyboard, for selected text and for what is typed next.
+use i_slint_backend_testing::ElementHandle;
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Format, Script},
     EditorController, EditorWindow,
@@ -37,6 +38,69 @@ fn runs(editor: &Rc<RefCell<EditorController>>) -> Vec<(String, Format)> {
         .iter()
         .map(|r| (r.text.clone(), r.format.clone()))
         .collect()
+}
+
+#[test]
+fn text_is_raised_and_lowered_by_points() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    ui.set_inspector_open(true);
+    let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    let shown = |label: &str| {
+        let mut found = ElementHandle::find_by_accessible_label(&ui, label);
+        found.next().unwrap().accessible_value().unwrap()
+    };
+    // What is typed next.
+    send("text", "a");
+    assert_eq!(shown("Text position"), "On the line");
+    send("position", "3");
+    send("text", "b");
+    assert_eq!(shown("Text position"), "Raised 3 pt");
+    send("position", "0");
+    send("text", "سلام");
+    // What is selected, one step at a time.
+    ui.invoke_select_offsets(2, 10);
+    send("lower", "");
+    send("lower", "");
+    assert_eq!(ui.get_state().raised, -2.);
+    ui.set_ui_rtl(true);
+    assert_eq!(shown("موضع النص من السطر"), "مخفوض نقطتين");
+    ui.set_ui_rtl(false);
+    send("undo", "");
+    ui.invoke_select_offsets(2, 10);
+    assert_eq!(ui.get_state().raised, -1.);
+    // Nothing that is no number, and not off the page.
+    for (value, raised) in [
+        ("", -1.),
+        ("NaN", -1.),
+        ("4.3", 4.5),
+        ("5000", 200.),
+        ("-6", -6.),
+    ] {
+        send("position", value);
+        assert_eq!(ui.get_state().raised, raised, "{value}");
+    }
+    let bytes = write_docx(editor.borrow().session().document()).unwrap();
+    // For the check with the Open XML SDK, where CI asks.
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(std::path::Path::new(&folder).join("position.docx"), &bytes).unwrap();
+    }
+    let again = EditSession::open(&bytes).unwrap();
+    for edit in [editor.borrow().session(), &again] {
+        let Block::Paragraph(p) = &edit.document().blocks[0] else {
+            panic!()
+        };
+        let runs: Vec<_> = p.runs.iter().map(|r| (&*r.text, r.format.raised)).collect();
+        assert_eq!(runs, [("a", 0.), ("b", 3.), ("سلام", -6.)]);
+    }
+    ui.hide().unwrap();
 }
 
 #[test]

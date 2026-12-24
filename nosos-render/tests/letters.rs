@@ -103,6 +103,29 @@ fn raised_text_moves_and_its_line_makes_room() {
 }
 
 #[test]
+fn a_position_that_is_taken_away_is_gone_from_the_file() {
+    let body = r#"<w:p><w:r><w:rPr><w:b/><w:position w:val="12"/></w:rPr><w:t>up</w:t></w:r><w:r><w:t xml:space="preserve"> on</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&docx(body)).unwrap();
+    let range = |from, to| DocRange::new(DocPos::new(0, from), DocPos::new(0, to));
+    let put = |raised| RunFormatPatch {
+        raised: Some(raised),
+        ..Default::default()
+    };
+    edit.apply_run_format(range(0, 2), &put(0.)).unwrap();
+    edit.apply_run_format(range(3, 5), &put(-4.5)).unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let again = EditSession::open(&saved).unwrap();
+    let Block::Paragraph(p) = &again.document().blocks[0] else {
+        panic!()
+    };
+    let runs = p.runs.iter().filter(|r| !r.text.trim().is_empty());
+    let found: Vec<_> = runs
+        .map(|r| (r.text.trim(), r.format.raised, r.format.bold))
+        .collect();
+    assert_eq!(found, [("up", 0., true), ("on", -4.5, false)]);
+}
+
+#[test]
 fn capitals_are_drawn_and_the_text_stays() {
     let page = line(&[("<w:caps/>", "aß é1")]);
     let glyphs = &pieces(&page)[0].1;

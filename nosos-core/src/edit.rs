@@ -100,6 +100,8 @@ pub struct RunFormatPatch {
     /// One line through the text. It takes the place of two.
     pub strike: Option<bool>,
     pub script: Option<Script>,
+    /// How far the text is above the line, or below 0 under it, in points.
+    pub raised: Option<f32>,
     /// Capitals and small capitals take each other's place.
     pub caps: Option<bool>,
     pub small_caps: Option<bool>,
@@ -119,6 +121,7 @@ impl RunFormatPatch {
             && self.underline.is_none()
             && self.strike.is_none()
             && self.script.is_none()
+            && self.raised.is_none()
             && self.caps.is_none()
             && self.small_caps.is_none()
             && self.rtl.is_none()
@@ -149,6 +152,10 @@ impl RunFormatPatch {
         }
         if let Some(script) = self.script {
             f.script = script;
+        }
+        if let Some(raised) = self.raised.filter(|r| r.is_finite()) {
+            // The file has half points.
+            f.raised = ((raised * 2.).round() / 2.).clamp(-200., 200.);
         }
         if let Some(caps) = self.caps {
             f.caps = caps;

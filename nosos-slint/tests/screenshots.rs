@@ -637,6 +637,11 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("text".into(), letter.to_string().into());
             }
         }
+        // And some of it above the line.
+        ui.invoke_dispatch("position".into(), "6".into());
+        for letter in ["O", "K", " "] {
+            ui.invoke_dispatch("text".into(), letter.into());
+        }
         ui.invoke_dispatch("inspector".into(), "".into());
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {
