@@ -200,7 +200,9 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     send("text", "one");
     send("next", "");
     send("text", "two");
-    send("enter", "");
+    // To the row below, and out of the table.
+    send("down", "");
+    send("down", "");
     send("text", "after");
     assert_eq!(c.borrow().session().full_text(), "bc\none\ttwo\n\t\nafter");
     send("break", "");

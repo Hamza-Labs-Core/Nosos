@@ -107,7 +107,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 ## Insert a table or a page break
 
-- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. Lists don't work in a cell yet, and a heading in a cell is not in the outline.
+- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. So do lists, and <kbd>Enter</kbd> starts a new paragraph in the cell. A heading in a cell is not in the outline. To go on below the table, press the down arrow in its last row, or click there.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## Add a link
@@ -152,12 +152,11 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 A line under the ribbon tells you when an edit is not made:
 
-- A list can't be made inside a table cell yet.
 - A new picture goes in the text of the document, not in a table cell.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
-- Text of several lines can't be pasted into a table cell yet. Paste it line by line.
+- Paragraphs of a cell can't be selected together yet. Change them one at a time.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 

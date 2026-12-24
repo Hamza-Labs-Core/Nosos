@@ -1277,23 +1277,34 @@ impl<'a> Saver<'a> {
                     })
                 })
                 .collect();
-            // Every table cell needs a paragraph of its own, so one of a
-            // table inside this one may not go.
+            // Every table cell needs a paragraph of its own, so the last one
+            // of a cell of a table inside this one may not go.
             let outer = units
                 .first()
                 .and_then(|u| self.elements.get(&unit.range.start).map(|t| (u, *t)));
             if let Some((_, table)) = outer {
+                let mut inner: Vec<(Node<'_>, bool)> = vec![];
                 for u in &units {
-                    let nested = self.elements.get(&u.range.start).is_some_and(|p| {
-                        p.ancestors().skip(1).find(|a| name(*a) == "tbl") != Some(table)
-                    });
+                    let Some(p) = self.elements.get(&u.range.start) else {
+                        continue;
+                    };
+                    let mut around = p.ancestors().skip(1).take_while(|a| *a != table);
+                    // The cell of the table itself comes last.
+                    let own = around.clone().filter(|a| name(*a) == "tc").count() < 2;
+                    let Some(cell) = around.find(|a| name(*a) == "tc").filter(|_| !own) else {
+                        continue;
+                    };
                     let kept = new
                         .paragraphs
                         .iter()
                         .any(|p| p.format.source == u.paragraph);
-                    if nested && !kept {
-                        return Err("this edit would break a table inside a table cell");
+                    match inner.iter_mut().find(|(c, _)| *c == cell) {
+                        Some((_, any)) => *any |= kept,
+                        None => inner.push((cell, kept)),
                     }
+                }
+                if inner.iter().any(|(_, kept)| !kept) {
+                    return Err("this edit would break a table inside a table cell");
                 }
             }
             let pieces: Vec<_> = new.paragraphs.iter().map(Piece::Paragraph).collect();
