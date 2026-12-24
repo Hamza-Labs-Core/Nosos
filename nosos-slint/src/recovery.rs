@@ -11,7 +11,7 @@ use nosos_core::{
     edit::EditSession,
     plain::{plain_copy, Lost},
     store::{sweep_folder, temporary_writer, FileStamp},
-    write::{write_bytes_atomic, write_docx},
+    write::{write_bytes_atomic, write_docx, write_prepared},
 };
 use std::{
     fs::{self, File, TryLockError},
@@ -101,7 +101,7 @@ pub(crate) struct Recovery {
 
 /// How long the end of a window waits for a copy being written: one that
 /// takes longer is on a drive that has stopped answering.
-const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn lock(folder: &Path, id: &str) -> Option<File> {
     let file = File::options()
@@ -219,13 +219,19 @@ impl Recovery {
                 Ok(_) if !current() => None,
                 Ok((bytes, mark)) => {
                     let note = format!("{mark}\n{path}\n");
+                    let copy = place.file("docx");
+                    // Marked before it has its name, so that a copy which is
+                    // found is never without its mark.
                     let written =
                         write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
                             .and_then(|()| {
-                                write_bytes_atomic(&bytes, &place.file("docx"), None, true)
+                                write_prepared(&bytes, &copy, None, true, |file| {
+                                    download.settle(file, &bytes)
+                                })
                             });
+                    // And without the mark of the copy that it replaced.
                     if written.is_ok() {
-                        download.settle(&place.file("docx"), &bytes);
+                        download.settle(&copy, &bytes);
                     }
                     // The work was saved or discarded while this was written.
                     // The copy goes, as the save took it away before it came.
@@ -286,6 +292,11 @@ impl Recovery {
         self.copied.is_some()
     }
 
+    /// The last copy that was asked for is there.
+    pub fn is_whole(&self) -> bool {
+        self.copied.is_some() && !self.busy.load(Ordering::Acquire) && self.failed().is_none()
+    }
+
     /// Why the last copy could not be made.
     pub fn failed(&self) -> Option<Failure> {
         *self.failed.lock().unwrap_or_else(PoisonError::into_inner)
@@ -339,6 +350,23 @@ pub struct Recovered {
     pub when: SystemTime,
 }
 impl Recovered {
+    /// The folder of the file, in words: files in two folders can have the
+    /// same name.
+    pub(crate) fn folder(&self, arabic: bool) -> Option<String> {
+        let folder = self.path.as_deref()?.parent()?;
+        // What could turn the text around it is left out.
+        let turns = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        };
+        let folder: String = folder
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !turns(*c))
+            .collect();
+        let word = if arabic { "المجلد" } else { "Folder" };
+        (!folder.is_empty()).then(|| format!("{word}: \u{2068}{folder}\u{2069}"))
+    }
     pub(crate) fn read(&self) -> Option<Vec<u8>> {
         fs::read(self.place.file("docx")).ok()
     }
@@ -789,6 +817,33 @@ mod tests {
         assert!(lock.exists());
         drop(window);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_folder_tells_files_with_one_name_apart() {
+        let kept = folder("where");
+        let of = |path: Option<&Path>| {
+            let mut window = Recovery::start(&kept).unwrap();
+            window.copy(&typed("text"), path, None);
+            window.wait();
+            drop(window);
+            let found = after_close(&kept, 1).remove(0);
+            let told = [found.folder(false), found.folder(true)];
+            found.discard();
+            told
+        };
+        let [here, there] = ["one", "two\u{202e}"].map(|name| {
+            let path = std::env::temp_dir().join(name).join("a.docx");
+            of(Some(&path))
+        });
+        assert_ne!(here, there);
+        assert!(here[0].as_deref().unwrap().starts_with("Folder: "));
+        assert!(here[1].as_deref().unwrap().starts_with("المجلد: "));
+        assert!(!there[0].as_deref().unwrap().contains('\u{202e}'));
+        // A new document has none, nor has a name alone.
+        assert_eq!(of(None), [None, None]);
+        assert_eq!(of(Some(Path::new("a.docx"))), [None, None]);
+        fs::remove_dir_all(kept).unwrap();
     }
 
     #[test]

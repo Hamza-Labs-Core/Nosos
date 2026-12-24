@@ -35,7 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     download_mark::Mark,
-    recovery::{ago, recovered, Failure, Recovered, Recovery},
+    recovery::{ago, recovered, Failure, Recovered, Recovery, LAST_COPY},
     reopen::View,
     saving::{self, INTERRUPTED, TOLD},
     update::{HostGuards, UpdateHandle},
@@ -226,6 +226,10 @@ pub struct EditorController {
     /// The download mark of the file it was opened from, for its copies. It
     /// stays after Save as: the new file has the same one.
     mark: Mark,
+    /// Restored work that was not saved yet. Its file may have lost the mark.
+    restored: bool,
+    /// The user does not want the changes: the end of the window keeps no copy.
+    let_go: bool,
     /// The window closes once the document is saved.
     closing: bool,
     /// Something to know about the document, until the first command.
@@ -805,6 +809,8 @@ impl EditorController {
             edit,
             source,
             mark,
+            restored: false,
+            let_go: false,
             saved: None,
             layout,
             outline_dirty: true,
@@ -1137,6 +1143,12 @@ impl EditorController {
         };
         // A copy that is still on offer is not replaced by a new one.
         if dirty {
+            // An update that was called off leaves the changes where they are.
+            self.let_go = false;
+            // One that fails after this is told again.
+            if recovery.is_whole() {
+                self.warned = false;
+            }
             let edit = whole.as_ref().unwrap_or_else(|| self.body());
             recovery.copy_with(edit, part, place.as_deref(), self.stamp, &self.mark);
         } else {
@@ -1171,13 +1183,14 @@ impl EditorController {
         }
         drop(held);
         // The word that the input method has not finished is typed text too.
-        ui.invoke_flush_composition();
+        // One that the document did not take is missing.
+        let composed = ui.invoke_flush_composition();
         let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
         let rest = || left.saturating_sub(start.elapsed());
         if !held.dirty() {
-            return held.keep_waiting(rest()).is_ok();
+            return held.keep_waiting(rest()).is_ok() && composed;
         }
         // One try now, and the time that the copy leaves after it.
         let mut words = held.keep_waiting(Duration::ZERO);
@@ -1185,7 +1198,7 @@ impl EditorController {
         if words == Err(crate::settings::WORDS_IN_USE) {
             words = held.keep_waiting(rest());
         }
-        kept && words.is_ok()
+        kept && words.is_ok() && composed
     }
 
     /// Write a copy of the document as it is now. Whether all of it is there.
@@ -1210,7 +1223,9 @@ impl EditorController {
                     || untitled(ui.get_ui_rtl()).to_owned(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                ui.set_recovered(format!("{name} · {}", ago(found.when, ui.get_ui_rtl())).into());
+                let arabic = ui.get_ui_rtl();
+                ui.set_recovered(format!("{name} · {}", ago(found.when, arabic)).into());
+                ui.set_recovered_folder(found.folder(arabic).unwrap_or_default().into());
                 ui.set_dialog("recover".into());
             }
             None if ui.get_dialog() == "recover" => ui.set_dialog("".into()),
@@ -1252,6 +1267,7 @@ impl EditorController {
         self.stamp = found.stamp;
         self.source = found.path.clone();
         self.mark = found.mark();
+        self.restored = true;
         self.protection = self
             .source
             .as_deref()
@@ -1856,6 +1872,7 @@ impl EditorController {
                     return;
                 };
                 if let Ok(mut editor) = editor.try_borrow_mut() {
+                    editor.let_go = true;
                     if let Some(recovery) = &mut editor.recovery {
                         recovery.clear();
                     }
@@ -3419,6 +3436,8 @@ impl EditorController {
         // The open file itself keeps the mark it has, or that the user took away.
         if !own || matches!(done, Err(Refused::Deleted(_))) {
             self.mark.settle_replaced(path, &bytes, &done);
+        } else if self.restored {
+            self.mark.give_back(path, &bytes, &done);
         }
         let refused = done.err();
         // One that was kept is beside the file, and the notice says where.
@@ -3559,9 +3578,14 @@ impl EditorController {
 
     /// The window is closed. A recovery copy still being written ends
     /// first, so that the end of the app leaves none of work that was saved
-    /// or discarded.
+    /// or discarded. A window can also end without a question, when a desktop
+    /// on Linux takes the display away: unsaved work gets its last copy then.
     pub fn closed(&mut self) {
         self.timer = None;
+        let updating = self.update_installing.load(Ordering::SeqCst);
+        if self.dirty() && !self.let_go && !updating && !self.copy_now(LAST_COPY) {
+            tracing::warn!("the window ended without a copy of the last changes");
+        }
         self.last_words();
         if let Some(updater) = self.updater.take() {
             updater.shutdown();
@@ -3602,7 +3626,11 @@ impl EditorController {
         let Some(path) = self.place() else {
             return Err("no destination");
         };
-        let Err(refused) = saving::save(path, &bytes, stamp, ui.get_ui_rtl()) else {
+        let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
+        if self.restored {
+            self.mark.give_back(path, &bytes, &done);
+        }
+        let Err(refused) = done else {
             self.in_place(&bytes);
             return Ok(());
         };
@@ -3629,6 +3657,7 @@ impl EditorController {
     /// `bytes` took the place of the file.
     fn in_place(&mut self, bytes: &[u8]) {
         self.stamp = Some(FileStamp::of(bytes));
+        self.restored = false;
         self.unsigned(bytes);
         self.settled();
     }
@@ -3724,6 +3753,7 @@ impl EditorController {
                 self.recent.stop();
             }
             "discard" => {
+                self.let_go = true;
                 if let Some(recovery) = &mut self.recovery {
                     recovery.clear();
                 }
@@ -4470,6 +4500,56 @@ mod tests {
                 .map(|file| file.unwrap().path());
             let copy = copies.find(|file| file.extension().is_some_and(|e| e == "docx"));
             assert_eq!(marked(&copy.unwrap()), downloaded);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The copy knows of the download when the file does not any more.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn restored_work_from_a_downloaded_document_stays_marked() {
+        use crate::download_mark::tests::{marked, put};
+        use std::fs;
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = std::env::temp_dir().join(format!("nosos-back-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let bytes = write_docx(EditSession::new_blank(false).document()).unwrap();
+        let kept = folder.join("recovery");
+        for downloaded in [true, false] {
+            let path = folder.join(format!("report-{downloaded}.docx"));
+            fs::write(&path, &bytes).unwrap();
+            if downloaded {
+                put(&path);
+            }
+            let open = || {
+                let edit = EditSession::open(&bytes).unwrap();
+                EditorController::for_file(edit, path.clone(), &bytes, false)
+                    .unwrap()
+                    .with_recovery(&kept)
+            };
+            let mut editor = open();
+            editor.edit.mark_unsaved();
+            assert!(editor.copy_now(Duration::from_secs(60)));
+            drop(editor);
+            // The same document again, without its mark.
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let start = std::time::Instant::now();
+            let mut editor = open();
+            // Another test may hold the lock for a moment.
+            while editor.offers.is_empty() && start.elapsed() < Duration::from_secs(5) {
+                editor = open();
+            }
+            editor.restore().unwrap();
+            let ui = EditorWindow::new().unwrap();
+            editor.save_in_place(&ui).unwrap();
+            assert_eq!(marked(&path), downloaded);
+            // From here on the file is the user's.
+            Mark::default().settle(&path, &fs::read(&path).unwrap());
+            editor.edit.mark_unsaved();
+            editor.save_in_place(&ui).unwrap();
+            assert!(!marked(&path));
         }
         fs::remove_dir_all(folder).unwrap();
     }
