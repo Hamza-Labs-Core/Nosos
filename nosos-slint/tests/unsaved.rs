@@ -12,7 +12,7 @@ use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, SharedString,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -37,7 +37,10 @@ fn folder(name: &str) -> PathBuf {
 
 /// A window on this file, with a change that is not saved.
 fn changed(path: &Path) -> (EditorWindow, Editor) {
-    i_slint_backend_testing::init_no_event_loop();
+    thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
+    if !READY.replace(true) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
     let mut edit = EditSession::new_blank(false);
     edit.insert_text(DocPos::new(0, 0), "text", None, false)
         .unwrap();
