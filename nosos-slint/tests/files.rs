@@ -353,6 +353,135 @@ fn copies(folder: &Path) -> usize {
 }
 
 #[test]
+fn the_end_of_the_session_keeps_the_newest_words_at_once() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("session");
+    let kept = folder.join("recovery");
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    let start = || {
+        let bytes = fs::read(&path).unwrap();
+        let edit = EditSession::open(&bytes).unwrap();
+        show(
+            EditorController::for_file(edit, path.clone(), &bytes, false)
+                .unwrap()
+                .with_recovery(&kept),
+        )
+    };
+    let long = Duration::from_secs(60);
+    let (ui, editor) = start();
+    // Nothing is unsaved: no copy.
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 0);
+    // No time passes for the regular copy, and nothing waits here.
+    key(&ui, "A");
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 1);
+    // Another program called the shutdown off, and the person goes on.
+    key(&ui, "B");
+    // It comes in the middle of a command: it neither waits nor fails.
+    {
+        let _busy = editor.borrow_mut();
+        assert!(!EditorController::keep_now(&editor, &ui, long));
+    }
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&kept), 1);
+    // No question is open, and the file is as it was.
+    assert_eq!(ui.get_dialog(), "");
+    assert_eq!(text(&fs::read(&path).unwrap()), "text");
+    ui.hide().unwrap();
+    drop((ui, editor));
+
+    let (ui, editor) = start();
+    assert_eq!(ui.get_dialog(), "recover");
+    act(&ui, "restore", "");
+    assert_eq!(editor.borrow().session().full_text(), "ABtext");
+    save(&ui);
+    assert_eq!(text(&fs::read(&path).unwrap()), "ABtext");
+    assert_eq!(copies(&kept), 0);
+    ui.hide().unwrap();
+    drop((ui, editor));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// Where a desktop takes the display away, the window ends and nothing asks.
+#[test]
+fn a_window_that_ends_by_itself_leaves_a_last_copy() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("ended");
+    let start = || {
+        show(
+            EditorController::new(EditSession::new_blank(false), None)
+                .unwrap()
+                .with_recovery(&folder),
+        )
+    };
+    // Nothing is unsaved, or the user let it go.
+    let (ui, editor) = start();
+    editor.borrow_mut().closed();
+    assert_eq!(copies(&folder), 0);
+    drop((ui, editor));
+    let (ui, editor) = start();
+    ui.invoke_focus_editor();
+    key(&ui, "A");
+    act(&ui, "discard", "");
+    // A shutdown can come before the app has ended.
+    let long = Duration::from_secs(60);
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&folder), 0);
+    editor.borrow_mut().closed();
+    assert_eq!(copies(&folder), 0);
+    drop((ui, editor));
+    // No time passed for the regular copy.
+    let (ui, editor) = start();
+    ui.invoke_focus_editor();
+    key(&ui, "B");
+    editor.borrow_mut().closed();
+    assert_eq!(copies(&folder), 1);
+    ui.hide().unwrap();
+    drop((ui, editor));
+    let (ui, editor) = start();
+    assert_eq!(ui.get_dialog(), "recover");
+    // A new document is in no folder.
+    assert_eq!(ui.get_recovered_folder(), "");
+    act(&ui, "restore", "");
+    assert_eq!(editor.borrow().session().full_text(), "B");
+    act(&ui, "discard", "");
+    drop((ui, editor));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// A drive that comes and goes: the notice comes back with each new failure.
+#[test]
+fn copies_that_fail_again_are_told_again() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("again");
+    let kept = folder.join("recovery");
+    let (ui, editor) = show(
+        EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .with_recovery(&kept),
+    );
+    ui.invoke_focus_editor();
+    let id = fs::read_dir(&kept).unwrap().next().unwrap().unwrap().path();
+    // Something is where the note of the copy goes.
+    let taken = id.with_extension("txt");
+    let failed = || ui.get_notice().contains("No recovery copy can be kept");
+    for word in ["A", "B"] {
+        fs::create_dir(&taken).unwrap();
+        key(&ui, word);
+        assert!(!failed());
+        until(failed);
+        fs::remove_dir(&taken).unwrap();
+        until(|| taken.is_file());
+        fs::remove_file(&taken).unwrap();
+    }
+    act(&ui, "discard", "");
+    drop((ui, editor));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn unsaved_work_comes_back_after_a_crash() {
     i_slint_backend_testing::init_no_event_loop();
     let folder = folder("crash");
@@ -401,6 +530,8 @@ fn unsaved_work_comes_back_after_a_crash() {
     let (ui, editor) = start();
     assert_eq!(ui.get_dialog(), "recover");
     assert!(ui.get_recovered().contains("a.docx"));
+    let place = ui.get_recovered_folder();
+    assert!(place.starts_with("Folder: ") && place.contains(folder.to_str().unwrap()));
     assert_eq!(editor.borrow().session().full_text(), "Atext");
     // Left for later, it is offered again.
     act(&ui, "cancel", "");

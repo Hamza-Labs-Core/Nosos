@@ -1186,6 +1186,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// The session of the computer ends while another window has the
+    /// dictionary. The work is what counts: its copy does not wait for a word.
+    #[test]
+    fn the_end_of_the_session_keeps_the_words_that_wait() {
+        let folder = folder("session-words");
+        let kept = folder.join("recovery");
+        let (ui, editor) = show(vec![plain_text("Zalthar wrote.")], &folder);
+        editor.borrow_mut().recovery = Recovery::start(&kept);
+        let copies = || {
+            std::fs::read_dir(&kept)
+                .into_iter()
+                .flatten()
+                .filter(|file| {
+                    let path = file.as_ref().unwrap().path();
+                    path.extension().is_some_and(|ending| ending == "docx")
+                })
+                .count()
+        };
+        let long = Duration::from_secs(60);
+        let hold = || {
+            let other = std::fs::File::create(folder.join("words.lock")).unwrap();
+            other.lock().unwrap();
+            other
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        // The document is unchanged, and only the word waits.
+        let other = hold();
+        editor.borrow_mut().remember("Zalthar", true).unwrap();
+        assert!(!EditorController::keep_now(&editor, &ui, Duration::ZERO));
+        assert_eq!(editor.borrow().spelling.waiting.len(), 1);
+        drop(other);
+        assert!(EditorController::keep_now(&editor, &ui, long));
+        assert!(crate::settings::words(&folder).contains("Zalthar"));
+        assert_eq!(copies(), 0);
+        // The dictionary stays in use, and the document is changed.
+        let other = hold();
+        editor.borrow_mut().remember("Fooble", true).unwrap();
+        key(&ui, "A");
+        assert!(editor.borrow().dirty());
+        assert!(!EditorController::keep_now(
+            &editor,
+            &ui,
+            Duration::from_secs(5)
+        ));
+        assert_eq!(copies(), 1);
+        assert_eq!(editor.borrow().spelling.waiting.len(), 1);
+        drop(other);
+        assert!(EditorController::keep_now(&editor, &ui, long));
+        assert!(crate::settings::words(&folder).contains("Fooble"));
+        assert_eq!(copies(), 1);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
     /// They wait too when the window goes on with another document.
     #[test]
     fn words_wait_while_the_document_changes() {

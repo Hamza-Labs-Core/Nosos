@@ -79,6 +79,26 @@ impl Mark {
         }
     }
 
+    /// The first save of restored work over its own file. That one may have lost
+    /// the mark, or be another one by now. The mark of the document comes back,
+    /// and nothing is taken away. Later saves leave the file as the user has it.
+    pub(crate) fn give_back(&self, file: &Path, bytes: &[u8], done: &Result<(), store::Refused>) {
+        if self.text.is_some() {
+            self.settle_replaced(file, bytes, done);
+        }
+    }
+
+    /// The mark for a recovery copy of a document that was saved to `file`: the
+    /// one that the file has now, as the user may have taken it away. This one
+    /// when the file does not tell, or is gone.
+    pub(crate) fn now(&self, file: &Path) -> Self {
+        let now = Self::of(file);
+        if now.unknown || !file.exists() {
+            return self.clone();
+        }
+        now
+    }
+
     /// Mark the version of the document that an interrupted save left at
     /// `file`, when the document has a mark.
     pub(crate) fn add_to(&self, file: &Path) {
@@ -262,6 +282,12 @@ pub(crate) mod tests {
         put(&file);
         own.settle(&file, b"ours");
         assert!(marked(&file));
+        // A copy has the mark that the file has now, if there is a file.
+        assert_eq!(own.now(&file), downloaded);
+        own.settle(&file, b"text");
+        assert_eq!(downloaded.now(&file), own);
+        assert_eq!(downloaded.now(&gone), downloaded);
+        put(&file);
         // And a file that was moved away does not come back as an empty one.
         for mark in [&downloaded, &own] {
             mark.settle(&gone, b"text");
@@ -294,6 +320,14 @@ pub(crate) mod tests {
         assert!(marked(&file));
         own.settle(&file, b"text");
         downloaded.add_to(&file);
+        assert!(marked(&file));
+        // What restored work gives back to its file, and never takes away.
+        own.give_back(&file, b"text", &Ok(()));
+        assert!(marked(&file));
+        own.settle(&file, b"text");
+        downloaded.give_back(&file, b"text", &changed);
+        assert!(!marked(&file));
+        downloaded.give_back(&file, b"text", &Err(store::Refused::Unverified));
         assert!(marked(&file));
         assert_eq!(fs::read(&file).unwrap(), b"text");
         fs::remove_dir_all(folder).unwrap();

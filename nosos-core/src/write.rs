@@ -2078,6 +2078,19 @@ pub fn write_bytes_atomic(
     protected_input: Option<&Path>,
     allow_overwrite: bool,
 ) -> Result<()> {
+    write_prepared(bytes, target, protected_input, allow_overwrite, |_| {})
+}
+
+/// The same, and `prepare` has the finished file before it gets its name, such
+/// as to mark it: nobody ever finds it there without that.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_prepared(
+    bytes: &[u8],
+    target: &Path,
+    protected_input: Option<&Path>,
+    allow_overwrite: bool,
+    prepare: impl FnOnce(&Path),
+) -> Result<()> {
     if protected_input.is_some_and(|src| same_file_identity(src, target)) {
         return Err("refusing to overwrite protected input document");
     }
@@ -2101,6 +2114,7 @@ pub fn write_bytes_atomic(
         None
     };
     let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
+    prepare(&temp);
     if allow_overwrite {
         if let Some(before) = before {
             return move_into_place(&temp, target, before, &mut patience);

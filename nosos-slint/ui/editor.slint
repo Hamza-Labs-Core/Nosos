@@ -212,6 +212,8 @@ export component DocumentEditor inherits Rectangle {
     in-out property <string> destination;
     // The unsaved work on offer after a crash: its name and how old it is.
     in property <string> recovered;
+    // "Folder: " and where its file is. Empty for a new document.
+    in property <string> recovered-folder;
     // The window is maximized. The host keeps this up to date.
     in property <bool> maximized;
     // The search of the document is open, the words in it, and which match
@@ -1859,11 +1861,13 @@ export component DocumentEditor inherits Rectangle {
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px : root.dialog == "save-copy" ? 330px : 252px;
+            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px + self.where : root.dialog == "save-copy" ? 330px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
             private property <bool> recover: parent.recover;
+            // Room for the folder of the file, two lines at most.
+            private property <length> where: self.recover && root.recovered-folder != "" ? 36px : 0px;
             TouchArea {}
             Text {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
@@ -1888,6 +1892,11 @@ export component DocumentEditor inherits Rectangle {
                     root.asks-picture ? (root.ar ? "اكتب مسار صورة PNG أو JPEG أو GIF أو BMP." : "Type the path of a PNG, JPEG, GIF or BMP picture.") :
                     root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
                     root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
+            }
+            if box.where > 0px: Text {
+                x: 18px; y: 70px; width: parent.width - 36px; height: 34px; color: root.p.muted;
+                font-size: 12px; horizontal-alignment: root.ar ? right : left;
+                wrap: word-wrap; overflow: elide; text: root.recovered-folder;
             }
             // All of the address, from its start: the site is what matters most.
             if root.dialog == "link": Rectangle {
@@ -1921,7 +1930,7 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
+                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px + box.where : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
             }

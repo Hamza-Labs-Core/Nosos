@@ -11,7 +11,7 @@ use nosos_core::{
     edit::EditSession,
     plain::{plain_copy, Lost},
     store::{sweep_folder, temporary_writer, FileStamp},
-    write::{write_bytes_atomic, write_docx},
+    write::{write_bytes_atomic, write_docx, write_prepared},
 };
 use std::{
     fs::{self, File, TryLockError},
@@ -101,7 +101,7 @@ pub(crate) struct Recovery {
 
 /// How long the end of a window waits for a copy being written: one that
 /// takes longer is on a drive that has stopped answering.
-const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const LAST_COPY: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn lock(folder: &Path, id: &str) -> Option<File> {
     let file = File::options()
@@ -219,13 +219,19 @@ impl Recovery {
                 Ok(_) if !current() => None,
                 Ok((bytes, mark)) => {
                     let note = format!("{mark}\n{path}\n");
+                    let copy = place.file("docx");
+                    // Marked before it has its name, so that a copy which is
+                    // found is never without its mark.
                     let written =
                         write_bytes_atomic(note.as_bytes(), &place.file("txt"), None, true)
                             .and_then(|()| {
-                                write_bytes_atomic(&bytes, &place.file("docx"), None, true)
+                                write_prepared(&bytes, &copy, None, true, |file| {
+                                    download.settle(file, &bytes)
+                                })
                             });
+                    // And without the mark of the copy that it replaced.
                     if written.is_ok() {
-                        download.settle(&place.file("docx"), &bytes);
+                        download.settle(&copy, &bytes);
                     }
                     // The work was saved or discarded while this was written.
                     // The copy goes, as the save took it away before it came.
@@ -250,6 +256,29 @@ impl Recovery {
         }
     }
 
+    /// The session of the computer ends: keep a copy of the document as it is
+    /// now, and return when it is written, or when `left` is over. Whether it
+    /// is written.
+    pub fn copy_now(
+        &mut self,
+        edit: &EditSession,
+        part: u64,
+        path: Option<&Path>,
+        stamp: Option<FileStamp>,
+        mark: &Mark,
+        left: std::time::Duration,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        // The copy being written may be of an older state.
+        if !self.settle(left) {
+            return false;
+        }
+        self.copy_with(edit, part, path, stamp, mark);
+        self.settle(left.saturating_sub(start.elapsed()))
+            && self.failed().is_none()
+            && self.copied == Some((edit.revision(), part))
+    }
+
     /// The work is saved, or not wanted.
     pub fn clear(&mut self) {
         self.copied = None;
@@ -261,6 +290,11 @@ impl Recovery {
     /// A copy may be there, or on its way.
     pub fn kept(&self) -> bool {
         self.copied.is_some()
+    }
+
+    /// The last copy that was asked for is there.
+    pub fn is_whole(&self) -> bool {
+        self.copied.is_some() && !self.busy.load(Ordering::Acquire) && self.failed().is_none()
     }
 
     /// Why the last copy could not be made.
@@ -284,10 +318,15 @@ impl Recovery {
     /// The window is closed: a copy being written ends first, and one of
     /// work that was saved or discarded does not stay to be offered.
     pub fn finish(&mut self) {
+        self.finish_in(LAST_COPY)
+    }
+
+    /// The same, with no more than `limit` for the wait.
+    pub fn finish_in(&mut self, limit: std::time::Duration) {
         if std::mem::replace(&mut self.finished, true) {
             return;
         }
-        self.settle(LAST_COPY);
+        self.settle(limit);
         if self.cleared {
             self.place.remove()
         }
@@ -316,6 +355,23 @@ pub struct Recovered {
     pub when: SystemTime,
 }
 impl Recovered {
+    /// The folder of the file, in words: files in two folders can have the
+    /// same name.
+    pub(crate) fn folder(&self, arabic: bool) -> Option<String> {
+        let folder = self.path.as_deref()?.parent()?;
+        // What could turn the text around it is left out.
+        let turns = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        };
+        let folder: String = folder
+            .to_string_lossy()
+            .chars()
+            .filter(|c| !turns(*c))
+            .collect();
+        let word = if arabic { "المجلد" } else { "Folder" };
+        (!folder.is_empty()).then(|| format!("{word}: \u{2068}{folder}\u{2069}"))
+    }
     pub(crate) fn read(&self) -> Option<Vec<u8>> {
         fs::read(self.place.file("docx")).ok()
     }
@@ -595,6 +651,35 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_the_session_waits_for_the_newest_copy_but_not_for_ever() {
+        use std::time::{Duration, Instant};
+        let folder = folder("session");
+        let mut window = Recovery::start(&folder).unwrap();
+        // A copy of an older state is being written.
+        let mut edit = typed("first ");
+        window.copy(&edit, None, None);
+        edit.insert_text(Default::default(), "newest ", None, false)
+            .unwrap();
+        let own = Mark::default();
+        assert!(window.copy_now(&edit, 0, None, None, &own, Duration::from_secs(60)));
+        // Nothing waits here: the file is there already.
+        let bytes = fs::read(window.place.file("docx")).unwrap();
+        let copy = EditSession::open(&bytes).unwrap();
+        assert_eq!(copy.full_text(), "newest first ");
+        // The same state again is there already.
+        assert!(window.copy_now(&edit, 0, None, None, &own, Duration::ZERO));
+        // A drive that does not answer holds nothing up.
+        window.busy.store(true, Ordering::Release);
+        let start = Instant::now();
+        assert!(!window.copy_now(&edit, 0, None, None, &own, Duration::from_millis(20)));
+        assert!(start.elapsed() < Duration::from_secs(30));
+        window.busy.store(false, Ordering::Release);
+        window.clear();
+        drop(window);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_copy_that_comes_after_the_save_is_not_kept() {
         let folder = folder("late");
         let mut window = Recovery::start(&folder).unwrap();
@@ -737,6 +822,33 @@ mod tests {
         assert!(lock.exists());
         drop(window);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_folder_tells_files_with_one_name_apart() {
+        let kept = folder("where");
+        let of = |path: Option<&Path>| {
+            let mut window = Recovery::start(&kept).unwrap();
+            window.copy(&typed("text"), path, None);
+            window.wait();
+            drop(window);
+            let found = after_close(&kept, 1).remove(0);
+            let told = [found.folder(false), found.folder(true)];
+            found.discard();
+            told
+        };
+        let [here, there] = ["one", "two\u{202e}"].map(|name| {
+            let path = std::env::temp_dir().join(name).join("a.docx");
+            of(Some(&path))
+        });
+        assert_ne!(here, there);
+        assert!(here[0].as_deref().unwrap().starts_with("Folder: "));
+        assert!(here[1].as_deref().unwrap().starts_with("المجلد: "));
+        assert!(!there[0].as_deref().unwrap().contains('\u{202e}'));
+        // A new document has none, nor has a name alone.
+        assert_eq!(of(None), [None, None]);
+        assert_eq!(of(Some(Path::new("a.docx"))), [None, None]);
+        fs::remove_dir_all(kept).unwrap();
     }
 
     #[test]
