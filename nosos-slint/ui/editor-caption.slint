@@ -595,6 +595,8 @@ export component TitleBar inherits Rectangle {
             drop-shadow-color: #00000066;
         }
         keys := FocusScope {
+            // A click beside the text box leaves the keyboard in it.
+            focus-on-click: false;
             // Keep the chosen row inside the list's visible part.
             function reveal() {
                 if root.chosen * 32px + list.content-y < 0px {

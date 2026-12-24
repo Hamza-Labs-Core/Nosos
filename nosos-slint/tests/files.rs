@@ -7,8 +7,8 @@ use nosos_core::{
 };
 use nosos_slint::{recovered, EditorController, EditorWindow};
 use slint::{
-    platform::{Key, WindowEvent},
-    ComponentHandle, SharedString,
+    platform::{Key, PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalPosition, LogicalSize, SharedString,
 };
 use std::{
     cell::RefCell,
@@ -75,6 +75,65 @@ fn show(editor: EditorController) -> (EditorWindow, Editor) {
 }
 fn act(ui: &EditorWindow, name: &str, value: &str) {
     ui.invoke_dispatch(name.into(), value.into())
+}
+
+/// A press and a release at a place of the window.
+fn tap(ui: &EditorWindow, x: f32, y: f32) {
+    let position = LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        ui.window().dispatch_event(event)
+    }
+}
+
+/// The keys stay with the document after a click where nothing takes it. More
+/// than one click: each one can move the keyboard to another place.
+#[test]
+fn clicks_on_empty_places_leave_the_keys_to_the_document() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("empty-places");
+    let path = folder.join("report.docx");
+    let (width, height) = (1360., 840.);
+    for rtl in [false, true] {
+        let side = |x: f32| if rtl { width - x } else { x };
+        // The ribbon between its two groups, the words of the status bar, and
+        // the gap after its buttons.
+        let ribbon = (side(700.), 63.);
+        let count = (side(60.), height - 16.);
+        let gap = (side(340.), height - 16.);
+        for (x, y) in [ribbon, count, gap] {
+            fs::write(&path, document("text")).unwrap();
+            let (ui, editor) = open(&path, false);
+            ui.set_ui_rtl(rtl);
+            ui.window().set_size(LogicalSize::new(width, height));
+            ui.invoke_focus_editor();
+            let now = || editor.borrow().session().full_text();
+            for time in 0..4 {
+                let what = format!("click {time} at {x}, {y}");
+                let before = now();
+                tap(&ui, x, y);
+                key(&ui, "A");
+                assert_eq!(now().len(), before.len() + 1, "typing, {what}");
+                tap(&ui, x, y);
+                held(&ui, &[Key::Control], "z");
+                assert_eq!(now(), before, "Ctrl+Z, {what}");
+                tap(&ui, x, y);
+                key(&ui, "B");
+                tap(&ui, x, y);
+                save(&ui);
+                assert!(!ui.get_state().dirty, "Ctrl+S, {what}");
+                assert_eq!(text(&fs::read(&path).unwrap()), now(), "{what}");
+                assert_eq!((ui.get_dialog(), ui.get_notice()), ("".into(), "".into()));
+            }
+            assert_eq!(now(), "BBBBtext");
+            ui.hide().unwrap();
+        }
+    }
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[test]
