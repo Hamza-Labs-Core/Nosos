@@ -2,7 +2,7 @@
 //! The question about unsaved changes as the user meets it: with a pointer that is too
 //! fast, long names, another language while it is open, and a save that fails.
 use i_slint_core::{
-    accessibility::AccessibleStringProperty,
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
     items::{AccessibleRole, ItemRc},
     window::WindowInner,
 };
@@ -151,6 +151,41 @@ fn a_double_click_on_close_answers_nothing() {
     wait(600);
     click(&ui, answer(&ui, "Discard changes"));
     assert!(!ui.window().is_visible());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The window can close while a menu is open, with Alt+F4 or from the taskbar.
+#[test]
+fn an_open_menu_closes_before_the_question_comes() {
+    let folder = folder("menu");
+    let (ui, editor) = changed(&folder.join("plan.docx"));
+    let menus = || {
+        WindowInner::from_pub(ui.window())
+            .active_popups()
+            .iter()
+            .count()
+    };
+    let mut words = "Atext".to_owned();
+    for menu in ["Page view", "the command field"] {
+        if menu == "Page view" {
+            accessible(&ui, menu, AccessibleRole::Button)
+                .unwrap()
+                .accessible_action(&AccessibilityAction::Default);
+        } else {
+            ui.invoke_open_palette();
+        }
+        wait(1);
+        assert_eq!(menus(), 1, "{menu}");
+        close(&ui);
+        assert_eq!(menus(), 0, "{menu} is over the question");
+        press(&ui, Key::Escape);
+        assert!(!ui.get_unsaved_open() && ui.window().is_visible());
+        // The keyboard is back in the document.
+        press(&ui, "B");
+        words.insert(1, 'B');
+        assert_eq!(editor.borrow().session().full_text(), words);
+    }
+    ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }
 
