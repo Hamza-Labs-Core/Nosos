@@ -75,15 +75,24 @@ impl EditorController {
     /// of none.
     pub(super) fn make_list(&mut self, kind: &str) -> Result<()> {
         let (start, end) = self.cursor.range.ordered();
+        self.keep_place(|e| match e.cursor.cell {
+            Some((r, c, p)) => e
+                .edit
+                .edit_cell(end.block, (r, c), |cell| cell.set_list(p, p, kind)),
+            None => e.edit.set_list(start.block, end.block, kind),
+        })
+    }
+
+    /// Change paragraphs whose marks may come or go: the caret stays where it
+    /// is in the text after them.
+    pub(super) fn keep_place(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
         let cell = self.cursor.cell;
         let ends = [self.cursor.range.anchor, self.cursor.range.focus];
         let before = ends.map(|pos| self.marker_at(pos.block, cell));
-        match cell {
-            Some((r, c, p)) => self
-                .edit
-                .edit_cell(end.block, (r, c), |cell| cell.set_list(p, p, kind))?,
-            None => self.edit.set_list(start.block, end.block, kind)?,
-        }
+        change(self)?;
         let after = ends.map(|pos| self.marker_at(pos.block, cell));
         let range = &mut self.cursor.range;
         for (i, pos) in [&mut range.anchor, &mut range.focus]

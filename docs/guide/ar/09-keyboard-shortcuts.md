@@ -34,6 +34,9 @@
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |
 | <kbd>Ctrl+D</kbd>، <kbd>Ctrl+Shift+F</kbd> | اختيار الخط |
+| <kbd>Ctrl+Alt+Shift+S</kbd> | اختيار نمط |
+| <kbd>Ctrl+Alt+1</kbd> إلى <kbd>Ctrl+Alt+6</kbd> | عنوان 1 إلى عنوان 6 |
+| <kbd>Ctrl+Alt+0</kbd> | نص عادي |
 | <kbd>Ctrl+]</kbd>، <kbd>Ctrl+[</kbd> | تكبير النص نقطة واحدة أو تصغيره |
 | <kbd>Ctrl+Shift+=</kbd> | مرتفع |
 | <kbd>Ctrl+=</kbd> | منخفض |
