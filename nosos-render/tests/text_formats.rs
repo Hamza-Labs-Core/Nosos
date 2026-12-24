@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Fonts, sizes and colours of text, from the edit to the file and back.
 #![cfg(feature = "bundled-fonts")]
-use nosos_core::{edit::*, layout, parse, write::write_docx, Block, Document, Format};
+use nosos_core::{
+    edit::*, layout, parse, write::write_docx, Block, Document, Format, Item, Paragraph,
+};
 use std::io::{Read, Write};
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 const OD: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -235,6 +237,88 @@ fn the_largest_text_stays_in_a_table_cell() {
     let text: String = pages.iter().map(|page| page.text.as_str()).collect();
     let letters = text.chars().filter(|c| c.is_alphabetic()).count();
     assert_eq!(letters, 8, "{text:?}");
+}
+
+/// The letters of this size on the first page: how many, and whether a part of
+/// the highest is on the paper.
+fn shown(document: &Document, size: f32) -> (usize, bool) {
+    let pages = layout(document).unwrap();
+    assert!(pages.len() < 4, "{size}: {} pages", pages.len());
+    assert!(pages[0].text.contains("body"), "{size}: {}", pages[0].text);
+    let mut letters = 0;
+    let mut seen = false;
+    for item in &pages[0].items {
+        if let Item::Glyphs { origin, glyphs, .. } = item {
+            let large = glyphs.iter().filter(|g| g.size == size).count();
+            letters += large;
+            // Capitals are higher than 0.6 of the size.
+            let top = origin[1] - size * 0.6;
+            seen |= large > 0 && origin[1] > 0. && top < pages[0].height;
+        }
+    }
+    (letters, seen)
+}
+fn body() -> (Document, Paragraph) {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "body", None, false)
+        .unwrap();
+    let document = edit.document().clone();
+    let Block::Paragraph(paragraph) = &document.blocks[0] else {
+        panic!("a paragraph")
+    };
+    let mut large = paragraph.as_ref().clone();
+    large.runs[0].text = "AB".into();
+    (document, large)
+}
+
+/// A line of a header or footer that is higher than the room for them is
+/// there, and so is the text of the document.
+#[test]
+fn large_text_in_a_header_or_footer_is_never_left_out() {
+    for header in [true, false] {
+        for size in [100., 144., 200., 300., 400., 700., 1638.] {
+            let (mut document, mut line) = body();
+            line.runs[0].format.size = Some(size);
+            let lines = if size == 300. { 2 } else { 1 };
+            let part = if header {
+                &mut document.header
+            } else {
+                &mut document.footer
+            };
+            *part = vec![line; lines];
+            let (letters, seen) = shown(&document, size);
+            assert!(seen, "header {header}, {size}");
+            // The largest are wider than the page, and go on under it.
+            if size <= 400. {
+                assert_eq!(letters, 2 * lines, "header {header}, {size}");
+            }
+        }
+    }
+    // Both at once.
+    let (mut document, mut line) = body();
+    line.runs[0].format.size = Some(400.);
+    document.header = vec![line.clone()];
+    document.footer = vec![line];
+    assert_eq!(shown(&document, 400.), (4, true));
+}
+
+#[test]
+fn large_text_in_a_note_is_never_left_out() {
+    for size in [144., 400., 700., 1638.] {
+        let (mut document, mut line) = body();
+        let Block::Paragraph(paragraph) = &mut document.blocks[0] else {
+            panic!("a paragraph")
+        };
+        let mut mark = paragraph.runs[0].clone();
+        mark.text = "1".into();
+        mark.format.note = Some("n".into());
+        paragraph.runs.push(mark);
+        line.runs[0].format.size = Some(size);
+        line.format.note = Some("n".into());
+        document.footnotes = vec![line];
+        let (letters, seen) = shown(&document, size);
+        assert!(letters > 0 && seen, "{size}: {letters}");
+    }
 }
 
 /// A font, a size and a colour across paragraphs go back one by one, and come

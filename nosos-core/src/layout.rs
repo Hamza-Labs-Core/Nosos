@@ -437,6 +437,31 @@ const MIN_WIDTH: f32 = 36.;
 /// Minimum leading for lines without an explicit exact height.
 const MIN_LEADING: f32 = 0.8;
 
+/// Text larger than this can be too high for the room that headers and notes
+/// have on a page. It is shown all the same, in part when it is higher than
+/// the page.
+const LARGE: f32 = 144.;
+
+/// Whether a paragraph has large text, or its end is as high.
+fn large(p: &Paragraph) -> bool {
+    p.format.para_mark_size.is_some_and(|size| size > LARGE)
+        || p.runs.iter().any(|run| {
+            let sizes = [run.format.size, run.format.cs_size];
+            !run.text.is_empty() && sizes.into_iter().flatten().any(|size| size > LARGE)
+        })
+}
+
+/// The least room a row of a note takes: large text has that of `LARGE`.
+fn least(row: &OwnedRow) -> f32 {
+    let sizes = row.line.glyphs.iter().map(|g| g.size);
+    let size = sizes.fold(LARGE, f32::max);
+    if size > LARGE {
+        row.h * LARGE / size
+    } else {
+        row.h
+    }
+}
+
 /// Shortest row a paragraph can produce, to bound the rows that fit a height.
 fn min_row(p: &Paragraph) -> f32 {
     if let Some(sz) = p.format.para_mark_size {
@@ -1899,7 +1924,22 @@ impl<'a> Pager<'a> {
             } else {
                 s.height - self.top - 44.
             };
-            let limit = (s.height * 0.45).min(limit);
+            // Rows of large text are drawn for as long as they begin on the
+            // page. The body then keeps a quarter of it.
+            let tall = set.iter().any(large);
+            let limit = if tall {
+                s.height
+            } else {
+                (s.height * 0.45).min(limit)
+            };
+            let keep = (s.height * 0.25).max(44.);
+            let full = |above: f32, height: f32| {
+                if tall {
+                    above >= limit
+                } else {
+                    height > limit
+                }
+            };
             // The flowed rows depend only on these, not on the section, so
             // sections that repeat a header do not shape it again.
             let bleed = self.bleed();
@@ -1915,9 +1955,10 @@ impl<'a> Pager<'a> {
                     let mut flowed = self.flow_running(p, bleed, fit, page)?;
                     self.place(&mut flowed, p, around(i, |i| set.get(i)));
                     for row in flowed {
+                        let above = height;
                         height += row.h;
                         glyphs += row.line.glyphs.len();
-                        if height > limit || glyphs > PAGE_GLYPHS / 4 {
+                        if full(above, height) || glyphs > PAGE_GLYPHS / 4 {
                             self.clipped = true;
                             break 'running_dyn;
                         }
@@ -1947,9 +1988,10 @@ impl<'a> Pager<'a> {
                         let mut flowed = self.flow_running(p, bleed, fit, page)?;
                         self.place(&mut flowed, p, around(i, |i| set.get(i)));
                         for row in flowed {
+                            let above = height;
                             height += row.h;
                             glyphs += row.line.glyphs.len();
-                            if height > limit || glyphs > PAGE_GLYPHS / 4 {
+                            if full(above, height) || glyphs > PAGE_GLYPHS / 4 {
                                 self.clipped = true;
                                 break 'running;
                             }
@@ -1968,7 +2010,8 @@ impl<'a> Pager<'a> {
             }
             let text_height = rows.iter().map(|(r, _)| r.h).sum::<f32>();
             let gfx_height: f32 = inline_graphics.iter().map(|(g, _)| g.height.max(1.)).sum();
-            let height = (text_height + gfx_height).min(limit);
+            let height = text_height + gfx_height;
+            let height = if tall { height } else { height.min(limit) };
             let mut pos = if header {
                 // In Word a header keeps its place and moves the text down.
                 let (start, gap) = if self.doc.directed_runs {
@@ -1977,7 +2020,11 @@ impl<'a> Pager<'a> {
                 } else {
                     (8., 4.)
                 };
-                self.top = self.top.max(start + height + gap);
+                let mut end = start + height + gap;
+                if tall {
+                    end = end.min(self.bottom - keep)
+                }
+                self.top = self.top.max(end);
                 start
             } else {
                 let (start, gap) = if self.doc.directed_runs {
@@ -1987,8 +2034,12 @@ impl<'a> Pager<'a> {
                 } else {
                     (s.height - height - 8., 4.)
                 };
-                self.bottom = self.bottom.min(start - gap);
-                start
+                let mut end = start - gap;
+                if tall {
+                    end = end.max(self.top + keep)
+                }
+                self.bottom = self.bottom.min(end);
+                start.max(4.)
             };
             for (row, p) in rows {
                 let h = row.h;
@@ -2015,6 +2066,7 @@ impl<'a> Pager<'a> {
     /// nothing changes and the answer is false.
     fn notes_of(&mut self, row: &OwnedRow, para: &Paragraph, lowest: Option<f32>) -> Result<bool> {
         let mut content: Vec<(OwnedRow, &'a Paragraph)> = vec![];
+        let most = self.section.height * 0.6;
         let mut height = 0.;
         let mut taken = vec![];
         let clipped = self.clipped;
@@ -2023,17 +2075,16 @@ impl<'a> Pager<'a> {
                 if let Some((id, found)) = self.notes.remove_entry(&**id) {
                     for (i, note) in found.iter().enumerate() {
                         let note = *note;
-                        let limit = self.section.height * 0.6;
-                        let fit = ((limit - height).max(0.) / min_row(note)) as usize + 2;
+                        let fit = ((most - height).max(0.) / min_row(note)) as usize + 2;
                         let mut flowed = self.flow(note, self.width, self.bleed(), fit)?;
                         self.place(&mut flowed, note, around(i, |i| found.get(i).copied()));
                         for line in flowed {
-                            height += line.h;
-                            if height > limit {
+                            let room = least(&line);
+                            if height + room > most {
                                 self.clipped = true;
-                                height -= line.h;
                                 break;
                             }
+                            height += room;
                             content.push((line, note))
                         }
                     }
@@ -2044,28 +2095,42 @@ impl<'a> Pager<'a> {
         if content.is_empty() {
             return Ok(true);
         }
-        if lowest.is_some_and(|y| y + height + 8. > self.bottom) {
+        // Large text takes all of its height where there is room for it.
+        let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
+        let wanted = whole.min(most).max(height);
+        if lowest.is_some_and(|y| y + wanted + 8. > self.bottom) {
             self.notes.extend(taken);
             self.clipped = clipped;
             return Ok(false);
         }
         if lowest.is_none() {
-            self.room(height + row.h + 8.)?;
-            while height + row.h + 6. > self.bottom - self.y {
+            self.room(wanted + row.h + 8.)?;
+            while height + least(row) + 6. > self.bottom - self.y {
                 self.clipped = true;
                 let Some((last, _)) = content.pop() else {
                     return Ok(true);
                 };
-                height -= last.h;
+                height -= least(&last);
             }
         }
         if content.is_empty() {
             return Ok(true);
         }
+        // The rest of the room goes to the rows of large text.
+        let whole: f32 = content.iter().map(|(line, _)| line.h).sum();
+        let extra = whole - height;
+        let part = if extra > 0.01 {
+            let y = lowest.unwrap_or(self.y + row.h);
+            let room = (self.bottom - y - 6.).min(most) - height;
+            (room / extra).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let height = height + extra * part;
         self.bottom -= height + 6.;
         let mut y = self.bottom + 6.;
         for (note, note_para) in content {
-            let h = note.h;
+            let h = least(&note) + (note.h - least(&note)) * part;
             self.pending.push((note, note_para, y));
             y += h
         }
