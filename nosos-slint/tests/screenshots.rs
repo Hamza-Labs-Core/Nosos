@@ -756,6 +756,37 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         for _ in looks {
             ui.invoke_dispatch("undo".into(), "".into());
         }
+        // Lists made on the page, of numbers and of bullets.
+        let count = || controller.borrow().session().block_count();
+        let blocks = count();
+        ui.invoke_dispatch("block".into(), "2".into());
+        ui.invoke_dispatch("end".into(), "".into());
+        let steps = if lang == "ar" {
+            ["افتتاح الفرع", "تدريب الفريق", "استلام الطلبات"]
+        } else {
+            ["Open the studio", "Train the team", "Take bookings"]
+        };
+        for command in ["decimal", "bullet"] {
+            ui.invoke_dispatch("enter".into(), "".into());
+            ui.invoke_dispatch(command.into(), "".into());
+            ui.invoke_dispatch("commit".into(), steps.join("\n").into());
+            assert_eq!(ui.get_state().list, command);
+            assert_eq!(ui.get_notice(), "", "{command}");
+        }
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+            save(
+                surface,
+                &folder.join(format!("feature-lists-{lang}-{theme}.png")),
+            );
+        }
+        while ui.get_state().undo && count() > blocks {
+            ui.invoke_dispatch("undo".into(), "".into());
+        }
         // The window of symbols, with a group and with what was searched for.
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

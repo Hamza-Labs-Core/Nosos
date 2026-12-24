@@ -59,7 +59,7 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Paragraph style**: **Body text** or **Heading 1** to **Heading 6**. The headings appear in the outline. The style box is in the **More** row.
 - **Align start**, **Center**, **Align end** and **Justify** set the alignment.
 - **Right to left** and **Left to right** set the direction of the paragraph. The icons of the alignment buttons follow that direction.
-- **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it.
+- **Bulleted list** and **Numbered list** turn a list on or off. <kbd>Enter</kbd> in an item without text ends the list, and <kbd>Backspace</kbd> after the mark takes the item out of it. The mark has the color, size, bold and italic of its text.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 - <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Reversible rich-text document editing session (`EditSession`), addressing, and undo/redo journal.
 use crate::{
-    Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run, Script,
-    Section, SymbolFont,
+    mark, Block, Border, BorderStyle, Cell, Color, Document, Format, Paragraph, Result, Run,
+    Script, Section, SymbolFont,
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -1015,10 +1015,15 @@ impl EditSession {
             Vec::new()
         };
 
-        let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
+        let Document { blocks, lists, .. } = self.doc_mut();
+        let Block::Paragraph(ref mut para) = blocks[clamped.block] else {
             return Err("position is not inside a paragraph");
         };
+        let first_text = !mark::has_text(&para.runs);
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
+        if first_text {
+            mark::dress(para, lists, None)
+        }
         let new_block_bytes = block_text_bytes(&self.doc.blocks[clamped.block]);
         let new_block_words = block_word_count(&self.doc.blocks[clamped.block]);
         self.text_bytes = self
@@ -1192,6 +1197,7 @@ impl EditSession {
             };
             let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
             let shift_after = text.len() + del_len;
+            let new_text = self.mark_follows(start, end, format);
             if start.block == end.block {
                 if let Some(existing) = head_fmt.graphics.as_deref() {
                     let removed = end.offset.saturating_sub(start.offset);
@@ -1285,12 +1291,15 @@ impl EditSession {
             }
             left.extend(deletions);
             left.extend(right);
-            let merged = Block::Paragraph(Box::new(Paragraph {
+            let mut merged = Paragraph {
                 format: head_fmt,
                 runs: coalesce_runs(left),
-            }));
+            };
+            if new_text && mark::has_text(&merged.runs) {
+                mark::dress(&mut merged, &self.doc.lists, None)
+            }
             (
-                vec![merged],
+                vec![Block::Paragraph(Box::new(merged))],
                 DocPos::new(start.block, start.offset + text.len()),
             )
         } else {
@@ -1329,6 +1338,7 @@ impl EditSession {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
                 next_para_fmt.keep = false;
+                body_mark(&mut next_para_fmt)
             }
             let middle_graphics: Vec<crate::Graphic> = if end.block > start.block + 1 {
                 self.doc.blocks[start.block + 1..end.block]
@@ -1383,7 +1393,13 @@ impl EditSession {
                 }
             }
             head_fmt.graphics = (!head_graphics.is_empty()).then(|| Arc::from(head_graphics));
-            let mut end_para_fmt = next_para_fmt.clone();
+            // Text left of the last paragraph stays in a paragraph of its own
+            // kind: an item stays an item, and plain text stays plain.
+            let own_tail = start.block != end.block && !tail_runs.is_empty();
+            let mut end_para_fmt = match &self.doc.blocks[end.block] {
+                Block::Paragraph(para) if own_tail => para.format.clone(),
+                _ => next_para_fmt.clone(),
+            };
             end_para_fmt.graphics = (!end_graphics.is_empty()).then(|| Arc::from(end_graphics));
 
             let head_run_fmt = format
@@ -1404,25 +1420,32 @@ impl EditSession {
                     )
                 });
 
-            let unlinked = |f: &Format| {
-                let mut fmt = authored(f.clone(), &head_fmt);
+            let unlinked = |f: &Format, para: &Format| {
+                let mut fmt = authored(f.clone(), para);
                 // Never propagate an inherited hyperlink from a pending typing format
                 // across a paragraph break into a new paragraph.
                 fmt.link = None;
                 fmt
             };
             let tail_run_fmt = match format {
-                Some(f) => unlinked(f),
-                None => inherited([tail_runs.first()], (&[], &tail_runs), &next_para_fmt),
+                Some(f) => unlinked(f, if own_tail { &end_para_fmt } else { &head_fmt }),
+                None => inherited([tail_runs.first()], (&[], &tail_runs), &end_para_fmt),
             };
             let mid_run_fmt = match format {
-                Some(f) => unlinked(f),
-                None => authored(next_para_fmt.clone(), &next_para_fmt),
+                Some(f) => unlinked(f, &head_fmt),
+                None => inherited([], (&[], &[]), &next_para_fmt),
             };
 
             // Each line pasted into a list is an item of it, as with Enter.
             let mark = first_runs.iter().find(|r| r.format.generated_marker);
             let mark = mark.cloned();
+            let end_mark = match &self.doc.blocks[end.block] {
+                Block::Paragraph(para) if own_tail => {
+                    para.runs.iter().find(|r| r.format.generated_marker)
+                }
+                _ => mark.as_ref(),
+            };
+            let end_mark = end_mark.cloned();
             let mut head_runs = first_runs;
             if !first.is_empty() {
                 head_runs.push(Run {
@@ -1468,12 +1491,22 @@ impl EditSession {
                 format: end_para_fmt,
                 runs: coalesce_runs(end_runs),
             })));
-            if let Some(mark) = mark {
-                for block in &mut new_blocks[1..] {
+            for (i, block) in new_blocks.iter_mut().enumerate().skip(1) {
+                let mark = if i == breaks { &end_mark } else { &mark };
+                if let (Some(mark), Block::Paragraph(para)) = (mark, block) {
+                    shift_graphics(para, 0, mark.text.len());
+                    para.runs.insert(0, mark.clone());
+                    listed = Some(para.format.list.clone())
+                }
+            }
+            // The first text of an item gives its mark a look, on each line.
+            if self.mark_follows(start, end, format) {
+                let lines = new_blocks.len() - usize::from(own_tail);
+                for block in &mut new_blocks[..lines] {
                     if let Block::Paragraph(para) = block {
-                        shift_graphics(para, 0, mark.text.len());
-                        para.runs.insert(0, mark.clone());
-                        listed = Some(para.format.list.clone())
+                        if mark::has_text(&para.runs) {
+                            mark::dress(para, &self.doc.lists, None)
+                        }
                     }
                 }
             }
@@ -1668,8 +1701,10 @@ impl EditSession {
             .filter(|g| g.preserve_on_text_edit)
             .cloned()
             .collect();
+        let new_text = self.mark_follows(start, end, None);
         {
-            let Block::Paragraph(ref mut p_start) = self.doc_mut().blocks[start.block] else {
+            let Document { blocks, lists, .. } = self.doc_mut();
+            let Block::Paragraph(ref mut p_start) = blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
             let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
@@ -1708,6 +1743,9 @@ impl EditSession {
             left.extend(deletions);
             left.extend(tail_runs);
             p_start.runs = coalesce_runs(left);
+            if new_text && mark::has_text(&p_start.runs) {
+                mark::dress(p_start, lists, None)
+            }
         }
         let remove_start = start.block + 1;
         let remove_count = end.block - start.block;
@@ -1747,6 +1785,21 @@ impl EditSession {
             true,
         );
         Ok(start)
+    }
+
+    /// Whether the mark of the item at `start` takes the look of the text that
+    /// comes in place of what is between these places: the first text it has,
+    /// that of another paragraph, or text in a format chosen for it, where no
+    /// text of its own stays.
+    fn mark_follows(&self, start: DocPos, end: DocPos, format: Option<&Format>) -> bool {
+        let Some(Block::Paragraph(para)) = self.doc.blocks.get(start.block) else {
+            return false;
+        };
+        let (left, rest) = split_runs_at(para, start.offset);
+        let joined = start.block != end.block;
+        let stays =
+            mark::has_text(&left) || !joined && mark::has_text(&split_runs_at(para, end.offset).1);
+        !stays && (joined || format.is_some() || !mark::has_text(&rest))
     }
 
     /// How long the number or bullet at the start of a paragraph is.
@@ -1822,6 +1875,7 @@ impl EditSession {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
                 next_fmt.keep = false;
+                body_mark(&mut next_fmt)
             }
             let mut runs = coalesce_runs(right);
             // Enter in a list item starts the next item, numbered, as in Word.
@@ -1945,9 +1999,15 @@ impl EditSession {
             return Err("target block is not a paragraph");
         };
         rebase_sections_remove(&mut self.doc_mut().sections, block, 1);
-        let Block::Paragraph(ref mut prev) = self.doc_mut().blocks[block - 1] else {
+        let Document {
+            blocks,
+            lists: styles,
+            ..
+        } = self.doc_mut();
+        let Block::Paragraph(ref mut prev) = blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
+        let first_text = !mark::has_text(&prev.runs);
         // Without the number: the item can have another one after this.
         let mut join_offset = paragraph_text_bytes(prev) - marker_len(prev);
         // The joined paragraph's marker goes with it: its text is the item's now.
@@ -1973,6 +2033,9 @@ impl EditSession {
                 .filter(|r| !r.format.generated_marker),
         );
         prev.runs = coalesce_runs(std::mem::take(&mut prev.runs));
+        if first_text && mark::has_text(&prev.runs) {
+            mark::dress(prev, styles, None)
+        }
         // Items after it count one fewer.
         let markers = relabel_list_markers(self.doc_mut(), &lists, block - 1..block);
         if let Block::Paragraph(prev) = &self.doc.blocks[block - 1] {
@@ -2055,7 +2118,11 @@ impl EditSession {
                 runs: mid_and_right,
             };
             let (mid, _) = split_runs_at(&tmp, seg_end - seg_start);
+            let marked = mark::has_text(&para.runs);
             for r in &mid {
+                if marked && r.format.generated_marker {
+                    continue;
+                }
                 let mut after = r.format.clone();
                 patch.apply_to(&mut after);
                 if !formats_match(&r.format, &after) {
@@ -2076,9 +2143,8 @@ impl EditSession {
         self.last_typing_pos = None;
         self.last_typing_explicit_fmt = None;
 
-        for (b_idx, block) in self
-            .doc_mut()
-            .blocks
+        let Document { blocks, lists, .. } = self.doc_mut();
+        for (b_idx, block) in blocks
             .iter_mut()
             .enumerate()
             .take(end.block + 1)
@@ -2107,14 +2173,19 @@ impl EditSession {
                 runs: mid_and_right,
             };
             let (mut mid, right) = split_runs_at(&tmp, seg_end - seg_start);
+            // The mark of an item follows its text, if it has any.
+            let marked = mark::has_text(&para.runs);
             for r in &mut mid {
-                patch.apply_to(&mut r.format);
+                if !(marked && r.format.generated_marker) {
+                    patch.apply_to(&mut r.format);
+                }
             }
             let mut rebuilt = left;
             rebuilt.extend(mid);
             rebuilt.extend(right);
             tmp.runs.clear();
             para.runs = coalesce_runs(rebuilt);
+            mark::dress(para, lists, Some(patch));
         }
         self.record_change(
             UndoPayload::Blocks {
@@ -2628,7 +2699,8 @@ fn paragraph_text_bytes(p: &Paragraph) -> usize {
 fn paragraph_word_count(p: &Paragraph) -> usize {
     let mut words = 0usize;
     let mut in_word = false;
-    for r in &p.runs {
+    // The mark of a list item is not a word, as in Word.
+    for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
         for ch in r.text.chars() {
             if ch.is_whitespace() {
                 in_word = false;
@@ -3112,10 +3184,20 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     f
 }
 
+/// The paragraph after a heading does not go on with the look of its mark. An
+/// item keeps it: there it is that of the number.
+fn body_mark(f: &mut Format) {
+    let item = !matches!(&*f.list, "" | "0");
+    if !item && f.mark.take().is_some_and(|mark| mark.size.is_some()) {
+        f.para_mark_size = None
+    }
+}
+
 /// The look of the text nearest to a caret that has only a note mark, an
 /// object or deleted text beside it: typing goes on as before the mark. No
 /// link, field or form field comes along. `around` is what is before the caret
-/// and what is after it.
+/// and what is after it. The first text of a paragraph looks like its mark, as
+/// in Word.
 fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
     let text = |r: &&Run| {
         let f = &r.format;
@@ -3123,7 +3205,14 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
     };
     let near = left.iter().rev().find(text);
     let Some(near) = near.or_else(|| right.iter().find(text)) else {
-        return paragraph.clone();
+        let mut f = paragraph.clone();
+        let linked = |r: &Run| r.format.link.is_some() && !r.format.generated_marker;
+        if let Some(mark) = &paragraph.mark {
+            if !left.iter().chain(right).any(linked) {
+                mark.apply_to(&mut f)
+            }
+        }
+        return f;
     };
     let f = near.format.clone();
     Format {

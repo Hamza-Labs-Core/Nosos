@@ -2264,7 +2264,10 @@ impl EditorController {
     fn marker_at(&self, block: usize, cell: Option<(usize, usize, usize)>) -> usize {
         let para = match (self.edit.document().blocks.get(block), cell) {
             (Some(Block::Paragraph(p)), None) => Some(&**p),
-            (Some(Block::Table(rows)), Some((r, c, p))) => rows[r][c].paragraphs.get(p),
+            (Some(Block::Table(rows)), Some((r, c, p))) => {
+                let cell = rows.get(r).and_then(|row| row.get(c));
+                cell.and_then(|cell| cell.paragraphs.get(p))
+            }
             _ => None,
         };
         let marks = para.into_iter().flat_map(|p| &p.runs);
@@ -2814,7 +2817,8 @@ impl EditorController {
         }
         let next = if let Some(cell) = self.cursor.cell.filter(|_| value.contains(['\n', '\r'])) {
             let part = [start, end].map(|pos| DocPos::new(cell.2, pos.offset));
-            let mut typing = self.typing.take();
+            // Kept if the cell takes no more text.
+            let mut typing = self.typing.clone();
             self.in_cell(|cell| {
                 cell.replace_selection(DocRange::new(part[0], part[1]), value, typing.as_ref())
             })?;
