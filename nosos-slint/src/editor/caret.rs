@@ -721,7 +721,7 @@ mod tests {
         // After `c` is deleted, the caret is between `b` and `d`.
         let mut e = open();
         put(&mut e, 0, 6);
-        e.erase(true).unwrap();
+        e.erase(true, false).unwrap();
         e.layout = e.laid_out().unwrap();
         assert_eq!(e.edit.paragraph_text(0).unwrap(), "ab\u{fffc}d");
         assert_eq!(place(&e), (0, 5));
