@@ -34,6 +34,7 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
+    download_mark::Mark,
     recovery::{ago, recovered, Failure, Recovered, Recovery},
     reopen::View,
     saving::{self, INTERRUPTED, TOLD},
@@ -222,6 +223,9 @@ pub struct EditorController {
     /// document without one is saved under a new name.
     stamp: Option<FileStamp>,
     protection: Option<Protection>,
+    /// The download mark of the file it was opened from, for its copies. It
+    /// stays after Save as: the new file has the same one.
+    mark: Mark,
     /// The window closes once the document is saved.
     closing: bool,
     /// Something to know about the document, until the first command.
@@ -796,9 +800,11 @@ impl EditorController {
         } else {
             None
         };
+        let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
             edit,
             source,
+            mark,
             saved: None,
             layout,
             outline_dirty: true,
@@ -1132,7 +1138,7 @@ impl EditorController {
         // A copy that is still on offer is not replaced by a new one.
         if dirty {
             let edit = whole.as_ref().unwrap_or_else(|| self.body());
-            recovery.copy_with(edit, part, place.as_deref(), self.stamp);
+            recovery.copy_with(edit, part, place.as_deref(), self.stamp, &self.mark);
         } else {
             recovery.clear();
         }
@@ -1245,6 +1251,7 @@ impl EditorController {
         // that a save does not undo that.
         self.stamp = found.stamp;
         self.source = found.path.clone();
+        self.mark = found.mark();
         self.protection = self
             .source
             .as_deref()
@@ -3279,6 +3286,7 @@ impl EditorController {
                 }
                 let bytes = self.written()?;
                 write_bytes_atomic(&bytes, path, source, false)?;
+                self.mark.settle(path, &bytes);
                 self.took(path, &bytes);
                 return Ok(());
             }
@@ -3297,7 +3305,10 @@ impl EditorController {
         if source.is_some_and(|source| same_file_identity(source, path)) {
             return Err("refusing to overwrite protected input document");
         }
-        let Err(refused) = saving::save(path, text.as_bytes(), stamp, arabic) else {
+        let done = saving::save(path, text.as_bytes(), stamp, arabic);
+        // Text has nothing that Word would keep from running.
+        Mark::default().settle_replaced(path, text.as_bytes(), &done);
+        let Err(refused) = done else {
             return Ok(());
         };
         let reason = saving::reason_elsewhere(&refused);
@@ -3404,7 +3415,12 @@ impl EditorController {
             return self.save(path);
         };
         let bytes = self.written()?;
-        let refused = saving::save(path, &bytes, stamp, ui.get_ui_rtl()).err();
+        let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
+        // The open file itself keeps the mark it has, or that the user took away.
+        if !own || matches!(done, Err(Refused::Deleted(_))) {
+            self.mark.settle_replaced(path, &bytes, &done);
+        }
+        let refused = done.err();
         // One that was kept is beside the file, and the notice says where.
         if matches!(refused, None | Some(Refused::Kept(_))) {
             self.took(path, &bytes);
@@ -3457,6 +3473,7 @@ impl EditorController {
         }
         let copy = self.copy.as_ref().ok_or("no destination")?;
         write_bytes_atomic(&copy.bytes, path, self.source.as_deref(), false)?;
+        self.mark.settle(path, &copy.bytes);
         ui.set_dialog("".into());
         ui.invoke_focus_editor();
         self.hint = Some(COPY_SAVED);
@@ -3597,7 +3614,8 @@ impl EditorController {
             // Another window is at it: the same command works in a moment.
             Refused::Busy => {}
             refused => {
-                if matches!(refused, Refused::Deleted(_)) {
+                if let Refused::Deleted(ours) = refused {
+                    self.mark.settle(ours, &bytes);
                     // There is no file to save over any more.
                     self.stamp = None;
                 }
@@ -3624,7 +3642,8 @@ impl EditorController {
         }
         let path = self.source.as_deref();
         self.interrupted = path.and_then(|path| saving::interrupted(path, arabic));
-        if self.interrupted.is_some() {
+        if let Some(found) = &self.interrupted {
+            self.mark.add_to(found.path());
             self.hint = Some(INTERRUPTED);
         }
     }
@@ -4360,6 +4379,94 @@ impl EditorController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Word does not run the macros of a downloaded file, nor may a copy get
+    /// around that. And a document of one's own does not get the mark of the
+    /// file it replaces.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn only_a_copy_of_a_downloaded_document_is_marked() {
+        use crate::download_mark::tests::{marked, put};
+        use std::{fs, io::Cursor};
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = std::env::temp_dir().join(format!("nosos-mark-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let blank = write_docx(EditSession::new_blank(false).document()).unwrap();
+        let mut zip = zip::ZipWriter::new_append(Cursor::new(blank.clone())).unwrap();
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("word/vbaProject.bin", options).unwrap();
+        let macros = zip.finish().unwrap().into_inner();
+        let ui = EditorWindow::new().unwrap();
+        for (ending, bytes) in [("docx", blank), ("docm", macros)] {
+            for downloaded in [true, false] {
+                let place = |name: &str| folder.join(format!("{name}-{downloaded}.{ending}"));
+                let [source, fresh, old] = ["source", "fresh", "old"].map(place);
+                let text = folder.join(format!("{ending}-{downloaded}.txt"));
+                fs::write(&source, &bytes).unwrap();
+                fs::write(&old, "before").unwrap();
+                fs::write(&text, "before").unwrap();
+                put(&text);
+                put(if downloaded { &source } else { &old });
+                let open = || {
+                    let edit = EditSession::open(&bytes).unwrap();
+                    EditorController::for_file(edit, source.clone(), &bytes, false).unwrap()
+                };
+                open().save(&fresh).unwrap();
+                assert_eq!(marked(&fresh), downloaded, "{fresh:?}");
+                let mut editor = open();
+                // Its file may be gone by the time of the save.
+                fs::remove_file(&source).unwrap();
+                editor.save_chosen(&ui, &text).unwrap();
+                assert!(!marked(&text), "{text:?}");
+                editor.save_chosen(&ui, &old).unwrap();
+                assert_eq!(marked(&old), downloaded, "{old:?}");
+                assert!(EditSession::open(&fs::read(&old).unwrap()).is_ok());
+                // The document is now the file that it was saved to.
+                editor.save_chosen(&ui, &old).unwrap();
+                assert_eq!(marked(&old), downloaded, "{old:?}");
+                // The user may take the mark away from the open file.
+                Mark::default().settle(&old, &fs::read(&old).unwrap());
+                editor.save_chosen(&ui, &old).unwrap();
+                assert!(!marked(&old), "{old:?}");
+                // The copy that is offered when the file cannot take the changes.
+                let copy = folder.join(format!("{ending}-{downloaded}-copy.docx"));
+                editor.copy = Some(PlainCopy {
+                    bytes: bytes.clone(),
+                    lost: vec![],
+                });
+                editor.save_copy(&ui, &copy).unwrap();
+                assert_eq!(marked(&copy), downloaded, "{copy:?}");
+            }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn the_other_version_of_a_downloaded_document_is_marked() {
+        use crate::download_mark::tests::{marked, put};
+        use std::fs;
+        let folder = std::env::temp_dir().join(format!("nosos-cut-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let bytes = write_docx(EditSession::new_blank(false).document()).unwrap();
+        for downloaded in [true, false] {
+            let path = folder.join(format!("report-{downloaded}.docx"));
+            maktab_kit::store::simulate_interrupted(&path, &bytes, b"other").unwrap();
+            if downloaded {
+                put(&path);
+            }
+            let edit = EditSession::open(&bytes).unwrap();
+            let mut editor = EditorController::for_file(edit, path, &bytes, false).unwrap();
+            editor.tell_interrupted(false);
+            let found = editor.interrupted.as_ref().unwrap().path();
+            assert_eq!(fs::read(found).unwrap(), b"other");
+            assert_eq!(marked(found), downloaded);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn largest_page_stays_complete_at_maximum_zoom_on_a_triple_density_screen() {
