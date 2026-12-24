@@ -16,7 +16,7 @@ Choose Arabic, English or **Same as system**, the language of your computer. Unt
 
 A new document that is still blank turns with the interface. Once you have typed in it, or in a file you opened, the language of the interface does not change the direction of a paragraph. Set that with **Right to left** or **Left to right** in the ribbon.
 
-To use another language for one time only, add `--lang=ar` or `--lang=en` when you start Nosos from a terminal.
+To open one window in another language, add `--lang=ar` or `--lang=en` when you start Nosos from a terminal. It applies to that window only, and is not kept.
 
 ## Light and dark theme
 

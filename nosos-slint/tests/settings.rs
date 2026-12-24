@@ -171,13 +171,24 @@ fn settings_and_help_open_from_buttons_keys_and_commands() {
         run_command(&ui, names[1]);
         assert!(shows::<HelpWindow>(), "the Help command, {language:?}");
 
-        for place in ["the page", "the title bar", "the commands", "the update"] {
+        let places = [
+            "the page",
+            "the title bar",
+            "the commands",
+            "the update",
+            "a dialog",
+        ];
+        for place in places {
             let go = || match place {
                 "the page" => ui.invoke_focus_editor(),
                 "the title bar" => focus_button(&ui, names[0]),
                 "the commands" => {
                     ui.invoke_focus_editor();
                     press(&ui, &[Key::Alt], "q");
+                }
+                "a dialog" => {
+                    ui.invoke_dispatch("export".into(), "".into());
+                    assert_eq!(ui.get_dialog(), "export");
                 }
                 _ => {
                     ui.set_update_phase(UpdatePhase::Available);
@@ -202,6 +213,9 @@ fn settings_and_help_open_from_buttons_keys_and_commands() {
             }
             if place == "the commands" {
                 press(&ui, &[], Key::Escape);
+            }
+            if place == "a dialog" {
+                ui.invoke_dispatch("cancel".into(), "".into());
             }
             ui.set_update_phase(UpdatePhase::Idle);
         }
@@ -336,12 +350,19 @@ fn help_asks_in_nosos_before_it_opens_the_website() {
         wait(1);
         press(&ui, &[], Key::F1);
         let help = settings::window::<HelpWindow>().expect("help opens");
-        // Another question is answered first.
+        // A dialog that is open is answered first. Then it asks, once.
         ui.invoke_dispatch("export".into(), "".into());
         help.global::<MaktabHelp>().invoke_online();
-        wait(1);
+        help.global::<MaktabHelp>().invoke_online();
+        wait(500);
         assert_eq!(ui.get_dialog(), "export");
         ui.invoke_dispatch("cancel".into(), "".into());
+        wait(500);
+        assert_eq!(ui.get_dialog(), "link");
+        help.global::<MaktabHelp>().invoke_online();
+        ui.invoke_dispatch("cancel".into(), "".into());
+        wait(500);
+        assert_eq!(ui.get_dialog(), "");
         for answer in answers {
             help.global::<MaktabHelp>().invoke_online();
             wait(1);
@@ -356,6 +377,36 @@ fn help_asks_in_nosos_before_it_opens_the_website() {
         assert_eq!(BROWSED.take().len(), 1, "only Open opens it");
         help.hide().unwrap();
     }
+}
+
+/// Another app changes the language while Nosos asks something, and after
+/// something went wrong.
+#[test]
+fn a_change_of_language_leaves_questions_and_errors_alone() {
+    let (ui, _editor) = window();
+    press(&ui, &[], Key::F1);
+    let help = settings::window::<HelpWindow>().unwrap();
+    help.global::<MaktabHelp>().invoke_online();
+    wait(1);
+    assert_eq!(ui.get_dialog(), "link");
+    settings::change(choose(Language::Arabic, Theme::Dark));
+    wait(500);
+    click(&ui, "فتح");
+    assert_eq!(BROWSED.take().len(), 1, "Open still opens it");
+    // The blank document turns once the question is answered.
+    wait(500);
+    assert!(ui.get_state().rtl);
+
+    ui.invoke_dispatch("symbol-code".into(), "".into());
+    let arabic = ui.get_notice();
+    assert!(!arabic.is_empty());
+    settings::change(choose(Language::Arabic, Theme::Light));
+    wait(1);
+    assert_eq!(ui.get_notice(), arabic);
+    settings::change(choose(Language::English, Theme::Light));
+    wait(1);
+    assert!(ui.get_notice().is_ascii() && !ui.get_notice().is_empty());
+    assert!(!ui.get_state().rtl);
 }
 
 /// Where the user types when help asks, the answer gives the keyboard back, at
@@ -405,8 +456,16 @@ fn typing_goes_on_where_it_was_after_the_question() {
 fn ask_and_answer(ui: &EditorWindow, answer: &str) {
     ui.global::<MaktabHelp>().invoke_open("".into());
     let help = settings::window::<HelpWindow>().unwrap();
+    // The click is in the help window: this one is not active meanwhile.
+    let active = |active| {
+        let event = WindowEvent::WindowActiveChanged(active);
+        ui.window().dispatch_event(event);
+        wait(1);
+    };
+    active(false);
     help.global::<MaktabHelp>().invoke_online();
     wait(1);
+    active(true);
     assert_eq!(ui.get_dialog(), "link");
     match answer {
         "Escape" => press(ui, &[], Key::Escape),

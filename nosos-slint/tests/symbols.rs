@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The window of symbols and Alt+X: a character is found by its name or code in
 //! both languages, inserted by keyboard, and among the recent ones after that.
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language},
+};
 use nosos_slint::{
     nosos_core::{
         edit::{fonts, DocPos, DocRange, EditSession, RunFormatPatch},
@@ -132,6 +136,39 @@ fn a_symbol_is_found_by_its_name_and_inserted_by_keyboard() {
         ("", "done ✓!")
     );
     ui.hide().unwrap();
+}
+
+/// Another Maktab app changes the language while the window is open: its words
+/// follow at once, and the recent characters are not lost.
+#[test]
+fn a_change_of_language_keeps_the_recent_characters() {
+    let _turn = turn();
+    let language = |language| Choices {
+        language: Some(language),
+        ..Choices::default()
+    };
+    settings::start_in(None, language(Language::English));
+    let (first, _first) = show(EditSession::new_blank(false));
+    send(&first, "symbol-insert", "2713");
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "symbols", "");
+    ui.set_symbol_group(1);
+    ui.invoke_command("symbols-show".into(), "".into());
+    let english = tiles(&ui);
+    ui.set_symbol_chosen(3);
+    settings::change(language(Language::Arabic));
+    let arabic = tiles(&ui);
+    assert_eq!(arabic[3].code, english[3].code);
+    assert_ne!(arabic[3].name, english[3].name);
+    assert_eq!(ui.get_symbol_groups().row_data(0).unwrap(), "الأخيرة");
+    assert_eq!((ui.get_symbol_group(), ui.get_symbol_chosen()), (1, 3));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+    send(&ui, "symbol-insert", "2714");
+    assert_eq!(text(&editor), "✔");
+    let (next, _next) = show(EditSession::new_blank(false));
+    send(&next, "symbols", "");
+    let recent: Vec<_> = tiles(&next).into_iter().map(|tile| tile.code).collect();
+    assert_eq!(recent[..2], ["2714", "2713"]);
 }
 
 #[test]

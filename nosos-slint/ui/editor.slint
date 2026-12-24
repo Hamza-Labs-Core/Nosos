@@ -380,18 +380,21 @@ export component DocumentEditor inherits Rectangle {
     }
     public function focus-editor() {
         if root.update-installing { return; }
+        if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
     }
     // The field that gets the keyboard back once a question is answered: "find",
     // "replace" or "width", and the page without one.
     private property <string> back;
-    private property <bool> typing-width;
+    // The one of them that had the keyboard last. A question of the help window
+    // comes while this window is not active: no field has the focus then.
+    private property <string> typing-in;
     private property <bool> width-on;
     // A question came up from outside, while the user may be typing in a field.
     // The keys answer it.
     public function focus-question() {
-        root.back = find-field.has-focus ? "find" : replace-field.has-focus ? "replace" : root.typing-width && root.picture.shown && !keys.has-focus ? "width" : "";
+        root.back = root.spelling.shown || (root.typing-in == "width" ? !root.picture.shown : !root.finding) ? "" : root.typing-in;
         root.focus-editor();
     }
     public function focus-update-banner() -> bool {
@@ -449,12 +452,14 @@ export component DocumentEditor inherits Rectangle {
         else if name == "find" || ((name == "find-next" || name == "find-previous") && root.find-text == "") {
             root.finding = true;
             find-field.focus();
+            root.typing-in = "find";
             find-field.select-all();
             return;
         }
         else if name == "replace-open" {
             root.finding = true;
             root.replacing = true;
+            root.typing-in = root.find-text == "" ? "find" : "replace";
             if root.find-text == "" { find-field.focus(); } else { replace-field.focus(); replace-field.select-all(); }
             return;
         }
@@ -481,6 +486,7 @@ export component DocumentEditor inherits Rectangle {
             if root.back == "find" { find-field.focus(); }
             else if root.back == "replace" { replace-field.focus(); }
             else { root.width-on = true; }
+            root.typing-in = root.back;
             root.back = "";
         }
         else if root.dialog == "" { if root.spelling.shown { spell-card.start(); } else { root.focus-editor(); } }
@@ -1029,6 +1035,7 @@ export component DocumentEditor inherits Rectangle {
                     font-size: max(1px,root.state.size * root.scale * 1px);
                     read-only: root.update-installing;
                     enabled: !root.update-installing;
+                    changed has-focus => { if self.has-focus && root.dialog == "" { root.typing-in = ""; } }
                     accessible-role: text-input;
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
@@ -1296,9 +1303,9 @@ export component DocumentEditor inherits Rectangle {
                 }
                 // A question about a link leaves what is typed in its field.
                 if root.picture.shown && (root.dialog == "" || root.dialog == "link"): PictureBar {
-                    init => { root.typing-width = false; root.width-on = false; }
+                    init => { root.width-on = false; }
                     type-on: root.width-on;
-                    changed typing => { root.typing-width = self.typing; if self.typing { root.width-on = false; } }
+                    changed typing => { if self.typing { root.typing-in = "width"; root.width-on = false; } }
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
                     picture: root.picture; enabled: !root.update-installing;
                     run(name, value) => { root.dispatch(name, value); }
@@ -1360,6 +1367,7 @@ export component DocumentEditor inherits Rectangle {
                             horizontal-alignment: root.ar ? right : left;
                             accessible-role: text-input;
                             accessible-label: root.ar ? "بحث في المستند" : "Find in document";
+                            changed has-focus => { if self.has-focus { root.typing-in = "find"; } }
                             edited => { root.find-status = ""; }
                             accepted => { find-bar.run("find-next"); }
                             key-pressed(e) => {
@@ -1406,6 +1414,7 @@ export component DocumentEditor inherits Rectangle {
                         horizontal-alignment: root.ar ? right : left;
                         accessible-role: text-input;
                         accessible-label: root.ar ? "استبدال بـ" : "Replace with";
+                        changed has-focus => { if self.has-focus { root.typing-in = "replace"; } }
                         accepted => { find-bar.run("replace"); }
                         key-pressed(e) => { return find-bar.keys-of(e); }
                     }

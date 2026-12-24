@@ -256,6 +256,12 @@ pub struct EditorController {
     resume: Option<View>,
     /// The language and theme the window shows: Arabic, dark.
     look: (bool, bool),
+    /// The blank document has yet to turn with the language: a dialog is open.
+    turning: bool,
+    /// What the window says went wrong, until the next command.
+    said: Option<String>,
+    /// A page of the website help asked for, while a dialog is open.
+    online: Option<String>,
     desktop: Desktop,
     /// The app's own data folder, where the list of recent files is kept.
     /// Without one it lives in this window only.
@@ -749,6 +755,9 @@ impl EditorController {
             symbols: Default::default(),
             resume: None,
             look: (false, false),
+            turning: false,
+            said: None,
+            online: None,
             desktop: Desktop::default(),
             recent_folder: None,
             recent: Shown::default(),
@@ -1497,54 +1506,105 @@ impl EditorController {
         let look = (ui.get_ui_rtl(), ui.get_dark());
         // A command that is running, and a word the input method has not
         // finished, have their turn first.
-        let later = || {
-            let (shared, ui) = (shared.clone(), ui.as_weak());
-            slint::Timer::single_shot(LOOK_AGAIN, move || {
-                if let Some(ui) = ui.upgrade() {
-                    Self::follow_look(&shared, &ui);
-                }
-            });
-        };
+        let later = || Self::again(shared, ui, Self::follow_look);
         let Ok(mut editor) = editor.try_borrow_mut() else {
             later();
             return;
         };
-        if editor.look == look {
+        let changed = editor.look != look;
+        if !changed && !editor.turning {
             return;
         }
         if editor.is_update_installing(ui) || ui.get_has_composition() {
             later();
             return;
         }
-        let turned = editor.look.0 != look.0;
+        let dialog = ui.get_dialog();
+        if editor.look.0 != look.0 {
+            editor.turning = true;
+            if dialog == "symbols" {
+                let chosen = ui.get_symbol_chosen();
+                editor.show_symbols(ui);
+                ui.set_symbol_chosen(chosen);
+            }
+        }
         editor.look = look;
-        let error = turned
-            .then(|| editor.transact(|e| e.follow_language(look.0)).err())
-            .flatten();
-        editor.sync(ui, error);
+        // A dialog is about the document as it is: a blank one turns after it.
+        if editor.turning && !dialog.is_empty() {
+            later();
+            if !changed {
+                return;
+            }
+        }
+        // What went wrong and may not have been read yet stays.
+        let said = editor.said.take();
+        let mut error = None;
+        if editor.turning && dialog.is_empty() {
+            editor.turning = false;
+            error = editor.transact(|e| e.follow_language(look.0)).err();
+        }
+        editor.sync(ui, error.or(said.as_deref()));
     }
 
-    /// Help has a link to the website: ask here before it is opened. Another
-    /// question that is open is answered first. After the answer the user types
-    /// on where they were.
+    /// Try again soon, when the window is less busy.
+    fn again(
+        shared: &Weak<RefCell<Self>>,
+        ui: &EditorWindow,
+        what: fn(&Weak<RefCell<Self>>, &EditorWindow),
+    ) {
+        let (shared, ui) = (shared.clone(), ui.as_weak());
+        slint::Timer::single_shot(LOOK_AGAIN, move || {
+            if let Some(ui) = ui.upgrade() {
+                what(&shared, &ui);
+            }
+        });
+    }
+
+    /// Help has a link to the website: ask here before it is opened. A dialog
+    /// that is open is answered first. After the answer the user types on where
+    /// they were.
     pub(crate) fn ask_online(shared: &Weak<RefCell<Self>>, ui: &EditorWindow, address: &str) {
-        let Some(shared) = shared.upgrade() else {
+        let Some(editor) = shared.upgrade() else {
+            return;
+        };
+        // It is asked already.
+        if ui.get_dialog() == "link" && ui.get_destination() == address {
+            return;
+        }
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            return;
+        };
+        let waits = editor.online.replace(address.to_owned()).is_some();
+        drop(editor);
+        if !waits {
+            Self::ask_waiting(shared, ui);
+        }
+    }
+
+    fn ask_waiting(shared: &Weak<RefCell<Self>>, ui: &EditorWindow) {
+        let Some(editor) = shared.upgrade() else {
             return;
         };
         let missing = ui.global::<crate::RecentFiles>().get_missing();
-        if !ui.get_dialog().is_empty() || !missing.is_empty() || !ui.invoke_flush_composition() {
+        let free = ui.get_dialog().is_empty() && missing.is_empty();
+        if !free || !ui.invoke_flush_composition() {
+            Self::again(shared, ui, Self::ask_waiting);
             return;
         }
-        let Ok(mut editor) = shared.try_borrow_mut() else {
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            Self::again(shared, ui, Self::ask_waiting);
             return;
         };
+        let address = editor.online.take();
         if editor.is_update_installing(ui) {
             return;
         }
-        let error = editor.ask_link(ui, address.to_owned()).err();
-        editor.sync(ui, error);
-        drop(editor);
-        ui.invoke_focus_question();
+        if let Some(address) = address {
+            let error = editor.ask_link(ui, address).err();
+            editor.sync(ui, error);
+            drop(editor);
+            ui.invoke_focus_question();
+        }
     }
 
     /// What an update asks of this window.
@@ -1775,6 +1835,7 @@ impl EditorController {
             update_install_dir: self.update_install_dir.take(),
             desktop: self.desktop,
             look: self.look,
+            online: self.online.take(),
             recent_folder: self.recent_folder.take(),
             recent: std::mem::take(&mut self.recent),
             flow: self.flow.turned(),
@@ -3601,6 +3662,7 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        self.said = error.map(str::to_owned);
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
         if !self.dirty() {
