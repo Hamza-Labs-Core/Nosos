@@ -188,6 +188,8 @@ export component EditorWindow inherits Window {
             return reject;
         }
         ChromeKeys {
+            // A click that nothing takes would move the keyboard here, out of the page.
+            focus-on-click: false;
             open-palette => { if view.dialog == "" && RecentFiles.missing == "" { view.dispatch("link-edit",""); } }
             view := DocumentEditor {
                 about => { root.open-about(); }
