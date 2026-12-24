@@ -6,6 +6,7 @@
 //! copy. One that is still there when its window is gone is from a window that
 //! never got to close, and the next start offers it. Each window holds a lock
 //! on its copy, which the system lets go of however the window ends.
+use crate::download_mark::Mark;
 use nosos_core::{
     edit::EditSession,
     plain::{plain_copy, Lost},
@@ -160,18 +161,20 @@ impl Recovery {
     /// A copy with no header or footer open.
     #[cfg(test)]
     pub fn copy(&mut self, edit: &EditSession, path: Option<&Path>, stamp: Option<FileStamp>) {
-        self.copy_with(edit, 0, path, stamp)
+        self.copy_with(edit, 0, path, stamp, &Mark::default())
     }
 
     /// Keep a copy of the document as it is now, unless the last one is of the
     /// same state. The work is done on a worker. `part` tells the states of an
-    /// open header or footer from each other; it is 0 when none is open.
+    /// open header or footer from each other; it is 0 when none is open. The
+    /// copy has the download `mark` of the document.
     pub fn copy_with(
         &mut self,
         edit: &EditSession,
         part: u64,
         path: Option<&Path>,
         stamp: Option<FileStamp>,
+        mark: &Mark,
     ) {
         self.finished = false;
         // A copy that failed is tried again, though nothing changed: the
@@ -190,6 +193,7 @@ impl Recovery {
             self.failed.clone(),
         );
         let doc = edit.document().clone();
+        let download = mark.clone();
         let stamp = stamp.map_or_else(String::new, FileStamp::to_text);
         let path = path.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         #[cfg(test)]
@@ -220,6 +224,9 @@ impl Recovery {
                             .and_then(|()| {
                                 write_bytes_atomic(&bytes, &place.file("docx"), None, true)
                             });
+                    if written.is_ok() {
+                        download.settle(&place.file("docx"), &bytes);
+                    }
                     // The work was saved or discarded while this was written.
                     // The copy goes, as the save took it away before it came.
                     if !current() {
@@ -311,6 +318,15 @@ pub struct Recovered {
 impl Recovered {
     pub(crate) fn read(&self) -> Option<Vec<u8>> {
         fs::read(self.place.file("docx")).ok()
+    }
+    /// The download mark of the document. A copy of an older Nosos has none,
+    /// so the file the document was opened from is asked too.
+    pub(crate) fn mark(&self) -> Mark {
+        let mark = Mark::of(&self.place.file("docx"));
+        match &self.path {
+            Some(path) if mark == Mark::default() => Mark::of(path),
+            _ => mark,
+        }
     }
     pub(crate) fn discard(self) {
         self.place.remove()
@@ -512,6 +528,40 @@ mod tests {
         window.clear();
         drop(window);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn recovered_work_from_a_downloaded_file_is_marked() {
+        use crate::download_mark::tests::put;
+        let folder = folder("recovery-mark");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("report.docm");
+        fs::write(&path, "text").unwrap();
+        put(&path);
+        let mark = Mark::of(&path);
+        let copies = folder.join("copies");
+        let mut window = Recovery::start(&copies).unwrap();
+        window.copy_with(&typed("work"), 0, Some(&path), None, &mark);
+        window.wait();
+        assert_eq!(window.failed(), None);
+        drop(window);
+        fs::remove_file(&path).unwrap();
+        let found = after_close(&copies, 1).remove(0);
+        assert!(found.mark() == mark);
+        found.discard();
+        // A copy without one, as an older Nosos left it.
+        let mut window = Recovery::start(&copies).unwrap();
+        window.copy(&typed("work"), Some(&path), None);
+        window.wait();
+        drop(window);
+        let found = after_close(&copies, 1).remove(0);
+        assert!(found.mark() == Mark::default());
+        fs::write(&path, "text").unwrap();
+        put(&path);
+        assert!(found.mark() == mark);
+        found.discard();
         fs::remove_dir_all(folder).unwrap();
     }
 

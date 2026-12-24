@@ -4,6 +4,7 @@
 //! [`Session`].
 mod chrome;
 pub mod desktop;
+mod download_mark;
 mod editor;
 mod matching;
 mod photo;
