@@ -801,8 +801,11 @@ struct Reader<'a> {
     undrawn: bool,
     /// Active VML shapetypes in the current XML part.
     shapetypes: HashMap<String, crate::vml::Shapetype>,
-    /// Complex field stack inside the current paragraph: `(instruction, seen_separate, emitted)`.
-    fields: Vec<(String, bool, bool)>,
+    /// Complex field stack inside the current paragraph: `(instruction, seen_separate, emitted,
+    /// number)`. A field has its number from where its result begins.
+    fields: Vec<(String, bool, bool, u32)>,
+    /// The number of the last complex field with a result.
+    complex_field: u32,
     trace: Trace,
 }
 /// Where the body text came from, for patching the source on save. Ranges are
@@ -1151,7 +1154,7 @@ impl<'a> Reader<'a> {
                 "pPr" | "rPr" | "object" | "oleObject" | "control" | "script" | "scripts"
                 | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
                 "instrText" => {
-                    if let Some((instr, false, _)) = self.fields.last_mut() {
+                    if let Some((instr, false, ..)) = self.fields.last_mut() {
                         let s = n.text().unwrap_or_default();
                         if instr.len() + s.len() <= 256 {
                             instr.push_str(s);
@@ -1162,15 +1165,17 @@ impl<'a> Reader<'a> {
                 "fldChar" => {
                     match attr(n, "fldCharType") {
                         "begin" if self.fields.len() < 16 => {
-                            self.fields.push((String::new(), false, false));
+                            self.fields.push((String::new(), false, false, 0));
                         }
                         "separate" => {
-                            if let Some((_, sep, _)) = self.fields.last_mut() {
+                            if let Some((_, sep, _, number)) = self.fields.last_mut() {
+                                self.complex_field += 1;
                                 *sep = true;
+                                *number = self.complex_field;
                             }
                         }
                         "end" => {
-                            if let Some((instr, _, false)) = self.fields.pop() {
+                            if let Some((instr, _, false, _)) = self.fields.pop() {
                                 if let Some(kind) = page_field_kind(&instr) {
                                     let mut rf = f.clone();
                                     rf.field = Some(kind);
@@ -1249,7 +1254,8 @@ impl<'a> Reader<'a> {
                 "span" => self.style(attr(n, "style-name"), &mut f, true)?,
                 "t" | "delText" => {
                     text = n.text().unwrap_or_default().into();
-                    if let ("t", Some((instr, true, emitted))) = (tag(n), self.fields.last_mut()) {
+                    if let ("t", Some((instr, true, emitted, _))) = (tag(n), self.fields.last_mut())
+                    {
                         if let Some(kind) = page_field_kind(instr) {
                             f.field = Some(kind);
                             if !*emitted {
@@ -1565,6 +1571,8 @@ impl<'a> Reader<'a> {
         }
         if !text.is_empty() {
             self.charge(text.len())?;
+            let mut around = self.fields.iter().rev().map(|field| field.3);
+            f.complex_field = around.find(|number| *number != 0).unwrap_or(0);
             // A page number is kept or deleted whole.
             if self.word && self.main && f.field.is_some() && f.object == 0 {
                 self.object += 1;
@@ -2018,7 +2026,15 @@ impl<'a> Reader<'a> {
         for c in n.children() {
             self.inline(c, &f, &mut p)?
         }
-        self.fields.clear();
+        // A field that goes on in the next paragraph stays, whatever goes in
+        // this one.
+        for (.., number) in std::mem::take(&mut self.fields) {
+            for run in p.runs.iter_mut().filter(|_| number != 0) {
+                if run.format.complex_field == number {
+                    run.format.complex_field = 0
+                }
+            }
+        }
         Ok(p)
     }
     fn table(&mut self, n: Node<'_>) -> Result<Block> {

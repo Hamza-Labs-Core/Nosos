@@ -330,6 +330,25 @@ fn a_document_that_is_only_shown_keeps_its_margins() {
 }
 
 #[test]
+fn words_are_deleted_in_a_header_and_a_footer_too() {
+    let (ui, editor) = show(report());
+    let body = editor.borrow().session().full_text();
+    for part in ["header", "footer"] {
+        send(&ui, part, "");
+        send(&ui, "text", "one two");
+        send(&ui, "backspace", "word");
+        send(&ui, "text", "three");
+        send(&ui, "home", "");
+        send(&ui, "delete", "word");
+        send(&ui, "margin-close", "");
+        // On a Mac it goes to the end of the word, elsewhere to the next one.
+        let left = now(&editor, part == "header")[0].clone();
+        assert_eq!(left.trim_start(), "three", "{part}");
+    }
+    assert_eq!(editor.borrow().session().full_text(), body);
+}
+
+#[test]
 fn replace_all_goes_over_the_headers_in_the_same_step() {
     let (ui, editor) = show(report());
     send(&ui, "header", "");

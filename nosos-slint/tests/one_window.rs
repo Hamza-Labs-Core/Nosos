@@ -15,6 +15,10 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 thread_local! {
@@ -817,4 +821,136 @@ fn a_missing_file_does_not_replace_the_blank_document() {
     assert!(!ui.get_state().dirty && !ui.get_state().read_only);
     send(&ui, "text", "س");
     assert_eq!(ui.get_notice(), "");
+}
+
+/// Lets time pass until something has happened.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..250 {
+        if done() {
+            return;
+        }
+        pass();
+    }
+    panic!("{what}");
+}
+fn pass() {
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(60));
+}
+
+/// Two recent files on a drive that answers once it is let, and a new window.
+struct SlowDrive {
+    folder: PathBuf,
+    answers: Arc<AtomicBool>,
+}
+impl SlowDrive {
+    fn new(name: &str) -> (Self, EditorWindow, Rc<RefCell<EditorController>>) {
+        let folder = std::env::temp_dir().join(format!("nosos-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        // The list leaves out what is in the folder for temporary files.
+        maktab_kit::recent::stand_in_temporary(folder.join("none"));
+        let store = maktab_kit::recent::Store::at(folder.join("data"));
+        let bytes = write_docx(&document(vec![body("from the drive")])).unwrap();
+        for name in ["second.docx", "first.docx"] {
+            let path = folder.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            store.opened(&path).unwrap();
+        }
+        let answers = Arc::new(AtomicBool::new(false));
+        let drive = Self {
+            folder,
+            answers: answers.clone(),
+        };
+        files::stand_in_disk(move |_| {
+            while !answers.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            true
+        });
+        let blank = EditorController::new(EditSession::new_blank(false), None).unwrap();
+        let (ui, editor) = show(blank.with_recent(&drive.folder.join("data")));
+        (drive, ui, editor)
+    }
+    fn answer(&self) {
+        self.answers.store(true, Ordering::SeqCst)
+    }
+    fn sleep(&self) {
+        self.answers.store(false, Ordering::SeqCst)
+    }
+}
+impl Drop for SlowDrive {
+    fn drop(&mut self) {
+        self.answer();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn a_late_file_waits_until_the_dialog_is_closed() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (drive, ui, _editor) = SlowDrive::new("late");
+    let recent = ui.global::<RecentFiles>();
+    let typed = |before: &str| {
+        send(&ui, "paragraph", "");
+        assert_eq!(ui.get_dialog(), "paragraph");
+        let mut form = ui.get_paragraph_form();
+        form.before = before.into();
+        ui.set_paragraph_form(form);
+    };
+    let still = |before: &str, name: &str| {
+        for _ in 0..12 {
+            pass();
+            assert_eq!(ui.get_dialog(), "paragraph");
+            assert_eq!(ui.get_paragraph_form().before, before);
+            assert_eq!(ui.get_state().name, name);
+        }
+    };
+    recent.invoke_open(0);
+    assert_eq!(recent.get_opening(), "first.docx");
+    typed("12");
+    drive.answer();
+    wait_for("the drive did not answer", || {
+        recent.get_opening().is_empty()
+    });
+    still("12", "Untitled");
+    send(&ui, "cancel", "");
+    wait_for("the file did not open", || {
+        ui.get_state().name == "first.docx"
+    });
+    // The window is in use now: the other one opens beside it, and just as late.
+    drive.sleep();
+    recent.invoke_open(1);
+    assert_eq!(recent.get_opening(), "second.docx");
+    typed("7");
+    drive.answer();
+    wait_for("the drive did not answer", || {
+        recent.get_opening().is_empty()
+    });
+    still("7", "first.docx");
+    assert!(ASKED.take().is_empty());
+    send(&ui, "cancel", "");
+    wait_for("the file did not open", || {
+        ASKED.with_borrow(|asked| !asked.is_empty())
+    });
+    assert_eq!(ASKED.take(), ["second.docx"]);
+    assert_eq!(ui.get_state().name, "first.docx");
+}
+
+#[test]
+fn a_new_document_ends_the_wait_for_a_slow_file() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (drive, ui, _editor) = SlowDrive::new("new");
+    let recent = ui.global::<RecentFiles>();
+    recent.invoke_open(0);
+    assert_eq!(recent.get_opening(), "first.docx");
+    send(&ui, "new", "");
+    assert_eq!(ASKED.take(), ["new"]);
+    assert_eq!(recent.get_opening(), "");
+    drive.answer();
+    for _ in 0..15 {
+        pass();
+    }
+    assert_eq!(ui.get_state().name, "Untitled");
+    assert!(ASKED.take().is_empty());
 }
