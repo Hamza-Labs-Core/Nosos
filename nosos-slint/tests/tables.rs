@@ -640,7 +640,7 @@ fn merged_cells_are_selected_and_moved_whole() {
     assert_eq!(ui.get_table().place, "Selected cells: 2 by 3");
     press(&ui, &[], Key::Escape);
     // Every command leaves a table that is saved as it is shown, and undone.
-    for start in ["a", "c", "d", "e", "g", "i"] {
+    for (steps_on, start) in ["a", "c", "d", "e", "g", "h", "i"].iter().enumerate() {
         for command in [
             "table-row-above",
             "table-row-below",
@@ -655,7 +655,7 @@ fn merged_cells_are_selected_and_moved_whole() {
         ] {
             for select in ["", "table-select-row", "table-select-column"] {
                 send(&ui, "block", "0");
-                for _ in 0..before.join(" ").find(start).unwrap() / 2 {
+                for _ in 0..steps_on {
                     send(&ui, "next", "")
                 }
                 if !select.is_empty() {
