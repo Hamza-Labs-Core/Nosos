@@ -453,11 +453,12 @@ fn min_row(p: &Paragraph) -> f32 {
 /// Refused for its spans alone, so that fewer of them can still do.
 const SPANS: &str = "paragraph spans";
 /// What the text asks for beyond its font: its height on the line, and its
-/// capitals.
-fn shown(f: &Format) -> Style {
+/// capitals. `p` is the format of its paragraph.
+fn shown(f: &Format, p: &Format) -> Style {
     Style {
         script: f.script,
         raised: f.raised,
+        fixed_line: matches!(crate::edit::Pitch::of(p), crate::edit::Pitch::Exactly(_)),
         caps: if f.caps {
             Caps::All
         } else if f.small_caps {
@@ -642,7 +643,7 @@ fn lines_with(
                 format.italic,
             ));
             let sz = format.size.unwrap_or(12.);
-            let shown = shown(format);
+            let shown = shown(format, &p.format);
             let prefix_end = run_text.len() - 1;
             let prefix_w = font.try_face().map_or(0., |face| {
                 let scale = sz / face.units_per_em() as f32;
@@ -774,7 +775,7 @@ fn lines_with(
                     italic,
                     asked: Some(Font::asked_line(font, bold, italic)),
                     symbols: symbols(font, format),
-                    ..shown(format)
+                    ..shown(format, &p.format)
                 },
             });
             runs.push(idx);

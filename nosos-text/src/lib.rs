@@ -237,6 +237,9 @@ pub struct Style {
     pub script: Script,
     /// How far the text is raised, or lowered below 0. The line makes room.
     pub raised: f32,
+    /// Lines have a height of their own, so raised text gets no room, and the
+    /// text around it stays where it is.
+    pub fixed_line: bool,
     pub caps: Caps,
     /// The text is set in a font of signs, such as Wingdings.
     pub symbols: Option<Symbols>,
@@ -255,6 +258,7 @@ impl Default for Style {
             asked: None,
             script: Script::None,
             raised: 0.,
+            fixed_line: false,
             caps: Caps::None,
             symbols: None,
         }
@@ -845,7 +849,7 @@ fn line_metrics(style: &Style, font: Font) -> Metrics {
         _ => own,
     };
     // A picture stands on the line.
-    if style.object_width == 0. {
+    if style.object_width == 0. && !style.fixed_line {
         line.ascent += style.raised.max(0.);
         line.baseline = line.ascent;
         line.descent += (-style.raised).max(0.);
