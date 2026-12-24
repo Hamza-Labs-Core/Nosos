@@ -126,3 +126,79 @@ fn several_paragraphs_become_a_list_and_text_again() {
     send(&ui, "decimal", "");
     assert_eq!(now(&editor), ["one", "two", "three", "four"]);
 }
+
+/// What is deleted, typed over or pasted over leaves the numbers in order, on
+/// the page as in the file, and undo brings all of them back.
+#[test]
+fn the_numbers_follow_a_change_of_the_selection() {
+    let list = || {
+        let (ui, editor) = show(EditSession::new_blank(false));
+        send(&ui, "commit", "a\nb\nc\nd\ne");
+        send(&ui, "all", "");
+        send(&ui, "decimal", "");
+        (ui, editor)
+    };
+    let all = ["1. a", "2. b", "3. c", "4. d", "5. e"];
+    // From the end of the second item to the end of the fourth.
+    let (ui, editor) = list();
+    let select = |ui: &EditorWindow| {
+        send(ui, "block", "1");
+        send(ui, "end", "");
+        send(ui, "down", "extend");
+        send(ui, "down", "extend");
+    };
+    select(&ui);
+    send(&ui, "delete", "");
+    assert_eq!(now(&editor), ["1. a", "2. b", "3. e"]);
+    assert_eq!(lines(saved(&editor, "cut").document()), now(&editor));
+    send(&ui, "text", "x");
+    assert_eq!(now(&editor)[1], "2. bx");
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    assert_eq!(now(&editor), all);
+    select(&ui);
+    send(&ui, "text", "y");
+    assert_eq!(now(&editor), ["1. a", "2. by", "3. e"]);
+    send(&ui, "undo", "");
+    assert_eq!(now(&editor), all);
+    // All of it: the first item stays one.
+    send(&ui, "all", "");
+    send(&ui, "text", "x");
+    assert_eq!(now(&editor), ["1. x"]);
+    send(&ui, "all", "");
+    send(&ui, "commit", "p\nq");
+    assert_eq!(now(&editor), ["1. p", "2. q"]);
+    send(&ui, "text", "r");
+    assert_eq!(now(&editor), ["1. p", "2. qr"]);
+    send(&ui, "all", "");
+    send(&ui, "delete", "");
+    assert_eq!(now(&editor), ["1."]);
+    // Enter ends the list, as in any item without text.
+    send(&ui, "enter", "");
+    assert_eq!(
+        (now(&editor), &*ui.get_state().list),
+        (vec![String::new()], "")
+    );
+}
+
+/// The same in a cell, where the number belongs to the item too.
+#[test]
+fn all_the_text_of_an_item_in_a_cell_gives_way_to_lines() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "table", "");
+    send(&ui, "text", "old");
+    send(&ui, "decimal", "");
+    send(&ui, "all", "");
+    send(&ui, "commit", "one\ntwo");
+    let editor = editor.borrow();
+    let blocks = &editor.session().document().blocks;
+    let table = blocks.iter().find_map(|b| match b {
+        Block::Table(rows) => Some(rows),
+        _ => None,
+    });
+    let text = |p: &Paragraph| p.runs.iter().map(|r| &*r.text).collect::<String>();
+    let words: Vec<_> = table.unwrap()[0][0].paragraphs.iter().map(text).collect();
+    assert_eq!(words.len(), 2, "{words:?}");
+    assert!(words[0].starts_with("1.") && words[0].ends_with("one"));
+    assert!(words[1].starts_with("2.") && words[1].ends_with("two"));
+}
