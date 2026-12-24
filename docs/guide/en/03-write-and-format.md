@@ -64,7 +64,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 ## Insert a table or a page break
 
-- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. Lists don't work in a cell yet.
+- Click **Insert table** in the **More** row. A table with 2 rows and 2 columns is added after the paragraph you are in. Text in a cell takes a font, a size, a color, bold, alignment, direction and styles like any other text. Lists don't work in a cell yet, and a heading in a cell is not in the outline.
 - Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
 
 ## Add a link

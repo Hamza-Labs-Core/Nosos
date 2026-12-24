@@ -612,8 +612,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "This edit would delete an object that the page does not show, such as a chart. Undo it, then save.",
         ),
         nosos_core::edit::NO_LIST_IN_CELL => (
-            "لا يمكن إنشاء قائمة داخل خلية جدول بعد.",
-            "Lists can't be made in a table cell yet.",
+            "لا يمكن تغيير القوائم داخل خلية جدول بعد.",
+            "Lists can't be changed in a table cell yet.",
         ),
         "this edit would break a table inside a table cell" => (
             "هذا التعديل يفسد جدولًا داخل خلية. تراجع عنه ثم احفظ.",
