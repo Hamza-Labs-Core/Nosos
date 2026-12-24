@@ -1628,6 +1628,16 @@ impl EditSession {
 
     /// Delete all text and intermediate blocks spanned by `range`, returning the collapsed caret.
     pub fn delete_range(&mut self, range: DocRange) -> Result<DocPos> {
+        self.delete_between(range, false)
+    }
+
+    /// Delete words of one paragraph that nobody selected. A drawing between
+    /// them stays, at the place where they were.
+    pub fn delete_words(&mut self, range: DocRange) -> Result<DocPos> {
+        self.delete_between(range, true)
+    }
+
+    fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
@@ -1674,7 +1684,7 @@ impl EditSession {
                 return Err("position is not inside a paragraph");
             };
             let del_len = deletions.iter().map(|r| r.text.len()).sum::<usize>();
-            cut_graphics(para, start.offset..end.offset, del_len);
+            cut_graphics(para, start.offset..end.offset, del_len, keep_drawings);
             delete_in_paragraph(para, start.offset, end.offset, deletions);
             let new_bytes = block_text_bytes(&self.doc.blocks[start.block]);
             let new_words = block_word_count(&self.doc.blocks[start.block]);
@@ -3116,13 +3126,14 @@ fn insert_into_paragraph(
 }
 
 /// Take the drawings of a part of the text away with it, and move those after
-/// it. `kept` bytes of the part stay.
-fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize) {
+/// it. `kept` bytes of the part stay. With `all` every drawing stays.
+fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize, all: bool) {
     if let Some(existing) = para.format.graphics.as_deref() {
         let left: Vec<crate::Graphic> = existing
             .iter()
             .filter(|g| {
-                g.preserve_on_text_edit || !(g.text_offset > part.start && g.text_offset < part.end)
+                all || g.preserve_on_text_edit
+                    || !(g.text_offset > part.start && g.text_offset < part.end)
             })
             .cloned()
             .map(|mut g| {
@@ -3232,6 +3243,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             ..plain
         };
     }
+    f.complex_field = 0;
     f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
@@ -3346,6 +3358,7 @@ fn inherited<const N: usize>(
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
+    f.complex_field = 0;
     f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
@@ -3445,6 +3458,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control
+        && a.complex_field == b.complex_field
         && a.generated_marker == b.generated_marker
         && a.field == b.field
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()

@@ -130,7 +130,7 @@ impl EditSession {
                 }
                 // The mark is that of the new list, and looks like the text.
                 let marker = marker_len(para);
-                cut_graphics(para, 0..marker, 0);
+                cut_graphics(para, 0..marker, 0, false);
                 para.runs.retain(|r| !r.format.generated_marker);
                 lists.extend([was, para.format.list.clone()]);
                 if let Some(mark) = new_mark(&para.format, known) {
