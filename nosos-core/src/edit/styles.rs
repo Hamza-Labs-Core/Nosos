@@ -228,7 +228,7 @@ impl EditSession {
             let Some(id) = open.next(&format.style_id) else {
                 return Ok(None);
             };
-            let item = listed && format.heading == 0;
+            let item = listed && !(1..=9).contains(&format.heading);
             if item && open.look(None, &format.style_id)?.list != format.list {
                 return Ok(None);
             }
