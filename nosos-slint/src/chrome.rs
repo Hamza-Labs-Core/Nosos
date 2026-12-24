@@ -3,17 +3,22 @@
 //! actions, the suite switcher, the command field's filter and Snap Layouts.
 use crate::{EditorWindow, PaletteItem};
 use maktab_kit::{commands, snap, suite, window, App};
-use slint::{ComponentHandle, ModelRc, SharedString};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 /// This app, in the suite switcher.
 pub const APP: App = App::Nosos;
 
 /// The palette rows that match the words typed, in either language or by
-/// their shortcut.
+/// their shortcut. One with exactly the name that was typed comes first.
 pub fn filter(items: &ModelRc<PaletteItem>, query: &str) -> ModelRc<PaletteItem> {
-    commands::filter(items, query, |c: &PaletteItem| {
+    let found = commands::filter(items, query, |c: &PaletteItem| {
         [c.ar.clone(), c.en.clone(), c.keys.clone()]
-    })
+    });
+    let plain = |s: &str| s.trim().trim_end_matches('…').to_lowercase();
+    let typed = plain(query);
+    let mut rows: Vec<_> = found.iter().collect();
+    rows.sort_by_key(|c| ![&c.ar, &c.en, &c.keys].iter().any(|s| plain(s) == typed));
+    ModelRc::new(VecModel::from(rows))
 }
 
 /// A window of Nosos with the kit's title bar in it.
@@ -96,10 +101,35 @@ fn commands_match_either_language_and_shortcut() {
         keys: "Ctrl+S".into(),
     };
     let rows = ModelRc::new(slint::VecModel::from(vec![item]));
-    let matches = |query| slint::Model::row_count(&filter(&rows, query)) == 1;
+    let matches = |query| filter(&rows, query).row_count() == 1;
     assert!(matches("heading 1"));
     assert!(matches("عنوان"));
     assert!(matches("ctrl+s"));
     assert!(matches(""));
     assert!(!matches("italic"));
+}
+
+#[test]
+fn the_command_with_the_name_that_was_typed_comes_first() {
+    let names = [
+        ("إعدادات الفقرة…", "Paragraph settings…"),
+        ("حفظ باسم", "Save as"),
+        ("الإعدادات", "Settings"),
+        ("حفظ", "Save"),
+        ("تصدير…", "Export…"),
+    ];
+    let items = names.map(|(ar, en)| PaletteItem {
+        ar: ar.into(),
+        en: en.into(),
+        ..Default::default()
+    });
+    let rows = ModelRc::new(VecModel::from(items.to_vec()));
+    let found = |query| -> Vec<_> { filter(&rows, query).iter().map(|c| c.en).collect() };
+    assert_eq!(found(" settings"), ["Settings", "Paragraph settings…"]);
+    assert_eq!(found("الإعدادات"), ["Settings"]);
+    assert_eq!(found("حفظ"), ["Save", "Save as"]);
+    assert_eq!(found("export"), ["Export…"]);
+    // Anything else stays in the order of the app.
+    assert_eq!(found("sav"), ["Save as", "Save"]);
+    assert_eq!(found(""), names.map(|n| n.1));
 }
