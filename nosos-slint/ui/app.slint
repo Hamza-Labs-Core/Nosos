@@ -3,7 +3,7 @@
 // behaviour, suite switcher, command field) is the shared Maktab kit; the
 // documents are drawn by the app.
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, CaretKeys, PrintState, PrintRow, PrintRowKind, PrintPanel, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit } from "@maktab-kit/kit.slint";
+import { PageView, PageSample, Tokens, Accents, KitText, ChromeKeys, ResizeFrame, PaletteItem, TooltipLayer, TooltipState, IconButton, IconLabelButton, AppIcons, UpdatePhase, RecentFile, RecentFiles, CaretKeys, PrintState, PrintRow, PrintRowKind, PrintPanel, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, FileNames, UnsavedAnswer, UnsavedOccasion, UnsavedDialog } from "@maktab-kit/kit.slint";
 import { DocumentEditor, EditorState, OutlineItem } from "editor.slint";
 import { FlowCanvas, PageTile, PageSpot, PaperMark } from "flow.slint";
 // The component for hosts that only show documents. Nosos has no window for it;
@@ -18,7 +18,7 @@ import { SymbolTile } from "symbols.slint";
 import { FontRow } from "fonts.slint";
 import { StyleRow } from "styles.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, StyleRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
+export { FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, StyleRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -169,6 +169,24 @@ export component EditorWindow inherits Window {
     public function open-about() { root.licenses-shown = false; about-popup.show(); }
     public function focus-editor() { view.focus-editor(); }
     public function focus-question() { view.focus-question(); }
+    // Asks about unsaved changes, before the window closes or for an update.
+    public function ask-unsaved() {
+        root.unsaved-note = "";
+        view.ask-unsaved();
+        unsaved.ask();
+    }
+    out property <bool> unsaved-open: unsaved.open;
+    // Why the last try to save before an update did not work.
+    private property <string> unsaved-note;
+    changed dialog => {
+        if root.dialog == "close" { if !unsaved.open { unsaved.ask(); } }
+        else if unsaved.open { unsaved.open = false; view.focus-dialog(); }
+    }
+    function answer-unsaved(chosen: UnsavedAnswer) {
+        view.dispatch(chosen == UnsavedAnswer.save ? "save-close" : chosen == UnsavedAnswer.discard ? "discard" : "cancel", "");
+        // An update still waits, and nothing is saved.
+        if view.dialog == "close" { root.unsaved-note = view.notice; unsaved.ask(); }
+    }
     public function focus-dialog() { view.focus-dialog(); }
     forward-focus: view;
     // The kit opens the command list on Ctrl+K. In a word processor that is for
@@ -224,6 +242,13 @@ export component EditorWindow inherits Window {
     }
     // The window's one tooltip bubble, above everything.
     TooltipLayer { width: 100%; height: 100%; }
+    // Over everything: the title bar of a window that is asked waits too.
+    unsaved := UnsavedDialog {
+        occasion: view.asking-update ? UnsavedOccasion.update : UnsavedOccasion.close;
+        name: view.state.named ? view.state.name : "";
+        note: root.unsaved-note;
+        answered(chosen) => { root.answer-unsaved(chosen); }
+    }
     about-popup := PopupWindow {
         width: 380px; height: 290px;
         x: (root.width - self.width)/2; y: (root.height - self.height)/2;
