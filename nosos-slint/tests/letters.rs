@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Superscript, subscript and capitals in the window: by command and by
 //! keyboard, for selected text and for what is typed next.
-use i_slint_core::{
-    accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner,
-};
+use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Format, Script},
     EditorController, EditorWindow,
