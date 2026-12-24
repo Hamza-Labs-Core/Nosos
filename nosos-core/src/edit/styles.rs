@@ -100,7 +100,7 @@ impl EditSession {
     }
 
     /// The lists that paragraphs can be in, also by their style alone.
-    fn all_lists(&self, styles: &Styles) -> Lists {
+    pub(super) fn all_lists(&self, styles: &Styles) -> Lists {
         let mut all = self.doc.lists.clone();
         for (id, list) in styles.lists() {
             if !all.contains_key(id) {
@@ -273,7 +273,7 @@ impl EditSession {
 }
 
 /// The mark of a paragraph of a list, which has yet to get its number.
-fn new_mark(f: &Format, lists: &Lists) -> Option<Run> {
+pub(super) fn new_mark(f: &Format, lists: &Lists) -> Option<Run> {
     if matches!(&*f.list, "" | "0") {
         return None;
     }

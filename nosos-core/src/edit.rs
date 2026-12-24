@@ -18,6 +18,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod styles;
+mod tables;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
@@ -26,6 +27,7 @@ pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
 pub use replace::{ParagraphAt, TextMatch};
+pub use tables::UNEVEN;
 
 /// Floating pictures used to keep a document out of the editor. They no longer
 /// do, and nothing returns this. It stays for hosts that still name it.
@@ -46,9 +48,11 @@ pub const MAX_DOC_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum bytes accepted in a single `insert_text` call.
 pub const MAX_INSERT_BYTES: usize = MAX_PARAGRAPH_BYTES;
 /// Maximum rows in a newly inserted table.
-pub const MAX_TABLE_ROWS: usize = 200;
-/// Maximum columns in a newly inserted table.
-pub const MAX_TABLE_COLS: usize = 32;
+pub const MAX_TABLE_ROWS: usize = 500;
+/// Maximum columns in a newly inserted table, as in Word.
+pub const MAX_TABLE_COLS: usize = 63;
+/// Maximum cells in a newly inserted table.
+pub const MAX_NEW_CELLS: usize = 10_000;
 
 /// Logical position within top-level paragraph blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -2414,7 +2418,12 @@ impl EditSession {
     /// Insert a new table with `rows` × `cols` empty cells after `after_block`, returning its block index.
     pub fn insert_table(&mut self, after_block: usize, rows: usize, cols: usize) -> Result<usize> {
         self.ensure_editable()?;
-        if rows == 0 || cols == 0 || rows > MAX_TABLE_ROWS || cols > MAX_TABLE_COLS {
+        if rows == 0
+            || cols == 0
+            || rows > MAX_TABLE_ROWS
+            || cols > MAX_TABLE_COLS
+            || rows * cols > MAX_NEW_CELLS
+        {
             return Err("invalid table dimensions");
         }
         if after_block >= self.doc.blocks.len() {

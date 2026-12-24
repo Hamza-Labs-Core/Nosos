@@ -12,6 +12,7 @@ mod patch;
 pub mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+pub mod table;
 mod theme;
 mod vml;
 pub mod write;
@@ -427,6 +428,8 @@ pub struct Cell {
     pub cell_margins: Option<[f32; 4]>,
     /// Table width is `auto` (`w:tblW w:type="auto"`), using natural column widths without stretching.
     pub auto_width: bool,
+    /// Where the file has it, and what the file says of its look.
+    pub origin: table::CellOrigin,
 }
 #[derive(Clone, Debug)]
 pub enum Block {

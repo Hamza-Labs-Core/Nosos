@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Adding, deleting and moving rows and columns, on the page and in the file:
+//! what is seen after an edit is what the saved file says, cells merged across
+//! rows and columns stay whole, and the rest of the file stays as it was.
+use nosos_core::{
+    edit::{DocPos, EditSession, UNEVEN},
+    table::{cell_at, columns, whole_columns, whole_rows},
+    write::write_docx,
+    Block, Cell, Document,
+};
+use std::io::{Cursor, Read, Write};
+
+const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+/// A table style with a dark bold first row, a bold first column and bands.
+const STYLES: &str = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="Bands"><w:name w:val="Bands"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblBorders><w:top w:val="single" w:sz="12" w:space="0" w:color="224466"/><w:bottom w:val="single" w:sz="12" w:space="0" w:color="224466"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="AABBCC"/></w:tblBorders></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="224466"/></w:tcPr></w:tblStylePr><w:tblStylePr w:type="firstCol"><w:rPr><w:b/></w:rPr></w:tblStylePr><w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="DDEEFF"/></w:tcPr></w:tblStylePr></w:style>"#;
+
+fn file(body: &str) -> Vec<u8> {
+    let types = "application/vnd.openxmlformats-officedocument.wordprocessingml";
+    let parts = [
+        (
+            "[Content_Types].xml",
+            format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{types}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{types}.styles+xml"/></Types>"#
+            ),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/styles" Target="styles.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/styles.xml",
+            format!(r#"<w:styles xmlns:w="{W}">{STYLES}</w:styles>"#),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<w:document xmlns:w="{W}"><w:body>{body}<w:p/><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+            ),
+        ),
+    ];
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    for (name, text) in parts {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(text.as_bytes()).unwrap()
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn main_xml(bytes: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+fn cell(text: &str, props: &str) -> String {
+    format!("<w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+}
+fn grid(columns: usize) -> String {
+    format!(
+        "<w:tblGrid>{}</w:tblGrid>",
+        "<w:gridCol w:w=\"2000\"/>".repeat(columns)
+    )
+}
+/// Three rows and three columns, a1 to c3, in the style with bands. The first
+/// row is repeated on each page.
+fn styled() -> String {
+    let rows: String = (1..=3)
+        .map(|r| {
+            let cells: String = ["a", "b", "c"]
+                .iter()
+                .map(|c| cell(&format!("{c}{r}"), ""))
+                .collect();
+            let head = if r == 1 {
+                "<w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>"
+            } else {
+                ""
+            };
+            format!("<w:tr>{head}{cells}</w:tr>")
+        })
+        .collect();
+    format!("<w:tbl><w:tblPr><w:tblStyle w:val=\"Bands\"/><w:tblW w:w=\"6000\" w:type=\"dxa\"/><w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>{}{rows}</w:tbl>", grid(3))
+}
+/// Cells merged across rows and columns, a row that starts further in, and a
+/// content control around a row and one around a cell:
+///
+/// ```text
+/// wide wide  tall
+/// a2   b2    (tall)
+/// a3   b3    c3
+/// (  ) b4    c4
+/// ```
+fn merged(props: &str) -> String {
+    let wide = "<w:gridSpan w:val=\"2\"/>";
+    let row = |head: &str, cells: &[String]| format!("<w:tr>{head}{}</w:tr>", cells.concat());
+    let rows = [
+        row("", &[cell("wide", wide), cell("tall", "<w:vMerge w:val=\"restart\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFEEAA\"/>")]),
+        row("", &[
+            format!("<w:sdt><w:sdtPr><w:tag w:val=\"box\"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>", cell("a2", "")),
+            cell("b2", ""),
+            cell("", "<w:vMerge/>"),
+        ]),
+        format!("<w:sdt><w:sdtPr><w:tag w:val=\"line\"/></w:sdtPr><w:sdtContent>{}</w:sdtContent></w:sdt>", row("", &[cell("a3", ""), cell("b3", ""), cell("c3", "")])),
+        row("<w:trPr><w:gridBefore w:val=\"1\"/><w:wBefore w:w=\"2000\" w:type=\"dxa\"/></w:trPr>", &[cell("b4", ""), cell("c4", "")]),
+    ];
+    format!("<w:tbl><w:tblPr>{props}<w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders><w:top w:val=\"double\" w:sz=\"4\" w:space=\"0\" w:color=\"880000\"/><w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/><w:bottom w:val=\"double\" w:sz=\"4\" w:space=\"0\" w:color=\"880000\"/><w:right w:val=\"single\" w:sz=\"8\" w:space=\"0\" w:color=\"000000\"/><w:insideH w:val=\"dotted\" w:sz=\"4\" w:space=\"0\" w:color=\"000000\"/><w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"008800\"/></w:tblBorders></w:tblPr>{}{}</w:tbl>", grid(3), rows.concat())
+}
+fn open(body: &str) -> EditSession {
+    EditSession::open(&file(body)).unwrap()
+}
+fn rows(doc: &Document) -> &Vec<Vec<Cell>> {
+    let table = doc.blocks.iter().find_map(|b| match b {
+        Block::Table(rows) => Some(rows),
+        _ => None,
+    });
+    table.expect("a table")
+}
+fn text(cell: &Cell) -> String {
+    let lines = cell.paragraphs.iter().map(|p| {
+        let runs = p.runs.iter().map(|r| r.text.as_str());
+        runs.collect::<String>()
+    });
+    lines.collect::<Vec<_>>().join("/")
+}
+/// The text of each row. A cell that goes on from the one above is `^`.
+fn texts(doc: &Document) -> Vec<String> {
+    let row = |row: &Vec<Cell>| {
+        let cells = row.iter().map(|c| {
+            let text = if c.continuation { "^".into() } else { text(c) };
+            text + &"+".repeat(c.span - 1)
+        });
+        cells.collect::<Vec<_>>().join("|")
+    };
+    rows(doc).iter().map(row).collect()
+}
+/// All that is seen of the cells.
+fn look(doc: &Document) -> Vec<String> {
+    let mut out = vec![];
+    for (i, row) in rows(doc).iter().enumerate() {
+        for c in row {
+            let p = &c.paragraphs[0];
+            let bold = p.runs.first().map_or(p.format.bold, |r| r.format.bold);
+            let color = p.runs.first().map_or(p.format.color, |r| r.format.color);
+            out.push(format!(
+                "{i}:{} {:?} span {} rows {} {} {} fill {:?} {:?} width {:?} of {:?} bold {bold} {color:?} align {} style {}",
+                c.column,
+                text(c),
+                c.span,
+                c.rows,
+                c.continuation,
+                c.continues,
+                c.fill,
+                c.sides,
+                c.width.map(|w| (w * 2.).round() / 2.),
+                c.table_width.map(f32::round),
+                p.format.align,
+                p.format.style_id,
+            ))
+        }
+    }
+    out
+}
+/// Save, see that the file says what is on the page, and keep it for the check
+/// with the Open XML SDK in CI.
+fn saved(edit: &EditSession, name: &str) -> (EditSession, String) {
+    let bytes = write_docx(edit.document()).unwrap_or_else(|e| panic!("{name}: {e}"));
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES").filter(|_| !name.is_empty()) {
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = std::path::Path::new(&folder).join(format!("tables-{name}.docx"));
+        std::fs::write(file, &bytes).unwrap();
+    }
+    let again = EditSession::open(&bytes).unwrap();
+    let xml = main_xml(&bytes);
+    let (here, there) = (look(edit.document()), look(again.document()));
+    for (here, there) in here.iter().zip(&there) {
+        assert_eq!(here, there, "{name}\n{xml}")
+    }
+    assert_eq!(here.len(), there.len(), "{name}");
+    (again, xml)
+}
+
+#[test]
+fn a_row_is_added_above_and_below() {
+    let mut edit = open(&styled());
+    assert_eq!(edit.insert_rows(0, 1, 2, true).unwrap(), 2);
+    assert_eq!(edit.insert_rows(0, 0, 1, false).unwrap(), 0);
+    let after = ["||", "a1|b1|c1", "a2|b2|c2", "||", "||", "a3|b3|c3"];
+    assert_eq!(texts(edit.document()), after);
+    // The bands go on, and the new first row is the dark bold one.
+    let fills: Vec<_> = rows(edit.document()).iter().map(|r| r[1].fill).collect();
+    let (dark, band) = (Some([0x22, 0x44, 0x66]), Some([0xDD, 0xEE, 0xFF]));
+    assert_eq!(fills, [dark, band, None, band, None, band]);
+    let bold = |r: usize| rows(edit.document())[r][1].paragraphs[0].format.bold;
+    assert_eq!([bold(0), bold(1), bold(3)], [true, false, false]);
+    let (_, xml) = saved(&edit, "rows");
+    // The first rows are repeated on each page, and only those.
+    assert_eq!(xml.matches("<w:tblHeader/>").count(), 2);
+    // Each step is one undo.
+    assert!(edit.undo());
+    assert!(edit.undo());
+    assert!(!edit.undo());
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&styled()));
+    assert!(edit.redo() && edit.redo());
+    assert_eq!(texts(edit.document()), after);
+}
+
+#[test]
+fn a_row_under_the_first_one_looks_like_the_others() {
+    let mut edit = open(&styled());
+    edit.insert_rows(0, 0, 1, true).unwrap();
+    edit.set_cell_text(0, 1, 1, "new").unwrap();
+    let new = &rows(edit.document())[1][1].paragraphs[0];
+    assert!(!new.format.bold && !new.runs[0].format.bold);
+    assert_eq!(new.runs[0].format.color, None);
+    let (_, xml) = saved(&edit, "under-the-first");
+    assert_eq!(xml.matches("<w:tblHeader/>").count(), 1);
+    assert_eq!(xml.matches("<w:cantSplit/>").count(), 2);
+    // Nothing is said of the text that its place in the table says already.
+    assert!(!xml.contains("<w:b"), "{xml}");
+}
+
+#[test]
+fn text_that_only_moves_keeps_its_markup() {
+    let body = styled().replace(
+        "<w:p><w:r><w:t>a1",
+        "<w:p><w:pPr><w:mirrorIndents/><w:jc w:val=\"center\"/></w:pPr><w:r><w:rPr><w:w w:val=\"90\"/></w:rPr><w:t>a1",
+    );
+    let mut edit = open(&body);
+    edit.move_rows(0, 0..1, 3).unwrap();
+    assert_eq!(texts(edit.document()), ["a2|b2|c2", "a3|b3|c3", "a1|b1|c1"]);
+    let moved = &rows(edit.document())[2][1].paragraphs[0].runs[0];
+    assert!(!moved.format.bold);
+    let (_, xml) = saved(&edit, "moved-first");
+    let whole = main_xml(&file(&body));
+    let row = &whole[whole.find("<w:tr>").unwrap()..whole.find("</w:tr>").unwrap() + 7];
+    assert!(xml.contains(row), "{xml}");
+    // And back is as it was.
+    edit.move_rows(0, 2..3, 0).unwrap();
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&body));
+}
+
+#[test]
+fn a_column_is_added_and_the_table_stays_on_the_page() {
+    let mut edit = open(&styled());
+    assert_eq!(edit.insert_columns(0, 0, 1, false).unwrap(), 0);
+    assert_eq!(edit.insert_columns(0, 3, 1, true).unwrap(), 4);
+    assert_eq!(
+        texts(edit.document()),
+        ["|a1|b1|c1|", "|a2|b2|c2|", "|a3|b3|c3|"]
+    );
+    // The text has 468 points of the page, and five columns want 500.
+    let all: f32 = rows(edit.document())[0]
+        .iter()
+        .filter_map(|c| c.width)
+        .sum();
+    assert!((all - 468.).abs() < 0.5, "{all}");
+    let (_, xml) = saved(&edit, "columns");
+    assert_eq!(xml.matches("<w:gridCol ").count(), 5);
+    // The first column is the bold one now.
+    let bold = |c: usize| {
+        let p = &rows(edit.document())[1][c].paragraphs[0];
+        p.runs.first().map_or(p.format.bold, |r| r.format.bold)
+    };
+    assert_eq!([bold(0), bold(1)], [true, false]);
+}
+
+#[test]
+fn rows_and_columns_are_deleted() {
+    let mut edit = open(&styled());
+    assert!(edit.delete_rows(0, 1..2).unwrap());
+    assert!(edit.delete_columns(0, 0..2).unwrap());
+    assert_eq!(texts(edit.document()), ["c1", "c3"]);
+    let (_, xml) = saved(&edit, "deleted");
+    assert!(!xml.contains("a1") && !xml.contains("b2"));
+    assert_eq!(xml.matches("<w:gridCol ").count(), 1);
+    assert!(
+        xml.contains("<w:tblW w:w=\"2000\" w:type=\"dxa\"/>"),
+        "{xml}"
+    );
+    // The last row takes the table with it.
+    assert!(!edit.delete_rows(0, 0..2).unwrap());
+    let blocks = &edit.document().blocks;
+    assert!(matches!(&blocks[..], [Block::Paragraph(_)]));
+    assert!(!main_xml(&write_docx(edit.document()).unwrap()).contains("w:tbl"));
+    assert!(edit.undo());
+    assert_eq!(texts(edit.document()), ["c1", "c3"]);
+}
+
+#[test]
+fn a_table_alone_leaves_a_paragraph() {
+    let mut edit = EditSession::new_blank(true);
+    let table = edit.insert_table(0, 2, 2).unwrap();
+    edit.delete_table(table).unwrap();
+    assert_eq!(edit.document().blocks.len(), 1);
+    edit.insert_table(0, 1, 1).unwrap();
+    let mut doc = edit.document().clone();
+    doc.blocks.remove(0);
+    let mut edit = EditSession::from_document(doc);
+    assert!(!edit.delete_columns(0, 0..1).unwrap());
+    assert!(matches!(
+        &edit.document().blocks[..],
+        [Block::Paragraph(p)] if p.format.bidi == Some(true)
+    ));
+}
+
+#[test]
+fn merged_cells_stay_whole_when_rows_come_and_go() {
+    let mut edit = open(&merged(""));
+    let start = ["wide+|tall", "a2|b2|^", "a3|b3|c3", "b4|c4"];
+    assert_eq!(texts(edit.document()), start);
+    // Between two rows a cell is merged across, it gets taller.
+    edit.insert_rows(0, 0, 1, true).unwrap();
+    let grown = ["wide+|tall", "+|^", "a2|b2|^", "a3|b3|c3", "b4|c4"];
+    assert_eq!(texts(edit.document()), grown);
+    assert_eq!(rows(edit.document())[0][1].rows, 3);
+    saved(&edit, "merged-rows");
+    // Without its first row it stands in the next, with its text and color.
+    edit.delete_rows(0, 0..2).unwrap();
+    assert_eq!(texts(edit.document()), ["a2|b2|tall", "a3|b3|c3", "b4|c4"]);
+    let tall = &rows(edit.document())[0][2];
+    assert_eq!((tall.rows, tall.fill), (1, Some([0xFF, 0xEE, 0xAA])));
+    let (_, xml) = saved(&edit, "merged-first-row-gone");
+    // Its content control is still around the cell beside it.
+    assert!(xml.contains("<w:tag w:val=\"box\"/>") && xml.contains("<w:tag w:val=\"line\"/>"));
+    // A control goes with the last row in it.
+    edit.delete_rows(0, 1..2).unwrap();
+    let (_, xml) = saved(&edit, "control-gone");
+    assert!(!xml.contains("<w:tag w:val=\"line\"/>"));
+    for _ in 0..3 {
+        assert!(edit.undo())
+    }
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&merged("")));
+}
+
+#[test]
+fn merged_cells_stay_whole_when_columns_come_and_go() {
+    let mut edit = open(&merged(""));
+    // Inside a cell of two columns: that one gets wider.
+    edit.insert_columns(0, 0, 1, true).unwrap();
+    let wider = ["wide++|tall", "a2||b2|^", "a3||b3|c3", "b4|c4"];
+    assert_eq!(texts(edit.document()), wider);
+    assert_eq!(rows(edit.document())[3][0].column, 2);
+    let (_, xml) = saved(&edit, "merged-columns");
+    assert!(xml.contains("<w:gridSpan w:val=\"3\"/>"));
+    assert!(xml.contains("<w:gridBefore w:val=\"2\"/>"), "{xml}");
+    edit.delete_columns(0, 0..2).unwrap();
+    let left = ["wide|tall", "b2|^", "b3|c3", "b4|c4"];
+    assert_eq!(texts(edit.document()), left);
+    let (_, xml) = saved(&edit, "merged-columns-gone");
+    assert!(
+        !xml.contains("gridSpan") && !xml.contains("gridBefore"),
+        "{xml}"
+    );
+    // The column of the tall cell takes all of it.
+    edit.delete_columns(0, 1..2).unwrap();
+    let (_, xml) = saved(&edit, "tall-gone");
+    assert!(!xml.contains("vMerge"));
+}
+
+#[test]
+fn rows_that_belong_together_move_together() {
+    let mut edit = open(&merged(""));
+    // The second row alone would tear the tall cell.
+    let rows_of = rows(edit.document());
+    assert_eq!(whole_rows(rows_of, 1..2), 0..2);
+    assert_eq!(whole_columns(rows_of, 1..2), 0..2);
+    assert_eq!(edit.move_rows(0, 1..2, 3).unwrap(), 1..3);
+    let moved = ["a3|b3|c3", "wide+|tall", "a2|b2|^", "b4|c4"];
+    assert_eq!(texts(edit.document()), moved);
+    let (_, xml) = saved(&edit, "merged-moved");
+    assert!(xml.contains("<w:tag w:val=\"line\"/>"));
+    // Not into the middle of them either, but past them.
+    assert_eq!(edit.move_rows(0, 0..1, 2).unwrap(), 2..3);
+    assert_eq!(
+        texts(edit.document()),
+        ["wide+|tall", "a2|b2|^", "a3|b3|c3", "b4|c4"]
+    );
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&merged("")));
+    // A row that starts further in keeps the columns where they are.
+    assert_eq!(edit.move_columns(0, 2..3, 0), Err(UNEVEN));
+    edit.delete_rows(0, 3..4).unwrap();
+    assert_eq!(edit.move_columns(0, 2..3, 1).unwrap(), 0..1);
+    assert_eq!(
+        texts(edit.document()),
+        ["tall|wide+", "^|a2|b2", "c3|a3|b3"]
+    );
+    saved(&edit, "merged-columns-moved");
+}
+
+#[test]
+fn an_arabic_table_keeps_its_sides() {
+    let mut edit = open(&merged("<w:bidiVisual/>"));
+    assert!(rows(edit.document())[0][0].mirrored);
+    edit.insert_columns(0, 2, 1, true).unwrap();
+    edit.insert_rows(0, 2, 1, true).unwrap();
+    edit.delete_columns(0, 0..1).unwrap();
+    assert!(rows(edit.document()).iter().flatten().all(|c| c.mirrored));
+    saved(&edit, "arabic");
+}
+
+#[test]
+fn a_new_row_goes_on_with_the_numbers() {
+    let mut edit = EditSession::new_blank(false);
+    let table = edit.insert_table(0, 2, 2).unwrap();
+    for row in 0..2 {
+        edit.edit_cell(table, (row, 0), |cell| cell.set_list(0, 0, "decimal"))
+            .unwrap();
+    }
+    let first = |edit: &EditSession| -> Vec<String> {
+        let rows = rows(edit.document());
+        rows.iter().map(|r| text(&r[0])).collect()
+    };
+    // The lists of two cells may be one or two: a new row goes on with the one
+    // it is under.
+    let before = first(&edit);
+    edit.insert_rows(table, 1, 1, true).unwrap();
+    let after = first(&edit);
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[..2], before[..]);
+    assert!(!after[2].is_empty() && after[2] != after[1], "{after:?}");
+}
+
+#[test]
+fn cells_are_emptied_and_text_beside_them_stays() {
+    let mut edit = open(&styled());
+    edit.clear_cells(0, &[(1, 0), (1, 1), (2, 1)]).unwrap();
+    assert_eq!(texts(edit.document()), ["a1|b1|c1", "||c2", "a3||c3"]);
+    saved(&edit, "cleared");
+    assert!(edit.undo());
+    assert!(!edit.undo());
+    // Nothing to take out is nothing to undo.
+    edit.insert_rows(0, 0, 1, true).unwrap();
+    edit.clear_cells(0, &[(1, 0), (1, 1)]).unwrap();
+    assert!(edit.undo());
+    assert!(!edit.undo());
+}
+
+#[test]
+fn too_many_are_refused_and_change_nothing() {
+    let mut edit = open(&styled());
+    assert!(edit.insert_columns(0, 0, 61, true).is_err());
+    assert!(edit.insert_columns(0, 3, 1, true).is_err());
+    assert!(edit.insert_rows(0, 0, 501, true).is_err());
+    assert!(edit.insert_rows(0, 3, 1, true).is_err());
+    assert!(edit.insert_rows(1, 0, 1, true).is_err());
+    assert!(edit.delete_rows(0, 2..4).is_err());
+    assert!(edit.delete_columns(0, 1..1).is_err());
+    assert!(!edit.undo());
+    assert_eq!(edit.insert_columns(0, 2, 60, true).unwrap(), 3);
+    assert_eq!(columns(rows(edit.document())), 63);
+    saved(&edit, "widest");
+}
+
+/// Many edits one after the other, on tables of all kinds. The file says what
+/// is on the page after each, and undoing all of them gives the first file.
+#[test]
+fn any_order_of_edits_can_be_saved_and_undone() {
+    let bodies = [
+        styled(),
+        merged(""),
+        merged("<w:bidiVisual/>"),
+        merged("<w:tblStyle w:val=\"Bands\"/>"),
+    ];
+    let mut seed = 7u32;
+    let mut pick = move |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % n.max(1)
+    };
+    for (kind, body) in bodies.iter().enumerate() {
+        for _ in 0..25 {
+            let mut edit = open(body);
+            let mut done = vec![];
+            for _ in 0..8 {
+                let now = rows(edit.document());
+                let (high, wide) = (now.len(), columns(now));
+                let (r, c) = (pick(high), pick(wide));
+                let what = pick(8);
+                done.push((what, r, c));
+                match what {
+                    0 | 1 => drop(edit.insert_rows(0, r, 1 + c % 2, what == 1)),
+                    2 | 3 => drop(edit.insert_columns(0, c, 1 + r % 2, what == 3)),
+                    4 if high > 1 => drop(edit.delete_rows(0, r..r + 1)),
+                    5 if wide > 1 => drop(edit.delete_columns(0, c..c + 1)),
+                    6 => drop(edit.move_rows(0, r..r + 1, pick(high + 1))),
+                    7 => drop(edit.move_columns(0, c..c + 1, pick(wide + 1))),
+                    _ => {
+                        let row = &rows(edit.document())[r];
+                        if let Some(at) = cell_at(row, c).filter(|at| !row[*at].continuation) {
+                            let _ = edit.set_cell_text(0, r, at, "typed");
+                        }
+                    }
+                }
+                let doc = edit.document();
+                let Some(Block::Table(all)) = doc.blocks.first() else {
+                    break;
+                };
+                assert!(all.iter().all(|row| !row.is_empty()), "{kind} {done:?}");
+                saved(&edit, "");
+            }
+            while edit.undo() {}
+            assert_eq!(
+                write_docx(edit.document()).unwrap(),
+                file(body),
+                "{kind} {done:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_new_table_is_edited_and_saved_too() {
+    for rtl in [false, true] {
+        let mut edit = EditSession::new_blank(rtl);
+        edit.insert_text(DocPos::new(0, 0), "x", None, false)
+            .unwrap();
+        let table = edit.insert_table(0, 3, 2).unwrap();
+        edit.set_cell_text(table, 0, 0, "a").unwrap();
+        edit.insert_rows(table, 0, 1, false).unwrap();
+        edit.insert_columns(table, 1, 1, true).unwrap();
+        edit.move_rows(table, 1..2, 4).unwrap();
+        assert_eq!(texts(edit.document()), ["||", "||", "||", "a||"]);
+        let name = if rtl { "new-arabic" } else { "new" };
+        let bytes = write_docx(edit.document()).unwrap();
+        let again = EditSession::open(&bytes).unwrap();
+        assert_eq!(texts(again.document()), texts(edit.document()));
+        // The file that was made is edited as any other.
+        let mut again = again;
+        again.delete_columns(table, 0..1).unwrap();
+        again.insert_rows(table, 3, 1, true).unwrap();
+        saved(&again, name);
+    }
+}

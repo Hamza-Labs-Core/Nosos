@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Saving tables that got or lost rows or columns, or have them in another
+//! order. Rows and cells of the file keep their markup, wherever they go. New
+//! ones get the properties of the one they look like.
+use super::*;
+use crate::table::{columns, widths};
+
+const UNSAFE: &str = "the document uses markup that cannot be edited safely";
+/// The properties of a cell, in the order of the schema.
+const CELL_ORDER: [&str; 18] = [
+    "cnfStyle",
+    "tcW",
+    "gridSpan",
+    "hMerge",
+    "vMerge",
+    "tcBorders",
+    "shd",
+    "noWrap",
+    "tcMar",
+    "textDirection",
+    "tcFitText",
+    "vAlign",
+    "hideMark",
+    "headers",
+    "cellIns",
+    "cellDel",
+    "cellMerge",
+    "tcPrChange",
+];
+/// What belongs to one cell or one row alone: a new one does not get it.
+const OWN: [&str; 11] = [
+    "cnfStyle",
+    "gridSpan",
+    "hMerge",
+    "vMerge",
+    "headers",
+    "cellIns",
+    "cellDel",
+    "cellMerge",
+    "tcPrChange",
+    "ins",
+    "del",
+];
+
+/// A cell of the new table.
+struct Placed<'a> {
+    /// The cell of the file it is, or looks like.
+    node: Node<'a>,
+    own: bool,
+    old: &'a Cell,
+    new: &'a Cell,
+}
+
+/// Which of these numbers can stay where they are when the others move: the
+/// longest part of them that is in order.
+fn in_order(all: &[usize]) -> Vec<bool> {
+    let mut ends: Vec<usize> = vec![];
+    let mut before = vec![usize::MAX; all.len()];
+    for (i, n) in all.iter().enumerate() {
+        let at = ends.partition_point(|e| all[*e] < *n);
+        if at > 0 {
+            before[i] = ends[at - 1]
+        }
+        if at == ends.len() {
+            ends.push(i)
+        } else {
+            ends[at] = i
+        }
+    }
+    let mut out = vec![false; all.len()];
+    let mut at = ends.last().copied().unwrap_or(usize::MAX);
+    while at != usize::MAX {
+        out[at] = true;
+        at = before[at]
+    }
+    out
+}
+
+/// The elements `tag` that belong to `n` itself, not to a table inside it.
+fn own_parts<'a>(n: Node<'a>, tag: &'static str) -> impl Iterator<Item = Node<'a>> {
+    let outer = if tag == "tr" { "tbl" } else { "tr" };
+    let inside = move |x: &Node<'a>| {
+        let mut around = x.ancestors().skip(1).take_while(|a| *a != n);
+        name(*x) == tag && !around.any(|a| name(a) == outer || name(a) == tag)
+    };
+    n.descendants().skip(1).filter(inside)
+}
+
+/// The largest element around `n`, inside `within`, with no other parts like
+/// it but those in `with`.
+fn around<'a>(n: Node<'a>, within: Node<'a>, tag: &'static str, with: &HashSet<usize>) -> Node<'a> {
+    let start = n.range().start;
+    let fits = |a: &Node<'a>| {
+        own_parts(*a, tag).all(|x| x.range().start == start || with.contains(&x.range().start))
+    };
+    let wrappers = n.ancestors().skip(1).take_while(|a| *a != within);
+    wrappers.take_while(fits).last().unwrap_or(n)
+}
+
+/// Whether the parts of fields in these cells, in this order, do not fit.
+fn fields_split<'a>(cells: impl Iterator<Item = Node<'a>>) -> bool {
+    let mut depth = 0i32;
+    for n in cells.flat_map(|c| c.descendants()) {
+        if name(n) == "fldChar" {
+            match attribute(n, "fldCharType") {
+                "begin" => depth += 1,
+                "end" => depth -= 1,
+                _ => (),
+            }
+            if depth < 0 {
+                return true;
+            }
+        }
+    }
+    depth != 0
+}
+
+fn width_xml(tag: &str, points: Option<f32>, part: Option<f32>) -> Option<String> {
+    let (value, kind) = match (part, points) {
+        (Some(part), _) => (part * 5000., "pct"),
+        (None, points) => (points? * 20., "dxa"),
+    };
+    let value = value.round().max(1.);
+    Some(format!("<w:{tag} w:w=\"{value}\" w:type=\"{kind}\"/>"))
+}
+
+/// The text of cells that are in another part of a table now looks like the
+/// style says of that part. So does what was read from the file, for a save to
+/// see only what the user changed.
+pub(super) fn settle_places(read: &mut Document, trace: &mut Trace, doc: &Document) -> Result<()> {
+    fn cells(doc: &Document) -> impl Iterator<Item = &Cell> {
+        let tables = doc.blocks.iter().filter_map(|b| match b {
+            Block::Table(rows) => Some(rows),
+            _ => None,
+        });
+        tables.flatten().flatten()
+    }
+    let own = |c: &&Cell| c.origin.cell != 0 && !c.origin.new_cell;
+    let now: HashMap<u32, &Vec<&'static str>> = cells(doc)
+        .filter(own)
+        .map(|c| (c.origin.cell, &c.origin.text))
+        .collect();
+    let moved = |c: &Cell| {
+        now.get(&c.origin.cell)
+            .filter(|parts| ***parts != c.origin.text)
+            .copied()
+    };
+    if !cells(read).any(|c| moved(c).is_some()) {
+        return Ok(());
+    }
+    let styles = read.styles.clone();
+    let styles = styles.unwrap_or_else(crate::Styles::new_document);
+    styles.open(|open| {
+        for block in &mut read.blocks {
+            let Block::Table(rows) = block else { continue };
+            for cell in rows.iter_mut().flatten() {
+                let Some(parts) = moved(cell) else { continue };
+                let Some(look) = cell.origin.look.clone() else {
+                    continue;
+                };
+                let under = Arc::new(open.under(&look.style, parts)?);
+                for p in cell.paragraphs.iter_mut().filter(|p| p.format.inner == 0) {
+                    open.put_over(p, &under)?;
+                    let at = (p.format.source as usize).wrapping_sub(1);
+                    let Some((range, format)) = trace.paragraphs.get_mut(at) else {
+                        continue;
+                    };
+                    let of = format.clone();
+                    open.over_other(format, &of, &under)?;
+                    let from = trace.leaves.partition_point(|l| l.at < range.start);
+                    let to = trace.leaves.partition_point(|l| l.at < range.end);
+                    let mut runs = HashSet::new();
+                    for leaf in &mut trace.leaves[from..to] {
+                        runs.insert(leaf.format.run);
+                        open.over_other(&mut leaf.format, &of, &under)?
+                    }
+                    for run in runs {
+                        let at = (run as usize).wrapping_sub(1);
+                        if let Some(format) = trace.runs.get_mut(at) {
+                            open.over_other(format, &of, &under)?
+                        }
+                    }
+                }
+                cell.origin.text.clone_from(parts)
+            }
+        }
+        Ok(())
+    })
+}
+
+impl<'a> Saver<'a> {
+    fn part(&self, starts: &[usize], number: u32) -> Result<Node<'a>> {
+        let at = (number as usize).checked_sub(1).and_then(|i| starts.get(i));
+        at.and_then(|at| self.elements.get(at))
+            .copied()
+            .ok_or(UNSAFE)
+    }
+
+    /// Save a table whose rows or cells are not those of the file any more.
+    pub(super) fn table_shape(
+        &mut self,
+        unit: &Unit<'a>,
+        read: &'a Rows,
+        new: &'a Rows,
+    ) -> Result<()> {
+        let trace = self.trace;
+        let table = *self.elements.get(&unit.range.start).ok_or(UNSAFE)?;
+        let olds: HashMap<u32, &'a Cell> =
+            read.iter().flatten().map(|c| (c.origin.cell, c)).collect();
+        let old_rows: HashMap<u32, &'a [Cell]> = read
+            .iter()
+            .filter_map(|row| Some((row.first()?.origin.row, &row[..])))
+            .collect();
+        // Where each cell is from. A cell or a row is itself only once.
+        let mut used = HashSet::new();
+        let mut rows: Vec<(Node<'a>, bool, Vec<Placed<'a>>)> = vec![];
+        for row in new {
+            let origin = &row.first().ok_or(UNSAFE)?.origin;
+            let node = self.part(&trace.rows, origin.row)?;
+            let own = !origin.new_row && used.insert(node.range().start);
+            let mut cells = vec![];
+            for cell in row {
+                let origin = &cell.origin;
+                let node = self.part(&trace.cells, origin.cell)?;
+                cells.push(Placed {
+                    node,
+                    own: !origin.new_cell && used.insert(node.range().start),
+                    old: olds.get(&origin.cell).copied().ok_or(UNSAFE)?,
+                    new: cell,
+                })
+            }
+            rows.push((node, own, cells))
+        }
+        let before = own_parts(table, "tr").flat_map(|row| own_parts(row, "tc"));
+        let after = rows.iter().flat_map(|r| &r.2);
+        let after = after.filter(|c| c.own).map(|c| c.node);
+        if fields_split(after) && !fields_split(before) {
+            return Err("this edit would split a field, such as a table of contents");
+        }
+        self.table_head(table, read, new);
+        for cell in rows.iter().flat_map(|r| &r.2).filter(|c| c.own) {
+            if let Some(text) = self.cell_properties(cell) {
+                let start = cell.node.range().start;
+                let at = match find(cell.node, "tcPr") {
+                    Some(pr) => pr.range(),
+                    None => {
+                        let at = start + element_head(self.slice(cell.node));
+                        at..at
+                    }
+                };
+                self.edits.push((at, text))
+            }
+            self.cell_text(table, cell.old, cell.new)?
+        }
+        // Content controls that lost their text go before their cells move.
+        let inside = |r: &Range<usize>| unit.range.start < r.start && r.end < unit.range.end;
+        let emptied = self.emptied_wrappers();
+        self.edits
+            .extend(emptied.into_iter().filter(|(r, _)| inside(r)));
+
+        let grid = [read, new].map(|rows| columns(rows) as isize);
+        let place = |cells: &[Cell]| -> [isize; 2] {
+            let first = cells.first().map_or(0, |c| c.column);
+            let last = cells.last().map_or(0, |c| c.column + c.span.max(1));
+            [first as isize, last as isize]
+        };
+        let mut seen = HashSet::new();
+        let mut texts: Vec<Option<String>> = vec![];
+        // The cells of each row first: a cell can come from a row that goes.
+        let mut leave = vec![];
+        for (i, (node, own, cells)) in rows.iter().enumerate() {
+            let old = *old_rows.get(&new[i][0].origin.row).ok_or(UNSAFE)?;
+            let (was, now) = (place(old), place(&new[i]));
+            let moves = [now[0] - was[0], (grid[1] - now[1]) - (grid[0] - was[1])];
+            let number = new[i][0].origin.row;
+            let model = find(*node, "trPr");
+            if *own {
+                if moves != [0, 0] {
+                    if let Some(pr) = model {
+                        let text = self.row_properties(pr, moves, |_| true);
+                        self.edits.push((pr.range(), text))
+                    }
+                }
+                let nodes = old.iter().map(|c| self.part(&trace.cells, c.origin.cell));
+                let nodes = nodes.collect::<Result<Vec<_>>>()?;
+                self.cells_in_place(*node, &nodes, cells, &mut leave)?;
+                texts.push(None)
+            } else {
+                // Only the first rows of a table are repeated on each page.
+                let heads = !seen.contains(&number);
+                let mut text = String::from("<w:tr>");
+                if let Some(ex) = find(*node, "tblPrEx") {
+                    let kids = ex.children().filter(|k| k.is_element());
+                    let kids = kids.filter(|k| name(*k) != "tblPrExChange");
+                    let kids: String = kids.map(|k| self.slice(k)).collect();
+                    if !kids.is_empty() {
+                        let raw = self.slice(ex);
+                        let _ = write!(text, "{}{kids}{}", start_tag(raw), end_tag(raw));
+                    }
+                }
+                if let Some(pr) = model {
+                    text += &self.row_properties(pr, moves, |tag| {
+                        !OWN.contains(&tag) && tag != "trPrChange" && (heads || tag != "tblHeader")
+                    })
+                }
+                for cell in cells {
+                    text += &self.cell_out(cell)?
+                }
+                text += "</w:tr>";
+                texts.push(Some(text))
+            }
+            seen.insert(number);
+        }
+        self.edits.append(&mut leave);
+
+        // Then the rows.
+        let own: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].1).collect();
+        let starts: Vec<usize> = own.iter().map(|i| rows[*i].0.range().start).collect();
+        let stays = in_order(&starts);
+        let mut still = HashSet::new();
+        for (at, i) in own.iter().enumerate() {
+            if stays[at] {
+                still.insert(*i);
+            } else {
+                let outer = around(rows[*i].0, table, "tr", &HashSet::new());
+                texts[*i] = Some(self.taken(outer.range()))
+            }
+        }
+        let kept: HashSet<usize> = still.iter().map(|i| rows[*i].0.range().start).collect();
+        // Those that were read: anything else stays as it is.
+        let nodes = read.iter().filter_map(|row| row.first());
+        let nodes = nodes.map(|c| self.part(&trace.rows, c.origin.row));
+        let nodes = nodes.collect::<Result<Vec<_>>>()?;
+        let order = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.0, still.contains(&i), texts[i].take()));
+        self.put(table, "tr", &nodes, &kept, order.collect(), &mut vec![])
+    }
+
+    /// The cells of a row of the file: those that go, come and stay.
+    fn cells_in_place(
+        &mut self,
+        row: Node<'a>,
+        nodes: &[Node<'a>],
+        cells: &[Placed<'a>],
+        leave: &mut Vec<(Range<usize>, String)>,
+    ) -> Result<()> {
+        let here: HashSet<usize> = nodes.iter().map(|n| n.range().start).collect();
+        let start = |c: &Placed<'a>| c.node.range().start;
+        let is_here = |c: &Placed<'a>| c.own && here.contains(&start(c));
+        let own: Vec<usize> = cells.iter().filter(|c| is_here(c)).map(start).collect();
+        let stays = in_order(&own);
+        let kept: HashSet<usize> = own
+            .iter()
+            .zip(stays)
+            .filter(|(_, stays)| *stays)
+            .map(|(start, _)| *start)
+            .collect();
+        if kept.len() == nodes.len() && cells.len() == nodes.len() {
+            return Ok(());
+        }
+        let mut order = vec![];
+        for cell in cells {
+            let stays = is_here(cell) && kept.contains(&start(cell));
+            let text = match stays {
+                true => None,
+                false => Some(self.cell_out(cell)?),
+            };
+            order.push((cell.node, stays, text))
+        }
+        self.put(row, "tc", nodes, &kept, order, leave)
+    }
+
+    /// Write what is new between the parts of `within` that stay, and take
+    /// away the others. Those of `nodes` in `kept` stay. What is taken away is
+    /// told in `leave` first, when something of it is still to be read.
+    fn put(
+        &mut self,
+        within: Node<'a>,
+        tag: &'static str,
+        nodes: &[Node<'a>],
+        kept: &HashSet<usize>,
+        order: Vec<(Node<'a>, bool, Option<String>)>,
+        leave: &mut Vec<(Range<usize>, String)>,
+    ) -> Result<()> {
+        let none = HashSet::new();
+        let first = nodes.iter().find(|n| kept.contains(&n.range().start));
+        let first = first.or(nodes.first()).ok_or(UNSAFE)?;
+        let mut at = around(*first, within, tag, &none).range().start;
+        for (node, stays, text) in order {
+            if stays {
+                at = around(node, within, tag, &none).range().end
+            } else if let Some(text) = text {
+                self.edits.push((at..at, text))
+            }
+        }
+        let goes: HashSet<usize> = nodes
+            .iter()
+            .map(|n| n.range().start)
+            .filter(|n| !kept.contains(n))
+            .collect();
+        for node in nodes.iter().filter(|n| goes.contains(&n.range().start)) {
+            let range = around(*node, within, tag, &goes).range();
+            // After what comes in at the same place.
+            if tag == "tr" {
+                self.edits.push((range, String::new()))
+            } else {
+                leave.push((range, String::new()))
+            }
+        }
+        Ok(())
+    }
+
+    /// The markup of a part of the file with the edits in it, which are done
+    /// then.
+    fn taken(&mut self, range: Range<usize>) -> String {
+        let all = std::mem::take(&mut self.edits);
+        let (inside, rest): (Vec<_>, Vec<_>) = all
+            .into_iter()
+            .partition(|(r, _)| range.start < r.start && r.end < range.end);
+        self.edits = rest;
+        let inside = inside
+            .into_iter()
+            .map(|(r, text)| (r.start - range.start..r.end - range.start, text));
+        splice(&self.raw[range.clone()], outermost(inside.collect()))
+    }
+
+    /// A cell that comes to a row: one of another row or place, or a new one.
+    fn cell_out(&mut self, cell: &Placed<'a>) -> Result<String> {
+        if cell.own {
+            let row = cell.node.ancestors().find(|a| name(*a) == "tr");
+            let outer = around(cell.node, row.ok_or(UNSAFE)?, "tc", &HashSet::new());
+            return Ok(self.taken(outer.range()));
+        }
+        let mut text = String::from("<w:tc>");
+        text += &self.cell_properties(cell).unwrap_or_default();
+        self.in_cell = true;
+        let result = cell
+            .new
+            .paragraphs
+            .iter()
+            .try_for_each(|p| self.new_paragraph(p, &mut text));
+        self.in_cell = false;
+        result?;
+        if cell.new.paragraphs.is_empty() {
+            text += "<w:p/>"
+        }
+        text += "</w:tc>";
+        Ok(text)
+    }
+
+    /// The properties to write for a cell. None when the file has them so.
+    fn cell_properties(&self, cell: &Placed<'a>) -> Option<String> {
+        let (old, new) = (cell.old, cell.new);
+        let source = find(cell.node, "tcPr");
+        let kids = source.into_iter().flat_map(|pr| pr.children());
+        let mut kids: Vec<(&str, String)> = kids
+            .filter(|k| k.is_element() && (cell.own || !OWN.contains(&name(*k))))
+            .map(|k| (name(k), self.slice(k).to_owned()))
+            .collect();
+        let mut changed = !cell.own;
+        let mut put = |tag: &'static str, text: Option<String>| {
+            changed = true;
+            let rank = |tag: &str| CELL_ORDER.iter().position(|t| *t == tag);
+            let same = kids.iter().position(|k| k.0 == tag);
+            match (same, text) {
+                (Some(i), Some(text)) => kids[i].1 = text,
+                (Some(i), None) => {
+                    kids.remove(i);
+                }
+                (None, Some(text)) => {
+                    let at = kids.iter().position(|k| rank(k.0) > rank(tag));
+                    kids.insert(at.unwrap_or(kids.len()), (tag, text))
+                }
+                (None, None) => (),
+            }
+        };
+        if (old.width, old.relative_width) != (new.width, new.relative_width) {
+            if let Some(text) = width_xml("tcW", new.width, new.relative_width) {
+                put("tcW", Some(text))
+            }
+        }
+        let has = |tag: &str| source.filter(|_| cell.own).and_then(|pr| find(pr, tag));
+        let span = has("gridSpan").map_or("", |n| attribute(n, "val"));
+        let span = span.parse::<usize>().unwrap_or(1).max(1);
+        if span != new.span.max(1) {
+            let text = format!("<w:gridSpan w:val=\"{}\"/>", new.span);
+            put("gridSpan", Some(text).filter(|_| new.span > 1))
+        }
+        let merge = has("vMerge").map(|n| attribute(n, "val") == "restart");
+        let wanted = match (new.continuation, new.rows > 1) {
+            (true, _) => Some(false),
+            (_, true) => Some(true),
+            // The first of cells that only it is left of.
+            _ => merge.filter(|first| *first),
+        };
+        if merge != wanted {
+            put(
+                "vMerge",
+                wanted.map(|first| {
+                    match first {
+                        true => "<w:vMerge w:val=\"restart\"/>",
+                        false => "<w:vMerge/>",
+                    }
+                    .to_owned()
+                }),
+            )
+        }
+        if !changed {
+            return None;
+        }
+        let kids: String = kids.into_iter().map(|k| k.1).collect();
+        Some(match source {
+            Some(pr) => {
+                let raw = self.slice(pr);
+                format!("{}{kids}{}", start_tag(raw), end_tag(raw))
+            }
+            None if kids.is_empty() => String::new(),
+            None => format!("<w:tcPr>{kids}</w:tcPr>"),
+        })
+    }
+
+    /// The properties of a row, for how many more columns it leaves out before
+    /// its first cell and after its last.
+    fn row_properties(
+        &self,
+        pr: Node<'a>,
+        more: [isize; 2],
+        keep: impl Fn(&str) -> bool,
+    ) -> String {
+        let mut kids = String::new();
+        for kid in pr.children().filter(|k| k.is_element()) {
+            let tag = name(kid);
+            let side = match tag {
+                "gridBefore" | "wBefore" => 0,
+                "gridAfter" | "wAfter" => 1,
+                _ => {
+                    if keep(tag) {
+                        kids += self.slice(kid)
+                    }
+                    continue;
+                }
+            };
+            if more[side] == 0 {
+                kids += self.slice(kid)
+            } else if tag.starts_with("grid") {
+                // The width of what is left out follows from the columns.
+                let count = attribute(kid, "val").parse::<isize>().unwrap_or(0) + more[side];
+                if count > 0 {
+                    let _ = write!(kids, "<w:{tag} w:val=\"{count}\"/>");
+                }
+            }
+        }
+        if kids.is_empty() {
+            return kids;
+        }
+        let raw = self.slice(pr);
+        format!("{}{kids}{}", start_tag(raw), end_tag(raw))
+    }
+
+    /// The width of the table and its columns.
+    fn table_head(&mut self, table: Node<'a>, read: &Rows, new: &Rows) {
+        let head = find(table, "tblPr");
+        let width = |rows: &Rows| rows.iter().flatten().next().and_then(|c| c.table_width);
+        if let Some(now) = width(new).filter(|now| Some(*now) != width(read)) {
+            let own = head.and_then(|h| find(h, "tblW"));
+            if let Some((own, text)) = own.zip(width_xml("tblW", Some(now), None)) {
+                self.edits.push((own.range(), text))
+            }
+        }
+        let (was, now) = (widths(read, |c| c.width), widths(new, |c| c.width));
+        if was == now {
+            return;
+        }
+        let grid = find(table, "tblGrid");
+        let columns = grid.into_iter().flat_map(|g| g.children());
+        let columns = columns.filter(|g| name(*g) == "gridCol");
+        // Columns no row reaches.
+        let rest: String = columns.skip(was.len()).map(|c| self.slice(c)).collect();
+        let mut text = String::from("<w:tblGrid>");
+        for width in now {
+            match width {
+                Some(w) => {
+                    let _ = write!(text, "<w:gridCol w:w=\"{}\"/>", (w * 20.).round().max(1.));
+                }
+                None => text += "<w:gridCol/>",
+            }
+        }
+        text += &rest;
+        text += "</w:tblGrid>";
+        let at = match (grid, head) {
+            (Some(grid), _) => grid.range(),
+            (None, Some(head)) => head.range().end..head.range().end,
+            (None, None) => {
+                let at = table.range().start + element_head(self.slice(table));
+                at..at
+            }
+        };
+        self.edits.push((at, text))
+    }
+}

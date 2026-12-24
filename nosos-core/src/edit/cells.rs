@@ -27,6 +27,19 @@ fn same_runs(a: &[Run], b: &[Run]) -> bool {
 }
 
 impl EditSession {
+    /// The paragraphs of a cell as a document.
+    pub(super) fn inside(&self, paragraphs: &[Paragraph]) -> EditSession {
+        let paragraphs = paragraphs.iter().cloned();
+        EditSession::from_document(Document {
+            blocks: paragraphs.map(|p| Block::Paragraph(Box::new(p))).collect(),
+            lists: self.doc.lists.clone(),
+            styles: self.doc.styles.clone(),
+            has_revisions: self.doc.has_revisions,
+            directed_runs: self.doc.directed_runs,
+            ..Default::default()
+        })
+    }
+
     /// Edit the paragraphs of a cell as if they were all of a document, so what
     /// works on the page works in a cell too. One step to undo.
     pub fn edit_cell<T>(
@@ -43,15 +56,7 @@ impl EditSession {
         let cell = cell.ok_or("table cell out of bounds")?;
         let list = |p: &Paragraph| p.format.list.clone();
         let mut lists: Vec<_> = cell.paragraphs.iter().map(list).collect();
-        let paragraphs = cell.paragraphs.iter().cloned();
-        let mut inside = EditSession::from_document(Document {
-            blocks: paragraphs.map(|p| Block::Paragraph(Box::new(p))).collect(),
-            lists: self.doc.lists.clone(),
-            styles: self.doc.styles.clone(),
-            has_revisions: self.doc.has_revisions,
-            directed_runs: self.doc.directed_runs,
-            ..Default::default()
-        });
+        let mut inside = self.inside(&cell.paragraphs);
         let out = edit(&mut inside)?;
         if inside.revision == 0 {
             return Ok(out);

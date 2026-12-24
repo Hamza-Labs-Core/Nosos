@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The rows and columns of a table: how its cells look by their place in it,
+//! and what adding, deleting and moving rows and columns does to them.
+use crate::{theme::Look, Border, Cell, Color};
+use std::{collections::HashMap, ops::Range, sync::Arc};
+
+pub(crate) type Rows = Vec<Vec<Cell>>;
+
+/// The borders of a table or a cell: top, right, bottom, left, and those
+/// between rows and between columns. Nothing said, no border, or its line.
+pub(crate) type Sides = [Option<Option<Border>>; 6];
+
+/// What a part of a table's style says of its cells.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Dress {
+    pub shade: Option<Option<Color>>,
+    pub sides: Sides,
+}
+impl Dress {
+    /// What `self` says, and `base` where it says nothing.
+    pub fn over(self, base: Self) -> Self {
+        Self {
+            shade: self.shade.or(base.shade),
+            sides: std::array::from_fn(|i| self.sides[i].or(base.sides[i])),
+        }
+    }
+}
+
+/// The parts of a table that a style can treat specially.
+pub(crate) const PARTS: [&str; 12] = [
+    "band1Horz",
+    "band2Horz",
+    "band1Vert",
+    "band2Vert",
+    "firstCol",
+    "lastCol",
+    "firstRow",
+    "lastRow",
+    "nwCell",
+    "neCell",
+    "swCell",
+    "seCell",
+];
+
+/// What the file says of a whole table, for telling how a cell looks at any
+/// place in it.
+#[derive(Clone, Debug)]
+pub struct TableLook {
+    pub(crate) word: bool,
+    pub(crate) look: Look,
+    /// The id of its style.
+    pub(crate) style: Arc<str>,
+    pub(crate) borders: Sides,
+    /// The shading behind all cells.
+    pub(crate) ground: Option<Color>,
+    /// What the style says of every cell.
+    pub(crate) whole: Dress,
+    /// What it says of its parts, and whether that is of their text too.
+    pub(crate) special: Vec<(&'static str, Dress, bool)>,
+}
+impl TableLook {
+    /// The parts of the table that say something of the text in a cell, the
+    /// strongest last. `at` is the row and the column, `of` how many there are.
+    pub(crate) fn text(&self, at: [usize; 2], of: [usize; 2]) -> Vec<&'static str> {
+        if self.special.iter().all(|s| !s.2) {
+            return vec![];
+        }
+        let parts = self.look.parts(at, of).into_iter().map(|(name, _)| name);
+        parts
+            .filter(|name| self.special.iter().any(|s| s.0 == *name && s.2))
+            .collect()
+    }
+}
+
+/// What the file says of one cell itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CellDress {
+    pub fill: Option<Option<Color>>,
+    pub sides: [Option<Option<Border>>; 4],
+    /// The line where nothing else says one.
+    pub plain: Option<Border>,
+}
+
+/// Where a cell came from: the numbers of its row and of itself among those of
+/// the source, from one. Zero is for a table that the source does not have.
+#[derive(Clone, Debug, Default)]
+pub struct CellOrigin {
+    pub(crate) look: Option<Arc<TableLook>>,
+    pub(crate) dress: CellDress,
+    /// The parts of the table whose word on the text its text has.
+    pub(crate) text: Vec<&'static str>,
+    pub(crate) row: u32,
+    pub(crate) cell: u32,
+    /// The row is a new one that looks like that of the source.
+    pub(crate) new_row: bool,
+    /// The same of the cell.
+    pub(crate) new_cell: bool,
+}
+impl CellOrigin {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        let key = |o: &Self| (o.row, o.cell, o.new_row, o.new_cell);
+        key(self) == key(other)
+    }
+}
+
+/// Tell how each cell looks: what it says itself, what the parts of the table
+/// it is in say, and what the whole table says.
+pub(crate) fn resolve(rows: &mut [Vec<Cell>]) {
+    let Some(table) = rows.iter().flatten().find_map(|c| c.origin.look.clone()) else {
+        // A table made here says all of it in its cells.
+        return;
+    };
+    let count = rows.len();
+    let borders = table.borders;
+    let mut inside: Vec<Vec<[Option<Border>; 2]>> = Vec::with_capacity(count);
+    // Whether each side comes from the cell itself, or from its part of
+    // the table: such a border goes before one of the whole table.
+    let mut own: Vec<Vec<[bool; 4]>> = Vec::with_capacity(count);
+    // The first cell of the merged ones in each column.
+    let mut roots: HashMap<usize, (usize, usize)> = HashMap::new();
+    for i in 0..count {
+        let cells = rows[i].len();
+        let (mut inner, mut owned) = (Vec::with_capacity(cells), Vec::with_capacity(cells));
+        for j in 0..cells {
+            // The borders and shading of the parts of the table this cell
+            // is in, from the weakest to the strongest.
+            let mut styled: Vec<(Dress, [bool; 4])> = vec![];
+            let parts = match table.style.is_empty() {
+                true => vec![],
+                false => table.look.parts([i, j], [count, cells]),
+            };
+            for (name, sides) in parts {
+                if name.is_empty() {
+                    // Its shading is the ground of the table.
+                    let whole = Dress {
+                        shade: None,
+                        ..table.whole
+                    };
+                    styled.push((whole, sides))
+                } else if let Some(part) = table.special.iter().find(|s| s.0 == name) {
+                    styled.push((part.1, sides))
+                }
+            }
+            let cell = &rows[i][j];
+            let (says, column) = (cell.origin.dress, cell.column);
+            let shade = says.fill;
+            let mut fill = shade
+                .or_else(|| styled.iter().rev().find_map(|(part, _)| part.shade))
+                .unwrap_or(table.ground);
+            // Of the cell itself, or of its parts of the table. A side in
+            // the middle of a part has that part's inside border.
+            let local: [_; 4] = std::array::from_fn(|i| {
+                says.sides[i].or_else(|| {
+                    styled
+                        .iter()
+                        .rev()
+                        .find_map(|(part, outer)| part.sides[if outer[i] { i } else { 4 + i % 2 }])
+                })
+            });
+            owned.push(local.map(|side| side.flatten().is_some()));
+            let mut sides: [_; 4] = std::array::from_fn(|side| {
+                let of = match side {
+                    0 if i > 0 => 4,
+                    3 if j > 0 => 5,
+                    _ => side,
+                };
+                local[side].or(borders[of]).unwrap_or(says.plain)
+            });
+            let mut edges = [
+                local[1].or(borders[5]).unwrap_or(says.plain),
+                local[2].or(borders[4]).unwrap_or(says.plain),
+            ];
+            if !cell.continuation {
+                roots.insert(column, (i, j));
+            } else if let Some((r, c)) = roots.get(&column).filter(|_| table.word) {
+                // Merged cells are one, with the shade of the first.
+                let root = &rows[*r][*c];
+                fill = root.fill;
+                if local[2].is_none() && root.sides[2].is_some() {
+                    sides[2] = root.sides[2];
+                    edges[1] = root.sides[2]
+                }
+            }
+            inner.push(edges);
+            let cell = &mut rows[i][j];
+            cell.fill = fill;
+            cell.sides = sides
+        }
+        inside.push(inner);
+        own.push(owned)
+    }
+    // Two cells share the line between them. One that says how it looks
+    // goes before one that only has the look of the whole table.
+    for i in 0..count {
+        for j in 0..rows[i].len() {
+            if j + 1 < rows[i].len() {
+                match (own[i][j][1], own[i][j + 1][3]) {
+                    (true, false) => rows[i][j + 1].sides[3] = inside[i][j][0],
+                    (false, true) => inside[i][j][0] = rows[i][j + 1].sides[3],
+                    _ => (),
+                }
+            }
+            let (column, span) = (rows[i][j].column, rows[i][j].span);
+            let Some(below) = rows.get(i + 1).and_then(|next| {
+                let k = next.binary_search_by_key(&column, |c| c.column).ok()?;
+                (next[k].span == span && !next[k].continuation).then_some(k)
+            }) else {
+                continue;
+            };
+            match (own[i][j][2], own[i + 1][below][0]) {
+                (true, false) => rows[i + 1][below].sides[0] = inside[i][j][1],
+                (false, true) => inside[i][j][1] = rows[i + 1][below].sides[0],
+                _ => (),
+            }
+        }
+    }
+    for (i, row) in rows.iter_mut().enumerate() {
+        let cells = row.len();
+        for (j, cell) in row.iter_mut().enumerate() {
+            if j + 1 < cells {
+                cell.sides[1] = inside[i][j][0]
+            }
+            if i + 1 < count {
+                cell.sides[2] = inside[i][j][1]
+            }
+            if cell.mirrored {
+                cell.sides.swap(1, 3)
+            }
+        }
+    }
+}
+
+/// The cells that are in other parts of the table than their text looks like,
+/// by row and place, with those parts.
+pub(crate) fn other_parts(rows: &Rows) -> Vec<(usize, usize, Vec<&'static str>)> {
+    let mut out = vec![];
+    for (i, row) in rows.iter().enumerate() {
+        for (j, cell) in row.iter().enumerate() {
+            let Some(look) = &cell.origin.look else {
+                continue;
+            };
+            let parts = look.text([i, j], [rows.len(), row.len()]);
+            if parts != cell.origin.text {
+                out.push((i, j, parts))
+            }
+        }
+    }
+    out
+}
+
+/// Count again which cells are merged with those under them. What went on from
+/// a cell that is gone stands for itself.
+fn relink(rows: &mut Rows) {
+    let mut roots: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut last: HashMap<usize, (usize, usize)> = HashMap::new();
+    for i in 0..rows.len() {
+        for j in 0..rows[i].len() {
+            let column = rows[i][j].column;
+            rows[i][j].rows = 1;
+            rows[i][j].continues = false;
+            let root = roots.get(&column).filter(|_| rows[i][j].continuation);
+            if let Some(&(r, c)) = root {
+                rows[r][c].rows += 1;
+                if let Some(&(r, c)) = last.get(&column) {
+                    rows[r][c].continues = true
+                }
+            } else {
+                rows[i][j].continuation = false;
+                roots.insert(column, (i, j));
+            }
+            last.insert(column, (i, j));
+        }
+    }
+}
+
+/// The number of columns of the grid that the cells stand in.
+pub fn columns(rows: &[Vec<Cell>]) -> usize {
+    let ends = rows.iter().filter_map(|row| row.last());
+    ends.map(|c| c.column + c.span.max(1)).max().unwrap_or(0)
+}
+
+/// The cell of a row that stands in a column of the grid.
+pub fn cell_at(row: &[Cell], column: usize) -> Option<usize> {
+    let i = row.partition_point(|c| c.column + c.span.max(1) <= column);
+    row.get(i).filter(|c| c.column <= column).map(|_| i)
+}
+
+/// The width of each column of the grid, where the cells tell it.
+pub(crate) fn widths(rows: &[Vec<Cell>], width: fn(&Cell) -> Option<f32>) -> Vec<Option<f32>> {
+    let mut out = vec![None; columns(rows)];
+    // From cells of one column first, then from the wider ones.
+    let mut cells: Vec<&Cell> = rows.iter().flatten().collect();
+    cells.sort_by_key(|c| c.span);
+    for cell in cells {
+        let Some(all) = width(cell) else { continue };
+        let of = cell.column..cell.column + cell.span.max(1);
+        let known: f32 = out[of.clone()].iter().flatten().sum();
+        let open = out[of.clone()].iter().filter(|w| w.is_none()).count();
+        for w in out[of].iter_mut().filter(|w| w.is_none()) {
+            *w = Some(((all - known) / open as f32).max(1.))
+        }
+    }
+    out
+}
+
+/// Whether all rows stand in the same columns from the first to the last.
+fn even(rows: &Rows) -> bool {
+    let all = columns(rows);
+    let end = |c: &Cell| c.column + c.span.max(1);
+    let full = |row: &Vec<Cell>| {
+        row.first().is_some_and(|c| c.column == 0) && row.last().is_some_and(|c| end(c) == all)
+    };
+    rows.iter().all(full)
+}
+
+/// An empty cell that looks like `cell`. It has the first paragraph of that,
+/// for its format alone.
+fn like(cell: &Cell, new_row: bool) -> Cell {
+    let first = cell.paragraphs.first();
+    let mut format = first.map_or_else(Default::default, |p| p.format.clone());
+    // A save writes the style of a paragraph the file does not have, and what
+    // is different from it.
+    format.restyled |= format.source != 0;
+    format.source = 0;
+    format.inner = 0;
+    format.page_break = false;
+    format.break_after = false;
+    format.graphics = None;
+    format.bookmarks = None;
+    Cell {
+        column: cell.column,
+        mirrored: cell.mirrored,
+        sides: cell.sides,
+        relative_width: cell.relative_width,
+        table_width: cell.table_width,
+        table_fraction: cell.table_fraction,
+        continues: false,
+        paragraphs: vec![crate::Paragraph {
+            format,
+            runs: vec![],
+        }],
+        width: cell.width,
+        span: cell.span,
+        rows: 1,
+        fill: cell.fill,
+        border: cell.border,
+        continuation: false,
+        row_height: cell.row_height,
+        table_indent: cell.table_indent,
+        cell_margins: cell.cell_margins,
+        auto_width: cell.auto_width,
+        origin: CellOrigin {
+            new_row: cell.origin.new_row || new_row,
+            new_cell: true,
+            ..cell.origin.clone()
+        },
+    }
+}
+
+/// Rows that belong together: with every row of the cells merged across them.
+pub fn whole_rows(rows: &[Vec<Cell>], range: Range<usize>) -> Range<usize> {
+    let mut out = range.start.min(rows.len())..range.end.min(rows.len());
+    let continued = |i: usize| {
+        rows.get(i)
+            .is_some_and(|r| r.iter().any(|c| c.continuation))
+    };
+    while out.start > 0 && continued(out.start) {
+        out.start -= 1
+    }
+    while out.end > out.start && continued(out.end) {
+        out.end += 1
+    }
+    out
+}
+
+/// Columns that belong together: with every column of the cells across them.
+pub fn whole_columns(rows: &[Vec<Cell>], range: Range<usize>) -> Range<usize> {
+    let all = columns(rows);
+    let mut out = range.start.min(all)..range.end.min(all);
+    loop {
+        let was = out.clone();
+        if !out.is_empty() {
+            for cell in rows.iter().flatten() {
+                let (start, end) = (cell.column, cell.column + cell.span.max(1));
+                if start < out.end && end > out.start {
+                    out = out.start.min(start)..out.end.max(end)
+                }
+            }
+        }
+        if out == was {
+            return out;
+        }
+    }
+}
+
+/// Add `count` empty rows that look like the row `model`, above the row `at`.
+pub(crate) fn insert_rows(rows: &mut Rows, at: usize, count: usize, model: usize) {
+    let Some(from) = rows.get(model) else { return };
+    // A cell merged across this place grows with it.
+    let through = |cell: &Cell| {
+        let under = rows.get(at).filter(|_| at > 0);
+        let same = |c: &&Cell| c.column == cell.column && c.span == cell.span;
+        under.is_some_and(|r| r.iter().find(same).is_some_and(|c| c.continuation))
+    };
+    let row: Vec<Cell> = from
+        .iter()
+        .map(|cell| Cell {
+            continuation: through(cell),
+            ..like(cell, true)
+        })
+        .collect();
+    rows.splice(at..at, std::iter::repeat_n(row, count));
+    settle(rows)
+}
+
+/// Take rows away. A cell that is merged with some below them stays there,
+/// with all that is in it.
+pub(crate) fn delete_rows(rows: &mut Rows, range: Range<usize>) {
+    let below = range.end;
+    if below < rows.len() {
+        let mut stay: Vec<(usize, usize, usize)> = vec![];
+        for (i, row) in rows.iter().enumerate().take(below).skip(range.start) {
+            for (j, cell) in row.iter().enumerate() {
+                if !cell.continuation && i + cell.rows > below {
+                    let next = rows[below].iter();
+                    let found = next
+                        .enumerate()
+                        .find(|(_, c)| c.column == cell.column && c.continuation);
+                    if let Some((k, _)) = found {
+                        stay.push((i, j, k))
+                    }
+                }
+            }
+        }
+        for (i, j, k) in stay {
+            let mut cell = std::mem::take(&mut rows[i][j]);
+            let old = &rows[below][k];
+            cell.row_height = old.row_height;
+            cell.origin.row = old.origin.row;
+            cell.origin.new_row = old.origin.new_row;
+            cell.span = old.span;
+            rows[below][k] = cell
+        }
+    }
+    rows.drain(range);
+    settle(rows)
+}
+
+/// Add `count` empty columns before the column `at` of the grid. They look
+/// like the one after them, or with `after` like the one before them.
+/// `room` is the width the table has on the page.
+pub(crate) fn insert_columns(rows: &mut Rows, at: usize, count: usize, after: bool, room: f32) {
+    let model = if after { at.wrapping_sub(1) } else { at };
+    let fixed = widths(rows, |c| c.width);
+    let relative = widths(rows, |c| c.relative_width);
+    let width = |all: &[Option<f32>]| all.get(model).copied().flatten();
+    let (wide, part) = (width(&fixed), width(&relative));
+    for row in rows.iter_mut() {
+        let Some((start, end)) = row
+            .first()
+            .zip(row.last())
+            .map(|(a, b)| (a.column, b.column + b.span.max(1)))
+        else {
+            continue;
+        };
+        let place = row.partition_point(|c| c.column < at);
+        // Inside a cell that is as wide as several columns, it gets wider.
+        let across = place.checked_sub(1).map(|i| &mut row[i]);
+        if let Some(cell) = across.filter(|c| c.column + c.span.max(1) > at) {
+            cell.span = cell.span.max(1) + count;
+            for (all, more) in [(&mut cell.width, wide), (&mut cell.relative_width, part)] {
+                if let (Some(all), Some(more)) = (all.as_mut(), more) {
+                    *all += more * count as f32
+                }
+            }
+        } else if (start..=end).contains(&at) {
+            let beside = if after && place > 0 || place == row.len() {
+                place - 1
+            } else {
+                place
+            };
+            let cell = Cell {
+                span: 1,
+                width: wide.or(row[beside].width),
+                relative_width: part.or(row[beside].relative_width),
+                ..like(&row[beside], false)
+            };
+            row.splice(place..place, std::iter::repeat_n(cell, count));
+        }
+        // A row that starts further in, or ends before, keeps its cells.
+        let mut column = if start > at { start + count } else { start };
+        for cell in row {
+            cell.column = column;
+            column += cell.span.max(1)
+        }
+    }
+    // The table does not grow over the edge of the page.
+    let sum = |all: &[Option<f32>]| all.iter().flatten().sum::<f32>();
+    let (before, now) = (sum(&fixed), sum(&widths(rows, |c| c.width)));
+    if now > before.max(room) && now > 0. {
+        let by = before.max(room) / now;
+        for cell in rows.iter_mut().flatten() {
+            cell.width = cell.width.map(|w| w * by)
+        }
+    }
+    for cell in rows.iter_mut().flatten() {
+        // A table without widths has all the room there is already.
+        if let Some(all) = cell.table_width.as_mut().filter(|_| before > 0.) {
+            *all = (*all * now / before).min(all.max(room))
+        }
+    }
+    let (before, now) = (sum(&relative), sum(&widths(rows, |c| c.relative_width)));
+    if now > before.max(1.) {
+        for cell in rows.iter_mut().flatten() {
+            cell.relative_width = cell.relative_width.map(|w| w * before.max(1.) / now)
+        }
+    }
+    settle(rows)
+}
+
+/// Take columns of the grid away. A cell across more than these gets narrower.
+pub(crate) fn delete_columns(rows: &mut Rows, range: Range<usize>) {
+    let fixed = widths(rows, |c| c.width);
+    let relative = widths(rows, |c| c.relative_width);
+    let sum = |all: &[Option<f32>]| all.iter().flatten().sum::<f32>();
+    let before = sum(&fixed);
+    let gone = |c: usize| range.contains(&c);
+    for cell in rows.iter_mut().flatten() {
+        let of = cell.column..cell.column + cell.span.max(1);
+        let taken = of.clone().filter(|c| gone(*c)).count();
+        if taken == 0 {
+            // Only its place changes.
+        } else if taken < of.len() {
+            let cut = |all: &[Option<f32>]| -> f32 {
+                of.clone().filter(|c| gone(*c)).filter_map(|c| all[c]).sum()
+            };
+            cell.width = cell.width.map(|w| (w - cut(&fixed)).max(1.));
+            let part = cut(&relative);
+            cell.relative_width = cell.relative_width.map(|w| (w - part).max(0.01))
+        }
+        cell.span = of.len() - taken;
+        cell.column -= (0..cell.column).filter(|c| gone(*c)).count()
+    }
+    for row in rows.iter_mut() {
+        row.retain(|c| c.span > 0)
+    }
+    rows.retain(|row| !row.is_empty());
+    let left: f32 = (0..fixed.len())
+        .filter(|c| !gone(*c))
+        .filter_map(|c| fixed[c])
+        .sum();
+    if before > 0. {
+        for cell in rows.iter_mut().flatten() {
+            cell.table_width = cell.table_width.map(|w| (w * left / before).max(1.))
+        }
+    }
+    settle(rows)
+}
+
+/// Move rows to stand before the row `to`. Both are whole: they cut no cell
+/// that is merged across them.
+pub(crate) fn move_rows(rows: &mut Rows, range: Range<usize>, to: usize) {
+    shift(rows, range, to);
+    settle(rows)
+}
+
+/// The same with columns of the grid.
+pub(crate) fn move_columns(rows: &mut Rows, range: Range<usize>, to: usize) {
+    for row in rows.iter_mut() {
+        let start = row.first().map_or(0, |c| c.column);
+        let from = row.partition_point(|c| c.column < range.start);
+        let end = row.partition_point(|c| c.column < range.end);
+        let place = row.partition_point(|c| c.column < to);
+        shift(row, from..end, place);
+        let mut column = start;
+        for cell in row {
+            cell.column = column;
+            column += cell.span.max(1)
+        }
+    }
+    settle(rows)
+}
+
+fn shift<T>(all: &mut [T], range: Range<usize>, to: usize) {
+    if to >= range.end {
+        all[range.start..to].rotate_left(range.len())
+    } else if to < range.start {
+        all[to..range.end].rotate_right(range.len())
+    }
+}
+
+/// Whether columns can change places: not where rows begin or end at different
+/// columns, as no row can have a hole.
+pub(crate) fn columns_move(rows: &Rows) -> bool {
+    even(rows)
+}
+
+fn settle(rows: &mut Rows) {
+    relink(rows);
+    resolve(rows)
+}
