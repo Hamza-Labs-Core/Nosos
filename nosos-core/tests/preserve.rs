@@ -1071,6 +1071,129 @@ fn a_cell_refuses_what_it_cannot_hold() {
     assert_eq!(next, all.find("Listed").unwrap() + 1);
 }
 
+/// New paragraphs and lists in the cells of a file, also where something else
+/// is in the cell, and all of it back again.
+#[test]
+fn paragraphs_and_lists_in_a_cell_keep_everything_else_in_it() {
+    let bytes = full_cells();
+    for word in [
+        "Wide one", "Wide two", "Tall", "Noted", "Logo ", "Listed", "see ", "Outer", "Inner",
+        "Kept ",
+    ] {
+        for kind in ["split", "lines", "bullet", "decimal"] {
+            let what = format!("{word:?} {kind}");
+            let mut session = open(&bytes);
+            let ((block, cell), all) = in_cell(&session, word);
+            let (r, c, p) = cell.unwrap();
+            let at = DocPos::new(p, all.find(word).unwrap() + 2);
+            session
+                .edit_cell(block, (r, c), |cell| match kind {
+                    "split" => cell.split_paragraph(at).map(drop),
+                    "lines" => cell
+                        .replace_selection(DocRange::collapsed(at), "x\ny\nz", None)
+                        .map(drop),
+                    kind => cell.set_list(p, p, kind),
+                })
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let saved = write_docx(session.document()).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let xml = main_xml(&saved);
+            check_schema(&what, &xml);
+            for kept in IN_CELLS {
+                // Another list, or two halves of the word.
+                let changed = kept.contains("numId") && word == "Listed"
+                    || kept == "Inner" && word == "Inner";
+                assert!(changed || xml.contains(kept), "{what}: {kept} in {xml}")
+            }
+            assert_eq!(open(&saved).full_text(), session.full_text(), "{what}");
+            assert!(session.undo());
+            assert!(!session.can_undo(), "{what}: one step");
+            assert!(write_docx(session.document()).unwrap() == bytes, "{what}");
+        }
+    }
+}
+
+/// Paragraphs of a cell become one, but not those of a table inside it.
+#[test]
+fn paragraphs_of_a_cell_join_unless_a_table_is_between_them() {
+    let bytes = full_cells();
+    for (first, joins) in [("Wide one", true), ("Outer", false), ("Inner", false)] {
+        let mut session = open(&bytes);
+        let (at, _) = in_cell(&session, first);
+        assert_eq!(session.joins_in_cell(at), joins, "{first}");
+        if !joins {
+            continue;
+        }
+        let (block, Some((r, c, p))) = at else {
+            panic!()
+        };
+        session
+            .edit_cell(block, (r, c), |cell| cell.merge_with_previous(p + 1))
+            .unwrap();
+        assert_eq!(text_at(&session, at), "Wide oneWide two");
+        let saved = write_docx(session.document()).unwrap();
+        let xml = main_xml(&saved);
+        check_schema(first, &xml);
+        assert!(xml.contains(r#"<w:gridSpan w:val="2"/>"#));
+        assert_eq!(open(&saved).full_text(), session.full_text());
+    }
+    // Two paragraphs of the inner cell can be one again.
+    let mut session = open(&bytes);
+    let ((block, cell), _) = in_cell(&session, "Inner");
+    let (r, c, p) = cell.unwrap();
+    session
+        .edit_cell(block, (r, c), |cell| {
+            cell.split_paragraph(DocPos::new(p, 2))
+        })
+        .unwrap();
+    let mut again = open(&write_docx(session.document()).unwrap());
+    assert!(again.joins_in_cell((block, cell)));
+    again
+        .edit_cell(block, (r, c), |cell| cell.merge_with_previous(p + 1))
+        .unwrap();
+    let xml = main_xml(&write_docx(again.document()).unwrap());
+    check_schema("inner", &xml);
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+}
+
+/// The numbers of a list go on from the page into the cells and out again.
+#[test]
+fn a_list_is_numbered_through_the_cells() {
+    let item = |text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let table = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+        item("second")
+    );
+    let bytes = package(&(item("first") + &table + &item("last")), &[]);
+    let mut session = open(&bytes);
+    let label = |session: &EditSession, block: usize| {
+        let Block::Paragraph(p) = &session.document().blocks[block] else {
+            panic!()
+        };
+        p.runs[0].text.clone()
+    };
+    let before = label(&session, 2);
+    let ((block, cell), _) = in_cell(&session, "second");
+    let (r, c, p) = cell.unwrap();
+    session
+        .edit_cell(block, (r, c), |cell| {
+            cell.split_paragraph(DocPos::new(p, 99))
+        })
+        .unwrap();
+    let after = label(&session, 2);
+    assert_ne!(after, before);
+    let again = open(&write_docx(session.document()).unwrap());
+    assert_eq!(label(&again, 2), after);
+    assert_eq!(again.full_text(), session.full_text());
+    session.undo();
+    assert_eq!(label(&session, 2), before);
+    session.redo();
+    assert_eq!(label(&session, 2), after);
+}
+
 /// A small generator with a fixed seed, so a failure can be repeated.
 struct Random(u64);
 impl Random {

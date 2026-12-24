@@ -2226,7 +2226,11 @@ impl<'a> Reader<'a> {
                             .take_while(|a| *a != c)
                             .any(|a| matches!(tag(a), "p" | "h"))
                 }) {
-                    cell.paragraphs.push(self.paragraph(p)?)
+                    let mut para = self.paragraph(p)?;
+                    let mut around = p.ancestors().skip(1).take_while(|a| *a != c);
+                    let inner = around.find(|a| tag(*a) == tag(c));
+                    para.format.inner = inner.map_or(0, |a| a.id().get());
+                    cell.paragraphs.push(para)
                 }
                 row.push(cell);
                 col += span;

@@ -9,7 +9,8 @@ use std::sync::Arc;
 
 mod cells;
 mod links;
-pub use cells::NO_LIST_IN_CELL;
+mod lists;
+pub use lists::list_kind;
 mod signs;
 pub use signs::signs_in;
 mod pages;
@@ -845,7 +846,7 @@ impl EditSession {
     }
 
     /// Make one step of the last two.
-    fn join_steps(&mut self) {
+    pub fn join_steps(&mut self) {
         // Neither was too large to keep, or there is nothing to join.
         if self.undo_stack.len() < 2 {
             return;
@@ -1112,7 +1113,8 @@ impl EditSession {
             return Ok(start);
         }
 
-        let (replacement_blocks, pos) = if breaks == 0 {
+        let mut listed = None;
+        let (replacement_blocks, mut pos) = if breaks == 0 {
             if start
                 .offset
                 .saturating_add(text.len())
@@ -1367,6 +1369,9 @@ impl EditSession {
                 None => authored(next_para_fmt.clone(), &next_para_fmt),
             };
 
+            // Each line pasted into a list is an item of it, as with Enter.
+            let mark = first_runs.iter().find(|r| r.format.generated_marker);
+            let mark = mark.cloned();
             let mut head_runs = first_runs;
             if !first.is_empty() {
                 head_runs.push(Run {
@@ -1412,6 +1417,15 @@ impl EditSession {
                 format: end_para_fmt,
                 runs: coalesce_runs(end_runs),
             })));
+            if let Some(mark) = mark {
+                for block in &mut new_blocks[1..] {
+                    if let Block::Paragraph(para) = block {
+                        shift_graphics(para, 0, mark.text.len());
+                        para.runs.insert(0, mark.clone());
+                        listed = Some(para.format.list.clone())
+                    }
+                }
+            }
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
 
@@ -1444,6 +1458,16 @@ impl EditSession {
             .saturating_sub(old_range_words)
             .saturating_add(new_range_words);
         self.last_typing_pos = None;
+        let mut markers = Vec::new();
+        if let Some(list) = listed {
+            let new = start.block..start.block + new_len;
+            markers = relabel_list_markers(self.doc_mut(), &[list], new);
+            if let Some(Block::Paragraph(para)) = self.doc.blocks.get(pos.block) {
+                pos.offset += marker_len(para)
+            }
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
         self.record_change(
             UndoPayload::Blocks {
                 start: start.block,
@@ -1452,7 +1476,7 @@ impl EditSession {
                 old_sections,
                 old_text_bytes,
                 old_word_count,
-                markers: Vec::new(),
+                markers,
             },
             true,
         );
@@ -1842,7 +1866,8 @@ impl EditSession {
         let Block::Paragraph(ref mut prev) = self.doc_mut().blocks[block - 1] else {
             return Err("previous block is not a paragraph");
         };
-        let join_offset: usize = prev.runs.iter().map(|r| r.text.len()).sum();
+        // Without the number: the item can have another one after this.
+        let mut join_offset = paragraph_text_bytes(prev) - marker_len(prev);
         // The joined paragraph's marker goes with it: its text is the item's now.
         let lists = [prev.format.list.clone(), removed.format.list.clone()];
         if let Some(extra) = removed.format.graphics.as_deref() {
@@ -1868,6 +1893,9 @@ impl EditSession {
         prev.runs = coalesce_runs(std::mem::take(&mut prev.runs));
         // Items after it count one fewer.
         let markers = relabel_list_markers(self.doc_mut(), &lists, block - 1..block);
+        if let Block::Paragraph(prev) = &self.doc.blocks[block - 1] {
+            join_offset += marker_len(prev)
+        }
         let new_bytes = block_text_bytes(&self.doc.blocks[block - 1]);
         let new_words = block_word_count(&self.doc.blocks[block - 1]);
         self.text_bytes = self

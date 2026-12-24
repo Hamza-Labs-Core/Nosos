@@ -190,6 +190,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         "this edit would split a field, such as a table of contents",
         ErrorKind::Other,
     ),
+    ("select text without crossing a table", ErrorKind::Other),
     ("use one line per cell", ErrorKind::Other),
 ];
 
