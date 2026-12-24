@@ -2959,8 +2959,9 @@ impl EditorController {
     /// Change the selected text, or the text typed next, and its paragraphs.
     fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
         let range = self.cursor.range;
-        // A style says how the text of a new paragraph looks.
-        if para.heading.is_some() && self.text().is_ok_and(|text| text.is_empty()) {
+        // A style says how the text of a new paragraph looks, also in an item.
+        let marker = self.marker_at(range.focus.block, self.cursor.cell);
+        if para.heading.is_some() && self.text().is_ok_and(|text| text.len() == marker) {
             self.typing = None
         }
         if let Some(cell) = self

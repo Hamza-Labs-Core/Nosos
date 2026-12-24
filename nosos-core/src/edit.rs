@@ -1021,7 +1021,7 @@ impl EditSession {
         };
         let first_text = !mark::has_text(&para.runs);
         let end_offset = insert_into_paragraph(para, clamped.offset, text, format);
-        if first_text {
+        if first_text && mark::has_text(&para.runs) {
             mark::dress(para, lists, None)
         }
         let new_block_bytes = block_text_bytes(&self.doc.blocks[clamped.block]);
@@ -2271,9 +2271,17 @@ impl EditSession {
             lists.extend(patch.list.clone());
         }
 
-        for block in &mut self.doc_mut().blocks[lo..=hi] {
+        let Document {
+            blocks,
+            lists: styles,
+            ..
+        } = self.doc_mut();
+        for block in &mut blocks[lo..=hi] {
             if let Block::Paragraph(ref mut para) = block {
                 patch.apply_to(&mut para.format);
+                if patch.heading.is_some() {
+                    mark::plain(para, styles)
+                }
                 if let Some(ref list) = patch.list {
                     // Authored list styles get a live marker from the editor. An old
                     // generated marker would otherwise show the imported style instead.
@@ -3209,12 +3217,25 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         let linked = |r: &Run| r.format.link.is_some() && !r.format.generated_marker;
         if let Some(mark) = &paragraph.mark {
             if !left.iter().chain(right).any(linked) {
-                mark.apply_to(&mut f)
+                let mut look = (**mark).clone();
+                // A mark in a font of signs says nothing about letters.
+                for font in &mut look.fonts {
+                    font.take_if(|name| SymbolFont::named(name).is_some());
+                }
+                look.apply_to(&mut f)
             }
         }
         return f;
     };
-    let f = near.format.clone();
+    let mut f = near.format.clone();
+    if f.change == Some(crate::Change::Insertion) {
+        // The look the reader gives inserted text is not that of the text.
+        // Whether it had a line of its own under it is not known.
+        if f.color == Some([0, 115, 78]) {
+            f.color = paragraph.color
+        }
+        f.underline = paragraph.underline
+    }
     Format {
         font: f.font,
         western_font: f.western_font,
@@ -3238,6 +3259,8 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         rtl: f.rtl,
         letter_spacing: f.letter_spacing,
         proofing: f.proofing,
+        highlight: f.highlight,
+        shade: f.shade,
         ..paragraph.clone()
     }
 }

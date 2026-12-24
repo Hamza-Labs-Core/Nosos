@@ -183,14 +183,19 @@ pub(crate) fn dress(
         return;
     };
     let mut look = para.format.mark.as_deref().cloned().unwrap_or_default();
+    let level = lists.get(&para.format.list);
+    let level = level.map(|l: &ListStyle| &l.levels[para.format.level.min(8)]);
     {
         let own = [&para.runs[at].format];
         let mut all: Vec<&Format> = texts(&para.runs).collect();
-        if all.is_empty() {
+        // Without text, only what was changed on the mark itself counts, and
+        // not what the level of its list says.
+        let on_mark = all.is_empty();
+        if on_mark {
             all.extend(own)
         }
         let base = &para.format;
-        let now = mark_format(base, None);
+        let now = mark_format(base, level.filter(|_| on_mark));
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
             ($part:expr, $field:ident, $value:expr) => {{
@@ -218,7 +223,10 @@ pub(crate) fn dress(
         if changes(|p| p.font.is_some() || p.cs_font.is_some()) {
             for (i, own) in look.fonts.iter_mut().enumerate() {
                 let first = fonts(all[0])[i];
-                if all.iter().all(|f| fonts(f)[i] == first) {
+                // Signs stay in their font, whatever the text is in.
+                let signs = own.as_ref().is_some_and(|f| SymbolFont::named(f).is_some());
+                let same = signs || first == fonts(&now)[i];
+                if !same && all.iter().all(|f| fonts(f)[i] == first) {
                     let other = !first.is_empty() && first != fonts(base)[i];
                     *own = other.then(|| first.clone())
                 }
@@ -229,7 +237,20 @@ pub(crate) fn dress(
         para.format.para_mark_size = look.size
     }
     para.format.mark = look.kept();
+    para.runs[at].format = mark_format(&para.format, level)
+}
+
+/// Take the look a paragraph without text was given away, for a style: the
+/// style says how its text will look.
+pub(crate) fn plain(para: &mut Paragraph, lists: &crate::write::Lists) {
+    let written = |r: &Run| !r.format.generated_marker && !r.text.trim().is_empty();
+    if para.runs.iter().any(written) || para.format.mark.take().is_none() {
+        return;
+    }
+    para.format.para_mark_size = None;
     let level = lists.get(&para.format.list);
     let level = level.map(|l: &ListStyle| &l.levels[para.format.level.min(8)]);
-    para.runs[at].format = mark_format(&para.format, level)
+    if let Some(at) = para.runs.iter().position(|r| r.format.generated_marker) {
+        para.runs[at].format = mark_format(&para.format, level)
+    }
 }
