@@ -295,6 +295,22 @@ fn what_cannot_go_in_is_refused_and_says_why() {
 }
 
 #[test]
+fn a_drop_changes_nothing_behind_the_question_about_unsaved_changes() {
+    let (ui, editor) = show(EditSession::from_document(document(vec![text("ab")])));
+    let file = File::picture("late.png", 20, 20);
+    key(&ui, "x");
+    ui.window()
+        .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+    assert_eq!(ui.get_dialog(), "close");
+    send(&ui, "drop", file.path());
+    assert_eq!(ui.get_dialog(), "close");
+    assert!(pictures(editor.borrow().session().document()).is_empty());
+    send(&ui, "cancel", "");
+    send(&ui, "drop", file.path());
+    assert_eq!(pictures(editor.borrow().session().document()).len(), 1);
+}
+
+#[test]
 fn a_picture_is_chosen_in_the_system_window() {
     let (ui, editor) = show(EditSession::from_document(document(vec![text("ab")])));
     drop((ui, editor));

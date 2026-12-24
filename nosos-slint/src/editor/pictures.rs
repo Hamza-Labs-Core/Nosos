@@ -454,6 +454,10 @@ impl EditorController {
     /// A file was dropped on the window: a document is opened, and anything
     /// else has to be a picture.
     fn dropped(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        // Nothing changes behind a question, such as the one about unsaved changes.
+        if !ui.get_dialog().is_empty() {
+            return Ok(());
+        }
         if has_extension(path, &["docx", "docm", "odt"]) {
             return self.open(ui, path);
         }
