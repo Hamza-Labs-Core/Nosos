@@ -36,6 +36,7 @@ The first choice for the paper, the orientation and the margins is **As in the d
 Limits of printing:
 
 - On Windows, each page goes to the printer as a picture of up to 600 dots per inch. A PDF you save keeps the text as text.
+- On macOS and Linux, a print job uses one paper size: that of the first page, or the usual paper of the printer if it does not have that size. A larger page becomes smaller to fit.
 - The PDF has no accessibility tags. A screen reader can read its words, but does not learn what is a heading, a list or a table.
 
 A dark page prints in the real colors of the document.
