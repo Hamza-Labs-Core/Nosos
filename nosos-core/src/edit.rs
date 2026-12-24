@@ -17,6 +17,7 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod styles;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
@@ -1334,7 +1335,12 @@ impl EditSession {
             let mut next_para_fmt = head_fmt.clone();
             next_para_fmt.page_break = false;
             next_para_fmt.graphics = None;
-            if tail_runs.is_empty() && next_para_fmt.heading > 0 {
+            let styled = tail_runs
+                .is_empty()
+                .then(|| self.next_style(&next_para_fmt));
+            if let Some(styled) = styled.flatten() {
+                next_para_fmt = styled
+            } else if tail_runs.is_empty() && next_para_fmt.heading > 0 && !next_para_fmt.restyled {
                 // Splitting at the end of a heading starts a body paragraph.
                 next_para_fmt.heading = 0;
                 next_para_fmt.keep = false;
@@ -1840,6 +1846,16 @@ impl EditSession {
         let old_range_words = blocks_word_count(&old_blocks);
         let old_sections = (!self.doc.sections.is_empty()).then(|| self.doc.sections.clone());
         self.last_typing_pos = None;
+        // A style says which one comes after it.
+        let styled = match &self.doc.blocks[clamped.block] {
+            Block::Paragraph(p) => {
+                let marker = marker_len(p);
+                let rest = split_runs_at(p, clamped.offset.max(marker)).1;
+                rest.is_empty().then(|| self.next_style(&p.format))
+            }
+            _ => None,
+        };
+        let styled = styled.flatten();
 
         let (new_para, list) = {
             let Block::Paragraph(ref mut para) = self.doc_mut().blocks[clamped.block] else {
@@ -1871,7 +1887,12 @@ impl EditSession {
                 para.format.graphics = (!left_g.is_empty()).then(|| Arc::from(left_g));
                 next_fmt.graphics = (!right_g.is_empty()).then(|| Arc::from(right_g));
             }
-            if at_end && next_fmt.heading > 0 {
+            if let Some(styled) = styled {
+                let graphics = next_fmt.graphics.take();
+                next_fmt = styled;
+                next_fmt.page_break = false;
+                next_fmt.graphics = graphics
+            } else if at_end && next_fmt.heading > 0 && !next_fmt.restyled {
                 // Pressing Enter at the end of a heading starts a body paragraph.
                 next_fmt.heading = 0;
                 next_fmt.keep = false;
@@ -1879,7 +1900,8 @@ impl EditSession {
             }
             let mut runs = coalesce_runs(right);
             // Enter in a list item starts the next item, numbered, as in Word.
-            let list = (marker > 0).then(|| para.format.list.clone());
+            let goes_on = marker > 0 && next_fmt.list == para.format.list;
+            let list = goes_on.then(|| para.format.list.clone());
             if list.is_some() {
                 if let Some(first) = para.runs.iter().find(|r| r.format.generated_marker) {
                     let m_len = first.text.len();
@@ -3402,6 +3424,8 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.generated_marker == b.generated_marker
         && a.field == b.field
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
+        && a.restyled == b.restyled
+        && (!a.restyled || a.char_style == b.char_style)
 }
 
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

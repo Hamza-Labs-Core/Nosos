@@ -150,6 +150,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("failed to write zip entry", ErrorKind::Other),
     ("invalid selection", ErrorKind::Other),
     ("no fonts registered", ErrorKind::Other),
+    ("no such style", ErrorKind::Other),
     ("no previous block to merge with", ErrorKind::Other),
     ("position is not inside a paragraph", ErrorKind::Other),
     ("previous block is not a paragraph", ErrorKind::Other),
