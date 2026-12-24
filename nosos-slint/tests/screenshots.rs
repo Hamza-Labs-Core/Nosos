@@ -309,10 +309,23 @@ fn tables(surface: &MinimalSoftwareWindow, folder: &Path) {
             shot("row");
             send("table-select-cell", "");
             ui.invoke_dispatch("down".into(), "extend".into());
+            // With the format panel the tools of the table have two rows.
             surface.set_size(PhysicalSize::new(900, 700));
+            ui.set_inspector_open(true);
             shot("narrow");
+            ui.set_inspector_open(false);
             surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
             send("tables", "");
+            for key in [
+                slint::platform::Key::DownArrow,
+                slint::platform::Key::DownArrow,
+            ] {
+                let text = slint::SharedString::from(key);
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text });
+            }
             shot("size");
             send("cancel", "");
         }

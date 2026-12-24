@@ -74,7 +74,7 @@ export component TablePanel inherits Rectangle {
             x: (root.ar ? root.wide - 1 - self.across : self.across) * root.step + 2px;
             y: self.down * root.step + 2px;
             width: root.step - 4px; height: root.step - 4px; border-radius: 3px; border-width: 1px;
-            background: self.on ? Tokens.accent-soft : Tokens.base;
+            background: self.on ? Tokens.accent : Tokens.base;
             border-color: self.on ? Tokens.accent : Tokens.border-control;
         }
         grid := FocusScope {
