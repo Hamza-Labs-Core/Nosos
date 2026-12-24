@@ -5,11 +5,12 @@
 /// A document is not scrolled further than this, in logical pixels.
 const FAR: f32 = 1e7;
 
-/// The language and look of a window, and the place in its document.
+/// Whether a document is a copy, and the place in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct View {
-    pub rtl: bool,
-    pub dark: bool,
+    /// Arabic and dark, as versions before the shared settings tell it. They
+    /// kept neither, so this is all there is of what the user chose.
+    pub older: Option<(bool, bool)>,
     /// The file is a copy that is not saved over, such as a mail attachment.
     pub copy: bool,
     pub zoom: i32,
@@ -27,11 +28,13 @@ pub struct View {
 impl std::fmt::Display for View {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let flag = u8::from;
+        match self.older {
+            Some((arabic, dark)) => write!(f, "1 {} {}", flag(arabic), flag(dark))?,
+            None => write!(f, "2")?,
+        }
         write!(
             f,
-            "1 {} {} {} {} {} {} {} {}",
-            flag(self.rtl),
-            flag(self.dark),
+            " {} {} {} {} {} {}",
             flag(self.copy),
             self.zoom,
             self.anchor.0,
@@ -56,26 +59,25 @@ impl View {
     /// the document then opens at its start.
     pub fn parse(text: &str) -> Option<Self> {
         let parts: Vec<&str> = text.split(' ').collect();
-        let [version, rtl, dark, copy, zoom, from, from_at, to, to_at, cell, page, x, y] =
-            parts[..]
-        else {
-            return None;
-        };
-        if version != "1" {
-            return None;
-        }
-        let flag = |text| match text {
+        let flag = |text: &str| match text {
             "0" => Some(false),
             "1" => Some(true),
             _ => None,
+        };
+        let (older, place) = match &parts[..] {
+            ["1", arabic, dark, place @ ..] => (Some((flag(arabic)?, flag(dark)?)), place),
+            ["2", place @ ..] => (None, place),
+            _ => return None,
+        };
+        let [copy, zoom, from, from_at, to, to_at, cell, page, x, y] = place[..] else {
+            return None;
         };
         let scroll = |text: &str| {
             let value = text.parse::<f32>().ok()?;
             value.is_finite().then(|| value.clamp(-FAR, FAR))
         };
         Some(Self {
-            rtl: flag(rtl)?,
-            dark: flag(dark)?,
+            older,
             copy: flag(copy)?,
             zoom: zoom.parse().ok()?,
             anchor: (from.parse().ok()?, from_at.parse().ok()?),
@@ -107,8 +109,7 @@ fn a_view_is_read_as_it_was_written() {
         ..View::default()
     };
     let full = View {
-        rtl: true,
-        dark: true,
+        older: Some((true, false)),
         copy: true,
         zoom: 175,
         anchor: (3, 12),
@@ -127,7 +128,10 @@ fn a_damaged_view_is_left_out() {
     for text in [
         "",
         "1",
+        "2",
+        "3 0 100 0 0 0 0 - - 0 0",
         "2 0 0 0 100 0 0 0 0 - - 0 0",
+        "2 0 100 0 0 0 0 - - 0",
         "1 0 0 0 100 0 0 0 0 - - 0",
         "1 0 0 0 100 0 0 0 0 - - 0 0 0",
         "1 yes 0 0 100 0 0 0 0 - - 0 0",

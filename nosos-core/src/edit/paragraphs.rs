@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The space around the lines of a paragraph, and where a page may end in it.
-use crate::Format;
+use super::{EditSession, UndoPayload};
+use crate::{Block, Format, Result};
 use std::sync::Arc;
 
 /// The most space above or below a paragraph, and the highest line, in points.
@@ -47,6 +48,39 @@ pub(super) fn set_space(f: &mut Format, side: usize, points: f32) {
     if points.is_finite() {
         f.spacing[side] = Some(points.clamp(0., MAX_SPACE));
         f.auto_spacing[side] = false
+    }
+}
+
+impl EditSession {
+    /// Give each of the paragraphs from `first` on its own alignment.
+    pub fn align_paragraphs(&mut self, first: usize, aligns: &[Arc<str>]) -> Result<()> {
+        self.ensure_editable()?;
+        let blocks = first..first.saturating_add(aligns.len());
+        let old_blocks = self.doc.blocks.get(blocks.clone());
+        let old_blocks = old_blocks.ok_or("block index out of bounds")?.to_vec();
+        let differs = |(block, align): (&Block, &Arc<str>)| matches!(block, Block::Paragraph(p) if p.format.align != *align);
+        if !old_blocks.iter().zip(aligns).any(differs) {
+            return Ok(());
+        }
+        self.break_typing_coalesce();
+        for (block, align) in self.doc_mut().blocks[blocks].iter_mut().zip(aligns) {
+            if let Block::Paragraph(p) = block {
+                p.format.align = align.clone()
+            }
+        }
+        self.record_change(
+            UndoPayload::Blocks {
+                start: first,
+                old_blocks,
+                new_len: aligns.len(),
+                old_sections: None,
+                old_text_bytes: self.text_bytes,
+                old_word_count: self.word_count,
+                markers: Vec::new(),
+            },
+            true,
+        );
+        Ok(())
     }
 }
 

@@ -358,6 +358,7 @@ fn text_only(doc: &Document) -> (Document, Vec<Lost>) {
                 Block::Paragraph(Box::new(Paragraph {
                     format: Format {
                         heading: p.format.heading,
+                        keep: p.format.keep,
                         bidi: p.format.bidi,
                         ..Format::default()
                     },

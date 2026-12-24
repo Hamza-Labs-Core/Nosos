@@ -352,6 +352,10 @@ fn attribute<'a>(n: Node<'a>, key: &str) -> &'a str {
         .find(|a| a.name() == key)
         .map_or("", |a| a.value())
 }
+/// Whether an element such as `w:keepNext` turns its setting on.
+fn on(n: Node<'_>) -> bool {
+    !matches!(attribute(n, "val"), "0" | "false" | "off")
+}
 /// The start tag at the beginning of `raw`, as one that has content.
 fn start_tag(raw: &str) -> String {
     let mut quote = None;
@@ -2191,7 +2195,15 @@ impl<'a> Saver<'a> {
         let have = self.base(id).clone();
         let mut ops = vec![];
         if let Some(want) = want {
+            let mut kept = have.keep;
             if have.heading != want.heading {
+                // What the new style says of it counts now, not the old one.
+                let own = source.and_then(|s| find(s, "keepNext"));
+                kept = match (own, want.heading) {
+                    (Some(own), _) => on(own),
+                    (None, level @ 1..=6) => self.heading_keeps(level)?,
+                    _ => false,
+                };
                 ops.push(Op::Remove("outlineLvl"));
                 ops.push(match want.heading {
                     level @ 1..=6 => {
@@ -2202,7 +2214,7 @@ impl<'a> Saver<'a> {
                     _ => Op::Remove("pStyle"),
                 })
             }
-            if have.keep != want.keep {
+            if kept != want.keep {
                 ops.push(Op::toggle("keepNext", want.keep))
             }
             if have.page_break != want.page_break {
@@ -2255,9 +2267,11 @@ impl<'a> Saver<'a> {
                         && (i < 2 || at_least(&have) == at_least(want))
                     {
                         continue;
-                    } else {
+                    } else if i == 2 {
                         gone.push(automatic)
                     }
+                    // An attribute that says "no" to the automatic space of the
+                    // style stays.
                     match want.spacing[i].filter(|v| v.is_finite()) {
                         None => gone.push(key),
                         Some(v) if i == 2 => {
@@ -2498,6 +2512,24 @@ impl<'a> Saver<'a> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         id
+    }
+
+    /// Whether the style of a heading keeps it with the next paragraph.
+    fn heading_keeps(&mut self, level: u8) -> Result<bool> {
+        let id = self.heading_style(level)?;
+        let Some(data) = self.parts.get("word/styles.xml") else {
+            return Ok(true);
+        };
+        let tree = xml(data)?;
+        let style = tree
+            .descendants()
+            .find(|n| name(*n) == "style" && attribute(*n, "styleId") == id);
+        // The style this adds to a file without one does.
+        Ok(style.is_none_or(|style| {
+            find(style, "pPr")
+                .and_then(|p| find(p, "keepNext"))
+                .is_some_and(on)
+        }))
     }
 
     /// The id of a heading style, adding the style when the file has none.

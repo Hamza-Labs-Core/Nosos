@@ -3,8 +3,9 @@
 //! clicked with pointer events sent to the window (never the system cursor),
 //! in Arabic and English.
 use i_slint_core::{accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner};
+use maktab_kit::{settings, shared::Choices};
 use nosos_core::edit::EditSession;
-use nosos_slint::{EditorController, EditorWindow, KitText};
+use nosos_slint::{EditorController, EditorWindow, HelpWindow, KitText, SettingsWindow};
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
     CloseRequestResponse, ComponentHandle, LogicalPosition, LogicalSize, ModelRc, SharedString,
@@ -166,6 +167,8 @@ fn empty_bar(window: &slint::Window, t: &KitText<'_>, log: &Log, rtl: bool) {
 #[test]
 fn every_editor_title_bar_control_answers_the_pointer() {
     i_slint_backend_testing::init_no_event_loop();
+    // In memory: never the settings of the person at this computer.
+    settings::start_in(None, Choices::default());
     let ui = EditorWindow::new().unwrap();
     EditorController::new(EditSession::new_blank(true), None)
         .unwrap()
@@ -195,18 +198,18 @@ fn every_editor_title_bar_control_answers_the_pointer() {
         assert_eq!(ui.get_dialog(), "save", "quick save, rtl={rtl}");
         ui.invoke_dispatch("cancel".into(), "".into());
 
-        // Appearance: the whole chrome and the pages switch.
-        let appearance = if rtl { "المظهر" } else { "Appearance" };
-        let dark = ui.get_dark();
-        click(window, appearance);
-        assert_eq!(ui.get_dark(), !dark, "appearance, rtl={rtl}");
-        click(window, appearance);
-        assert_eq!(ui.get_dark(), dark);
-
-        click(window, if rtl { "اللغة" } else { "Language" });
-        assert_eq!(ui.get_ui_rtl(), !rtl, "language, rtl={rtl}");
-        ui.set_ui_rtl(rtl);
-        let t = ui.global::<KitText>();
+        // Language and theme are in Settings, not here.
+        for label in ["المظهر", "Appearance", "اللغة", "Language"] {
+            assert!(find(window, label).is_none(), "{label}, rtl={rtl}");
+        }
+        click(window, &t.get_settings());
+        let opened = settings::window::<SettingsWindow>().expect("the gear");
+        assert!(opened.window().is_visible(), "Settings, rtl={rtl}");
+        opened.hide().unwrap();
+        click(window, &t.get_help());
+        let opened = settings::window::<HelpWindow>().expect("the Help button");
+        assert!(opened.window().is_visible(), "help, rtl={rtl}");
+        opened.hide().unwrap();
 
         // The command field opens the palette; typing filters; Return runs.
         let zoom = ui.get_state().zoom;

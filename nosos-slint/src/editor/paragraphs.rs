@@ -31,7 +31,21 @@ fn shown(value: f32) -> String {
 }
 fn points(typed: &str) -> Option<f32> {
     let plain = typed.trim().trim_end_matches("pt");
-    pictures::centimeters(plain.trim_end_matches("نقطة"))
+    let plain = plain.trim_end_matches("نقطة").trim();
+    // A comma in front of three digits, as in 1,000, divides thousands. Before
+    // anything else it is a decimal point.
+    let parts: Vec<_> = plain.split([',', '،', '٬']).collect();
+    let digits = |part: &&str| part.chars().filter(|c| c.is_numeric()).count();
+    let thousands = parts.len() > 1
+        && matches!(digits(&parts[0]), 1..=3)
+        && !parts[0].starts_with(['0', '٠', '۰'])
+        && parts[1..]
+            .iter()
+            .all(|part| digits(part) == 3 && part.chars().count() == 3);
+    if thousands {
+        return pictures::centimeters(&parts.concat());
+    }
+    pictures::centimeters(plain)
 }
 fn pitch(rule: i32, typed: &str) -> Result<Pitch> {
     let value = points(typed);
@@ -100,14 +114,60 @@ impl EditorController {
     }
 
     fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
-        self.transact(|e| {
-            let range = e.cursor.range;
-            let (from, to) = (range.anchor.block, range.focus.block);
-            match e.cursor.cell {
-                Some(cell) => e.edit.format_cell_paragraph((to, Some(cell)), patch),
-                None => e.edit.apply_paragraph_format(from, to, patch),
+        let range = self.cursor.range;
+        let (from, to) = (range.anchor.block, range.focus.block);
+        match self.cursor.cell {
+            Some(cell) => self.edit.format_cell_paragraph((to, Some(cell)), patch),
+            None => self.edit.apply_paragraph_format(from, to, patch),
+        }
+    }
+
+    /// Whether the text of a paragraph runs from right to left, as the page
+    /// shows it.
+    fn runs_rtl(&self, f: &Format, block: usize) -> bool {
+        let shown = || {
+            let at = self
+                .layout
+                .find_line_for_cursor(block, self.cursor.cell, 0)?;
+            Some(self.line(&self.body_line(at)?).line.rtl)
+        };
+        f.bidi.or_else(shown).unwrap_or(f.rtl)
+    }
+
+    /// Align the text to the left or right of the page, whichever way each of
+    /// the paragraphs runs.
+    pub(super) fn to_side(&mut self, right: bool) -> Result<()> {
+        let (start, end) = self.cursor.range.ordered();
+        let align = |f: &Format, block| -> Arc<str> {
+            let starts = self.runs_rtl(f, block) == right;
+            if starts { "start" } else { "end" }.into()
+        };
+        if self.cursor.cell.is_some() {
+            let patch = ParaFormatPatch {
+                align: Some(align(&self.paragraph()?.format, end.block)),
+                ..Default::default()
+            };
+            return self.apply_to_paragraphs(&patch);
+        }
+        let blocks = &self.edit.document().blocks;
+        let aligns: Vec<_> = (start.block..=end.block)
+            .map(|i| match blocks.get(i) {
+                Some(Block::Paragraph(p)) => align(&p.format, i),
+                _ => "".into(),
+            })
+            .collect();
+        self.edit.align_paragraphs(start.block, &aligns)
+    }
+
+    /// The window has another language now: so has a word in the open dialog.
+    pub(super) fn turn_paragraph_form(ui: &EditorWindow, rtl: bool) {
+        let mut form = ui.get_paragraph_form();
+        for space in [&mut form.before, &mut form.after] {
+            if *space == automatic(!rtl) {
+                *space = automatic(rtl).into()
             }
-        })
+        }
+        ui.set_paragraph_form(form)
     }
 
     fn paragraph_form(&self, rtl: bool) -> Result<ParagraphForm> {
@@ -237,6 +297,21 @@ mod tests {
         assert_eq!((patch.before, patch.after), (None, Some(6.)));
         assert_eq!((patch.keep, patch.keep_lines), (Some(true), None));
         assert_eq!((patch.page_break, patch.widow_control), (None, None));
+    }
+
+    #[test]
+    fn a_comma_divides_thousands_or_is_a_decimal_point() {
+        for (typed, value) in [
+            ("1,000", Some(1000.)),
+            ("١٬٠٠٠ نقطة", Some(1000.)),
+            ("1,000.5 pt", None),
+            ("1,5", Some(1.5)),
+            ("12،75", Some(12.75)),
+            ("0,125", Some(0.125)),
+            ("1,00,000", None),
+        ] {
+            assert_eq!(points(typed), value, "{typed}");
+        }
     }
 
     #[test]
