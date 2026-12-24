@@ -159,6 +159,8 @@ fn a_double_click_on_close_answers_nothing() {
 fn an_open_menu_closes_before_the_question_comes() {
     let folder = folder("menu");
     let (ui, editor) = changed(&folder.join("plan.docx"));
+    // Only the dark theme has the page menu.
+    ui.set_dark(true);
     let menus = || {
         WindowInner::from_pub(ui.window())
             .active_popups()
