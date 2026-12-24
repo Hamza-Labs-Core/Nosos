@@ -251,11 +251,11 @@ fn write_run_props(f: &Format, out: &mut String) {
         ));
     }
     if let Some(sz) = f.size.filter(|v| v.is_finite()) {
-        let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
+        let half_pt = (sz.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.0).round() as u32;
         inner.push_str(&format!("<w:sz w:val=\"{half_pt}\"/>"));
     }
     if let Some(sz) = f.cs_size.filter(|v| v.is_finite()) {
-        let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
+        let half_pt = (sz.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.0).round() as u32;
         inner.push_str(&format!("<w:szCs w:val=\"{half_pt}\"/>"));
     }
     if let Some(hl) = f.highlight {

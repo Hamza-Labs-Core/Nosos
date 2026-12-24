@@ -209,7 +209,8 @@ struct Boxed {
 }
 /// How far shading and borders stand out from the text on each side in Word.
 const OUTSET: f32 = 1.5;
-fn is_arabic(c: char) -> bool {
+/// Whether a letter is of the Arabic script.
+pub fn is_arabic(c: char) -> bool {
     matches!(c, '\u{600}'..='\u{8ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{feff}')
 }
 /// Two paragraphs with the same borders and indents share one box.

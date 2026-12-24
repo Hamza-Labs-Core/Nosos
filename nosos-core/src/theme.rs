@@ -31,6 +31,40 @@ pub(crate) fn written(now: Option<&(Color, Arc<str>)>, want: Color) -> Option<&s
     now.filter(|(color, _)| *color == want).map(|(_, a)| &**a)
 }
 
+/// A colour the theme of a file offers for text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeColor {
+    /// The colour it is now.
+    pub color: Color,
+    /// Its name, such as `accent1`.
+    pub name: &'static str,
+    /// How much lighter it is than the colour of that name, in percent, or
+    /// darker below 0.
+    pub lighter: i8,
+}
+impl ThemeColor {
+    /// The attributes of a `w:color` that names it.
+    pub(crate) fn attributes(&self) -> Arc<str> {
+        let [r, g, b] = self.color;
+        let mut out = format!(
+            " w:val=\"{r:02X}{g:02X}{b:02X}\" w:themeColor=\"{}\"",
+            self.name
+        );
+        let part = self.part();
+        let _ = match self.lighter {
+            0 => Ok(()),
+            1.. => write!(out, " w:themeTint=\"{part:02X}\""),
+            _ => write!(out, " w:themeShade=\"{part:02X}\""),
+        };
+        out.into()
+    }
+    /// What is left of the colour, of 255.
+    fn part(&self) -> u8 {
+        let left = 100 - u32::from(self.lighter.unsigned_abs());
+        ((left * 255 + 50) / 100) as u8
+    }
+}
+
 const SLOTS: [&str; 12] = [
     "dark1",
     "light1",
@@ -186,6 +220,54 @@ impl Theme {
             None => self.map[MAPPED.iter().position(|(n, ..)| *n == name)?],
         };
         self.colors[i]
+    }
+    /// The colours to choose from: those of the theme, then the lighter and the
+    /// darker ones Word offers of each, a row at a time.
+    pub(crate) fn choices(&self) -> Vec<ThemeColor> {
+        let named: Option<Vec<ThemeColor>> = MAPPED[..10]
+            .iter()
+            .map(|&(name, ..)| {
+                Some(ThemeColor {
+                    color: self.slot(name)?,
+                    name,
+                    lighter: 0,
+                })
+            })
+            .collect();
+        let Some(named) = named.filter(|_| self.present) else {
+            return vec![];
+        };
+        let mut all = named.clone();
+        for row in 0..5 {
+            all.extend(named.iter().map(|base| {
+                let (max, min) = base
+                    .color
+                    .iter()
+                    .fold((0, 255), |(max, min), &c| (c.max(max), c.min(min)));
+                let light = (u32::from(max) + u32::from(min)) * 100 / 510;
+                let steps: [i8; 5] = match light {
+                    0 => [50, 35, 25, 15, 5],
+                    1..20 => [90, 75, 50, 25, 10],
+                    20..=80 => [80, 60, 40, -25, -50],
+                    81..100 => [-10, -25, -50, -75, -90],
+                    _ => [-5, -15, -25, -35, -50],
+                };
+                let mut one = ThemeColor {
+                    lighter: steps[row],
+                    ..*base
+                };
+                let part = f32::from(one.part()) / 255.;
+                one.color = lighter(base.color, |l| {
+                    if one.lighter > 0 {
+                        l * part + (1. - part)
+                    } else {
+                        l * part
+                    }
+                });
+                one
+            }))
+        }
+        all
     }
     /// The colour of `n`: the theme's when it names one the theme has, with its
     /// tint or shade, and otherwise the plain one. `None` is automatic.

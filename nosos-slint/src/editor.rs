@@ -38,6 +38,8 @@ use super::{
 };
 
 mod flow;
+mod fonts;
+mod inks;
 mod links;
 mod pages;
 mod pictures;
@@ -495,6 +497,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
+        ),
+        fonts::BAD_SIZE => (
+            "اكتب حجمًا من 1 إلى 1638 نقطة، مثل 13.5.",
+            "Type a size from 1 to 1638 points, such as 13.5.",
+        ),
+        fonts::BAD_FONT => (
+            "لا يصلح هذا اسمًا لخط.",
+            "This can't be the name of a font.",
+        ),
+        inks::BAD_INK => (
+            "اكتب رمز اللون بستة رموز، مثل ‎#2F5496.",
+            "Type the code of a color with six digits, such as #2F5496.",
         ),
         symbols::NO_CODE => (
             "لا يوجد رمز رقمي لمحرف قبل المؤشر، مثل 2713.",
@@ -1275,6 +1289,11 @@ impl EditorController {
                     editor.show_symbols(&ui);
                     return;
                 }
+                // Another script, or words to find a font by.
+                if cmd == "fonts-show" {
+                    editor.show_fonts(&ui);
+                    return;
+                }
                 // The words to choose from came.
                 if cmd == "spelling-words" {
                     editor.take_answers();
@@ -1457,6 +1476,7 @@ impl EditorController {
                 })
                 .unwrap_or_default()
         });
+        inks::attach(ui);
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
         super::chrome::attach(ui);
         let guards = Self::guards(&shared, ui);
@@ -1530,6 +1550,10 @@ impl EditorController {
                 let chosen = ui.get_symbol_chosen();
                 editor.show_symbols(ui);
                 ui.set_symbol_chosen(chosen);
+            } else if dialog == "colors" {
+                let chosen = ui.get_ink_chosen();
+                editor.show_inks(ui);
+                ui.set_ink_chosen(chosen);
             }
         }
         editor.look = look;
@@ -2870,25 +2894,10 @@ impl EditorController {
             }
             "caps" => run.caps = Some(!f.caps),
             "small-caps" => run.small_caps = Some(!f.small_caps),
-            "font" => {
-                if arg.is_empty() || arg.len() > 128 {
-                    return Err("invalid font name");
-                }
-                run.font = Some(arg.into());
-                run.cs_font = Some(arg.into());
-            }
-            "size" => {
-                run.size = Some(
-                    arg.parse::<f32>()
-                        .ok()
-                        .filter(|n| (4.0..=144.).contains(n))
-                        .ok_or("font size must be 4–144 pt")?,
-                )
-            }
-            "ink" => {
-                let value = u32::from_str_radix(arg, 16).map_err(|_| "invalid ink")?;
-                run.color = Some(Some([(value >> 16) as u8, (value >> 8) as u8, value as u8]));
-            }
+            "font" => run = Self::font_patch(0, arg)?,
+            "size" => run.size = Some(fonts::typed_size(arg)?),
+            "larger" => run.size_by = Some(1.),
+            "smaller" => run.size_by = Some(-1.),
             "rtl" | "ltr" => para.rtl = Some(cmd == "rtl"),
             "start" | "center" | "end-align" | "justify" => {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
@@ -2904,6 +2913,11 @@ impl EditorController {
             }
             _ => return Err("unknown command"),
         }
+        self.change(run, para)
+    }
+
+    /// Change the selected text, or the text typed next, and its paragraphs.
+    fn change(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
         let range = self.cursor.range;
         if let Some(cell) = self
             .cursor
@@ -2944,51 +2958,13 @@ impl EditorController {
                 }
             }
         } else if range.is_collapsed() {
-            let mut next = f;
+            let mut next = self.run()?;
             run.apply_to(&mut next);
             self.typing = Some(next);
         } else {
             self.edit.apply_run_format(range, &run)?;
         }
         Ok(())
-    }
-
-    /// Whether pieces of the selected text are at different heights.
-    fn raised_differs(&self) -> bool {
-        let (start, end) = self.cursor.range.ordered();
-        if start == end {
-            return false;
-        }
-        let blocks = self.edit.document().blocks.iter().enumerate();
-        let mut first = None;
-        for (i, block) in blocks.take(end.block + 1).skip(start.block) {
-            let p = match (block, self.cursor.cell) {
-                (Block::Paragraph(p), None) => p.as_ref(),
-                (_, Some(_)) => match self.paragraph() {
-                    Ok(p) => p,
-                    Err(_) => return false,
-                },
-                _ => continue,
-            };
-            let from = if i == start.block { start.offset } else { 0 };
-            let to = if i == end.block {
-                end.offset
-            } else {
-                usize::MAX
-            };
-            let mut at = 0;
-            for run in &p.runs {
-                let begin = at;
-                at += run.text.len();
-                if begin >= to || at <= from || run.format.generated_marker {
-                    continue;
-                }
-                if *first.get_or_insert(run.format.raised) != run.format.raised {
-                    return true;
-                }
-            }
-        }
-        false
     }
 
     fn copy(&mut self) -> Result<()> {
@@ -3593,6 +3569,8 @@ impl EditorController {
             }
             "link-edit" => self.edit_link(ui)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
+            "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
+            "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,
             "open-link" => {
@@ -3908,7 +3886,7 @@ impl EditorController {
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
         state.raised = run.raised;
-        state.raised_mixed = self.raised_differs();
+        [state.raised_mixed, state.font_mixed, state.size_mixed] = self.differences();
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;
         state.rtl = para.bidi.unwrap_or(row.line.rtl);
@@ -3921,20 +3899,13 @@ impl EditorController {
         .into();
         state.list = para.list.as_ref().into();
         state.heading = para.heading.into();
-        state.font = if run.font.is_empty() {
-            if state.rtl {
-                "Noto Naskh Arabic"
-            } else {
-                "Carlito"
-            }
-        } else {
-            run.font.as_ref()
-        }
-        .into();
-        state.size = run.size.unwrap_or(12.);
+        let (font, size) = Self::font_of(&run, self.in_arabic(&run));
+        state.font_shown = nosos_text::Font::stand_in(&font).unwrap_or_default().into();
+        state.font = font.as_str().into();
+        state.size = size;
         state.spacing = para.spacing[2].unwrap_or(-1.).abs();
-        let [r, g, b] = run.color.unwrap_or([8; 3]);
-        state.ink = format!("{r:02x}{g:02x}{b:02x}").into();
+        state.ink = inks::digits(run.color.unwrap_or([8; 3])).as_str().into();
+        ui.set_ink_now(Self::ink(&run));
         let mut marks = Self::list_marks(&self.layout, self.edit.document(), src.page);
         self.chosen_marks(src.page, &mut marks);
         ui.set_marks(model(marks));
