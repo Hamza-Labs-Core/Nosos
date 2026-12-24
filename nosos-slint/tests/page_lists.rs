@@ -5,7 +5,7 @@ use nosos_slint::{
     nosos_core::{
         edit::{DocPos, DocRange, EditSession, RunFormatPatch},
         write::{export_text, write_docx, ExportFormat},
-        Block, Document, Paragraph,
+        Block, Document, Paragraph, ThemeColor,
     },
     EditorController, EditorWindow,
 };
@@ -446,6 +446,11 @@ fn a_mark_looks_like_its_text() {
     edit.replace_selection(start, "one\ntwo\nthree", None)
         .unwrap();
     // Text with a look becomes an item, and an item gets a look.
+    // Large text has a large mark.
+    let large = RunFormatPatch {
+        size_by: Some(300.),
+        ..Default::default()
+    };
     edit.apply_run_format(all(&edit, 0), &red).unwrap();
     edit.set_list(0, 2, "decimal").unwrap();
     let plain = marks(edit.document())[2];
@@ -477,6 +482,9 @@ fn a_mark_looks_like_its_text() {
     };
     again.apply_run_format(all(&again, 0), &light).unwrap();
     let expected = [(None, Some(20.), false), look, look, look];
+    assert_eq!(marks(again.document()), expected);
+    again.apply_run_format(all(&again, 3), &large).unwrap();
+    let expected = [expected[0], look, look, (look.0, Some(320.), true)];
     assert_eq!(marks(again.document()), expected);
     let last = kept(again.document(), "mark-look-again");
     assert_eq!(marks(last.document()), expected);
@@ -519,5 +527,36 @@ fn the_mark_in_a_cell_and_before_the_first_letter() {
         let mark = &rows[0][0].paragraphs[0].runs[0].format;
         assert!(mark.generated_marker);
         assert_eq!(mark.color, Some([255; 3]));
+    }
+}
+
+/// A color of the theme keeps its name in the mark.
+#[test]
+fn a_mark_in_a_color_of_the_theme_says_so() {
+    let color = ThemeColor {
+        color: [68, 114, 196],
+        name: "accent1",
+        lighter: 0,
+    };
+    let mut edit = EditSession::new_blank(false);
+    let start = DocRange::collapsed(DocPos::new(0, 0));
+    edit.replace_selection(start, "one\ntwo", None).unwrap();
+    edit.set_list(0, 1, "decimal").unwrap();
+    // A file does not lose it when it is opened, changed and saved.
+    let mut edit = kept(edit.document(), "mark-plain");
+    let end = edit.paragraph_text(0).unwrap().len();
+    let blue = RunFormatPatch {
+        theme_color: Some(color),
+        ..Default::default()
+    };
+    let all = DocRange::new(DocPos::new(0, 0), DocPos::new(0, end));
+    edit.apply_run_format(all, &blue).unwrap();
+    let again = kept(edit.document(), "mark-theme");
+    for doc in [edit.document(), again.document()] {
+        let mark = &paragraphs(doc)[0].runs[0].format;
+        assert!(mark.generated_marker && mark.color.is_some());
+        let name = mark.color_in_theme().unwrap();
+        assert!(name.contains("accent1"), "{name}");
+        assert_eq!(paragraphs(doc)[1].runs[0].format.color_in_theme(), None);
     }
 }

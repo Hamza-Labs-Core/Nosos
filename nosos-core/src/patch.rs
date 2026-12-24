@@ -2326,7 +2326,9 @@ impl<'a> Saver<'a> {
                     .zip(look(want).elements())
                 {
                     if old != new {
-                        changed.push(new.map_or(Op::Remove(tag), |v| Op::val(tag, &v)))
+                        changed.push(
+                            new.map_or(Op::Remove(tag), |v| Op::Put(tag, format!("<w:{tag}{v}/>"))),
+                        )
                     }
                 }
                 // What a tracked change did to the paragraph mark goes first.

@@ -328,7 +328,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 apply(prop, &mut own, None, theme);
                 let has = |tag| child(prop, tag).is_some();
                 f.mark = MarkLook {
-                    color: has("color").then_some(own.color),
+                    color: has("color").then(|| crate::mark::ink(&own)),
                     size: own.size,
                     cs_size: own.cs_size,
                     bold: has("b").then_some(own.bold),

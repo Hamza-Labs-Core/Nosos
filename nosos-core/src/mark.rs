@@ -7,8 +7,8 @@ use std::sync::Arc;
 /// What the paragraph mark says for itself. The rest is as its paragraph.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarkLook {
-    /// A color, or the automatic one.
-    pub color: Option<Option<Color>>,
+    /// A color, or the automatic one, and what the theme of the file calls it.
+    pub color: Option<(Option<Color>, Option<Arc<str>>)>,
     pub size: Option<f32>,
     pub cs_size: Option<f32>,
     pub bold: Option<bool>,
@@ -24,8 +24,12 @@ impl MarkLook {
     }
 
     fn apply_to(&self, f: &mut Format) {
-        if let Some(color) = self.color {
-            f.color = color
+        if let Some((color, name)) = &self.color {
+            f.color = *color;
+            let named = color.zip(name.clone());
+            if named.is_some() || f.color_in_theme().is_some() {
+                Arc::make_mut(f.theme.get_or_insert_default()).color = named
+            }
         }
         if let Some(bold) = self.bold {
             f.bold = bold;
@@ -38,17 +42,19 @@ impl MarkLook {
         f.cs_italic = self.cs_italic.or(f.cs_italic);
     }
 
-    /// The elements that say it, in schema order, each with its value or
+    /// The elements that say it, in schema order, each with its attributes or
     /// nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
-        let toggle = |on: Option<bool>| on.map(|on| u8::from(on).to_string());
+        let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
+        let toggle = |on: Option<bool>| on.map(|on| val(&u8::from(on)));
         let half = |size: Option<f32>| {
             let size = size.filter(|v| v.is_finite());
-            size.map(|v| ((v.clamp(4., 144.) * 2.).round() as u32).to_string())
+            size.map(|v| val(&((v.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.).round() as u32)))
         };
-        let color = self.color.map(|c| match c {
-            Some([r, g, b]) => format!("{r:02X}{g:02X}{b:02X}"),
-            None => "auto".into(),
+        let color = self.color.as_ref().map(|c| match c {
+            (_, Some(name)) => name.to_string(),
+            (Some([r, g, b]), _) => val(&format!("{r:02X}{g:02X}{b:02X}")),
+            _ => val(&"auto"),
         });
         [
             ("b", toggle(self.bold)),
@@ -65,12 +71,17 @@ impl MarkLook {
     pub(crate) fn xml(&self) -> String {
         let mut out = String::from("<w:rPr>");
         for (tag, value) in self.elements() {
-            if let Some(value) = value {
-                out.push_str(&format!("<w:{tag} w:val=\"{value}\"/>"))
+            if let Some(attributes) = value {
+                out.push_str(&format!("<w:{tag}{attributes}/>"))
             }
         }
         out + "</w:rPr>"
     }
+}
+
+/// The color of text, and its name in the theme.
+pub(crate) fn ink(f: &Format) -> (Option<Color>, Option<Arc<str>>) {
+    (f.color, f.color_in_theme().map(Arc::from))
 }
 
 /// The format of the mark of an item: that of its paragraph, what the
@@ -141,21 +152,27 @@ pub(crate) fn dress(
         let base = &para.format;
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
-            ($part:ident, $field:ident, $value:expr) => {{
+            ($part:expr, $field:ident, $value:expr) => {{
                 let value = $value;
                 let first = value(all[0]);
-                if changes(|p| p.$part.is_some()) && all.iter().all(|f| value(f) == first) {
+                if changes($part) && all.iter().all(|f| value(f) == first) {
                     look.$field = if first == value(base) { None } else { first }
                 }
             }};
         }
-        shared!(color, color, |f: &Format| Some(f.color));
-        shared!(size, size, |f: &Format| f.size);
-        shared!(size, cs_size, |f: &Format| f.cs_size);
-        shared!(bold, bold, |f: &Format| Some(f.bold));
-        shared!(bold, cs_bold, |f: &Format| f.cs_bold);
-        shared!(italic, italic, |f: &Format| Some(f.italic));
-        shared!(italic, cs_italic, |f: &Format| f.cs_italic);
+        let colors = |p: &RunFormatPatch| p.color.is_some() || p.theme_color.is_some();
+        let sizes = |p: &RunFormatPatch| {
+            p.size.is_some() || p.latin_size.is_some() || p.cs_size.is_some() || p.size_by.is_some()
+        };
+        let weights = |p: &RunFormatPatch| p.bold.is_some();
+        let slants = |p: &RunFormatPatch| p.italic.is_some();
+        shared!(colors, color, |f: &Format| Some(ink(f)));
+        shared!(sizes, size, |f: &Format| f.size);
+        shared!(sizes, cs_size, |f: &Format| f.cs_size);
+        shared!(weights, bold, |f: &Format| Some(f.bold));
+        shared!(weights, cs_bold, |f: &Format| f.cs_bold);
+        shared!(slants, italic, |f: &Format| Some(f.italic));
+        shared!(slants, cs_italic, |f: &Format| f.cs_italic);
     }
     if para.format.mark.as_ref().and_then(|m| m.size) != look.size {
         para.format.para_mark_size = look.size
