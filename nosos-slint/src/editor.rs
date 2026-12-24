@@ -637,8 +637,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Put the cursor in a cell of a table first.",
         ),
         tables::NOT_CUT => (
-            "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية، فلم يُقص شيء.",
-            "The selected cells hold something that isn't copied with the text, such as a picture, a chart or a note. Nothing was cut.",
+            "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية أو تعليق، فلم يُقص شيء.",
+            "The selected cells hold something that isn't copied with the text, such as a picture, a chart, a note or a comment. Nothing was cut.",
         ),
         "invalid table dimensions" => (
             "يتسع الجدول لما بين 1 و63 عمودًا. يمكن إضافة 500 صف و10,000 خلية على الأكثر في المرة الواحدة.",
@@ -1232,6 +1232,7 @@ impl EditorController {
         attach_updater: impl FnOnce(&EditorWindow, Arc<AtomicBool>, HostGuards) -> Option<UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
+        maktab_kit::install_unsaved! { ui: ui, types: crate }
         if let Some(look) = settings::look() {
             ui.set_ui_rtl(look.rtl);
             ui.set_dark(look.dark);
@@ -1602,12 +1603,13 @@ impl EditorController {
                     }
                     return CloseRequestResponse::HideWindow;
                 }
-                // The question must not end up under the print window.
+                // Neither the print window nor an open menu may cover the question.
                 let print = ui.global::<crate::PrintState>();
                 if print.get_open() {
                     print.invoke_close();
                 }
-                ui.set_dialog("close".into());
+                maktab_kit::window::close_popups(ui.window());
+                ui.invoke_ask_unsaved();
                 CloseRequestResponse::KeepWindowShown
             } else {
                 CloseRequestResponse::HideWindow
@@ -3279,6 +3281,8 @@ impl EditorController {
                         })
                     });
                     let closing = std::mem::take(&mut editor.closing);
+                    // A notice, such as the place of another version, is there to be read.
+                    let closing = closing && saved.is_ok();
                     editor.sync(&ui, saved.err());
                     if closing && !editor.dirty() {
                         drop(editor);
@@ -3626,7 +3630,13 @@ impl EditorController {
             "save-close" => {
                 // For an update the window stays until every window is ready.
                 self.closing = !ui.get_asking_update();
-                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?;
+                let saved = self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e));
+                // Back to the document, with the reason. An update still waits for an answer.
+                if saved.is_err() && self.closing && ui.get_dialog() == "close" {
+                    self.closing = false;
+                    ui.set_dialog("".into());
+                }
+                saved?;
                 if self.edit.is_dirty() {
                     // It asks for a name now.
                 } else if ui.get_asking_update() {
@@ -3888,6 +3898,7 @@ impl EditorController {
         state.dirty = self.dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());
+        state.named = self.saved.is_some() || self.source.is_some();
         state.protection = self.protection.map_or("", Protection::name).into();
         state.read_only = self.view_only.is_some() || self.restricted;
         state.undo = self.edit.can_undo() || self.body().can_undo();

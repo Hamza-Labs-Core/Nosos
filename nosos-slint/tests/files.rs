@@ -296,6 +296,40 @@ fn closing_offers_to_save_first() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// Another window is saving the file: nothing is saved, and the question gives way to the
+/// document and the reason.
+#[cfg(unix)]
+#[test]
+fn a_save_that_fails_keeps_the_window_open() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("busy");
+    let path = folder.join("a.docx");
+    fs::write(&path, document("text")).unwrap();
+    let (ui, _editor) = open(&path, false);
+    key(&ui, "A");
+    let other = fs::File::open(&path).unwrap();
+    other.lock().unwrap();
+    let step = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    step();
+    assert!(ui.get_unsaved_open());
+    // Save has the keyboard.
+    key(&ui, Key::Return);
+    step();
+    assert!(!ui.get_unsaved_open());
+    assert!(ui.window().is_visible() && ui.get_state().dirty);
+    assert_eq!(ui.get_dialog(), "");
+    assert!(!ui.get_notice().is_empty());
+    assert_eq!(text(&fs::read(&path).unwrap()), "text");
+    other.unlock().unwrap();
+    // Save goes on with the document, and closes nothing.
+    save(&ui);
+    assert!(ui.window().is_visible() && !ui.get_state().dirty);
+    assert_eq!(text(&fs::read(&path).unwrap()), "Atext");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
 /// Lets the recovery copy be due, and waits for the worker that writes it.
 fn until(done: impl Fn() -> bool) {
     let started = Instant::now();

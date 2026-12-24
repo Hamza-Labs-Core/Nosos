@@ -3997,8 +3997,9 @@ fn has_kept(tree: &roxmltree::Document<'_>, kept: Vec<Kept>) -> bool {
 
 /// Edits without those inside a range that another one replaces.
 fn outermost(mut edits: Vec<(Range<usize>, String)>) -> Vec<(Range<usize>, String)> {
-    // Stable, so insertions at one place keep their order.
-    edits.sort_by_key(|(r, _)| r.start);
+    // Stable, so insertions at one place keep their order. They go before what
+    // begins there, and that before what is in it.
+    edits.sort_by_key(|(r, _)| (r.start, !r.is_empty(), std::cmp::Reverse(r.end)));
     let mut out: Vec<(Range<usize>, String)> = vec![];
     for (range, text) in edits {
         match out.last() {

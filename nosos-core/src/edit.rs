@@ -2081,6 +2081,7 @@ impl EditSession {
             }
             prev.format.graphics = Some(Arc::from(all));
         }
+        prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
                 .runs

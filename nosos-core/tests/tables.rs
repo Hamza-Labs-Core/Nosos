@@ -371,6 +371,65 @@ fn a_comment_goes_with_its_mark() {
 }
 
 #[test]
+fn what_comes_where_a_comment_began_is_saved() {
+    // The comment begins between two rows, or between two cells.
+    let start = r#"<w:commentRangeStart w:id="5"/>"#;
+    let end = r#"<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>"#;
+    let file = |rows: String, columns: usize| {
+        let table = format!("<w:tbl><w:tblPr/>{}{rows}</w:tbl><w:p/>", grid(columns));
+        let run = "<w:r><w:t>2</w:t></w:r>";
+        assert_eq!(table.matches(run).count(), 1);
+        table.replace(run, &format!("{run}{end}"))
+    };
+    let row = |text: &str| format!("<w:tr>{}</w:tr>", cell(text, ""));
+    let rows = file(
+        [&row("1"), start, &row("2"), &row("3"), &row("4")].concat(),
+        1,
+    );
+    let mut edit = open(&rows);
+    edit.delete_rows(0, 1..2).unwrap();
+    edit.move_rows(0, 2..3, 1).unwrap();
+    assert_eq!(texts(edit.document()), ["1", "4", "3"]);
+    let (again, xml) = saved(&edit, "a-row-where-a-comment-began");
+    assert_eq!(texts(again.document()), ["1", "4", "3"]);
+    assert!(!xml.contains("<w:comment"), "{xml}");
+
+    let mut edit = open(&rows);
+    edit.delete_rows(0, 1..2).unwrap();
+    edit.insert_rows(0, 0, 1, true).unwrap();
+    edit.edit_cells(0, &[(1, 0)], |cell| {
+        cell.insert_text(DocPos::new(0, 0), "new", None, false)
+            .map(|_| ())
+    })
+    .unwrap();
+    let (again, xml) = saved(&edit, "a-new-row-where-a-comment-began");
+    assert_eq!(texts(again.document()), ["1", "new", "3", "4"]);
+    assert!(!xml.contains("<w:comment"), "{xml}");
+
+    let [one, two, three, four] = ["1", "2", "3", "4"].map(|text| cell(text, ""));
+    let row = format!("<w:tr>{one}{start}{two}{three}{four}</w:tr>");
+    let mut edit = open(&file(row, 4));
+    edit.delete_columns(0, 1..2).unwrap();
+    edit.move_columns(0, 2..3, 1).unwrap();
+    let (again, xml) = saved(&edit, "a-column-where-a-comment-began");
+    assert_eq!(texts(again.document()), ["1|4|3"]);
+    assert!(!xml.contains("<w:comment"), "{xml}");
+}
+
+#[test]
+fn a_joined_paragraph_knows_of_what_is_not_shown() {
+    let object = r#"<w:p><w:r><w:object/></w:r><w:r><w:t>b</w:t></w:r></w:p>"#;
+    let mut edit = open(&format!("<w:p><w:r><w:t>a</w:t></w:r></w:p>{object}"));
+    let undrawn = |edit: &EditSession| match &edit.document().blocks[0] {
+        Block::Paragraph(p) => p.format.undrawn,
+        _ => panic!(),
+    };
+    assert!(!undrawn(&edit));
+    edit.merge_with_previous(1).unwrap();
+    assert!(undrawn(&edit));
+}
+
+#[test]
 fn a_control_around_a_row_moves_with_what_is_in_it() {
     let mark = r#"<w:bookmarkStart w:id="1" w:name="mark"/>"#;
     let end = r#"<w:bookmarkEnd w:id="1"/>"#;

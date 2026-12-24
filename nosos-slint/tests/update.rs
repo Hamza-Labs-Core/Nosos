@@ -2,10 +2,15 @@
 //! End-to-end UI and controller integration tests for the in-app self-updater
 //! in `EditorWindow`.
 use i_slint_core::{
-    accessibility::AccessibleStringProperty,
+    accessibility::{AccessibilityAction, AccessibleStringProperty},
     input::{InternalKeyEvent, KeyEventType},
     items::{AccessibleRole, ItemRc},
     window::WindowInner,
+};
+use maktab_kit::print::{
+    session::Printers,
+    system::{JobOptions, Printer},
+    Cancel, Printout,
 };
 use maktab_kit::update::{
     peers::{Handoff, Initiator, Progress, Stopped},
@@ -15,7 +20,7 @@ use maktab_kit::update::{
 use nosos_core::edit::EditSession;
 use nosos_slint::{
     update::{parse_release_public_key, UpdateBackend, RELEASE_PUB_HEX},
-    EditorController, EditorWindow, KitText, UpdatePhase,
+    Desktop, EditorController, EditorWindow, KitText, PrintState, UpdatePhase,
 };
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
@@ -152,8 +157,11 @@ fn click(window: &slint::Window, label: &str) {
 }
 
 /// Press the button with this name, and not a text that reads the same. The
-/// last one drawn is on top: a dialog covers the button of the toolbar.
+/// last one drawn is on top: a dialog covers the button of the toolbar. A screen
+/// reader presses it: the question lets the pointer wait at first.
 fn press(window: &slint::Window, label: &str) {
+    // An event brings the question up on a window that is not drawn.
+    window.dispatch_event(WindowEvent::PointerExited);
     let inner = WindowInner::from_pub(window);
     let root = ItemRc::new_root(inner.component());
     let mut at = None;
@@ -162,15 +170,12 @@ fn press(window: &slint::Window, label: &str) {
             .accessible_string_property(AccessibleStringProperty::Label)
             .is_some_and(|s| s == label);
         if named && item.is_visible() && item.accessible_role() == AccessibleRole::Button {
-            let middle = item.map_to_native_window(item.geometry().center());
-            at = Some((middle.x, middle.y));
+            at = Some(item.clone());
         }
         ControlFlow::<()>::Continue(())
     });
-    tap(
-        window,
-        at.unwrap_or_else(|| panic!("no button named {label:?}")),
-    );
+    at.unwrap_or_else(|| panic!("no button named {label:?}"))
+        .accessible_action(&AccessibilityAction::Default);
 }
 
 fn key(window: &slint::Window, text: impl Into<SharedString>) {
@@ -599,7 +604,8 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         click(ui.window(), &t.get_update_now());
         wait_until(LONG, || ui.get_asking_update());
         assert_eq!(ui.get_dialog(), "close");
-        assert!(find(ui.window(), "Save your changes before Nosos updates?").is_some());
+        ui.window().dispatch_event(WindowEvent::PointerExited);
+        assert!(find(ui.window(), "Save your changes before updating?").is_some());
         // The question covers the button of the banner.
         press(ui.window(), "Cancel update");
         wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Blocked);
@@ -660,6 +666,95 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
 
         editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+static LET_GO: AtomicBool = AtomicBool::new(false);
+/// A printer that is not done before it is told.
+struct Held;
+impl Printers for Held {
+    fn list(&self) -> maktab_kit::print::Result<Vec<Printer>> {
+        Ok(vec![Printer {
+            name: "Office".into(),
+            title: "Office".into(),
+            default: true,
+            duplex: true,
+            color: true,
+        }])
+    }
+    fn print(
+        &self,
+        _: &Printout,
+        _: &JobOptions,
+        cancel: &Cancel,
+    ) -> maktab_kit::print::Result<()> {
+        while !LET_GO.load(Ordering::SeqCst) {
+            cancel.check()?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn an_update_during_a_print_job_asks_once_and_after_the_job() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("print-job");
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_staged, _lang| Ok(()),
+        );
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .with_desktop(Desktop {
+                printers: || Arc::new(Held),
+                ..Desktop::default()
+            })
+            .attach_with_updater(&ui, test_config(&dir), false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+        ui.invoke_focus_editor();
+        ui.invoke_check_updates();
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
+        type_text(ui.window(), "unsaved draft");
+        let state = ui.global::<PrintState>();
+        ui.invoke_dispatch("print".into(), "".into());
+        wait_until(LONG, || !state.get_busy() && state.get_can_print());
+        state.invoke_print();
+        wait_until(LONG, || state.get_printing());
+
+        // The windows are asked every 100 ms.
+        let turns = || {
+            let end = Instant::now() + Duration::from_millis(600);
+            while Instant::now() < end {
+                pump();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        ui.invoke_install_update();
+        turns();
+        assert!(state.get_open() && state.get_printing());
+        assert!(!ui.get_asking_update() && !ui.get_unsaved_open());
+        assert_eq!(ui.get_dialog(), "");
+
+        LET_GO.store(true, Ordering::SeqCst);
+        wait_until(LONG, || ui.get_asking_update());
+        assert!(!state.get_open(), "the question would be under it");
+        assert!(ui.get_unsaved_open() && ui.get_dialog() == "close");
+        press(ui.window(), "Cancel update");
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Blocked);
+        turns();
+        assert!(!ui.get_asking_update() && !ui.get_unsaved_open());
+        assert_eq!(ui.get_dialog(), "");
+        assert_eq!(editor.borrow().session().full_text(), "unsaved draft");
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+        assert!(ui.window().is_visible());
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
         let _ = std::fs::remove_dir_all(&dir);
     });
 }

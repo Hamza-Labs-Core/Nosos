@@ -736,6 +736,70 @@ fn what_is_not_copied_is_not_cut() {
     assert!(!rows[1][0].paragraphs[0].format.undrawn);
 }
 
+#[test]
+fn a_joined_paragraph_is_not_cut_with_an_object_in_it() {
+    let object = r#"<w:p><w:r><w:object/></w:r><w:r><w:t>b</w:t></w:r></w:p>"#;
+    let (ui, editor) = show(opened(&format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p>{object}</w:tc></w:tr><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl><w:p/>"#
+    )));
+    let run = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
+    let lines = || editor_table(&editor).1[0][0].paragraphs.len();
+    run("block", "0");
+    assert_eq!(lines(), 2);
+    // Over the text of the first paragraph, to the start of the next one.
+    press(&ui, &[], Key::RightArrow);
+    press(&ui, &[], Key::RightArrow);
+    press(&ui, &[], Key::Backspace);
+    assert_eq!(lines(), 1);
+    run("table-select-row", "");
+    let before = texts(&editor);
+    run("cut", "");
+    assert!(ui.get_notice().contains("Nothing was cut"));
+    assert_eq!(texts(&editor), before);
+}
+
+#[test]
+fn fields_and_links_are_cut() {
+    // The clipboard is that of whoever runs this, but for a machine of CI.
+    if std::env::var_os("CI").is_none() {
+        return;
+    }
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    let field = |code: &str| {
+        format!(
+            "{}<w:r><w:instrText>{code}</w:instrText></w:r>{}<w:r><w:t>7</w:t></w:r>{}",
+            mark("begin"),
+            mark("separate"),
+            mark("end")
+        )
+    };
+    let things = [
+        r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>7</w:t></w:r></w:fldSimple>"#.to_string(),
+        r#"<w:fldSimple w:instr=" AUTHOR "><w:r><w:t>7</w:t></w:r></w:fldSimple>"#.to_string(),
+        field(" PAGE "),
+        field(" AUTHOR "),
+        r#"<w:hyperlink w:anchor="there"><w:r><w:t>7</w:t></w:r></w:hyperlink>"#.to_string(),
+    ];
+    for thing in things {
+        let (ui, editor) = show(opened(&format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p>{thing}</w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+        )));
+        let before = texts(&editor);
+        send(&ui, "block", "0");
+        send(&ui, "table-select-row", "");
+        ui.invoke_dispatch("cut".into(), "".into());
+        let notice = ui.get_notice();
+        assert!(!notice.contains("Nothing was cut"), "{thing}");
+        // Without a clipboard nothing goes.
+        let left = if notice.is_empty() {
+            &before[1..]
+        } else {
+            &before[..]
+        };
+        assert_eq!(texts(&editor), left.to_vec(), "{thing}: {notice}");
+    }
+}
+
 /// Two rows of three columns: `a` is two columns wide, and `c` two rows high.
 fn merged() -> EditSession {
     use std::io::{Cursor, Write};
