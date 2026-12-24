@@ -498,7 +498,8 @@ fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
     ];
     let with = |changed: &[(&str, String)]| -> Vec<u8> {
         let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
-        let mut names: Vec<_> = zip.file_names().map(str::to_owned).collect();
+        let names = zip.file_names().flatten();
+        let mut names: Vec<_> = names.map(|n| n.into_owned()).collect();
         names.retain(|n| n != "docProps/app.xml");
         let all: Vec<_> = names
             .iter()

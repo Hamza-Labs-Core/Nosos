@@ -264,15 +264,16 @@ fn hidden_styles_are_found_and_headings_are_always_there() {
     let mut out = zip::ZipWriter::new(Cursor::new(vec![]));
     for i in 0..old.len() {
         let mut file = old.by_index(i).unwrap();
+        let part = file.name().unwrap().into_owned();
         let mut xml = String::new();
         file.read_to_string(&mut xml).unwrap();
-        if file.name() == "word/styles.xml" {
+        if part == "word/styles.xml" {
             let name = r#"<w:name w:val="heading 2"/>"#;
             assert!(xml.contains(name), "{xml}");
             let hides = format!("{name}<w:semiHidden/><w:unhideWhenUsed/>");
             xml = xml.replace(name, &hides).replace("</w:styles>", r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Old"><w:name w:val="Old style"/><w:semiHidden/></w:style></w:styles>"#);
         }
-        out.start_file(file.name(), zip::write::SimpleFileOptions::default())
+        out.start_file(part, zip::write::SimpleFileOptions::default())
             .unwrap();
         out.write_all(xml.as_bytes()).unwrap()
     }
