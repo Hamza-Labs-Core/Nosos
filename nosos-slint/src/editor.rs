@@ -175,6 +175,9 @@ struct Cursor {
     left_down: Option<bool>,
     // How far from the left of the page the up and down arrows go on.
     across: Option<f32>,
+    // The range that a press which deletes by words selected, to delete it
+    // with the next one.
+    whole: Option<DocRange>,
 }
 
 impl Cursor {
@@ -2820,6 +2823,34 @@ impl EditorController {
         }
     }
 
+    /// Delete this range. With `words` the user did not select it, so a drawing
+    /// that stands somewhere in it stays.
+    fn take_out(&mut self, range: DocRange, back: bool, words: bool) -> Result<()> {
+        let (start, end) = range.ordered();
+        let text = self.text().ok();
+        if words {
+            let next = match self.cursor.cell {
+                Some(_) => {
+                    let at = (start.block, self.cursor.cell);
+                    let part = start.offset..end.offset;
+                    DocPos::new(start.block, self.edit.delete_cell_words(at, part)?)
+                }
+                None => self.edit.delete_words(range)?,
+            };
+            self.cursor.range = DocRange::collapsed(next);
+        } else {
+            self.replace(range, "")?;
+        }
+        if start.block == end.block && text.is_some() && self.text().ok() == text {
+            // What was deleted in review stays, marked as deleted: step over it.
+            self.cursor = Cursor {
+                cell: self.cursor.cell,
+                ..Cursor::at(if back { start } else { end })
+            };
+        }
+        Ok(())
+    }
+
     /// Delete what is selected, or else the letter before the caret or after
     /// it, or up to where a word starts.
     fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
@@ -2828,7 +2859,7 @@ impl EditorController {
         }
         let range = self.cursor.range;
         if !range.is_collapsed() {
-            return self.replace(range, "");
+            return self.take_out(range, back, self.cursor.whole == Some(range));
         }
         let pos = range.focus;
         if back {
@@ -2850,17 +2881,8 @@ impl EditorController {
             self.letter_to_delete(back)?
         };
         if let Some(taken) = taken {
-            let text = self.text()?;
             let [start, end] = [taken.start, taken.end].map(|at| DocPos::new(pos.block, at));
-            self.replace(DocRange::new(start, end), "")?;
-            if self.text()? == text {
-                // Text deleted in review stays, marked as deleted: step over it.
-                self.cursor = Cursor {
-                    cell: self.cursor.cell,
-                    ..Cursor::at(if back { start } else { end })
-                };
-            }
-            return Ok(());
+            return self.take_out(DocRange::new(start, end), back, by_word);
         }
         if self.cursor.cell.is_none() {
             let block = pos.block + usize::from(!back);

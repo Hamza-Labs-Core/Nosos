@@ -874,6 +874,9 @@ impl SlowDrive {
     fn answer(&self) {
         self.answers.store(true, Ordering::SeqCst)
     }
+    fn sleep(&self) {
+        self.answers.store(false, Ordering::SeqCst)
+    }
 }
 impl Drop for SlowDrive {
     fn drop(&mut self) {
@@ -915,8 +918,11 @@ fn a_late_file_waits_until_the_dialog_is_closed() {
         ui.get_state().name == "first.docx"
     });
     // The window is in use now: the other one opens beside it, and just as late.
+    drive.sleep();
     recent.invoke_open(1);
+    assert_eq!(recent.get_opening(), "second.docx");
     typed("7");
+    drive.answer();
     wait_for("the drive did not answer", || {
         recent.get_opening().is_empty()
     });

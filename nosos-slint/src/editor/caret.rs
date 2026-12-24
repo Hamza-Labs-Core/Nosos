@@ -200,8 +200,8 @@ fn cell_of(src: &BodyLine) -> Option<(usize, usize, usize)> {
 /// What a press that deletes by words takes.
 pub(super) enum Taken {
     Text(Range<usize>),
-    /// Something that is not text, or all the text of a form field, which goes
-    /// with it. The first press only selects this, as Word does with the mark
+    /// Something that is not text, or all the text of a field, which goes with
+    /// it. The first press only selects this, as Word does with the mark
     /// of a note, and the next one deletes it.
     Whole(Range<usize>),
 }
@@ -246,6 +246,34 @@ fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
     parts
 }
 
+/// Whether a complex field goes with this part of a paragraph: all that is left
+/// of the text it has in the file is there. Text that was deleted in review
+/// stays, and the field with it.
+fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
+    let mut end = 0;
+    let mut fields: Vec<(u32, bool)> = vec![];
+    for run in &paragraph.runs {
+        let start = end;
+        end += run.text.len();
+        let number = run.format.complex_field;
+        if number == 0 || run.text.is_empty() {
+            continue;
+        }
+        let stays = run.format.change == Some(nosos_core::Change::Deletion);
+        let goes = part.start <= start && end <= part.end && !stays;
+        match fields.iter_mut().find(|field| field.0 == number) {
+            Some(field) => field.1 &= goes,
+            None => fields.push((number, goes)),
+        }
+    }
+    fields.iter().any(|field| field.1)
+}
+
+/// A drawn sign that stands for a thing, as a word does.
+fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}')
+}
+
 /// How far a press that deletes by words goes in a text from `at`, by the rules
 /// of the kit's text boxes. There is text on that side.
 fn word_from(text: &str, at: usize, back: bool, rtl: bool) -> usize {
@@ -261,8 +289,12 @@ fn word_from(text: &str, at: usize, back: bool, rtl: bool) -> usize {
     let (line, from) = (&text[start..end], at - start);
     let far = if back { 0 } else { line.len() };
     let to = if cfg!(target_vendor = "apple") {
-        // To the far side of the word. In a text box Slint does this.
-        let mut words = line.unicode_word_indices().map(|(i, w)| (i, i + w.len()));
+        // To the far side of the word. In a text box Slint does this. An emoji
+        // goes by itself, and other signs go with the word they stand at.
+        let mut words = line
+            .split_word_bound_indices()
+            .filter(|(_, w)| w.chars().any(|c| c.is_alphanumeric() || is_emoji(c)))
+            .map(|(i, w)| (i, i + w.len()));
         if back {
             words.rfind(|word| word.0 < from).map(|word| word.0)
         } else {
@@ -288,7 +320,8 @@ impl EditorController {
         let row = self.current().and_then(|row| self.body_line(row));
         let rtl = row.is_some_and(|src| self.line(&src).line.rtl);
         let text = self.text()?;
-        let parts = parts(self.paragraph()?);
+        let paragraph = self.paragraph()?;
+        let parts = parts(paragraph);
         let mut at = focus.offset.max(first);
         loop {
             let beside = parts.iter().find(|(range, _)| {
@@ -309,7 +342,8 @@ impl EditorController {
                     let words = text.get(range.clone()).ok_or("invalid selection")?;
                     let to = range.start + word_from(words, at - range.start, back, rtl);
                     let taken = at.min(to)..at.max(to);
-                    return Ok(Some(if *field != 0 && taken == range {
+                    let whole = *field != 0 && taken == range;
+                    return Ok(Some(if whole || takes_a_field(paragraph, &taken) {
                         Taken::Whole(taken)
                     } else {
                         Taken::Text(taken)
@@ -326,6 +360,7 @@ impl EditorController {
         self.cursor = Cursor {
             range: DocRange::new(start, end),
             cell: self.cursor.cell,
+            whole: Some(DocRange::new(start, end)),
             ..Cursor::default()
         };
         self.viewed = None;
@@ -572,6 +607,8 @@ mod tests {
             ("في 12/05/2026", true, true, &["في ", ""], &["في 12/05/", "في 12/", "في ", ""]),
             ("+966 رقم", true, false, &["رقم", ""], &[" رقم", ""]),
             ("ربح 50%", true, false, &["50%", ""], &[" 50%", "%", ""]),
+            ("hi 😀", false, true, &["hi ", ""], &["hi ", ""]),
+            ("😀 hi", false, false, &["hi", ""], &[" hi", ""]),
         ];
         for (text, rtl, back, here, on_a_mac) in cases {
             let mut e = pages(&[(text, *rtl)]);

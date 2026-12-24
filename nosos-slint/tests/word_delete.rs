@@ -74,7 +74,7 @@ fn file(body: &str) -> (EditorWindow, Editor) {
     .unwrap();
     write!(
         zip,
-        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:v="urn:schemas-microsoft-com:vml"><w:body>{body}</w:body></w:document>"#
     )
     .unwrap();
     show(EditSession::open(&zip.finish().unwrap().into_inner()).unwrap())
@@ -84,6 +84,40 @@ fn p(text: &str) -> String {
 }
 fn r(text: &str) -> String {
     format!(r#"<w:r><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+}
+/// A field as Word writes it: marks between the runs of a paragraph.
+fn complex(code: &str, result: &str) -> String {
+    let mark = |kind: &str| format!(r#"<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>"#);
+    [
+        mark("begin"),
+        format!(r#"<w:r><w:instrText xml:space="preserve"> {code} </w:instrText></w:r>"#),
+        mark("separate"),
+        result.into(),
+        mark("end"),
+    ]
+    .concat()
+}
+/// A table of these cells in one row.
+fn row(cells: &[String]) -> String {
+    let cell = |text: &String| {
+        format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{text}</w:tc>"#)
+    };
+    let columns = r#"<w:gridCol w:w="3000"/>"#.repeat(cells.len());
+    let cells: String = cells.iter().map(cell).collect();
+    format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>{columns}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl>"#
+    )
+}
+/// The first paragraph, or the first one of the table there.
+fn first(editor: &Editor) -> Paragraph {
+    match &editor.borrow().session().document().blocks[0] {
+        Block::Paragraph(p) => (**p).clone(),
+        Block::Table(rows) => rows[0][0].paragraphs[0].clone(),
+        _ => panic!("no text"),
+    }
+}
+fn first_text(editor: &Editor) -> String {
+    first(editor).runs.iter().map(|r| r.text.as_str()).collect()
 }
 fn send(ui: &EditorWindow, command: &str, value: &str) {
     ui.invoke_dispatch(command.into(), value.into())
@@ -260,33 +294,235 @@ fn the_mark_of_a_note_is_selected_before_it_goes() {
 
 #[test]
 fn a_field_is_selected_before_all_of_it_goes() {
-    let field = |code: &str, words: &str| {
-        format!(
-            r#"<w:p>{}<w:fldSimple w:instr=" {code} ">{}</w:fldSimple>{}</w:p>"#,
-            r("by "),
-            r(words),
-            r(" now")
-        )
+    let simple = |code: &str, result: &str| {
+        format!(r#"<w:fldSimple w:instr=" {code} ">{result}</w:fldSimple>"#)
     };
-    let (ui, editor) = file(&field("AUTHOR", "Sara Ali"));
-    caret(&ui, 11);
+    let kinds: [&dyn Fn(&str, &str) -> String; 2] = [&simple, &complex];
+    for kind in kinds {
+        let field = |code: &str, words: &str| {
+            let field = kind(code, &r(words));
+            format!("<w:p>{}{field}{}</w:p>", r("by "), r(" now"))
+        };
+        let (ui, editor) = file(&field("AUTHOR", "Sara Ali"));
+        caret(&ui, 11);
+        by_word(&ui, Key::Backspace);
+        assert_eq!(text(&editor), "by Sara  now");
+        assert!(xml(&editor).contains("AUTHOR"));
+        by_word(&ui, Key::Backspace);
+        assert_eq!(text(&editor), "by Sara  now");
+        assert!(xml(&editor).contains("AUTHOR"));
+        by_word(&ui, Key::Backspace);
+        assert_eq!(text(&editor), "by  now");
+        assert!(!xml(&editor).contains("AUTHOR"));
+        send(&ui, "undo", "");
+        assert_eq!(text(&editor), "by Sara  now");
+        assert!(xml(&editor).contains("AUTHOR"));
+        // The number of the page is not text at all.
+        let (ui, editor) = file(&field("PAGE", "1"));
+        let before = text(&editor);
+        caret(&ui, 3);
+        by_word(&ui, Key::Delete);
+        assert_eq!(text(&editor), before);
+        by_word(&ui, Key::Delete);
+        assert_eq!(text(&editor), "by  now");
+        assert!(!xml(&editor).contains("PAGE"));
+    }
+}
+
+#[test]
+fn a_reference_is_selected_before_it_goes() {
+    let see = |result: &str| {
+        let field = complex(r"REF _Toc1 \h", result);
+        format!("<w:p>{}{field}{}</w:p>", r("see "), r("."))
+    };
+    for (key, at) in [(Key::Backspace, 11), (Key::Delete, 4)] {
+        let (ui, editor) = file(&see(&r("Results")));
+        caret(&ui, at);
+        by_word(&ui, key);
+        assert_eq!(text(&editor), "see Results.");
+        assert!(!ui.get_state().dirty);
+        assert!(xml(&editor).contains("REF _Toc1"));
+        by_word(&ui, key);
+        assert_eq!(text(&editor), "see .");
+        assert!(!xml(&editor).contains("REF _Toc1"));
+        assert!(!xml(&editor).contains("fldChar"));
+        send(&ui, "undo", "");
+        assert_eq!(text(&editor), "see Results.");
+        assert!(xml(&editor).contains("REF _Toc1"));
+    }
+    // What was typed in it does not hold the field when its own text goes.
+    let (ui, editor) = file(&see(&r("Results")));
+    caret(&ui, 7);
+    send(&ui, "text", "x ");
+    assert_eq!(text(&editor), "see Resx ults.");
+    caret(&ui, 13);
     by_word(&ui, Key::Backspace);
-    assert_eq!(text(&editor), "by Sara  now");
-    assert!(xml(&editor).contains("AUTHOR"));
+    assert_eq!(text(&editor), "see Resx .");
+    assert!(xml(&editor).contains("REF _Toc1"));
     by_word(&ui, Key::Backspace);
-    assert_eq!(text(&editor), "by Sara  now");
-    assert!(xml(&editor).contains("AUTHOR"));
+    assert_eq!(text(&editor), "see Resx .");
     by_word(&ui, Key::Backspace);
-    assert_eq!(text(&editor), "by  now");
-    // The number of the page is not text at all.
-    let (ui, editor) = file(&field("PAGE", "1"));
-    let before = text(&editor);
-    caret(&ui, 3);
-    by_word(&ui, Key::Delete);
-    assert_eq!(text(&editor), before);
-    by_word(&ui, Key::Delete);
-    assert_eq!(text(&editor), "by  now");
-    assert!(!xml(&editor).contains("PAGE"));
+    assert_eq!(text(&editor), "see .");
+    // A field inside the result of another one.
+    let inner = complex("PAGEREF _Toc1", &r("12"));
+    let (ui, editor) = file(&see(&[r("Results "), inner].concat()));
+    caret(&ui, 14);
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see Results 12.");
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see Results .");
+    let now = xml(&editor);
+    assert!(now.contains(" REF _Toc1") && !now.contains("PAGEREF"));
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see Results .");
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see .");
+    assert!(!xml(&editor).contains("fldChar"));
+}
+
+#[test]
+fn a_field_of_several_paragraphs_stays_when_one_of_them_is_emptied() {
+    let field = complex(
+        r"TOC \o",
+        &[r("One"), "</w:p><w:p>".into(), r("Two")].concat(),
+    );
+    let (ui, editor) = file(&format!("<w:p>{field}</w:p>"));
+    let texts = || editor.borrow().session().full_text();
+    let before = texts();
+    for (block, len) in [("0", 3), ("1", 3)] {
+        send(&ui, "block", block);
+        caret(&ui, len);
+        // The field does not go, so there is nothing to ask.
+        by_word(&ui, Key::Backspace);
+        let now = xml(&editor);
+        assert!(now.contains("TOC"));
+        assert_eq!(now.matches("<w:fldChar ").count(), 3);
+    }
+    assert_eq!(texts().trim(), "");
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    assert_eq!(texts(), before);
+}
+
+#[test]
+fn a_shape_between_the_words_stays() {
+    let shape = r#"<w:r><w:pict><v:rect style="position:absolute;margin-left:200pt;margin-top:40pt;width:90pt;height:30pt"><v:textbox><w:txbxContent><w:p><w:r><w:t>boxed</w:t></w:r></w:p></w:txbxContent></v:textbox></v:rect></w:pict></w:r>"#;
+    let line = format!("<w:p>{}{shape}{}</w:p>", r("one"), r(" two"));
+    for body in [
+        [line.clone(), p("after")].concat(),
+        [row(&[line, p("beside")]), p("after")].concat(),
+    ] {
+        let shapes = |editor: &Editor| -> Vec<(usize, bool)> {
+            let format = first(editor).format;
+            let shapes = format.graphics.iter().flat_map(|all| all.iter());
+            shapes
+                .map(|g| (g.text_offset, g.preserve_on_text_edit))
+                .collect()
+        };
+        let saved = |editor: &Editor| {
+            let now = xml(editor);
+            (now.contains("<w:pict>"), now.contains("boxed"))
+        };
+        let (ui, editor) = file(&body);
+        send(&ui, "block", "0");
+        // Nosos draws all of this one.
+        assert_eq!(shapes(&editor), [(3, false)]);
+        caret(&ui, 4);
+        by_word(&ui, Key::Backspace);
+        assert_eq!(first_text(&editor), "two");
+        assert_eq!(shapes(&editor), [(0, false)]);
+        assert_eq!(saved(&editor), (true, true));
+        send(&ui, "undo", "");
+        assert_eq!(first_text(&editor), "one two");
+        assert_eq!(shapes(&editor), [(3, false)]);
+        assert_eq!(saved(&editor), (true, true));
+        // It goes with what the user selected.
+        ui.invoke_select_offsets(0, 4);
+        by_word(&ui, Key::Backspace);
+        assert_eq!(first_text(&editor), "two");
+        assert!(shapes(&editor).is_empty());
+        assert_eq!(saved(&editor), (false, false));
+    }
+}
+
+#[test]
+fn a_link_goes_word_by_word() {
+    let link = format!(
+        r#"<w:hyperlink w:anchor="there">{}</w:hyperlink>"#,
+        r("the report")
+    );
+    let (ui, editor) = file(&format!("<w:p>{}{link}{}</w:p>", r("see "), r(" now")));
+    caret(&ui, 14);
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see the  now");
+    assert!(xml(&editor).contains(r#"w:anchor="there""#));
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "see  now");
+    // The words beside it are no part of it.
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), " now");
+    for _ in 0..3 {
+        send(&ui, "undo", "");
+    }
+    assert_eq!(text(&editor), "see the report now");
+    assert!(xml(&editor).contains(r#"w:anchor="there""#));
+}
+
+#[test]
+fn what_was_deleted_in_review_is_stepped_over() {
+    let deleted = r#"<w:del w:id="7" w:author="A"><w:r><w:delText xml:space="preserve">two </w:delText></w:r></w:del>"#;
+    let body = format!("<w:p>{}{deleted}{}</w:p>", r("one "), r("three"));
+    let (ui, editor) = file(&body);
+    caret(&ui, 13);
+    for left in ["one two ", "one two ", "two "] {
+        by_word(&ui, Key::Backspace);
+        assert_eq!(text(&editor), left);
+    }
+    assert!(xml(&editor).contains("delText"));
+    // The mark of a note: selected, stepped over, and then the next word.
+    let mark = r#"<w:del w:id="7" w:author="A"><w:r><w:footnoteReference w:id="1"/></w:r></w:del>"#;
+    for back in [true, false] {
+        let (ui, editor) = file(&format!("<w:p>{}{mark}{}</w:p>", r("one"), r("two")));
+        let before = text(&editor);
+        let (key, at, left) = if back {
+            (Key::Backspace, before.len() - 3, &before[3..])
+        } else {
+            (Key::Delete, 3, &before[..before.len() - 3])
+        };
+        caret(&ui, at);
+        by_word(&ui, key);
+        by_word(&ui, key);
+        assert_eq!(text(&editor), before);
+        assert!(!ui.get_state().dirty);
+        by_word(&ui, key);
+        assert_eq!(text(&editor), left);
+    }
+}
+
+#[test]
+fn an_emoji_goes_by_itself() {
+    let (ui, editor) = line(vec![words("hi 😀")]);
+    send(&ui, "end", "");
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "hi ");
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "");
+}
+
+#[test]
+fn the_mark_of_a_list_in_a_cell_goes_after_its_words() {
+    let (ui, editor) = file(&[row(&[p("one two"), p("beside")]), p("after")].concat());
+    send(&ui, "block", "0");
+    send(&ui, "decimal", "");
+    assert_eq!(ui.get_state().list, "decimal");
+    send(&ui, "end", "");
+    by_word(&ui, Key::Backspace);
+    by_word(&ui, Key::Backspace);
+    assert_eq!(ui.get_state().list, "decimal");
+    assert_eq!(first_text(&editor).trim(), "1.");
+    by_word(&ui, Key::Backspace);
+    assert_eq!(ui.get_state().list, "");
+    assert_eq!(first_text(&editor), "");
 }
 
 #[test]
@@ -308,14 +544,7 @@ fn the_mark_of_a_list_goes_after_its_words() {
 
 #[test]
 fn a_table_and_its_cells_stay() {
-    let cell = |text: String| {
-        format!(r#"<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>{text}</w:tc>"#)
-    };
-    let table = format!(
-        r#"<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl>"#,
-        cell([p("one two"), p("three")].concat()),
-        cell(p("four"))
-    );
+    let table = row(&[[p("one two"), p("three")].concat(), p("four")]);
     let (ui, editor) = file(&format!("{table}{}", p("after it")));
     let cells = |doc: &Document| -> Vec<Vec<String>> {
         let Block::Table(rows) = &doc.blocks[0] else {

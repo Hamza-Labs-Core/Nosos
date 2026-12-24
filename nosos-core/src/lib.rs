@@ -146,6 +146,11 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
+    /// The complex field of a DOCX file (`w:fldChar`) whose result this text
+    /// of the file is, numbered from one: the innermost one that ends in the
+    /// same paragraph. When all of that text is gone a save leaves out the
+    /// field too. Zero outside one, and for text typed inside one.
+    pub complex_field: u32,
     /// Written in the place of text of the same [`run`](Self::run) by a
     /// replacement: a field or a bookmark around that text stays around it.
     /// Text typed over all of a field takes the field away instead.

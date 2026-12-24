@@ -174,7 +174,7 @@ impl EditSession {
         self.picture_at(at, offset).ok_or("invalid selection")?;
         if at.1.is_none() {
             let start = DocPos::new(at.0, offset);
-            let end = self.clear_of_objects(DocPos::new(at.0, offset + 1), true);
+            let end = self.clear_of_objects(DocPos::new(at.0, offset + MARK.len()), true);
             return self.delete_range(DocRange::new(start, end)).map(|_| ());
         }
         let mut para = paragraph_at(&self.doc, at)
