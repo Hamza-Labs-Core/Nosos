@@ -216,6 +216,9 @@ export component TitleBar inherits Rectangle {
     callback launch(int);
     /// Return the commands that match the query (see `maktab_kit::commands`).
     pure callback filter([PaletteItem], string) -> [PaletteItem];
+    /// Put the command with exactly the name that was typed first. This gets
+    /// all rows, also those the kit adds after `filter`.
+    pure callback order([PaletteItem], string) -> [PaletteItem];
 
     private property <string> query;
     private property <int> chosen;
@@ -226,8 +229,9 @@ export component TitleBar inherits Rectangle {
         ? MaktabSettings.commands(root.found, root.query) : root.found;
     private property <[PaletteItem]> with-help: MaktabHelp.ready && root.commands.length > 0
         ? MaktabHelp.commands(root.with-settings, root.query) : root.with-settings;
-    private property <[PaletteItem]> results: RecentFiles.files.length > 0 && root.commands.length > 0
+    private property <[PaletteItem]> with-files: RecentFiles.files.length > 0 && root.commands.length > 0
         ? RecentFiles.commands(root.with-help, root.query, RecentFiles.first-command) : root.with-help;
+    private property <[PaletteItem]> results: root.order(root.with-files, root.query);
     // A window this wide has room for one more button.
     private property <bool> show-new: root.show-save && root.width >= 1360px;
     private property <bool> show-field: root.width >= 900px;

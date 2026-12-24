@@ -510,6 +510,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             "rtl" => f.rtl = on(v),
             "jc" => f.align = v.into(),
             "keepNext" => f.keep = on(v),
+            "keepLines" => f.keep_lines = on(v),
             "pageBreakBefore" => f.page_break = on(v),
             "numPr" => {
                 if child(prop, "numId").is_some() {
@@ -579,6 +580,10 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             }
                         }
                         "keep-with-next" => f.keep = v == "always",
+                        "keep-together" => f.keep_lines = v == "always",
+                        "orphans" | "widows" => {
+                            f.widow_control = v.parse::<u32>().ok().map(|lines| lines > 1)
+                        }
                         "break-before" => f.page_break = v == "page",
                         "break-after" => f.break_after = v == "page",
                         "hyphenate" => f.hyphenate = on(v),

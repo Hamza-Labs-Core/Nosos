@@ -20,6 +20,7 @@ export component ColorPanel inherits Rectangle {
     // In rows of ten: those of the theme, the common ones, the last ones.
     in property <[InkTile]> tiles;
     in property <int> theme-rows;
+    in property <int> rows;
     in property <string> notice;
     // The colour the panel opens with.
     in property <color> start-ink;
@@ -34,9 +35,9 @@ export component ColorPanel inherits Rectangle {
     private property <float> saturation;
     private property <float> brightness;
     private property <color> mixed: hsv(root.hue, root.saturation, root.brightness);
-    private property <int> rows: ceil(root.tiles.length / 10);
     private property <bool> recent: root.rows > root.theme-rows + 2;
-    private property <length> list-height: root.top(root.rows - 1) + root.line;
+    // Each group has its name above it.
+    private property <length> list-height: root.rows * root.line + (1 + (root.theme-rows > 0 ? 1 : 0) + (root.recent ? 1 : 0)) * root.head;
 
     public function start() {
         root.take(root.start-ink);
@@ -60,11 +61,6 @@ export component ColorPanel inherits Rectangle {
         if i >= 0 && i < root.tiles.length { root.pick(root.tiles[i].command, root.tiles[i].value); }
     }
     function use-typed() { root.pick("ink", typed.text); }
-    // The top of a row, under the words over its group.
-    pure function top(row: int) -> length {
-        return row * root.line + root.head + (root.theme-rows > 0 && row >= root.theme-rows ? root.head : 0px)
-            + (row >= root.theme-rows + 2 ? root.head : 0px);
-    }
 
     width: 284px; height: 56px + root.list-height + 138px + (root.notice != "" ? 22px : 0px);
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
@@ -97,7 +93,7 @@ export component ColorPanel inherits Rectangle {
         for title[i] in root.ar ? ["ألوان المستند", "ألوان شائعة", "الألوان الأخيرة"] : ["Colors of the document", "Common colors", "Recent colors"]: Text {
             private property <int> at-row: i == 0 ? 0 : i == 1 ? root.theme-rows : root.theme-rows + 2;
             visible: i == 0 ? root.theme-rows > 0 : i == 1 || root.recent;
-            y: root.top(self.at-row) - root.head; width: parent.width; height: root.head; text: title;
+            y: self.at-row * root.line + (i == 0 ? 0 : (i - 1) + (root.theme-rows > 0 ? 1 : 0)) * root.head; width: parent.width; height: root.head; text: title;
             font-size: 11px; font-weight: 600; color: Tokens.ink-body;
             horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
         }
@@ -120,7 +116,9 @@ export component ColorPanel inherits Rectangle {
         }
         for tile[i] in root.tiles: Rectangle {
             private property <int> column: mod(i, 10);
-            x: (root.ar ? 9 - self.column : self.column) * root.step; y: root.top(floor(i / 10));
+            x: (root.ar ? 9 - self.column : self.column) * root.step;
+            private property <int> at-row: floor(i / 10);
+            y: self.at-row * root.line + (1 + (root.theme-rows > 0 && self.at-row >= root.theme-rows ? 1 : 0) + (self.at-row >= root.theme-rows + 2 ? 1 : 0)) * root.head;
             width: root.step; height: root.line; border-radius: 5px;
             border-width: i == root.chosen && grid.has-focus ? 2px : 0px; border-color: Tokens.focus;
             accessible-role: list-item; accessible-label: tile.name; accessible-item-index: i;

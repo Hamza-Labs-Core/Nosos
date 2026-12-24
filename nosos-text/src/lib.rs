@@ -77,6 +77,8 @@ pub fn is_single_grapheme(text: &str) -> bool {
 use unicode_joining_type::{get_joining_type, JoiningType::*};
 use unicode_segmentation::UnicodeSegmentation;
 
+/// The largest size of text. Word has 1638 points.
+const MAX_SIZE: f32 = 2048.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Font(u16);
 #[cfg(feature = "bundled-fonts")]
@@ -246,6 +248,9 @@ pub struct Style {
     pub script: Script,
     /// How far the text is raised, or lowered below 0. The line makes room.
     pub raised: f32,
+    /// Lines have a height of their own, so raised text gets no room, and the
+    /// text around it stays where it is.
+    pub fixed_line: bool,
     pub caps: Caps,
     /// The text is set in a font of signs, such as Wingdings.
     pub symbols: Option<Symbols>,
@@ -264,6 +269,7 @@ impl Default for Style {
             asked: None,
             script: Script::None,
             raised: 0.,
+            fixed_line: false,
             caps: Caps::None,
             symbols: None,
         }
@@ -893,7 +899,7 @@ fn line_metrics(style: &Style, font: Font) -> Metrics {
         _ => own,
     };
     // A picture stands on the line.
-    if style.object_width == 0. {
+    if style.object_width == 0. && !style.fixed_line {
         line.ascent += style.raised.max(0.);
         line.baseline = line.ascent;
         line.descent += (-style.raised).max(0.);
@@ -1097,7 +1103,7 @@ pub fn layout_beside(
     for s in spans {
         if s.range.start < prev
             || text.get(s.range.clone()).is_none()
-            || !(1.0..=512.).contains(&s.style.size)
+            || !(1.0..=MAX_SIZE).contains(&s.style.size)
             || !(0.0..=4096.).contains(&s.style.object_width)
             || !(-512.0..=512.).contains(&s.style.raised)
         {

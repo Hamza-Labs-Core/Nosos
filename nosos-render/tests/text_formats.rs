@@ -229,5 +229,9 @@ fn sizes_go_from_1_to_1638_and_each_piece_grows_from_its_own() {
         // The pages end, with letters higher than the paper too.
         let pages = layout(edit.document()).unwrap();
         assert!(!pages.is_empty() && pages.len() < 50, "{}", pages.len());
+        // And no letter is left out.
+        let text: String = pages.iter().map(|page| page.text.as_str()).collect();
+        let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+        assert_eq!(letters, 10, "{size}: {text:?}");
     }
 }

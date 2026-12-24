@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The panels of fonts and colours and the size of text: any font of the
 //! computer, any size, any colour, by keyboard and in both languages.
+use i_slint_core::{
+    accessibility::AccessibleStringProperty, items::ItemRc, lengths::LogicalRect,
+    window::WindowInner,
+};
 use maktab_kit::{settings, shared::Choices};
 use nosos_slint::{
     nosos_core::{
@@ -16,6 +20,7 @@ use slint::{
 };
 use std::{
     cell::{Cell, RefCell},
+    ops::ControlFlow,
     path::Path,
     rc::Rc,
     sync::{Mutex, MutexGuard, Once},
@@ -93,6 +98,21 @@ fn with_ctrl(ui: &EditorWindow, text: &str) {
     key(ui, text);
     window.dispatch_event(WindowEvent::KeyReleased { text: ctrl() });
 }
+/// Where the visible elements with this name are in the window, and what they say.
+fn places(ui: &EditorWindow, name: &str) -> Vec<(LogicalRect, String)> {
+    let mut found = vec![];
+    let inner = WindowInner::from_pub(ui.window());
+    ItemRc::new_root(inner.component()).visit_descendants(|item| {
+        let says = |what| item.accessible_string_property(what).unwrap_or_default();
+        if item.is_visible() && says(AccessibleStringProperty::Label) == name {
+            let mut place = item.geometry();
+            place.origin = item.map_to_window(place.origin);
+            found.push((place, says(AccessibleStringProperty::Value).to_string()))
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    found
+}
 fn rows(ui: &EditorWindow) -> Vec<FontRow> {
     ui.get_font_rows().iter().collect()
 }
@@ -144,6 +164,11 @@ fn a_font_of_the_computer_is_found_and_chosen_by_keyboard() {
 
     // It is on top now, and again among the others.
     send(&ui, "fonts", "");
+    // The panel is alone, and shows the size of the text.
+    assert!(places(&ui, "Cancel").is_empty());
+    let size = places(&ui, "Size in points");
+    assert_eq!(size.len(), 1);
+    assert_eq!(size[0].1, ui.get_state().size.to_string());
     let list = rows(&ui);
     assert!(list[0].recent && list[0].name == "Marlito");
     assert_eq!(names(&ui).iter().filter(|n| *n == "Marlito").count(), 2);
@@ -286,6 +311,16 @@ fn any_colour_is_typed_and_is_among_the_last_ones_after_that() {
     send(&ui, "colors", "");
     let tiles: Vec<_> = ui.get_ink_tiles().iter().collect();
     assert_eq!(tiles.len(), before + 1);
+    // Everything is inside the panel: the colours, and under them the mixer.
+    let [panel, last, mixer, hue] =
+        ["Text color", "#1A2B3C", "Depth and brightness", "Hue"].map(|name| {
+            let mut all = places(&ui, name);
+            // The button that opened it has the same name.
+            all.sort_by(|a, b| b.0.size.height.total_cmp(&a.0.size.height));
+            all.first().unwrap_or_else(|| panic!("no {name}")).0
+        });
+    assert!(last.min_y() > panel.min_y() && last.max_y() <= mixer.min_y());
+    assert!(mixer.max_y() < hue.min_y() && hue.max_y() < panel.max_y());
     assert!(tiles[before].now && tiles[before].name == "#1A2B3C");
     assert_eq!(ui.get_ink_chosen() as usize, before);
     // The keyboard starts there, and goes to the one above it.

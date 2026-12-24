@@ -102,6 +102,42 @@ fn raised_text_moves_and_its_line_makes_room() {
     assert!((height(r#"<w:position w:val="-12"/>"#) - plain - 6.).abs() < 0.1);
 }
 
+/// A line of an exact height does not grow, so what is beside a raised word
+/// stays where it is.
+#[test]
+fn raised_text_moves_nothing_else_in_a_line_of_an_exact_height() {
+    for (rule, height) in [("exact", 300), ("exact", 800), ("atLeast", 800)] {
+        for (bidi, look, word) in [("", "", "word "), ("<w:bidi/>", "<w:rtl/>", "كلمة ")] {
+            let page = |position: &str| {
+                let moved = format!("{position}{look}");
+                let doc = format!(
+                    r#"<w:p><w:pPr>{bidi}<w:spacing w:line="{height}" w:lineRule="{rule}"/></w:pPr>{}{}{}</w:p>"#,
+                    run(look, word),
+                    run(&moved, word),
+                    run(look, word)
+                );
+                layout(&parse(&docx(&doc)).unwrap()).unwrap().remove(0)
+            };
+            let plain = page("");
+            for half_points in [12, -12, 120, -120] {
+                let page = page(&format!(r#"<w:position w:val="{half_points}"/>"#));
+                assert_eq!(page.lines.len(), 1);
+                if rule == "exact" {
+                    assert_eq!(page.lines[0].bounds, plain.lines[0].bounds);
+                    let (all, before) = (pieces(&page), pieces(&plain)[0].0);
+                    assert!(all.iter().all(|p| p.0 == before), "{half_points}");
+                    // The word itself did move.
+                    let up = |g: &&Glyph| (g.y + half_points as f32 / 2.).abs() < 3.;
+                    let moved = all.iter().flat_map(|p| &p.1).filter(up).count();
+                    assert!(moved > 0, "{half_points}");
+                } else {
+                    assert!(page.lines[0].baseline() >= plain.lines[0].baseline());
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_position_that_is_taken_away_is_gone_from_the_file() {
     let body = r#"<w:p><w:r><w:rPr><w:b/><w:position w:val="12"/></w:rPr><w:t>up</w:t></w:r><w:r><w:t xml:space="preserve"> on</w:t></w:r></w:p>"#;

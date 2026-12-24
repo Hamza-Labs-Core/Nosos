@@ -34,6 +34,7 @@ export component FontPanel inherits Rectangle {
 
     public function start() {
         root.choose(root.chosen);
+        size-field.text = root.size;
         field.focus();
     }
     function choose(index: int) {
@@ -136,25 +137,25 @@ export component FontPanel inherits Rectangle {
                 accessible-action-default => { root.pick(font.name); }
                 // The font in use has a mark of its own.
                 if font.name == root.current: Rectangle {
-                    x: root.ar ? parent.width - 5px : 2px; y: 8px; width: 3px; height: parent.height - 16px;
+                    x: root.ar ? parent.width - 13px : 2px; y: 8px; width: 3px; height: parent.height - 16px;
                     border-radius: 1.5px; background: Tokens.accent;
                 }
                 if font.picture.width > 0: Image {
-                    x: root.ar ? parent.width - self.width - 10px : 10px; y: 0px;
+                    x: root.ar ? parent.width - self.width - 18px : 10px; y: 0px;
                     width: 200px; height: parent.height; source: font.picture; colorize: Tokens.ink;
                     image-fit: contain; horizontal-alignment: root.ar ? right : left; accessible-role: none;
                 }
                 if font.picture.width == 0: Text {
-                    x: 10px; width: parent.width - 20px; text: font.name; overflow: elide; font-size: 13px; color: Tokens.ink;
+                    x: 10px; width: parent.width - 28px; text: font.name; overflow: elide; font-size: 13px; color: Tokens.ink;
                     horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
                 }
                 if font.sample.width > 0: Image {
-                    x: root.ar ? (font.recent ? 62px : 10px) : parent.width - self.width - (font.recent ? 62px : 10px); y: 0px;
+                    x: root.ar ? (font.recent ? 62px : 10px) : parent.width - self.width - (font.recent ? 70px : 18px); y: 0px;
                     width: 40px; height: parent.height; source: font.sample; colorize: Tokens.ink-body;
                     image-fit: contain; accessible-role: none;
                 }
                 if font.recent || font.missing: Text {
-                    x: root.ar ? 10px : parent.width - self.width - 10px; width: self.preferred-width;
+                    x: root.ar ? 10px : parent.width - self.width - 18px; width: self.preferred-width;
                     text: font.missing ? (root.ar ? "ليس في هذا الجهاز" : "Not on this computer") : root.ar ? "أخير" : "Recent";
                     font-size: 11px; color: Tokens.ink-body; vertical-alignment: center;
                 }

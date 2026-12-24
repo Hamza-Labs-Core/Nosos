@@ -7,7 +7,7 @@ use maktab_kit::{
     store::Refused,
 };
 use nosos_core::{
-    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, RunFormatPatch},
+    edit::{DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
@@ -42,6 +42,7 @@ mod fonts;
 mod inks;
 mod links;
 mod pages;
+mod paragraphs;
 mod pictures;
 mod replace;
 mod spelling;
@@ -569,6 +570,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         pages::NONE_OPEN => (
             "افتح ترويسة أو تذييلًا أولًا: انقر نقرًا مزدوجًا أعلى الصفحة أو أسفلها.",
             "Open a header or footer first: double-click at the top or bottom of the page.",
+        ),
+        paragraphs::BAD_SPACE => (
+            "اكتب المسافة بالنقاط، من 0 إلى 1000، مثل 6.",
+            "Type the space in points, from 0 to 1000, such as 6.",
+        ),
+        paragraphs::BAD_LINES => (
+            "اكتب عدد الأسطر من 0.1 إلى 10، مثل 1.5.",
+            "Type a number of lines from 0.1 to 10, such as 1.5.",
+        ),
+        paragraphs::BAD_HEIGHT => (
+            "اكتب ارتفاع السطر بالنقاط، من 1 إلى 1000، مثل 18.",
+            "Type the line height in points, from 1 to 1000, such as 18.",
         ),
         pages::BAD_LENGTH => (
             "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
@@ -1478,6 +1491,7 @@ impl EditorController {
         });
         inks::attach(ui);
         ui.on_filter_commands(|all, query| super::chrome::filter(&all, &query));
+        ui.on_order_commands(|found, query| super::chrome::order(found, &query));
         super::chrome::attach(ui);
         let guards = Self::guards(&shared, ui);
         if let Some(handle) = attach_updater(ui, installing_flag.clone(), guards) {
@@ -1556,6 +1570,8 @@ impl EditorController {
                 let chosen = ui.get_ink_chosen();
                 editor.show_inks(ui);
                 ui.set_ink_chosen(chosen);
+            } else if dialog == "paragraph" {
+                Self::turn_paragraph_form(ui, look.0)
             }
         }
         editor.look = look;
@@ -2904,14 +2920,14 @@ impl EditorController {
             "start" | "center" | "end-align" | "justify" => {
                 para.align = Some(if cmd == "end-align" { "end" } else { cmd }.into())
             }
+            "to-left" | "to-right" => return self.align_to_side(cmd == "to-right"),
             "bullet" | "decimal" => {
                 para.list = Some(if p.list.as_ref() == cmd { "" } else { cmd }.into())
             }
             "heading" => para.heading = Some(arg.parse().map_err(|_| "invalid heading level")?),
             "spacing" => {
-                let mut spacing = p.spacing;
-                spacing[2] = Some(-arg.parse::<f32>().map_err(|_| "invalid spacing")?);
-                para.spacing = Some(spacing);
+                let lines = arg.parse().map_err(|_| "invalid spacing")?;
+                para.line = Some(Pitch::Lines(lines));
             }
             _ => return Err("unknown command"),
         }
@@ -3570,6 +3586,9 @@ impl EditorController {
                 self.follow(ui, link.to_string())?;
             }
             "link-edit" => self.edit_link(ui)?,
+            "paragraph" | "paragraph-rule" | "paragraph-save" => {
+                self.paragraph_command(ui, cmd, arg)?
+            }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
             "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
@@ -3908,6 +3927,7 @@ impl EditorController {
         state.spacing = para.spacing[2].unwrap_or(-1.).abs();
         state.ink = inks::digits(run.color.unwrap_or([8; 3])).as_str().into();
         ui.set_ink_now(Self::ink(&run));
+        state.spacing_points = !matches!(Pitch::of(para), Pitch::Lines(_));
         let mut marks = Self::list_marks(&self.layout, self.edit.document(), src.page);
         self.chosen_marks(src.page, &mut marks);
         ui.set_marks(model(marks));

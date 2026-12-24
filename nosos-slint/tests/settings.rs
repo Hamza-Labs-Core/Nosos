@@ -177,6 +177,7 @@ fn settings_and_help_open_from_buttons_keys_and_commands() {
             "the commands",
             "the update",
             "a dialog",
+            "the paragraph window",
         ];
         for place in places {
             let go = || match place {
@@ -189,6 +190,10 @@ fn settings_and_help_open_from_buttons_keys_and_commands() {
                 "a dialog" => {
                     ui.invoke_dispatch("export".into(), "".into());
                     assert_eq!(ui.get_dialog(), "export");
+                }
+                "the paragraph window" => {
+                    ui.invoke_dispatch("paragraph".into(), "".into());
+                    assert_eq!(ui.get_dialog(), "paragraph");
                 }
                 _ => {
                     ui.set_update_phase(UpdatePhase::Available);
@@ -214,7 +219,7 @@ fn settings_and_help_open_from_buttons_keys_and_commands() {
             if place == "the commands" {
                 press(&ui, &[], Key::Escape);
             }
-            if place == "a dialog" {
+            if matches!(place, "a dialog" | "the paragraph window") {
                 ui.invoke_dispatch("cancel".into(), "".into());
             }
             ui.set_update_phase(UpdatePhase::Idle);
@@ -342,20 +347,25 @@ fn language_theme_and_page_are_one_choice_for_all_maktab_apps() {
 #[test]
 fn help_asks_in_nosos_before_it_opens_the_website() {
     let (ui, _editor) = window();
-    for (language, guide, answers) in [
-        (Language::English, "/guide/", ["Cancel", "Open"]),
-        (Language::Arabic, "/ar/guide/", ["إلغاء", "فتح"]),
+    for (language, guide, answers, dialog) in [
+        (
+            Language::English,
+            "/guide/",
+            ["Cancel", "Open"],
+            "paragraph",
+        ),
+        (Language::Arabic, "/ar/guide/", ["إلغاء", "فتح"], "export"),
     ] {
         settings::change(choose(language, Theme::Light));
         wait(1);
         press(&ui, &[], Key::F1);
         let help = settings::window::<HelpWindow>().expect("help opens");
         // A dialog that is open is answered first. Then it asks, once.
-        ui.invoke_dispatch("export".into(), "".into());
+        ui.invoke_dispatch(dialog.into(), "".into());
         help.global::<MaktabHelp>().invoke_online();
         help.global::<MaktabHelp>().invoke_online();
         wait(500);
-        assert_eq!(ui.get_dialog(), "export");
+        assert_eq!(ui.get_dialog(), dialog);
         ui.invoke_dispatch("cancel".into(), "".into());
         wait(500);
         assert_eq!(ui.get_dialog(), "link");

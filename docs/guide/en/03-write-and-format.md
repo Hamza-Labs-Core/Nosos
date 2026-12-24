@@ -60,6 +60,25 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Right to left** and **Left to right** set the direction of the paragraph. The icons of the alignment buttons follow that direction.
 - **Bulleted list** and **Numbered list** turn a list on or off.
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
+- <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
+
+## Set exact spacing and keep lines together
+
+1. Click in a paragraph, or select several.
+2. Click **Paragraph settings** in the format panel, beside **Paragraph**. Or press <kbd>Alt+Q</kbd> and run **Paragraph settings…**.
+3. Under **Line spacing**, choose **Multiple** and type a number of lines, such as 1.5. **At least** and **Exactly** take a height in points: **At least** gives way to larger text, **Exactly** never does and may cut it off.
+4. Under **Space**, type the points **Before** and **After** the paragraph. **Auto** means that the file leaves the space to the program that shows it.
+5. Under **At the end of a page**, choose what stays together.
+6. Click **Apply**.
+
+The choices for the end of a page:
+
+- **Keep with the next paragraph** stops a heading from standing alone at the end of a page.
+- **Keep its lines together** moves the whole paragraph to the next page when it does not fit.
+- **Leave no single line alone on a page** keeps the first two and the last two lines together.
+- **Start on a new page** starts a page with the paragraph.
+
+Where the selected paragraphs differ, a field is empty or a box shows a dash. What you don't touch stays as it is in each of them. In a table cell, a header or a footer the page choices are off.
 
 ## Check spelling
 

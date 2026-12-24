@@ -170,6 +170,7 @@ impl EditorController {
         }
         let chosen = tiles.iter().position(|tile| tile.now).unwrap_or(0);
         ui.set_ink_theme_rows(rows as i32);
+        ui.set_ink_rows(tiles.len().div_ceil(10) as i32);
         ui.set_ink_tiles(model(tiles));
         ui.set_ink_chosen(chosen as i32);
     }
