@@ -364,6 +364,10 @@ fn the_keys_move_rows_and_columns() {
     }
     press(&ui, held, Key::Home);
     assert_eq!(ui.get_table().place, "Selected rows: 1");
+    // The columns of the whole row are all of them, as in Word.
+    press(&ui, held, Key::PageUp);
+    assert_eq!(ui.get_table().place, "Selected columns: 2");
+    press(&ui, &[], Key::Escape);
     press(&ui, held, Key::PageUp);
     assert_eq!(ui.get_table().place, "Selected columns: 1");
     // The caret moved with its cell all along.
@@ -592,4 +596,103 @@ fn a_table_in_a_header_is_changed_there() {
     let editor = editor.borrow();
     let bytes = write_docx(editor.session().document()).unwrap();
     EditSession::open(&bytes).unwrap();
+}
+
+/// Two rows of three columns: `a` is two columns wide, and `c` two rows high.
+fn merged() -> EditSession {
+    use std::io::{Cursor, Write};
+    let cell = |look: &str, text: &str| {
+        format!("<w:tc><w:tcPr>{look}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>")
+    };
+    let rows = [
+        [
+            cell(r#"<w:gridSpan w:val="2"/>"#, "a"),
+            cell(r#"<w:vMerge w:val="restart"/>"#, "c"),
+        ]
+        .concat(),
+        [
+            cell("", "d"),
+            cell("", "e"),
+            "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>".into(),
+        ]
+        .concat(),
+        [cell("", "g"), cell("", "h"), cell("", "i")].concat(),
+    ];
+    let rows: String = rows.iter().map(|r| format!("<w:tr>{r}</w:tr>")).collect();
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    write!(zip, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{rows}</w:tbl><w:p/></w:body></w:document>"#).unwrap();
+    EditSession::open(&zip.finish().unwrap().into_inner()).unwrap()
+}
+
+#[test]
+fn merged_cells_are_selected_and_moved_whole() {
+    let (ui, editor) = show(merged());
+    let before = texts(&editor);
+    send(&ui, "block", "0");
+    // To the right of "a" is "c", which has two rows.
+    send(&ui, "table-select-cell", "");
+    press(&ui, &[Key::Shift], Key::RightArrow);
+    assert_eq!(ui.get_table().place, "Selected cells: 2 by 3");
+    press(&ui, &[], Key::Escape);
+    // Every command leaves a table that is saved as it is shown, and undone.
+    for start in ["a", "c", "d", "e", "g", "i"] {
+        for command in [
+            "table-row-above",
+            "table-row-below",
+            "table-column-left",
+            "table-column-right",
+            "table-move-up",
+            "table-move-down",
+            "table-move-left",
+            "table-move-right",
+            "table-delete-row",
+            "table-delete-column",
+        ] {
+            for select in ["", "table-select-row", "table-select-column"] {
+                send(&ui, "block", "0");
+                for _ in 0..before.join(" ").find(start).unwrap() / 2 {
+                    send(&ui, "next", "")
+                }
+                if !select.is_empty() {
+                    send(&ui, select, "")
+                }
+                let steps = editor.borrow().session().revision();
+                send(&ui, command, "");
+                if table(editor.borrow().session().document()).is_some() {
+                    saved(&editor)
+                }
+                if editor.borrow().session().revision() != steps {
+                    send(&ui, "undo", "")
+                }
+                assert_eq!(texts(&editor), before, "{start} {select} {command}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_table_over_many_pages_is_changed_as_a_whole() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "table", "300x4");
+    let pages = ui.get_state().pages;
+    assert!(pages > 3);
+    send(&ui, "text", "first");
+    send(&ui, "table-select-column", "");
+    send(&ui, "table-move-right", "");
+    assert_eq!(texts(&editor)[0], "- first - -");
+    send(&ui, "table-delete-column", "");
+    assert_eq!(texts(&editor)[0], "- - -");
+    saved(&editor);
+    send(&ui, "undo", "");
+    send(&ui, "table-select", "");
+    send(&ui, "backspace", "");
+    assert!(table(editor.borrow().session().document()).is_none());
+    assert_eq!(ui.get_state().pages, 1);
+    send(&ui, "undo", "");
+    assert_eq!((texts(&editor).len(), ui.get_state().pages), (300, pages));
 }

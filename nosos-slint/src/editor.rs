@@ -1775,11 +1775,9 @@ impl EditorController {
             }
             // Another page is shown: never replace a selection out of sight,
             // and do not type past a match that only looks selected.
-            if self
-                .viewed
-                .as_ref()
-                .is_some_and(|(_, found)| !found.is_empty() || !before.range.is_collapsed())
-            {
+            if self.viewed.as_ref().is_some_and(|(_, found)| {
+                !found.is_empty() || !before.range.is_collapsed() || before.cells.is_some()
+            }) {
                 return Err(AWAY);
             }
             // As Word does, a signed document is edited only once the user
@@ -2265,6 +2263,7 @@ impl EditorController {
         } else {
             // Nothing stays selected out of sight.
             self.cursor.range = DocRange::new(start, start);
+            self.cursor.cells = None;
             self.cursor.forget();
             self.viewed = Some((page, from..to));
         }
@@ -2595,6 +2594,7 @@ impl EditorController {
             DocPos::new(block, aligned)
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
+        self.cursor.cells = None;
         self.cursor.forget();
         self.viewed = None;
         self.typing = None;

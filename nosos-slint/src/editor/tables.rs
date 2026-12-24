@@ -257,10 +257,27 @@ impl EditorController {
         let cell = Some((row, place, 0));
         self.cursor = Cursor::at(DocPos::new(block, self.marker_at(block, cell)));
         self.cursor.cell = cell;
-        self.viewed = None;
         self.typing = None;
         self.edit.break_typing_coalesce();
         Ok(())
+    }
+
+    /// Select cells to see them. Nothing else that is looked at counts then.
+    fn go_choose(&mut self, block: usize, chosen: Chosen) -> Result<()> {
+        self.choose_cells(block, chosen)?;
+        self.viewed = None;
+        Ok(())
+    }
+
+    /// Why the document cannot be changed comes before anything else.
+    fn must_edit(&self) -> Result<()> {
+        if let Some(reason) = self.view_only {
+            return Err(reason);
+        }
+        if self.restricted {
+            return Err(RESTRICTED);
+        }
+        self.edit.ensure_editable()
     }
 
     fn choose_cells(&mut self, block: usize, chosen: Chosen) -> Result<()> {
@@ -272,11 +289,12 @@ impl EditorController {
     fn choose_area(&mut self, area: &Area, kind: Kind) -> Result<()> {
         let chosen = Chosen {
             kind,
-            from: (area.down.start, area.wide.start),
-            to: (area.down.end - 1, area.wide.end - 1),
+            // The caret is in the first of them.
+            from: (area.down.end - 1, area.wide.end - 1),
+            to: (area.down.start, area.wide.start),
             text: None,
         };
-        self.choose_cells(area.block, chosen)
+        self.go_choose(area.block, chosen)
     }
 
     /// The selection goes on to a place that is not in the paragraph it began
@@ -361,7 +379,7 @@ impl EditorController {
                 }
             }
         };
-        self.choose_cells(block, Chosen { to, ..chosen })
+        self.go_choose(block, Chosen { to, ..chosen })
     }
 
     /// Take the text out of the selected cells.
@@ -475,11 +493,12 @@ impl EditorController {
     pub(super) fn table_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         match cmd {
             "tables" => {
-                self.edit.ensure_editable()?;
+                self.must_edit()?;
                 ui.set_dialog("table".into());
                 return Ok(());
             }
             "table" => {
+                self.must_edit()?;
                 let (rows, columns) = size(arg)?;
                 self.add_table(rows, columns)?;
                 ui.set_dialog("".into());
@@ -490,6 +509,7 @@ impl EditorController {
                 return Ok(());
             }
             "table-drop" => return self.let_go(arg == "cancel"),
+            _ if !cmd.starts_with("table-select") => self.must_edit()?,
             _ => {}
         }
         let area = self.table_area()?;
@@ -619,7 +639,6 @@ impl EditorController {
             _ => self.marker_len(at),
         };
         self.cursor = Cursor::at(DocPos::new(at, offset));
-        self.viewed = None;
         self.typing = None;
         Ok(())
     }
@@ -804,7 +823,7 @@ impl EditorController {
                 _ => None,
             });
             if let Some(to) = to.filter(|to| *to != chosen.to) {
-                self.choose_cells(block, Chosen { to, ..chosen })?
+                self.go_choose(block, Chosen { to, ..chosen })?
             }
             return Ok(true);
         }
@@ -831,7 +850,7 @@ impl EditorController {
             to: at,
             text: None,
         };
-        self.choose_cells(block, chosen)?;
+        self.go_choose(block, chosen)?;
         Ok(true)
     }
 

@@ -297,7 +297,7 @@ fn tables(surface: &MinimalSoftwareWindow, folder: &Path) {
                 CLOCK.set(CLOCK.get() + Duration::from_millis(400));
                 save(
                     surface,
-                    &folder.join(format!("table-{name}-{lang}-{theme}.png")),
+                    &folder.join(format!("feature-table-{name}-{lang}-{theme}.png")),
                 )
             };
             send("block", &table);
