@@ -9,8 +9,9 @@ export struct FlowCanvas { w: float, h: float, x: float, y: float, columns: int,
 export struct PageTile { page: int, x: float, y: float, w: float, h: float, image: image }
 // A point of the canvas: on which page it is, or near which, and where there.
 export struct PageSpot { page: int, x: float, y: float, inside: bool }
-// A selected part of a line, a match, or the number of a list row.
-export struct PaperMark { x: float, y: float, w: float, h: float, label: string }
+// A selected part of a line, a match, or the number of a list row. `deep` where
+// the blue of a selection would not show on the colour under the text.
+export struct PaperMark { x: float, y: float, w: float, h: float, label: string, deep: bool }
 
 // A page of paper, without what is on it.
 export component Paper inherits Rectangle {
@@ -24,6 +25,7 @@ export component Paper inherits Rectangle {
 export component Mark inherits Rectangle {
     in property <string> label;
     in property <bool> match;
+    in property <bool> deep;
     in property <float> scale;
     in property <color> ink;
     in property <color> selection;
@@ -36,7 +38,7 @@ export component Mark inherits Rectangle {
     private property <length> line: root.match && root.label == "" ? 1px : 0px;
     x: root.left - root.line; y: root.top - root.line;
     width: root.wide + 2 * root.line; height: root.high + 2 * root.line;
-    background: root.label == "" ? root.selection : transparent;
+    background: root.label != "" ? transparent : root.deep ? #0000004d : root.selection;
     border-width: root.line;
     border-color: Tokens.accent;
     if root.label != "": Text {

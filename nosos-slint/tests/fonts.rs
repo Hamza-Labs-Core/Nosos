@@ -228,6 +228,21 @@ fn a_missing_font_is_named_and_kept() {
             named.iter().map(|n| &**n).collect::<Vec<_>>(),
             ["Nowhere Sans"]
         );
+
+        // Without such a font the panel is shorter, by the lines that told it.
+        let label = if rtl {
+            "الحجم بالنقاط"
+        } else {
+            "Size in points"
+        };
+        let size_at = |ui: &EditorWindow| places(ui, label)[0].0.min_y();
+        with_ctrl(&ui, "a");
+        send(&ui, "fonts", "");
+        let told = size_at(&ui);
+        send(&ui, "font-pick", "Carlito");
+        send(&ui, "fonts", "");
+        assert_eq!(ui.get_font_missing(), "");
+        assert!(size_at(&ui) < told - 40., "{told} {}", size_at(&ui));
         ui.hide().unwrap();
     }
 }

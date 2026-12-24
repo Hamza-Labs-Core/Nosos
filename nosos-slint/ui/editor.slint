@@ -260,17 +260,19 @@ export component DocumentEditor inherits Rectangle {
     in property <[SymbolTile]> symbol-tiles <=> symbol-dialog.tiles;
     in-out property <int> symbol-chosen <=> symbol-dialog.chosen;
     // The fonts of the computer, and the colours of text.
+    // The panels take the plain ones as `name: root.name`: through `<=>`, sizes
+    // that depend on them were worked out once and not again.
     in-out property <string> font-query <=> font-panel.query;
     in-out property <int> font-script <=> font-panel.script;
-    in property <[FontRow]> font-rows <=> font-panel.fonts;
+    in property <[FontRow]> font-rows;
     in-out property <int> font-chosen <=> font-panel.chosen;
-    in property <string> font-current <=> font-panel.current;
-    in property <string> font-size <=> font-panel.size;
-    in property <string> font-missing <=> font-panel.missing;
-    in property <[InkTile]> ink-tiles <=> color-panel.tiles;
-    in property <int> ink-theme-rows <=> color-panel.theme-rows;
-    in property <int> ink-rows <=> color-panel.rows;
-    in property <color> ink-now <=> color-panel.start-ink;
+    in property <string> font-current;
+    in property <string> font-size;
+    in property <string> font-missing;
+    in property <[InkTile]> ink-tiles;
+    in property <int> ink-theme-rows;
+    in property <int> ink-rows;
+    in property <color> ink-now;
     in-out property <int> ink-chosen <=> color-panel.chosen;
     // The panel opens beside the format panel, not under the ribbon.
     private property <bool> beside;
@@ -1259,6 +1261,7 @@ export component DocumentEditor inherits Rectangle {
                         left: scroll.content-width / 2 + mark.x * 1px; top: root.above + mark.y * 1px;
                         wide: mark.w * 1px; high: mark.h * 1px;
                         label: mark.label; match: root.finding; scale: root.scale;
+                        deep: mark.deep && root.paper-mode == 0;
                         ink: root.page-ink; selection: root.page-selection;
                     }
                     sheet := Paper {
@@ -1283,6 +1286,7 @@ export component DocumentEditor inherits Rectangle {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
                                 wide: mark.w * root.scale * 1px; high: mark.h * root.scale * 1px;
                                 label: mark.label; match: root.finding; scale: root.scale;
+                                deep: mark.deep && root.paper-mode == 0;
                                 ink: root.page-ink; selection: root.page-selection;
                             }
                             Rectangle {
@@ -1894,6 +1898,10 @@ export component DocumentEditor inherits Rectangle {
         visible: root.dialog == "fonts" || root.dialog == "colors";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         font-panel := FontPanel {
+            fonts: root.font-rows;
+            current: root.font-current;
+            size: root.font-size;
+            missing: root.font-missing;
             visible: root.dialog == "fonts";
             x: root.at(root.beside ? root.width - self.width - 14px : 14px, self.width);
             y: max(0px, min(root.beside ? 118px : update-banner.height + 42px, parent.height - self.height - 4px));
@@ -1905,6 +1913,10 @@ export component DocumentEditor inherits Rectangle {
             cancel => { root.dispatch("cancel",""); }
         }
         color-panel := ColorPanel {
+            tiles: root.ink-tiles;
+            theme-rows: root.ink-theme-rows;
+            rows: root.ink-rows;
+            start-ink: root.ink-now;
             visible: root.dialog == "colors";
             x: root.at(root.beside ? root.width - self.width - 14px : 208px, self.width);
             y: max(0px, min(root.beside ? 118px : update-banner.height + 42px, parent.height - self.height - 4px));
