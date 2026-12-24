@@ -1550,6 +1550,8 @@ impl EditorController {
                 let chosen = ui.get_symbol_chosen();
                 editor.show_symbols(ui);
                 ui.set_symbol_chosen(chosen);
+            } else if dialog == "fonts" {
+                ui.set_font_missing(editor.missing_fonts(look.0).into());
             } else if dialog == "colors" {
                 let chosen = ui.get_ink_chosen();
                 editor.show_inks(ui);
