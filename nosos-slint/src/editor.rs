@@ -34,7 +34,7 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    download_mark::{settle, settle_replaced},
+    download_mark::Mark,
     recovery::{ago, recovered, Failure, Recovered, Recovery},
     reopen::View,
     saving::{self, INTERRUPTED, TOLD},
@@ -223,6 +223,9 @@ pub struct EditorController {
     /// document without one is saved under a new name.
     stamp: Option<FileStamp>,
     protection: Option<Protection>,
+    /// The download mark of the file it was opened from, for its copies. It
+    /// stays after Save as: the new file has the same one.
+    mark: Mark,
     /// The window closes once the document is saved.
     closing: bool,
     /// Something to know about the document, until the first command.
@@ -797,9 +800,11 @@ impl EditorController {
         } else {
             None
         };
+        let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
             edit,
             source,
+            mark,
             saved: None,
             layout,
             outline_dirty: true,
@@ -1133,7 +1138,7 @@ impl EditorController {
         // A copy that is still on offer is not replaced by a new one.
         if dirty {
             let edit = whole.as_ref().unwrap_or_else(|| self.body());
-            recovery.copy_with(edit, part, place.as_deref(), self.stamp);
+            recovery.copy_with(edit, part, place.as_deref(), self.stamp, &self.mark);
         } else {
             recovery.clear();
         }
@@ -1196,6 +1201,7 @@ impl EditorController {
         // that a save does not undo that.
         self.stamp = found.stamp;
         self.source = found.path.clone();
+        self.mark = found.mark();
         self.protection = self
             .source
             .as_deref()
@@ -3230,7 +3236,7 @@ impl EditorController {
                 }
                 let bytes = self.written()?;
                 write_bytes_atomic(&bytes, path, source, false)?;
-                settle(self.place(), path);
+                self.mark.settle(path, &bytes);
                 self.took(path, &bytes);
                 return Ok(());
             }
@@ -3251,7 +3257,7 @@ impl EditorController {
         }
         let done = saving::save(path, text.as_bytes(), stamp, arabic);
         // Text has nothing that Word would keep from running.
-        settle_replaced(None, path, text.as_bytes(), &done);
+        Mark::default().settle_replaced(path, text.as_bytes(), &done);
         let Err(refused) = done else {
             return Ok(());
         };
@@ -3360,7 +3366,7 @@ impl EditorController {
         };
         let bytes = self.written()?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
-        settle_replaced(self.place(), path, &bytes, &done);
+        self.mark.settle_replaced(path, &bytes, &done);
         let refused = done.err();
         // One that was kept is beside the file, and the notice says where.
         if matches!(refused, None | Some(Refused::Kept(_))) {
@@ -3414,7 +3420,7 @@ impl EditorController {
         }
         let copy = self.copy.as_ref().ok_or("no destination")?;
         write_bytes_atomic(&copy.bytes, path, self.source.as_deref(), false)?;
-        settle(self.place(), path);
+        self.mark.settle(path, &copy.bytes);
         ui.set_dialog("".into());
         ui.invoke_focus_editor();
         self.hint = Some(COPY_SAVED);
@@ -3555,7 +3561,8 @@ impl EditorController {
             // Another window is at it: the same command works in a moment.
             Refused::Busy => {}
             refused => {
-                if matches!(refused, Refused::Deleted(_)) {
+                if let Refused::Deleted(ours) = refused {
+                    self.mark.settle(ours, &bytes);
                     // There is no file to save over any more.
                     self.stamp = None;
                 }
@@ -3582,7 +3589,8 @@ impl EditorController {
         }
         let path = self.source.as_deref();
         self.interrupted = path.and_then(|path| saving::interrupted(path, arabic));
-        if self.interrupted.is_some() {
+        if let Some(found) = &self.interrupted {
+            self.mark.add_to(found.path());
             self.hint = Some(INTERRUPTED);
         }
     }
@@ -4355,6 +4363,8 @@ mod tests {
                 open().save(&fresh).unwrap();
                 assert_eq!(marked(&fresh), downloaded, "{fresh:?}");
                 let mut editor = open();
+                // Its file may be gone by the time of the save.
+                fs::remove_file(&source).unwrap();
                 editor.save_chosen(&ui, &text).unwrap();
                 assert!(!marked(&text), "{text:?}");
                 editor.save_chosen(&ui, &old).unwrap();
@@ -4363,7 +4373,14 @@ mod tests {
                 // The document is now the file that it was saved to.
                 editor.save_chosen(&ui, &old).unwrap();
                 assert_eq!(marked(&old), downloaded, "{old:?}");
-                assert_eq!(marked(&source), downloaded);
+                // The copy that is offered when the file cannot take the changes.
+                let copy = folder.join(format!("{ending}-{downloaded}-copy.docx"));
+                editor.copy = Some(PlainCopy {
+                    bytes: bytes.clone(),
+                    lost: vec![],
+                });
+                editor.save_copy(&ui, &copy).unwrap();
+                assert_eq!(marked(&copy), downloaded, "{copy:?}");
             }
         }
         fs::remove_dir_all(folder).unwrap();
