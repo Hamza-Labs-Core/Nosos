@@ -433,6 +433,54 @@ fn a_list_in_a_cell_is_made_as_on_the_page() {
     }
 }
 
+/// A list with an item in each row counts on over the table, so the number of
+/// an item can be shorter than the one it has in its cell alone.
+#[test]
+fn the_caret_stays_in_the_text_when_the_number_is_shorter() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_table(0, 9, 1).unwrap();
+    let block = edit.block_count();
+    let block = (0..block).find(|i| matches!(edit.document().blocks[*i], Block::Table(_)));
+    let block = block.unwrap();
+    edit.edit_cell(block, (0, 0), |cell| cell.set_list(0, 0, "decimal"))
+        .unwrap();
+    let mut doc = edit.document().clone();
+    let item = cell(&doc)[0].clone();
+    for list in doc.lists.values_mut() {
+        list.levels[0].format = "lowerRoman".into()
+    }
+    let Block::Table(rows) = &mut doc.blocks[block] else {
+        panic!()
+    };
+    for row in rows {
+        row[0].paragraphs = vec![item.clone()]
+    }
+    let bytes = write_docx(&doc).unwrap();
+    for (row, number, next) in [(3, "iv.", "v."), (8, "ix.", "x.")] {
+        let (ui, editor) = show(EditSession::open(&bytes).unwrap());
+        send(&ui, "block", &block.to_string());
+        for _ in 0..row {
+            send(&ui, "down", "");
+        }
+        send(&ui, "text", "one");
+        send(&ui, "enter", "");
+        send(&ui, "text", "x");
+        assert_eq!(ui.get_notice(), "");
+        let editor = editor.borrow();
+        let Block::Table(rows) = &editor.session().document().blocks[block] else {
+            panic!()
+        };
+        let words = |p: &Paragraph| p.runs.iter().map(|r| &*r.text).collect::<String>();
+        let words: Vec<_> = rows[row][0].paragraphs.iter().map(words).collect();
+        assert_eq!(words.len(), 2, "{words:?}");
+        assert!(words[0].starts_with(number) && words[0].ends_with("one"));
+        assert!(
+            words[1].starts_with(next) && words[1].ends_with('x'),
+            "{words:?}"
+        );
+    }
+}
+
 #[test]
 fn a_list_in_a_cell_runs_from_right_to_left() {
     let (ui, editor) = show(EditSession::new_blank(true));
