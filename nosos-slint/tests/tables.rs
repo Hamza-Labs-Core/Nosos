@@ -301,14 +301,9 @@ fn cells_are_selected_with_the_keyboard() {
     assert_eq!(state().place, "Table: row 1 of 2, column 1 of 3");
     assert!(state().shown && !state().selected);
     // All of the text, and then of the table.
-    let control = if cfg!(target_os = "macos") {
-        Key::Meta
-    } else {
-        Key::Control
-    };
-    press(&ui, &[control], "a");
+    press(&ui, &[Key::Control], "a");
     assert!(!state().selected);
-    press(&ui, &[control], "a");
+    press(&ui, &[Key::Control], "a");
     assert_eq!(state().place, "The whole table is selected");
     press(&ui, &[], Key::Escape);
     assert!(!state().selected);
@@ -342,7 +337,7 @@ fn cells_are_selected_with_the_keyboard() {
 fn the_keys_move_rows_and_columns() {
     let (ui, editor) = with_table(false, &["a b", "c d"]);
     let held: &[Key] = if cfg!(target_os = "macos") {
-        &[Key::Meta, Key::Alt]
+        &[Key::Control, Key::Alt]
     } else {
         &[Key::Alt, Key::Shift]
     };
