@@ -121,10 +121,6 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ),
     // Other
     ("adjacent block is not mergeable", ErrorKind::Other),
-    (
-        "another program changed the file meanwhile, so it was not replaced",
-        ErrorKind::Other,
-    ),
     ("block index out of bounds", ErrorKind::Other),
     ("cancelled", ErrorKind::Other),
     ("cannot edit truncated document", ErrorKind::Other),
