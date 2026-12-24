@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Superscript, subscript and capitals in the window: by command and by
 //! keyboard, for selected text and for what is typed next.
-use i_slint_backend_testing::ElementHandle;
+use i_slint_core::{
+    accessibility::AccessibleStringProperty, items::ItemRc, window::WindowInner,
+};
 use nosos_slint::{
     nosos_core::{edit::EditSession, write::write_docx, Block, Format, Script},
     EditorController, EditorWindow,
@@ -10,6 +12,7 @@ use slint::{
     platform::{Key, WindowEvent},
     ComponentHandle, SharedString,
 };
+use std::ops::ControlFlow;
 use std::{cell::RefCell, rc::Rc};
 
 fn press(ui: &EditorWindow, held: &[Key], text: &str) {
@@ -53,8 +56,16 @@ fn text_is_raised_and_lowered_by_points() {
     ui.set_inspector_open(true);
     let send = |command: &str, value: &str| ui.invoke_dispatch(command.into(), value.into());
     let shown = |label: &str| {
-        let mut found = ElementHandle::find_by_accessible_label(&ui, label);
-        found.next().unwrap().accessible_value().unwrap()
+        let mut value = None;
+        let inner = WindowInner::from_pub(ui.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            let text = |what| item.accessible_string_property(what);
+            if text(AccessibleStringProperty::Label).is_some_and(|l| l == label) {
+                value = text(AccessibleStringProperty::Value)
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        value.expect(label).to_string()
     };
     // What is typed next.
     send("text", "a");
