@@ -232,6 +232,92 @@ fn screenshots() {
     updates(&surface, folder);
     copies(&surface, folder);
     together(&surface, folder);
+    tables(&surface, folder);
+}
+
+/// A table with its tools, selected rows and cells, and the size of a new one.
+fn tables(surface: &MinimalSoftwareWindow, folder: &Path) {
+    for (lang, rtl) in [("ar", true), ("en", false)] {
+        look(rtl, true);
+        let ui = EditorWindow::new().unwrap();
+        let controller = EditorController::new(EditSession::new_blank(rtl), None)
+            .unwrap()
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        ui.show().unwrap();
+        ui.set_more_open(true);
+        let send = |command: &str, value: &str| {
+            ui.invoke_dispatch(command.into(), value.into());
+            assert_eq!(ui.get_notice(), "", "{command}");
+        };
+        let words = if rtl {
+            [
+                "الفرع",
+                "الزوار",
+                "الإعارة",
+                "الواحة",
+                "1,240",
+                "410",
+                "النخيل",
+                "980",
+                "355",
+                "الميناء",
+                "1,515",
+                "620",
+            ]
+        } else {
+            [
+                "Branch", "Visitors", "Loans", "Oasis", "1,240", "410", "Palms", "980", "355",
+                "Harbor", "1,515", "620",
+            ]
+        };
+        send("table", "4x3");
+        for (i, word) in words.into_iter().enumerate() {
+            if i > 0 {
+                send("next", "")
+            }
+            send("text", word)
+        }
+        let table = {
+            let editor = controller.borrow();
+            let blocks = &editor.session().document().blocks;
+            let found = blocks.iter().position(|b| matches!(b, Block::Table(_)));
+            found.unwrap().to_string()
+        };
+        send("block", &table);
+        send("table-select-row", "");
+        send("bold", "");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            let shot = |name: &str| {
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("table-{name}-{lang}-{theme}.png")),
+                )
+            };
+            send("block", &table);
+            for _ in 0..4 {
+                send("next", "")
+            }
+            shot("caret");
+            send("table-select-row", "");
+            shot("row");
+            send("table-select-cell", "");
+            ui.invoke_dispatch("down".into(), "extend".into());
+            surface.set_size(PhysicalSize::new(900, 700));
+            shot("narrow");
+            surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+            send("tables", "");
+            shot("size");
+            send("cancel", "");
+        }
+        ui.hide().unwrap();
+    }
 }
 
 /// The window as the app starts it, on a new document, with every row and pane

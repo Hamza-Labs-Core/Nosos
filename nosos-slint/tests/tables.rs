@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Tables in the window: the size of a new one, and selecting, adding, deleting
+//! and moving rows and columns with the pointer, the keys and the buttons.
+use i_slint_core::{
+    accessibility::AccessibleStringProperty, item_tree::ItemRc, items::AccessibleRole,
+    window::WindowInner,
+};
+use nosos_slint::{
+    nosos_core::{
+        edit::EditSession,
+        write::{export_text, write_docx, ExportFormat},
+        Block, Cell, Document, Paragraph,
+    },
+    EditorController, EditorWindow,
+};
+use slint::{
+    platform::{Key, PointerEventButton, WindowEvent},
+    ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
+};
+use std::{cell::RefCell, ops::ControlFlow, rc::Rc, time::Duration};
+
+type Shown = (EditorWindow, Rc<RefCell<EditorController>>);
+
+fn show(edit: EditSession) -> Shown {
+    thread_local!(static READY: () = i_slint_backend_testing::init_no_event_loop());
+    READY.with(|()| ());
+    let ui = EditorWindow::new().unwrap();
+    ui.set_ui_rtl(false);
+    let editor = EditorController::new(edit, None).unwrap().attach(&ui);
+    ui.show().unwrap();
+    let size = LogicalSize::new(1360., 840.);
+    ui.window().set_size(size);
+    ui.window().dispatch_event(WindowEvent::Resized { size });
+    ui.invoke_focus_editor();
+    settle(&ui);
+    (ui, editor)
+}
+fn settle(ui: &EditorWindow) {
+    for _ in 0..400 {
+        slint::platform::update_timers_and_animations();
+        if !ui.get_drawing() {
+            return;
+        }
+        ui.invoke_draw_next();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the pages are never all drawn");
+}
+/// A document with a table of these rows, and the caret in its first cell.
+fn with_table(rtl: bool, rows: &[&str]) -> Shown {
+    let shown = show(EditSession::new_blank(rtl));
+    let ui = &shown.0;
+    let columns = rows[0].split(' ').count();
+    send(ui, "table", &format!("{}x{columns}", rows.len()));
+    let all = rows.iter().flat_map(|row| row.split(' '));
+    for (i, text) in all.enumerate() {
+        if i > 0 {
+            send(ui, "next", "")
+        }
+        send(ui, "text", text)
+    }
+    let place = editor_table(&shown.1).0;
+    send(ui, "block", &place.to_string());
+    assert_eq!(texts(&shown.1), rows);
+    shown
+}
+fn send(ui: &EditorWindow, command: &str, value: &str) {
+    ui.invoke_dispatch(command.into(), value.into());
+    assert_eq!(ui.get_notice(), "", "{command} {value}");
+}
+fn press(ui: &EditorWindow, held: &[Key], text: impl Into<SharedString>) {
+    let text = text.into();
+    let keys = held.iter().map(|key| SharedString::from(*key));
+    let keys: Vec<_> = keys.chain([text]).collect();
+    for text in keys.iter().cloned() {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+    }
+    for text in keys.into_iter().rev() {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+fn table(doc: &Document) -> Option<(usize, &Vec<Vec<Cell>>)> {
+    let mut blocks = doc.blocks.iter().enumerate();
+    blocks.find_map(|(at, block)| match block {
+        Block::Table(rows) => Some((at, rows)),
+        _ => None,
+    })
+}
+fn editor_table(editor: &RefCell<EditorController>) -> (usize, Vec<Vec<Cell>>) {
+    let editor = editor.borrow();
+    let (at, rows) = table(editor.session().document()).expect("a table");
+    (at, rows.clone())
+}
+fn said(paragraphs: &[Paragraph]) -> String {
+    let runs = paragraphs.iter().flat_map(|p| &p.runs);
+    let text: String = runs.map(|r| r.text.as_str()).collect();
+    if text.is_empty() {
+        "-".into()
+    } else {
+        text
+    }
+}
+/// Each row, with a space between two cells and `-` for an empty one.
+fn texts(editor: &RefCell<EditorController>) -> Vec<String> {
+    let row = |row: Vec<Cell>| {
+        let cells = row.iter().map(|c| said(&c.paragraphs));
+        cells.collect::<Vec<_>>().join(" ")
+    };
+    editor_table(editor).1.into_iter().map(row).collect()
+}
+/// Whether the page and the saved file say the same.
+fn saved(editor: &RefCell<EditorController>) {
+    let editor = editor.borrow();
+    let doc = editor.session().document();
+    let bytes = write_docx(doc).unwrap();
+    let again = EditSession::open(&bytes).unwrap();
+    let html = |doc: &Document| export_text(doc, ExportFormat::Html).unwrap();
+    assert_eq!(html(again.document()), html(doc));
+}
+/// A right-to-left table of one row.
+fn mirrored(cells: &[&str]) -> EditSession {
+    use std::io::{Cursor, Write};
+    let grid = r#"<w:gridCol w:w="2000"/>"#.repeat(cells.len());
+    let cells = cells.iter().map(|text| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    });
+    let cells: String = cells.collect();
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
+    zip.start_file(
+        "word/document.xml",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    write!(zip, r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>{grid}</w:tblGrid><w:tr>{cells}</w:tr></w:tbl><w:p/></w:body></w:document>"#).unwrap();
+    EditSession::open(&zip.finish().unwrap().into_inner()).unwrap()
+}
+fn named(ui: &EditorWindow, role: AccessibleRole, label: &str) -> Option<ItemRc> {
+    let root = ItemRc::new_root(WindowInner::from_pub(ui.window()).component());
+    root.visit_descendants(|item| {
+        let name = item.accessible_string_property(AccessibleStringProperty::Label);
+        let is_it = item.accessible_role() == role && name.is_some_and(|n| n == label);
+        if is_it && item.is_visible() {
+            ControlFlow::Break(item.clone())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+}
+
+#[test]
+fn a_new_table_has_the_size_that_was_chosen() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "tables", "");
+    assert_eq!(ui.get_dialog(), "table");
+    // The squares have the keyboard: two of each at first.
+    press(&ui, &[], Key::RightArrow);
+    press(&ui, &[], Key::RightArrow);
+    press(&ui, &[], Key::DownArrow);
+    let squares = named(&ui, AccessibleRole::Slider, "Size of the table").unwrap();
+    let value = squares.accessible_string_property(AccessibleStringProperty::Value);
+    assert_eq!(value.unwrap(), "Rows: 3, columns: 4");
+    press(&ui, &[], Key::Return);
+    assert_eq!((ui.get_dialog(), ui.get_notice()), ("".into(), "".into()));
+    assert_eq!(texts(&editor), ["- - - -"; 3]);
+    // The caret is in its first cell, and the whole is one step.
+    press(&ui, &[], "a");
+    assert_eq!(texts(&editor)[0], "a - - -");
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    assert!(table(editor.borrow().session().document()).is_none());
+    // Any number, in Arabic digits too, but not one no table can have.
+    for (size, rows) in [("12x15", 12), ("٣x٤", 3)] {
+        send(&ui, "table", size);
+        assert_eq!(texts(&editor).len(), rows);
+        send(&ui, "undo", "");
+    }
+    for bad in ["0x2", "2x64", "x", "2", "-1x2", "99999999999999999999x1"] {
+        ui.invoke_dispatch("tables".into(), "".into());
+        ui.invoke_dispatch("table".into(), bad.into());
+        assert!(ui.get_notice().contains("63"), "{bad}: {}", ui.get_notice());
+        assert_eq!(ui.get_dialog(), "table");
+        assert!(table(editor.borrow().session().document()).is_none());
+        send(&ui, "cancel", "");
+    }
+    // Escape leaves without one.
+    send(&ui, "tables", "");
+    press(&ui, &[], Key::Escape);
+    assert_eq!(ui.get_dialog(), "");
+    assert!(table(editor.borrow().session().document()).is_none());
+}
+
+#[test]
+fn the_squares_begin_at_the_right_in_arabic() {
+    let (ui, editor) = show(EditSession::new_blank(true));
+    ui.set_ui_rtl(true);
+    send(&ui, "tables", "");
+    press(&ui, &[], Key::LeftArrow);
+    press(&ui, &[], Key::UpArrow);
+    press(&ui, &[], Key::Return);
+    assert_eq!(texts(&editor), ["- - -"]);
+}
+
+#[test]
+fn rows_and_columns_are_added_and_deleted_in_one_step_each() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    let steps: [(&str, &[&str]); 7] = [
+        ("table-row-above", &["- -", "a b", "c d"]),
+        ("table-row-below", &["a b", "- -", "c d"]),
+        ("table-column-left", &["- a b", "- c d"]),
+        ("table-column-right", &["a - b", "c - d"]),
+        ("table-delete-row", &["c d"]),
+        ("table-delete-column", &["b", "d"]),
+        ("table-move-down", &["c d", "a b"]),
+    ];
+    for (command, after) in steps {
+        send(&ui, command, "");
+        assert_eq!(texts(&editor), after, "{command}");
+        saved(&editor);
+        // The caret is in the table still, where the new cells are.
+        assert!(ui.get_table().shown, "{command}");
+        send(&ui, "undo", "");
+        assert_eq!(texts(&editor), ["a b", "c d"], "{command}");
+        send(&ui, "redo", "");
+        assert_eq!(texts(&editor), after, "{command}");
+        send(&ui, "undo", "");
+    }
+    // As many as are selected.
+    send(&ui, "table-select-column", "");
+    send(&ui, "table-row-below", "");
+    assert_eq!(texts(&editor), ["a b", "c d", "- -", "- -"]);
+    send(&ui, "undo", "");
+    send(&ui, "table-delete", "");
+    assert!(table(editor.borrow().session().document()).is_none());
+    assert!(!ui.get_table().shown);
+    send(&ui, "text", "after");
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    assert_eq!(texts(&editor), ["a b", "c d"]);
+}
+
+#[test]
+fn deleting_the_last_row_or_column_takes_the_table_away() {
+    for command in ["table-delete-row", "table-delete-column"] {
+        let (ui, editor) = with_table(false, &["a"]);
+        send(&ui, command, "");
+        assert!(table(editor.borrow().session().document()).is_none());
+        send(&ui, "text", "on");
+        assert!(editor.borrow().session().full_text().contains("on"));
+        send(&ui, "undo", "");
+        send(&ui, "undo", "");
+        assert_eq!(texts(&editor), ["a"]);
+    }
+}
+
+#[test]
+fn tab_in_the_last_cell_adds_a_row() {
+    let (ui, editor) = with_table(false, &["a b"]);
+    press(&ui, &[], Key::Tab);
+    assert_eq!(texts(&editor), ["a b"]);
+    press(&ui, &[], Key::Tab);
+    press(&ui, &[], "c");
+    assert_eq!(texts(&editor), ["a b", "c -"]);
+}
+
+#[test]
+fn left_and_right_are_those_of_the_screen() {
+    let steps: [(&str, &str); 4] = [
+        // As the file has them: the first is at the right.
+        ("table-column-left", "a b - c"),
+        ("table-column-right", "a - b c"),
+        ("table-move-left", "a c b"),
+        ("table-move-right", "b a c"),
+    ];
+    for arabic in [false, true] {
+        let (ui, editor) = show(mirrored(&["a", "b", "c"]));
+        ui.set_ui_rtl(arabic);
+        send(&ui, "block", "0");
+        send(&ui, "next", "");
+        for (command, after) in steps {
+            send(&ui, command, "");
+            assert_eq!(texts(&editor), [after], "{command}");
+            send(&ui, "undo", "");
+            // The caret is in the middle cell again.
+            assert!(ui.get_table().place.contains('2'), "{command}");
+        }
+        // The arrow goes to the cell that is there.
+        send(&ui, "table-select-cell", "");
+        press(&ui, &[Key::Shift], Key::LeftArrow);
+        send(&ui, "delete", "");
+        assert_eq!(texts(&editor), ["a - -"]);
+    }
+}
+
+#[test]
+fn cells_are_selected_with_the_keyboard() {
+    let (ui, editor) = with_table(false, &["a b c", "d e f"]);
+    let state = || ui.get_table();
+    assert_eq!(state().place, "Table: row 1 of 2, column 1 of 3");
+    assert!(state().shown && !state().selected);
+    // All of the text, and then of the table.
+    let control = if cfg!(target_os = "macos") {
+        Key::Meta
+    } else {
+        Key::Control
+    };
+    press(&ui, &[control], "a");
+    assert!(!state().selected);
+    press(&ui, &[control], "a");
+    assert_eq!(state().place, "The whole table is selected");
+    press(&ui, &[], Key::Escape);
+    assert!(!state().selected);
+    // From cell to cell.
+    send(&ui, "table-select-cell", "");
+    press(&ui, &[Key::Shift], Key::RightArrow);
+    press(&ui, &[Key::Shift], Key::DownArrow);
+    assert_eq!(state().place, "Selected cells: 2 by 2");
+    assert_eq!(ui.get_marks().iter().filter(|m| m.w > 0.).count(), 4);
+    // Delete takes the text only, as one step.
+    press(&ui, &[], Key::Delete);
+    assert_eq!(texts(&editor), ["- - c", "- - f"]);
+    saved(&editor);
+    send(&ui, "undo", "");
+    assert_eq!(texts(&editor), ["a b c", "d e f"]);
+    // What is typed takes the place of all of it, as one step too.
+    send(&ui, "table-select-row", "");
+    assert_eq!(state().place, "Selected rows: 1");
+    press(&ui, &[], "x");
+    assert_eq!(texts(&editor)[0], "x - -");
+    send(&ui, "undo", "");
+    assert_eq!(texts(&editor), ["a b c", "d e f"]);
+    // Backspace takes a whole column away.
+    send(&ui, "block", "1");
+    send(&ui, "table-select-column", "");
+    press(&ui, &[], Key::Backspace);
+    assert_eq!(texts(&editor), ["b c", "e f"]);
+}
+
+#[test]
+fn the_keys_move_rows_and_columns() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    let held: &[Key] = if cfg!(target_os = "macos") {
+        &[Key::Meta, Key::Alt]
+    } else {
+        &[Key::Alt, Key::Shift]
+    };
+    for (key, after) in [
+        (Key::DownArrow, ["c d", "a b"]),
+        (Key::RightArrow, ["d c", "b a"]),
+        (Key::UpArrow, ["b a", "d c"]),
+        (Key::LeftArrow, ["a b", "c d"]),
+        // There is nothing beyond.
+        (Key::LeftArrow, ["a b", "c d"]),
+    ] {
+        press(&ui, held, key);
+        assert_eq!(texts(&editor), after);
+    }
+    press(&ui, held, Key::Home);
+    assert_eq!(ui.get_table().place, "Selected rows: 1");
+    press(&ui, held, Key::PageUp);
+    assert_eq!(ui.get_table().place, "Selected columns: 1");
+    // The caret moved with its cell all along.
+    press(&ui, &[], Key::Escape);
+    press(&ui, &[], "x");
+    assert!(texts(&editor)[0].contains('x'));
+}
+
+#[test]
+fn a_look_reaches_all_selected_cells() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    send(&ui, "table-select-column", "");
+    for (command, value) in [
+        ("bold", ""),
+        ("ink", "2686eb"),
+        ("center", ""),
+        ("bullet", ""),
+    ] {
+        let before = editor_table(&editor);
+        send(&ui, command, value);
+        assert!(ui.get_table().selected, "{command}");
+        assert!(editor_table(&editor) != before, "{command}");
+        send(&ui, "undo", "");
+        assert!(editor_table(&editor) == before, "{command}: one step");
+        send(&ui, "table-select-column", "");
+    }
+    send(&ui, "bold", "");
+    send(&ui, "center", "");
+    for row in editor_table(&editor).1 {
+        let look = |cell: &Cell| {
+            let p = &cell.paragraphs[0];
+            (p.runs[0].format.bold, p.format.align.to_string())
+        };
+        assert_eq!(look(&row[0]), (true, "center".into()));
+        assert!(!look(&row[1]).0 && look(&row[1]).1 != "center");
+    }
+    saved(&editor);
+}
+
+#[test]
+fn the_buttons_have_names_and_do_what_they_say() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    for name in [
+        "Add row above",
+        "Add row below",
+        "Add column left",
+        "Add column right",
+        "Select cell",
+        "Select row",
+        "Select column",
+        "Select table",
+        "Move row up",
+        "Move row down",
+        "Move column left",
+        "Move column right",
+        "Delete row",
+        "Delete column",
+        "Delete table",
+    ] {
+        assert!(named(&ui, AccessibleRole::Button, name).is_some(), "{name}");
+    }
+    let below = named(&ui, AccessibleRole::Button, "Add row below").unwrap();
+    click(&ui, middle(&below));
+    assert_eq!(texts(&editor), ["a b", "- -", "c d"]);
+    // They are there only while the caret is in a table.
+    send(&ui, "block", "0");
+    assert!(named(&ui, AccessibleRole::Button, "Add row below").is_none());
+    // Outside of one the commands say what is missing.
+    ui.invoke_dispatch("table-row-below".into(), "".into());
+    assert!(ui.get_notice().contains("cell of a table"));
+    ui.set_ui_rtl(true);
+    let place = editor_table(&editor).0;
+    send(&ui, "block", &place.to_string());
+    for name in ["إضافة عمود يسارًا", "حذف الجدول"] {
+        assert!(named(&ui, AccessibleRole::Button, name).is_some(), "{name}");
+    }
+    let x = |name| middle(&named(&ui, AccessibleRole::Button, name).unwrap()).x;
+    assert!(x("إضافة عمود يسارًا") < x("إضافة عمود يمينًا"));
+}
+
+fn middle(item: &ItemRc) -> LogicalPosition {
+    let at = item.map_to_native_window(item.geometry().center());
+    LogicalPosition::new(at.x, at.y)
+}
+fn click(ui: &EditorWindow, position: LogicalPosition) {
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        ui.window().dispatch_event(event);
+    }
+    settle(ui);
+}
+
+/// Points of the page of the caret, on the canvas and in the window. The page
+/// beside it says where the canvas is.
+struct Places {
+    canvas: (f32, f32),
+    window: (f32, f32),
+    scale: f32,
+}
+impl Places {
+    fn of(ui: &EditorWindow) -> Self {
+        let next = ui.get_tiles().iter().find(|t| t.page == 1).unwrap();
+        let tile = named(ui, AccessibleRole::Image, "Page 2").unwrap();
+        let at = tile.map_to_native_window(tile.geometry().origin);
+        let canvas = (ui.get_canvas().x + 1., 1.);
+        Self {
+            canvas,
+            window: (canvas.0 + at.x - next.x, canvas.1 + at.y - next.y),
+            scale: ui.get_state().zoom as f32 * 0.0124,
+        }
+    }
+    fn grip(&self, ui: &EditorWindow, x: f32, y: f32) -> i32 {
+        let (left, top) = self.canvas;
+        let spot = ui.invoke_page_at(left + x * self.scale, top + y * self.scale);
+        assert_eq!(spot.page, 0);
+        spot.grip
+    }
+    fn at(&self, x: f32, y: f32) -> LogicalPosition {
+        let (left, top) = self.window;
+        LogicalPosition::new(left + x * self.scale, top + y * self.scale)
+    }
+}
+
+#[test]
+fn rows_and_columns_are_dragged_to_another_place() {
+    let (ui, editor) = with_table(false, &["a b c", "d e f", "g h i"]);
+    // A second page beside this one.
+    send(&ui, "document-end", "");
+    send(&ui, "break", "");
+    send(&ui, "side-by-side", "");
+    let start = editor_table(&editor).0.to_string();
+    send(&ui, "block", &start);
+    settle(&ui);
+    let places = Places::of(&ui);
+    let caret = |steps: usize| {
+        send(&ui, "block", &start);
+        for _ in 0..steps {
+            send(&ui, "next", "")
+        }
+        let state = ui.get_state();
+        (state.x, state.y + state.caret_height / 2.)
+    };
+    let ((x, y), (_, below), (last, _)) = (caret(0), caret(6), caret(2));
+    // Beside the table a press selects the row, and above it the column.
+    let beside = (1..60).map(|i| x - i as f32);
+    let beside = beside.clone().find(|x| places.grip(&ui, *x, y) == 1);
+    let beside = beside.expect("a place to select a row") - 3.;
+    let above = (1..60).map(|i| y - i as f32);
+    let above = above.clone().find(|y| places.grip(&ui, last, *y) == 2);
+    let above = above.expect("a place to select a column") - 1.;
+    assert_eq!(places.grip(&ui, x, y), 0);
+    click(&ui, places.at(beside, y));
+    assert_eq!(ui.get_table().place, "Selected rows: 1");
+    assert_eq!(places.grip(&ui, x, y), 3);
+
+    let window = ui.window();
+    let button = PointerEventButton::Left;
+    let hold = |from: (f32, f32), to: (f32, f32)| {
+        let position = places.at(from.0, from.1);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        assert!(ui.get_table().moving);
+        let position = places.at(to.0, to.1);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        position
+    };
+    // The first row goes under the last.
+    let before = texts(&editor);
+    let position = hold((x, y), (x, below + 8.));
+    assert!(ui.get_table().dropping);
+    assert_eq!(texts(&editor), before);
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(texts(&editor), ["d e f", "g h i", "a b c"]);
+    assert!(!ui.get_table().moving && ui.get_table().selected);
+    saved(&editor);
+    send(&ui, "undo", "");
+    assert_eq!(texts(&editor), before);
+    // Escape lets go without a change.
+    click(&ui, places.at(beside, y));
+    let position = hold((x, y), (x, below + 8.));
+    press(&ui, &[], Key::Escape);
+    assert!(!ui.get_table().moving);
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(texts(&editor), before);
+    // The last column goes to the front.
+    click(&ui, places.at(last, above));
+    assert_eq!(ui.get_table().place, "Selected columns: 1");
+    let position = hold((last, y), (x, y));
+    assert!(ui.get_table().dropping);
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(texts(&editor), ["c a b", "f d e", "i g h"]);
+    send(&ui, "undo", "");
+    // A press without a drag puts the caret there.
+    click(&ui, places.at(beside, y));
+    click(&ui, places.at(x, y));
+    assert!(!ui.get_table().selected);
+    assert_eq!(ui.get_table().place, "Table: row 1 of 3, column 1 of 3");
+    // From a cell to another one the drag selects cells.
+    let position = places.at(x, y);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let position = places.at(last, below);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    assert_eq!(ui.get_table().place, "Selected cells: 3 by 3");
+}
+
+#[test]
+fn a_table_in_a_header_is_changed_there() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "header", "");
+    send(&ui, "table", "2x2");
+    send(&ui, "text", "x");
+    send(&ui, "table-row-above", "");
+    send(&ui, "table-delete-column", "");
+    assert!(ui.get_table().shown);
+    send(&ui, "undo", "");
+    send(&ui, "undo", "");
+    send(&ui, "margin-close", "");
+    assert!(!ui.get_table().shown);
+    let editor = editor.borrow();
+    let bytes = write_docx(editor.session().document()).unwrap();
+    EditSession::open(&bytes).unwrap();
+}
