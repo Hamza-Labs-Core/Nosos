@@ -92,30 +92,38 @@ export component StylePanel inherits Rectangle {
             x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
             for style[i] in root.styles: Rectangle {
                 private property <bool> on: i == root.chosen;
-                height: root.pitch; border-radius: 5px;
-                background: self.on ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
+                height: root.pitch;
                 accessible-role: list-item; accessible-item-index: i;
                 accessible-label: style.for-text ? style.name + (root.ar ? "، للنص المحدد" : ", for selected text") : style.name;
                 accessible-item-selectable: true; accessible-item-selected: self.on;
                 accessible-action-default => { root.pick(style.key); }
-                // The style in use has a mark of its own.
-                if style.now: Rectangle {
-                    x: root.ar ? parent.width - 5px : 2px; y: 10px; width: 3px; height: parent.height - 20px;
-                    border-radius: 1.5px; background: Tokens.accent;
-                }
-                if style.picture.width > 0: Rectangle {
-                    x: root.ar ? parent.width - self.width - 10px : 10px; y: 2px; width: 236px; height: 36px;
-                    border-radius: 4px; clip: true;
-                    Image { width: parent.width; height: parent.height; source: style.picture; image-fit: fill; accessible-role: none; }
+                // The paper is all of the row.
+                if style.picture.width > 0: Image {
+                    x: 0px; width: parent.width; height: parent.height;
+                    source: style.picture; image-fit: fill; accessible-role: none;
                 }
                 if style.picture.width == 0: Text {
-                    x: 10px; width: parent.width - 28px; text: style.name; overflow: elide; font-size: 13px; color: Tokens.ink;
+                    x: 14px; width: parent.width - 28px; text: style.name; overflow: elide; font-size: 13px; color: Tokens.ink;
                     horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
                 }
-                if style.for-text: Text {
-                    x: root.ar ? 12px : parent.width - self.width - 18px; width: self.preferred-width;
-                    text: root.ar ? "نص" : "Text"; font-size: 11px; color: Tokens.ink-body;
-                    vertical-alignment: center; accessible-role: none;
+                // What is chosen, and what the pointer is on.
+                Rectangle {
+                    border-radius: 4px; border-width: parent.on ? 1px : 0px; border-color: Tokens.accent;
+                    background: parent.on || touch.has-hover ? Tokens.accent-soft : transparent;
+                }
+                // The style in use has a mark of its own.
+                if style.now: Rectangle {
+                    x: root.ar ? parent.width - 6px : 3px; y: 10px; width: 3px; height: parent.height - 20px;
+                    border-radius: 1.5px; background: Tokens.accent;
+                }
+                // The page can be light in a dark window: this has its own ground.
+                if style.for-text: Rectangle {
+                    x: root.ar ? 10px : parent.width - self.width - 10px; y: 11px;
+                    width: word.preferred-width + 12px; height: 18px; border-radius: 4px; background: Tokens.popover;
+                    word := Text {
+                        text: root.ar ? "نص" : "Text"; font-size: 11px; color: Tokens.ink-body;
+                        horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+                    }
                 }
                 touch := TouchArea { clicked => { root.pick(style.key); } }
             }

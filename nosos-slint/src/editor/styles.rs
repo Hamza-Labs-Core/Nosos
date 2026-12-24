@@ -6,8 +6,11 @@ use crate::StyleRow;
 use nosos_core::{Run, Section, StyleKind, Styles};
 use std::cell::RefCell;
 
-/// The room of a name in the list, in logical pixels.
-const NAME: [f32; 2] = [236., 36.];
+/// A row of the list, in logical pixels: all of it is paper.
+const ROW: [f32; 2] = [312., 40.];
+/// What is left free of it before a name, where the mark of the style in use
+/// stands, after it, and for the word at the end of a style for text.
+const EDGES: [f32; 3] = [14., 12., 60.];
 /// Points in a logical pixel.
 const POINT: f32 = 0.75;
 /// Text of the list is no smaller and no larger than this, in points.
@@ -143,7 +146,7 @@ impl slint::Model for Rows {
 }
 impl Rows {
     fn picture(&self, style: &Entry) -> Option<Image> {
-        let page = sample(&style.name, &style.look, self.arabic)?;
+        let page = sample(&style.name, &style.look, style.text, self.arabic)?;
         let scale = self.scale / POINT;
         let drawn = crate::display(&page, scale, &AtomicBool::new(false), self.mode).ok()?;
         let map = drawn.pixmap;
@@ -154,8 +157,11 @@ impl Rows {
 
 /// A strip of paper with a name on it, in the look of a style. None when the
 /// look has nothing to see, as hidden text.
-fn sample(name: &str, look: &Format, arabic: bool) -> Option<Page> {
-    let [width, height] = NAME.map(|side| side * POINT);
+fn sample(name: &str, look: &Format, for_text: bool, arabic: bool) -> Option<Page> {
+    let [width, height] = ROW.map(|side| side * POINT);
+    let [start, end, word] = EDGES.map(|side| side * POINT);
+    let end = if for_text { word } else { end };
+    let [left, right] = if arabic { [end, start] } else { [start, end] };
     let [least, most] = SIZES;
     let fit = |size: f32| size.clamp(least, most);
     let mut text = look.clone();
@@ -195,7 +201,7 @@ fn sample(name: &str, look: &Format, arabic: bool) -> Option<Page> {
                 width,
                 // The engine takes no page as low as the strip.
                 height: height + top + 72.,
-                margins: [top, 0., 0., 0.],
+                margins: [top, right, 0., left],
                 ..Default::default()
             };
             let run = Run {
@@ -480,10 +486,17 @@ mod tests {
             "A style whose name goes on for much longer than the list has room for",
         ] {
             for arabic in [false, true] {
-                let page = sample(name, &look, arabic).unwrap();
+                let page = sample(name, &look, false, arabic).unwrap();
                 assert_eq!(page.lines.len(), 1, "{name}");
                 let line = page.lines[0].bounds;
                 assert!(line.y >= 0. && line.y + line.h <= page.height + 0.5);
+                // It does not touch the edge it starts at.
+                let free = if arabic {
+                    page.width - line.x - line.w
+                } else {
+                    line.x
+                };
+                assert!(free >= 8. * POINT, "{name}: {free}");
                 let middle = line.y + line.h / 2.;
                 assert!((middle - page.height / 2.).abs() < 2., "{name}: {middle}");
             }
@@ -493,6 +506,6 @@ mod tests {
             ..look
         };
         // Its name is still in the list, written by the window.
-        let _ = sample("Hidden", &hidden, false);
+        let _ = sample("Hidden", &hidden, true, false);
     }
 }

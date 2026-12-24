@@ -66,7 +66,7 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 ## Use the styles of the document
 
 1. Click in a paragraph, or select several.
-2. Click **Paragraph style** in the **More** row, or press <kbd>Ctrl+Alt+Shift+S</kbd>.
+2. Click **More** in the ribbon, then **Paragraph style**, the field with the name of the current style. Or press <kbd>Ctrl+Alt+Shift+S</kbd>.
 3. Click a style. With the keyboard, type part of its name, press the arrow keys to choose it, then press <kbd>Enter</kbd>.
 
 - The list has the styles of the file, each in its own look, and the usual styles of Word. A mark at the edge shows the style in use.

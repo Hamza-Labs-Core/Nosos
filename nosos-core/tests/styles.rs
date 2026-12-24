@@ -473,12 +473,7 @@ fn a_style_with_a_list_of_its_own_numbers_the_paragraph() {
 /// document without saying so.
 #[test]
 fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
-    let mut new = EditSession::new_blank(false);
-    let mut at = DocPos::new(0, 0);
-    for word in ["one", "two", "three"] {
-        let end = new.insert_text(at, word, None, false).unwrap();
-        at = new.split_paragraph(end).unwrap()
-    }
+    let new = EditSession::new_blank(false);
     let bytes = write_docx(new.document()).unwrap();
     let remove = |name: &'static str, start: &str, end: &str| {
         let mut text = part(&bytes, name);
@@ -494,6 +489,14 @@ fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
             "[Content_Types].xml",
             r#"<Override PartName="/docProps/app.xml""#,
             "/>",
+        ),
+        // Its paragraphs say nothing of their spacing, unlike those of today.
+        (
+            "word/document.xml",
+            parts("", &["one", "two", "three"].map(text).concat())
+                .pop()
+                .unwrap()
+                .1,
         ),
     ];
     let with = |changed: &[(&str, String)]| -> Vec<u8> {
@@ -523,7 +526,8 @@ fn an_old_file_of_nosos_keeps_its_spacing_with_a_new_style() {
 
     let mut titled = open(&legacy);
     titled.apply_style(range((0, 0), (0, 0)), "+Title").unwrap();
-    let (mut again, _, styles) = saved(&titled, "old");
+    let (mut again, xml, styles) = saved(&titled, "old");
+    assert!(!xml.contains("w:spacing"), "{xml}");
     assert!(styles.contains(r#"w:styleId="Title""#), "{styles}");
     assert_eq!(spacing(&titled), comfortable);
     assert_eq!(spacing(&again), comfortable);
@@ -596,6 +600,8 @@ fn a_frame_on_the_page_stays_and_borders_go() {
     assert!(!xml.contains("w:pBdr") && !xml.contains("w:shd"), "{xml}");
 }
 
+/// Hidden text is not opened at all, so nothing here can select it, and a save
+/// leaves it as it was.
 #[test]
 fn clearing_takes_what_is_not_on_the_page_too() {
     let body = r#"<w:p><w:r><w:rPr><w:b/><w:outline/><w:shadow/><w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:em w:val="dot"/></w:rPr><w:t>one</w:t></w:r><w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>two</w:t></w:r></w:p>"#;
@@ -606,12 +612,14 @@ fn clearing_takes_what_is_not_on_the_page_too() {
     edit.clear_formatting(range((0, 0), (0, 0))).unwrap();
     assert_eq!(edit.revision(), revision);
     let (again, xml, _) = saved(&edit, "unseen");
+    let hidden = r#"<w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>two</w:t></w:r>"#;
+    assert!(xml.contains(hidden), "{xml}");
+    let seen = xml.replace(hidden, "");
     for gone in ["<w:b/>", "w:outline", "w:shadow", "w:bdr", "<w:em "] {
-        assert!(!xml.contains(gone), "{gone} in {xml}");
+        assert!(!seen.contains(gone), "{gone} in {xml}");
     }
-    let hidden = paragraphs(again.document())[0].runs.iter();
-    let hidden: Vec<_> = hidden.map(|r| r.format.hidden).collect();
-    assert_eq!(hidden, [false, true], "{xml}");
+    let runs = &paragraphs(again.document())[0].runs;
+    assert!(runs.len() == 1 && !runs[0].format.bold, "{xml}");
 }
 
 #[test]
