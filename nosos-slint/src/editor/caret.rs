@@ -197,7 +197,7 @@ fn cell_of(src: &BodyLine) -> Option<(usize, usize, usize)> {
     src.cell.map(|(r, c, p, _)| (r, c, p))
 }
 
-/// What a press that deletes by words takes.
+/// What a press that deletes takes, by letters or by words.
 pub(super) enum Taken {
     Text(Range<usize>),
     /// Something that is not text, or all the text of a field, which goes with
@@ -246,27 +246,40 @@ fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
     parts
 }
 
-/// Whether a complex field goes with this part of a paragraph: all that is left
-/// of the text it has in the file is there. Text that was deleted in review
-/// stays, and the field with it.
+/// Whether a form field or a complex field goes with this part of a paragraph:
+/// all that is left of its text is there. Of a complex field only the text of
+/// the file counts. Text that was deleted in review stays, and the field with
+/// it.
 fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
     let mut end = 0;
-    let mut fields: Vec<(u32, bool)> = vec![];
+    let mut forms: Vec<(u32, bool)> = vec![];
+    let mut complex: Vec<(u32, bool)> = vec![];
     for run in &paragraph.runs {
         let start = end;
         end += run.text.len();
-        let number = run.format.complex_field;
-        if number == 0 || run.text.is_empty() {
+        if run.text.is_empty() {
             continue;
         }
         let stays = run.format.change == Some(nosos_core::Change::Deletion);
         let goes = part.start <= start && end <= part.end && !stays;
-        match fields.iter_mut().find(|field| field.0 == number) {
-            Some(field) => field.1 &= goes,
-            None => fields.push((number, goes)),
+        let f = &run.format;
+        for (fields, number) in [(&mut forms, f.control), (&mut complex, f.complex_field)] {
+            match fields.iter_mut().find(|field| field.0 == number) {
+                Some(field) => field.1 &= goes,
+                None if number != 0 => fields.push((number, goes)),
+                None => {}
+            }
         }
     }
-    fields.iter().any(|field| field.1)
+    forms.iter().chain(&complex).any(|field| field.1)
+}
+
+fn taken_from(paragraph: &Paragraph, part: Range<usize>) -> Taken {
+    if takes_a_field(paragraph, &part) {
+        Taken::Whole(part)
+    } else {
+        Taken::Text(part)
+    }
 }
 
 /// A drawn sign that stands for a thing, as a word does.
@@ -338,19 +351,29 @@ impl EditorController {
             match part {
                 Part::Floats => at = if back { range.start } else { range.end },
                 Part::Object(_) => return Ok(Some(Taken::Whole(range))),
-                Part::Text(field) => {
+                Part::Text(_) => {
                     let words = text.get(range.clone()).ok_or("invalid selection")?;
                     let to = range.start + word_from(words, at - range.start, back, rtl);
                     let taken = at.min(to)..at.max(to);
-                    let whole = *field != 0 && taken == range;
-                    return Ok(Some(if whole || takes_a_field(paragraph, &taken) {
-                        Taken::Whole(taken)
-                    } else {
-                        Taken::Text(taken)
-                    }));
+                    return Ok(Some(taken_from(paragraph, taken)));
                 }
             }
         }
+    }
+
+    /// What a press that deletes this letter takes. A picture, a page number or
+    /// the mark of a note is seen to go: only the last letter of a field takes
+    /// with it what is not seen.
+    pub(super) fn letter_taken(&self, letter: Range<usize>) -> Result<Taken> {
+        let paragraph = self.paragraph()?;
+        let is_text = parts(paragraph)
+            .iter()
+            .any(|(range, part)| matches!(part, Part::Text(_)) && range.contains(&letter.start));
+        Ok(if is_text {
+            taken_from(paragraph, letter)
+        } else {
+            Taken::Text(letter)
+        })
     }
 
     /// Select a part of the paragraph the caret is in.

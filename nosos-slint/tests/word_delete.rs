@@ -344,6 +344,59 @@ fn a_field_is_selected_before_all_of_it_goes() {
 }
 
 #[test]
+fn the_last_letter_of_a_field_is_selected_before_it_goes() {
+    let simple = |code: &str, result: &str| {
+        format!(r#"<w:fldSimple w:instr=" {code} ">{result}</w:fldSimple>"#)
+    };
+    let form = |code: &str, result: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr><w:alias w:val="{code}"/></w:sdtPr><w:sdtContent>{result}</w:sdtContent></w:sdt>"#
+        )
+    };
+    let kinds: [Field; 3] = [&simple, &complex, &form];
+    for kind in kinds {
+        let line = |code: &str, result: &str| {
+            let field = kind(code, &r(result));
+            format!("<w:p>{}{field}{}</w:p>", r("by "), r(" now"))
+        };
+        for (key, at, left) in [(Key::Backspace, 5, "S"), (Key::Delete, 3, "A")] {
+            let left = format!("by {left} now");
+            let (ui, editor) = file(&line("AUTHOR", "SA"));
+            caret(&ui, at);
+            // The second press selects the letter that is left.
+            for _ in 0..2 {
+                plain(&ui, key);
+                assert_eq!(text(&editor), left);
+                assert!(xml(&editor).contains("AUTHOR"));
+            }
+            plain(&ui, key);
+            assert_eq!(text(&editor), "by  now");
+            // One step brings back the letter and the field.
+            send(&ui, "undo", "");
+            assert_eq!(text(&editor), left);
+            assert!(xml(&editor).contains("AUTHOR"));
+        }
+    }
+    // The number of the page goes at once, as before: it is all there is.
+    for kind in [&simple as Field, &complex] {
+        let (ui, editor) = file(&format!("<w:p>{}{}</w:p>", r("by "), kind("PAGE", &r("1"))));
+        send(&ui, "end", "");
+        plain(&ui, Key::Backspace);
+        assert_eq!(text(&editor), "by ");
+    }
+    // In a cell too.
+    let field = complex("AUTHOR", &r("S"));
+    let (ui, editor) = file(&[row(&[format!("<w:p>{field}</w:p>")]), p("after")].concat());
+    send(&ui, "block", "0");
+    caret(&ui, 1);
+    plain(&ui, Key::Backspace);
+    assert_eq!(first_text(&editor), "S");
+    plain(&ui, Key::Backspace);
+    assert_eq!(first_text(&editor), "");
+    assert!(!xml(&editor).contains("AUTHOR"));
+}
+
+#[test]
 fn a_reference_is_selected_before_it_goes() {
     let see = |result: &str| {
         let field = complex(r"REF _Toc1 \h", result);
