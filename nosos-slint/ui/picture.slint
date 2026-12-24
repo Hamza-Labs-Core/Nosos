@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // The frame and the tools of the picture that is chosen.
-import { Tokens, IconButton, EditIcons } from "@maktab-kit/kit.slint";
+import { Tokens, IconButton, EditIcons, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
-import { Field } from "field.slint";
 
 export struct PictureState {
     shown: bool,
@@ -122,7 +121,7 @@ export component PictureBar inherits Rectangle {
                 accessible-role: text-input; accessible-label: root.ar ? "عرض الصورة بالسنتيمتر" : "Picture width in centimeters";
                 changed has-focus => { root.typing = self.has-focus; }
                 accepted => { root.run("picture-centimeters", self.text); self.text = root.picture.width; }
-                key-pressed(e) => {
+                pressed(e) => {
                     if e.text == Key.Escape { self.text = root.picture.width; root.run("refresh", ""); return accept; }
                     return reject;
                 }

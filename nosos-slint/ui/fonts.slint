@@ -2,8 +2,7 @@
 // The fonts of the computer: a list to search, for all text, for Latin text or
 // for Arabic text, and the size of the same.
 import { ListView } from "std-widgets.slint";
-import { Tokens, Tooltip } from "@maktab-kit/kit.slint";
-import { Field } from "field.slint";
+import { Tokens, Tooltip, Field } from "@maktab-kit/kit.slint";
 
 // A font of the list: its name, the name written in the font itself, and a few
 // Arabic letters in it when it has them. `missing` is a name that was typed
@@ -75,7 +74,7 @@ export component FontPanel inherits Rectangle {
             accepted => {
                 if root.chosen >= 0 && root.chosen < root.fonts.length { root.pick(root.fonts[root.chosen].name); }
             }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 if e.text == Key.DownArrow { root.choose(root.chosen + 1); return accept; }
                 if e.text == Key.UpArrow { root.choose(root.chosen - 1); return accept; }
@@ -190,7 +189,7 @@ export component FontPanel inherits Rectangle {
                 root.pick-size(self.text);
                 if root.notice == "" { self.text = root.size; self.select-all(); }
             }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 return reject;
             }
@@ -221,7 +220,7 @@ export component SizeField inherits Rectangle {
                 if self.has-focus { self.select-all(); }
             }
             accepted => { root.picked(self.text); }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.Escape { self.text = root.value; root.leave(); return accept; }
                 return reject;
             }

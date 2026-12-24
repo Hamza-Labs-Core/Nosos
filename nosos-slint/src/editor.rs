@@ -37,6 +37,7 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod caret;
 mod cells;
 mod flow;
 mod fonts;
@@ -169,6 +170,10 @@ struct Cursor {
     cell: Option<(usize, usize, usize)>,
     // Preserve the visual edge of an ambiguous bidi or line-wrap boundary: (page, line_idx, x).
     visual: Option<(usize, usize, f32)>,
+    // Whether the left arrow goes down, once an arrow has gone to another line.
+    left_down: Option<bool>,
+    // How far from the left of the page the up and down arrows go on.
+    across: Option<f32>,
 }
 
 impl Cursor {
@@ -177,6 +182,10 @@ impl Cursor {
             range: DocRange::collapsed(pos),
             ..Self::default()
         }
+    }
+    /// After a change that no arrow made.
+    fn forget(&mut self) {
+        (self.visual, self.left_down, self.across) = (None, None, None);
     }
     fn matches(self, src: &BodyLine) -> bool {
         self.range.focus.block == src.block && self.cell == src.cell.map(|(r, c, p, _)| (r, c, p))
@@ -899,7 +908,7 @@ impl EditorController {
         self.cursor = Cursor {
             range: DocRange::new(place(view.anchor), place(view.focus)),
             cell: view.cell,
-            visual: None,
+            ..Cursor::default()
         };
         let focus = self.cursor.range.focus;
         let anchor = self.cursor.range.anchor;
@@ -1777,6 +1786,7 @@ impl EditorController {
             self.viewed = None;
             // Restore visual affinity only when returning to the exact layout
             // that recorded it. New edits may have reflowed the paragraph.
+            self.cursor.forget();
             self.cursor.visual = self
                 .history
                 .get(&self.edit.revision())
@@ -2169,13 +2179,13 @@ impl EditorController {
             self.cursor = Cursor {
                 range: DocRange::new(DocPos::new(block, from), DocPos::new(block, to)),
                 cell,
-                visual: None,
+                ..Cursor::default()
             };
             self.viewed = None;
         } else {
             // Nothing stays selected out of sight.
             self.cursor.range = DocRange::new(start, start);
-            self.cursor.visual = None;
+            self.cursor.forget();
             self.viewed = Some((page, from..to));
         }
         self.typing = None;
@@ -2202,28 +2212,6 @@ impl EditorController {
         }
         self.layout
             .find_line_for_cursor(pos.block, self.cursor.cell, pos.offset)
-    }
-
-    fn caret_x(&self, row: &TextLine) -> f32 {
-        self.cursor
-            .visual
-            .map(|(_, _, x)| x)
-            .or_else(|| {
-                row.line
-                    .carets
-                    .iter()
-                    .find(|c| c.byte == self.cursor.range.focus.offset)
-                    // Past an object that takes no room in the line.
-                    .or_else(|| {
-                        row.line
-                            .carets
-                            .iter()
-                            .filter(|c| c.byte <= self.cursor.range.focus.offset)
-                            .max_by_key(|c| c.byte)
-                    })
-                    .map(|c| c.x)
-            })
-            .unwrap_or(0.)
     }
 
     fn marker_len(&self, block: usize) -> usize {
@@ -2279,6 +2267,7 @@ impl EditorController {
             ),
             cell,
             visual: x.filter(|_| requested == offset).map(|x| (page, li, x)),
+            ..Cursor::default()
         };
         self.viewed = None;
         self.typing = None;
@@ -2333,8 +2322,8 @@ impl EditorController {
             .ok_or("empty page")?;
         let src = *src;
         let row = self.line(&src);
-        let c = row.line.hit(x - row.bounds.x);
-        self.go(page, li, c.byte, Some(c.x), extend)
+        let x = x - row.bounds.x;
+        self.go_near((page, li), x, extend)
     }
 
     fn paragraph(&self) -> Result<&Paragraph> {
@@ -2409,55 +2398,17 @@ impl EditorController {
     }
 
     fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
-        let (page, li) = self.current().ok_or("no editable line")?;
-        let cur_src = self.body_line((page, li)).ok_or("no editable line")?;
-        let (cur_bounds, cur_rtl, cur_x, visual_step_hit) = {
-            let row = self.line(&cur_src);
-            let x = self.caret_x(row);
-            let step = if matches!(cmd, "left" | "right") {
-                let right = cmd == "right";
-                row.line
-                    .carets
-                    .iter()
-                    .find(|c| c.byte == self.cursor.range.focus.offset && c.x == x)
-                    .and_then(|c| row.line.visual_step(*c, right))
-            } else {
-                None
-            };
-            (row.bounds, row.line.rtl, x, step)
-        };
-        let pos = self.cursor.range.focus;
-        let forward = match cmd {
-            "home" | "end" | "word-left" | "word-right" => {
-                let text = self.text()?;
-                let offset = match cmd {
-                    "home" => 0,
-                    "end" => text.len(),
-                    "word-left" => text
-                        .unicode_word_indices()
-                        .take_while(|(j, _)| *j < pos.offset)
-                        .last()
-                        .map_or(0, |v| v.0),
-                    _ => text
-                        .unicode_word_indices()
-                        .find(|(j, _)| *j > pos.offset)
-                        .map_or(text.len(), |v| v.0),
-                };
-                return self.go(page, li, offset, None, extend);
-            }
-            "left" | "right" => {
-                if let Some(next) = visual_step_hit {
-                    return self.go(page, li, next.byte, Some(next.x), extend);
-                }
-                (cmd == "right") != cur_rtl
-            }
-            _ => cmd == "down" || cmd == "next",
-        };
-        let target = if matches!(cmd, "next" | "previous") {
+        if !matches!(cmd, "up" | "down" | "next" | "previous") {
+            return self.go_along(cmd, extend);
+        }
+        let row = self.current().ok_or("no editable line")?;
+        let src = self.body_line(row).ok_or("no editable line")?;
+        let forward = matches!(cmd, "down" | "next");
+        if matches!(cmd, "next" | "previous") {
             // Rows are drawn one visual line at a time across all columns.
             // Tab visits each logical cell once, including multi-paragraph cells.
             let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
-            let here = key(&cur_src);
+            let here = key(&src);
             // One cell may span many pages. Search the entire table in logical order.
             let candidates = (0..self.layout.pages().len()).flat_map(|p| {
                 self.layout
@@ -2466,64 +2417,24 @@ impl EditorController {
                     .enumerate()
                     .map(move |(idx, s)| (key(s), (p, idx)))
             });
-            if forward {
+            let target = if forward {
                 candidates.filter(|(k, _)| *k > here).min()
             } else {
                 candidates.filter(|(k, _)| *k < here).max()
+            };
+            if let Some((_, target)) = target {
+                self.go_to_edge(target, !forward, extend)?;
             }
-            .map(|(_, loc)| loc)
-        } else if matches!(cmd, "up" | "down") {
-            self.line_beyond((page, li), cur_bounds.x + cur_x, forward)
-        } else if forward {
-            self.layout.next_line(page, li)
-        } else {
-            self.layout.prev_line(page, li)
-        };
-        if let Some((tp, tli)) = target {
-            let target_src = self.body_line((tp, tli)).ok_or("no editable line")?;
-            let next = self.line(&target_src);
-            let same_paragraph = target_src.block == cur_src.block
-                && target_src.cell.map(|(r, c, p, _)| (r, c, p))
-                    == cur_src.cell.map(|(r, c, p, _)| (r, c, p));
-            if matches!(cmd, "left" | "right") && same_paragraph {
-                // Visual horizontal soft-wrap within the same paragraph always enters the
-                // adjacent line on the opposite visual edge (right enters left, left enters
-                // right), even when an embedded bidi run opposes the paragraph base direction.
-                let enter_right = cmd == "left";
-                let edge = next.line.hit(if enter_right {
-                    f32::INFINITY
-                } else {
-                    f32::NEG_INFINITY
-                });
-                return self.go(tp, tli, edge.byte, Some(edge.x), extend);
-            }
-            if matches!(cmd, "left" | "right" | "next" | "previous") {
-                // Crossing into another paragraph or table cell enters its logical boundary
-                // (start when moving forward, end when moving backward) with matching bidi edge.
-                let end = if forward {
-                    next.line.range.start
-                } else {
-                    next.line.range.end
-                };
-                let right = forward == next.line.rtl;
-                let edge = next.line.hit(if right {
-                    f32::INFINITY
-                } else {
-                    f32::NEG_INFINITY
-                });
-                let x = if edge.byte == end {
-                    edge.x
-                } else {
-                    next.line
-                        .carets
-                        .iter()
-                        .find(|c| c.byte == end)
-                        .map_or(0., |c| c.x)
-                };
-                return self.go(tp, tli, end, Some(x), extend);
-            }
-            let caret = next.line.hit(cur_bounds.x + cur_x - next.bounds.x);
-            self.go(tp, tli, caret.byte, Some(caret.x), extend)?;
+            return Ok(());
+        }
+        // A short line on the way does not change how far from the left the
+        // caret goes on.
+        let across = self.cursor.across;
+        let across = across.unwrap_or_else(|| self.line(&src).bounds.x + self.caret_x());
+        if let Some(target) = self.line_beyond(row, across, forward) {
+            let next = self.body_line(target).ok_or("no editable line")?;
+            self.go_near(target, across - self.line(&next).bounds.x, extend)?;
+            self.cursor.across = Some(across);
         } else if cmd == "down"
             && !extend
             && self.cursor.cell.is_some()
@@ -2531,7 +2442,7 @@ impl EditorController {
             && !self.restricted
         {
             // A file can end with a table. There is a way to go on below it.
-            self.cursor = Cursor::at(self.edit.exit_table(cur_src.block)?);
+            self.cursor = Cursor::at(self.edit.exit_table(src.block)?);
             self.typing = None;
         }
         Ok(())
@@ -2573,7 +2484,7 @@ impl EditorController {
             DocPos::new(block, aligned)
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
-        self.cursor.visual = None;
+        self.cursor.forget();
         self.viewed = None;
         self.typing = None;
         self.edit.break_typing_coalesce();
@@ -3569,7 +3480,7 @@ impl EditorController {
                         .len()
                 };
                 self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
-                self.cursor.visual = None;
+                self.cursor.forget();
                 self.viewed = None;
                 self.typing = None;
                 self.edit.break_typing_coalesce();
@@ -3655,7 +3566,9 @@ impl EditorController {
                 self.go(tp, tli, start_off, None, false)?;
             }
             "home" | "end" | "up" | "down" | "left" | "right" | "word-left" | "word-right"
-            | "next" | "previous" => self.move_cursor(cmd, arg == "extend")?,
+            | "line-left" | "line-right" | "next" | "previous" => {
+                self.move_cursor(cmd, arg == "extend")?
+            }
             "zoom" => {
                 self.zoom =
                     (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
@@ -3922,7 +3835,7 @@ impl EditorController {
         let para = &self.paragraph()?.format;
         let run = self.run()?;
         state.block = src.block as i32;
-        state.x = row.bounds.x + self.caret_x(row);
+        state.x = row.bounds.x + self.caret_x();
         state.y = row.bounds.y;
         state.caret_height = row.bounds.h;
         state.bold = run.bold;
@@ -4332,7 +4245,7 @@ mod tests {
     }
 
     #[test]
-    fn soft_wrap_keeps_both_visual_positions_at_the_same_byte() {
+    fn arrows_go_from_line_to_line_where_one_is_broken() {
         let mut s = EditSession::new_blank(false);
         s.insert_text(DocPos::default(), &"wrap ".repeat(90), None, false)
             .unwrap();
@@ -4343,8 +4256,9 @@ mod tests {
         assert_eq!(boundary, e.line(&l0).line.range.end);
         e.go(0, 1, boundary, None, false).unwrap();
         e.move_cursor("left", false).unwrap();
+        // The space at the break is not a step of its own.
         assert_eq!(e.current(), Some((0, 0)));
-        assert_eq!(e.cursor.range.focus.offset, boundary);
+        assert_eq!(e.cursor.range.focus.offset, boundary - 1);
         e.move_cursor("left", true).unwrap();
         assert!(e.cursor.range.focus.offset < boundary);
         e.move_cursor("right", false).unwrap();
@@ -4529,7 +4443,7 @@ mod tests {
         assert!(e.replace_paragraph_text("XBY").is_err());
         assert_eq!(e.edit.full_text(), "ABC");
 
-        // 2. P2: Shift+Right from end of LTR paragraph "A" into RTL paragraph "سلام" enters logical start (0).
+        // 2. P2: Shift+Right from end of LTR paragraph "A" into RTL paragraph "سلام" enters it from the left: the end (8).
         let mut s = EditSession::new_blank(false);
         let p = s.insert_text(DocPos::default(), "A", None, false).unwrap();
         let p2 = s.split_paragraph(p).unwrap();
@@ -4546,7 +4460,7 @@ mod tests {
         let mut e2 = EditorController::new(s, None).unwrap();
         e2.go(0, 0, 1, None, false).unwrap();
         e2.move_cursor("right", true).unwrap();
-        assert_eq!(e2.cursor.range.focus, DocPos::new(1, 0));
+        assert_eq!(e2.cursor.range.focus, DocPos::new(1, 8));
 
         // 3. P2: Replacing "x" with "y" between regional indicators "🇦x🇧" must yield "🇦y🇧", not "y🇦🇧".
         let mut s3 = EditSession::new_blank(false);

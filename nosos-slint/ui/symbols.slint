@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // The window that finds a character and inserts it.
 import { ScrollView } from "std-widgets.slint";
-import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Tokens, IconLabelButton, AppIcons, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
-import { Field } from "field.slint";
 
 // A character: its code, its name, its picture, or letters for one that has
 // nothing to see.
@@ -68,7 +67,7 @@ export component SymbolDialog inherits Rectangle {
             accessible-role: text-input; accessible-label: root.ar ? "ابحث عن رمز" : "Search for a symbol";
             edited => { root.show(); rows.content-y = 0px; }
             accepted => { root.use(); }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 if e.text == Key.DownArrow { grid.focus(); return accept; }
                 return reject;
