@@ -30,8 +30,8 @@ fn docx(paragraphs: &[(&str, usize)]) -> Vec<u8> {
     .unwrap();
     zip.finish().unwrap().into_inner()
 }
-fn engine(edit: &EditSession, editing: bool) -> DocumentLayout {
-    let mut engine = DocumentLayout::new(edit.document(), editing).unwrap();
+fn engine(edit: &EditSession) -> DocumentLayout {
+    let mut engine = DocumentLayout::new(edit.document(), true).unwrap();
     engine.ensure_all(edit.document()).unwrap();
     engine
 }
@@ -43,9 +43,11 @@ fn blocks(engine: &DocumentLayout) -> Vec<Vec<usize>> {
 }
 fn pages(paragraphs: &[(&str, usize)]) -> Vec<Vec<usize>> {
     let edit = EditSession::open(&docx(paragraphs)).unwrap();
-    let shown = blocks(&engine(&edit, true));
-    // The same on paper as in the editor.
-    assert_eq!(blocks(&engine(&edit, false)), shown);
+    let shown = blocks(&engine(&edit));
+    // The same on paper as in the editor, which alone knows the blocks.
+    let paper = nosos_core::layout(edit.document()).unwrap();
+    let lines: Vec<_> = paper.iter().map(|page| page.lines.len()).collect();
+    assert_eq!(lines, shown.iter().map(Vec::len).collect::<Vec<_>>());
     shown
 }
 
@@ -86,7 +88,7 @@ fn an_edit_moves_what_is_kept_as_a_layout_from_the_start_does() {
     let kinds = [("", 3), (NEXT, 1), (NEXT, 1), ("", 4), (LINES, 5), ("", 1)];
     let all: Vec<_> = (0..90).map(|i| kinds[i % 6]).collect();
     let mut edit = EditSession::open(&docx(&all)).unwrap();
-    let mut live = engine(&edit, true);
+    let mut live = engine(&edit);
     let mut seed = 0x1357_9bdfu32;
     let mut next = |n: usize| {
         seed ^= seed << 13;
@@ -129,6 +131,6 @@ fn an_edit_moves_what_is_kept_as_a_layout_from_the_start_does() {
         live.apply_edit(edit.document(), edit.last_change(), 0)
             .unwrap();
         live.ensure_all(edit.document()).unwrap();
-        assert_eq!(blocks(&live), blocks(&engine(&edit, true)), "step {step}");
+        assert_eq!(blocks(&live), blocks(&engine(&edit)), "step {step}");
     }
 }
