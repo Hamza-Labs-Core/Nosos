@@ -186,13 +186,15 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
         let Block::Paragraph(p) = &editor.session().document().blocks[0] else {
             panic!()
         };
-        let run = &p.runs[0].format;
+        // The number of the item stands before the text.
+        assert!(p.runs[0].format.generated_marker && p.runs[0].text.starts_with("1."));
+        let run = &p.runs[1].format;
         assert_eq!(&*run.font, "Caladea");
         assert_eq!(run.size, Some(16.));
         assert_eq!(run.color, Some([38, 134, 235]));
         assert_eq!(p.format.heading, 2);
         assert_eq!(&*p.format.align, "center");
-        assert_eq!(&*p.format.list, "decimal");
+        assert_eq!(ui.get_state().list, "decimal");
     }
     send("bullet", "");
     assert_eq!(ui.get_state().list, "bullet");
@@ -204,7 +206,10 @@ fn hit_test_format_and_navigate_across_pages_and_table_cells() {
     send("down", "");
     send("down", "");
     send("text", "after");
-    assert_eq!(c.borrow().session().full_text(), "bc\none\ttwo\n\t\nafter");
+    assert_eq!(
+        c.borrow().session().full_text(),
+        "•  bc\none\ttwo\n\t\nafter"
+    );
     send("break", "");
     send("text", "page two");
     assert_eq!(ui.get_state().page, 1);
@@ -513,11 +518,14 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
         "من اليمين إلى اليسار",
         "من اليسار إلى اليمين",
         "نوع الخط",
-        "حجم الخط",
+        "أحجام شائعة",
+        "لون النص",
         "تباعد الأسطر",
     ] {
         find(label, AccessibleRole::Button);
     }
+    // A size is typed: its box is a field, with the list of sizes beside it.
+    find("حجم الخط", AccessibleRole::TextInput);
     ui.invoke_dispatch("language".into(), "".into());
     find("Document text", AccessibleRole::TextInput);
     find("Bold", AccessibleRole::Button);

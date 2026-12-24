@@ -376,11 +376,10 @@ impl EditorController {
                 Some((r, c, p)) => (end.block, Some((r, c, p + i))),
                 None => (start.block + i, None),
             };
-            let from = if i == 0 {
-                start.offset
-            } else {
-                self.marker_at(block, cell)
-            };
+            // The number of a list is not part of the text.
+            let from = self
+                .marker_at(block, cell)
+                .max(if i == 0 { start.offset } else { 0 });
             let here = at..at + line.len();
             at = here.end + 1;
             let line: Vec<_> = signs

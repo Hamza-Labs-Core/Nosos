@@ -779,6 +779,29 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
             );
             ui.invoke_dispatch("cancel".into(), "".into());
         }
+        // The fonts of the computer and what a search finds, and the colours.
+        nosos_slint::use_installed_fonts();
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            for (panel, query) in [("fonts", ""), ("fonts", "sans"), ("colors", "")] {
+                ui.invoke_dispatch(panel.into(), "".into());
+                assert_eq!(ui.get_dialog(), panel, "{}", ui.get_notice());
+                if !query.is_empty() {
+                    ui.set_font_query(query.into());
+                    ui.invoke_command("fonts-show".into(), "".into());
+                }
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                let found = if query.is_empty() { "" } else { "-found" };
+                save(
+                    surface,
+                    &folder.join(format!("feature-{panel}{found}-{lang}-{theme}.png")),
+                );
+                ui.invoke_dispatch("cancel".into(), "".into());
+            }
+        }
         // The settings of a paragraph of the text.
         ui.invoke_dispatch("block".into(), "0".into());
         ui.invoke_dispatch("paragraph".into(), "".into());
@@ -801,6 +824,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         let mut form = ui.get_paragraph_form();
         (form.before, form.after) = ("12".into(), "6".into());
         (form.next, form.together) = (1, 2);
+        (form.special, form.by) = (1, "1.27".into());
         ui.set_paragraph_form(form);
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

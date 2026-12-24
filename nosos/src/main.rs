@@ -377,6 +377,9 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         nosos_core::edit::set_author(&nosos_slint::author(folder));
         nosos_slint::move_page_view(folder);
     }
+    // Read beside the start of the window, which does not wait for them
+    // unless the document asks for one.
+    nosos_slint::use_installed_fonts();
     let recovery = nosos_slint::recovery_folder();
     // Language, theme and page are one choice for all Maktab apps. `--lang`
     // counts for this run only.

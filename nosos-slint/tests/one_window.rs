@@ -761,7 +761,16 @@ fn what_cannot_be_edited_is_shown_read_only_with_the_reason() {
         let (ui, editor) = edit(doc);
         assert!(ui.get_state().read_only);
         assert!(ui.get_notice().contains(english), "{}", ui.get_notice());
-        for command in ["text", "enter", "bold", "table", "break"] {
+        for command in [
+            "text",
+            "enter",
+            "backspace",
+            "delete",
+            "bold",
+            "bullet",
+            "table",
+            "break",
+        ] {
             send(&ui, command, "x");
             assert!(!ui.get_state().dirty, "{command}");
             assert!(ui.get_notice().contains(english), "{command}");

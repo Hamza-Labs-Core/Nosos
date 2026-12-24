@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: MPL-2.0
+// The fonts of the computer: a list to search, for all text, for Latin text or
+// for Arabic text, and the size of the same.
+import { ListView } from "std-widgets.slint";
+import { Tokens, Tooltip } from "@maktab-kit/kit.slint";
+import { Field } from "field.slint";
+
+// A font of the list: its name, the name written in the font itself, and a few
+// Arabic letters in it when it has them. `missing` is a name that was typed
+// and that this computer has no font of.
+export struct FontRow { name: string, picture: image, sample: image, recent: bool, missing: bool }
+
+export component FontPanel inherits Rectangle {
+    in property <bool> open;
+    in-out property <string> query <=> field.text;
+    // 0 for all text, 1 for Latin text, 2 for Arabic text.
+    in-out property <int> script;
+    in property <[FontRow]> fonts;
+    // -1 for nothing: the text has several fonts, or one that is not here.
+    in-out property <int> chosen;
+    // The font and the size the text has now, for the script that is chosen.
+    in property <string> current;
+    in property <string> size;
+    // Which fonts of the document are not on this computer, when some are not.
+    in property <string> missing;
+    in property <string> notice;
+    // Fill the list again, for another script or other words.
+    callback show();
+    callback pick(string);
+    callback pick-size(string);
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <length> pitch: 32px;
+    private property <length> told: root.missing != "" || root.notice != "" ? 52px : 0px;
+
+    public function start() {
+        if root.chosen >= 0 { root.choose(root.chosen); } else { rows.content-y = 0px; }
+        size-field.text = root.size;
+        field.focus();
+    }
+    function choose(index: int) {
+        root.chosen = clamp(index, 0, max(0, root.fonts.length - 1));
+        let top = root.chosen * root.pitch;
+        rows.content-y = clamp(clamp(rows.content-y, rows.visible-height - top - root.pitch, -top),
+            min(0px, rows.visible-height - root.fonts.length * root.pitch), 0px);
+    }
+    function turn(script: int) {
+        root.script = script;
+        root.show();
+        rows.content-y = 0px;
+        field.focus();
+    }
+    pure function side(left: length, span: length) -> length { return root.ar ? root.width - left - span : left; }
+
+    width: 340px; height: 402px + root.told;
+    border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
+    drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
+    accessible-role: groupbox; accessible-label: root.ar ? "الخطوط" : "Fonts";
+    TouchArea {}
+    Rectangle {
+        x: 12px; y: 12px; width: parent.width - 24px; height: 32px; border-radius: 6px; border-width: 1px;
+        background: Tokens.base; border-color: field.has-focus ? Tokens.accent : Tokens.border-control;
+        if field.text == "": Text {
+            x: 9px; width: parent.width - 18px; overflow: elide; color: Tokens.ink-body; font-size: 12.5px;
+            text: root.ar ? "ابحث عن خط" : "Search for a font";
+            vertical-alignment: center; horizontal-alignment: root.ar ? right : left; accessible-role: none;
+        }
+        field := Field {
+            x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open;
+            horizontal-alignment: root.ar ? right : left;
+            accessible-role: text-input; accessible-label: root.ar ? "ابحث عن خط" : "Search for a font";
+            // What the arrows choose is said, though the keyboard stays here.
+            accessible-description: root.chosen >= 0 && root.chosen < root.fonts.length ? root.fonts[root.chosen].name : "";
+            edited => { root.show(); rows.content-y = 0px; }
+            accepted => {
+                if root.chosen >= 0 && root.chosen < root.fonts.length { root.pick(root.fonts[root.chosen].name); }
+            }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                if e.text == Key.DownArrow { root.choose(root.chosen + 1); return accept; }
+                if e.text == Key.UpArrow { root.choose(root.chosen - 1); return accept; }
+                if e.text == Key.PageDown { root.choose(root.chosen + 7); return accept; }
+                if e.text == Key.PageUp { root.choose(root.chosen - 7); return accept; }
+                return reject;
+            }
+        }
+    }
+    // What the font is for.
+    Rectangle {
+        x: 12px; y: 52px; width: parent.width - 24px; height: 30px; border-radius: 6px;
+        border-width: 1px; border-color: Tokens.border-card; background: Tokens.surface;
+        accessible-role: groupbox; accessible-label: root.ar ? "النص الذي يأخذ الخط" : "Text that takes the font";
+        for name[i] in root.ar ? ["كل النص", "اللاتيني", "العربي"] : ["All text", "Latin", "Arabic"]: Rectangle {
+            private property <length> span: (parent.width - 6px) / 3;
+            private property <bool> on: root.script == i;
+            x: 3px + (root.ar ? 2 - i : i) * self.span; y: 3px; width: self.span; height: 24px; border-radius: 5px;
+            background: self.on ? Tokens.accent-soft : over.has-hover ? Tokens.control : transparent;
+            accessible-role: radio-button; accessible-label: name; accessible-checkable: true; accessible-checked: self.on;
+            accessible-action-default => { root.turn(i); }
+            Text {
+                text: name; font-size: 12.5px; font-weight: parent.on ? 600 : 400; color: parent.on ? Tokens.accent-ink : Tokens.ink;
+                horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
+            }
+            keys := FocusScope {
+                enabled: root.open; focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == Key.Return || e.text == " " { root.turn(i); return accept; }
+                    if e.text == Key.Escape { root.cancel(); return accept; }
+                    return reject;
+                }
+                Rectangle { visible: parent.has-focus; border-color: Tokens.focus; border-width: 2px; border-radius: 5px; }
+            }
+            over := TouchArea { mouse-cursor: pointer; clicked => { root.turn(i); } }
+        }
+    }
+    if root.told > 0px: Text {
+        x: 12px; y: 88px; width: parent.width - 24px; height: root.told - 6px; wrap: word-wrap; overflow: elide;
+        text: root.notice != "" ? root.notice : root.missing; color: Tokens.info-ink; font-size: 12px;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    Rectangle {
+        x: 12px; y: 90px + root.told; width: parent.width - 24px; height: 260px; clip: true;
+        border-radius: 6px; border-width: 1px; border-color: Tokens.border-control; background: Tokens.base;
+        accessible-role: list; accessible-label: root.ar ? "الخطوط" : "Fonts";
+        if root.fonts.length == 0: Text {
+            x: 24px; width: parent.width - 48px; height: parent.height; wrap: word-wrap;
+            text: root.ar ? "لا يوجد خط بهذا الاسم." : "No font has this name.";
+            color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
+        }
+        rows := ListView {
+            x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - 4px;
+            for font[i] in root.fonts: Rectangle {
+                private property <bool> on: i == root.chosen;
+                height: root.pitch; border-radius: 5px;
+                background: self.on ? Tokens.accent-soft : touch.has-hover ? Tokens.control : transparent;
+                accessible-role: list-item; accessible-label: font.name; accessible-item-index: i;
+                accessible-item-selectable: true; accessible-item-selected: self.on;
+                accessible-action-default => { root.pick(font.name); }
+                // The font in use has a mark of its own.
+                if font.name == root.current: Rectangle {
+                    x: root.ar ? parent.width - 13px : 2px; y: 8px; width: 3px; height: parent.height - 16px;
+                    border-radius: 1.5px; background: Tokens.accent;
+                }
+                if font.picture.width > 0: Image {
+                    x: root.ar ? parent.width - self.width - 18px : 10px; y: 0px;
+                    width: 200px; height: parent.height; source: font.picture; colorize: Tokens.ink;
+                    image-fit: contain; horizontal-alignment: root.ar ? right : left; accessible-role: none;
+                }
+                if font.picture.width == 0: Text {
+                    x: 10px; width: parent.width - 28px; text: font.name; overflow: elide; font-size: 13px; color: Tokens.ink;
+                    horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+                }
+                if font.sample.width > 0: Image {
+                    x: root.ar ? (font.recent ? 62px : 10px) : parent.width - self.width - (font.recent ? 70px : 18px); y: 0px;
+                    width: 40px; height: parent.height; source: font.sample; colorize: Tokens.ink-body;
+                    image-fit: contain; accessible-role: none;
+                }
+                if font.recent || font.missing: Text {
+                    x: root.ar ? 10px : parent.width - self.width - 18px; width: self.preferred-width;
+                    text: font.missing ? (root.ar ? "ليس في هذا الجهاز" : "Not on this computer") : root.ar ? "أخير" : "Recent";
+                    font-size: 11px; color: Tokens.ink-body; vertical-alignment: center;
+                }
+                touch := TouchArea { clicked => { root.pick(font.name); } }
+            }
+        }
+    }
+    // The size, for the same text.
+    Text {
+        x: root.side(12px, self.width); y: parent.height - 42px; width: 150px; height: 30px;
+        text: root.ar ? "الحجم بالنقاط" : "Size in points"; font-size: 12.5px; color: Tokens.ink;
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center; accessible-role: none;
+    }
+    Rectangle {
+        x: root.side(root.width - 84px, self.width); y: parent.height - 42px; width: 72px; height: 30px;
+        border-radius: 6px; border-width: 1px;
+        background: Tokens.base; border-color: size-field.has-focus ? Tokens.accent : Tokens.border-control;
+        private property <string> now: root.size;
+        changed now => { size-field.text = self.now; }
+        size-field := Field {
+            x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open; text: root.size;
+            horizontal-alignment: root.ar ? right : left;
+            accessible-role: text-input; accessible-label: root.ar ? "الحجم بالنقاط" : "Size in points";
+            changed has-focus => {
+                if self.has-focus { self.select-all(); }
+                else { self.text = root.size; }
+            }
+            // The keyboard stays here, and the size is shown as it was taken:
+            // a file has only half points.
+            accepted => {
+                root.pick-size(self.text);
+                if root.notice == "" { self.text = root.size; self.select-all(); }
+            }
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+    }
+}
+
+// The size of the text: a number to type, or one from the list beside it.
+export component SizeField inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    in property <string> name;
+    callback picked(string);
+    callback leave();
+    private property <bool> ar: Tokens.rtl;
+    changed value => { if !field.has-focus { field.text = root.value; } }
+    background: Tokens.base;
+    border-color: field.has-focus ? Tokens.accent : Tokens.border-control; border-width: 1px; border-radius: Tokens.radius;
+    hover := TouchArea {
+        mouse-cursor: text;
+        clicked => { field.focus(); }
+        field := Field {
+            x: 9px; width: parent.width - 14px; enabled: root.enabled; text: root.value; font-size: 13px;
+            horizontal-alignment: root.ar ? right : left;
+            accessible-role: text-input; accessible-label: root.name;
+            changed has-focus => {
+                self.text = root.value;
+                if self.has-focus { self.select-all(); }
+            }
+            accepted => { root.picked(self.text); }
+            key-pressed(e) => {
+                if e.text == Key.Escape { self.text = root.value; root.leave(); return accept; }
+                return reject;
+            }
+        }
+    }
+    tip := Tooltip { width: 100%; height: 100%; text: root.name; hovered: hover.has-hover; focused: field.has-focus; }
+}

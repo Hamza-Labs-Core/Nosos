@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use std::sync::{Mutex, OnceLock};
-const FIRST_EXTRA: u8 = 24;
-const FONT_ID_MASK: u8 = 0x3f;
-const WEIGHT_OVERRIDE: u8 = 0x80;
-const WEIGHT_BOLD: u8 = 0x40;
+const FIRST_EXTRA: u16 = 24;
+const FONT_ID_MASK: u16 = 0x3fff;
+const WEIGHT_OVERRIDE: u16 = 0x8000;
+const WEIGHT_BOLD: u16 = 0x4000;
 const MAX_COLLECTION_FACES: u32 = 64;
 /// The Chinese fonts of Windows have up to 36 MiB.
 const MAX_FONT_BYTES: usize = 40 << 20;
@@ -81,7 +81,7 @@ impl FontRegistry {
             .iter()
             .position(|(n, w, it, _)| n.eq_ignore_ascii_case(name) && *w == weight && *it == italic)
         {
-            return Ok(Font(FIRST_EXTRA + i as u8));
+            return Ok(Font(FIRST_EXTRA + i as u16));
         }
         if reg.len() >= EXTRA.len()
             || reg.iter().map(|v| v.3).sum::<usize>() + data.len() > MAX_REGISTERED_BYTES
@@ -99,7 +99,7 @@ impl FontRegistry {
         };
         EXTRA[id].set(face).map_err(|_| Error::Font)?;
         reg.push((name.into(), weight, italic, data.len()));
-        let font = Font(FIRST_EXTRA + id as u8);
+        let font = Font(FIRST_EXTRA + id as u16);
         #[cfg(not(feature = "bundled-fonts"))]
         if name.eq_ignore_ascii_case("Nosos Symbols") {
             SIGNS_PACK.get_or_init(|| font);
@@ -122,7 +122,7 @@ impl FontRegistry {
                 .min_by_key(|(_, v)| {
                     v.1.abs_diff(weight) as usize + if v.2 != italic { 1000 } else { 0 }
                 })
-                .map(|(i, v)| (Font(FIRST_EXTRA + i as u8), v.1 == weight && v.2 == italic));
+                .map(|(i, v)| (Font(FIRST_EXTRA + i as u16), v.1 == weight && v.2 == italic));
         }
         if let Some((font, true)) = best {
             return font;
@@ -201,7 +201,7 @@ pub struct Metrics {
     pub underline_thickness: f32,
 }
 impl Font {
-    fn base_id(self) -> u8 {
+    pub(super) fn base_id(self) -> u16 {
         self.0 & FONT_ID_MASK
     }
     pub(super) fn with_requested_bold(self, requested_bold: bool) -> Self {
@@ -221,7 +221,7 @@ impl Font {
         #[cfg(not(feature = "bundled-fonts"))]
         if id < FIRST_EXTRA {
             // Prefer exact style, then same weight non-italic, then regular, then any loaded style in the family.
-            let candidates: [u8; 4] = match id {
+            let candidates: [u16; 4] = match id {
                 0..=15 => {
                     let base = id / 4 * 4;
                     let same_weight = base + (id - base) % 2;
@@ -259,6 +259,10 @@ impl Font {
             return self.0 & WEIGHT_BOLD != 0;
         }
         let id = self.base_id();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(own) = installed::own(id) {
+            return own.bold;
+        }
         if !(22..ALEXANDRIA_BASE).contains(&id) {
             return id % 2 == 1;
         }
@@ -273,6 +277,10 @@ impl Font {
     }
     /// Whether the face itself is italic.
     pub(super) fn italic(self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(own) = installed::own(self.base_id()) {
+            return own.italic;
+        }
         match self.base_id() {
             id @ 0..=15 => id % 4 >= 2,
             id @ 18..=21 => id >= 20,
@@ -285,6 +293,10 @@ impl Font {
         }
     }
     pub(super) fn try_buzz(self) -> Option<&'static Face<'static>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(own) = installed::own(self.base_id()) {
+            return Some(&own.face);
+        }
         #[cfg(feature = "bundled-fonts")]
         if self.base_id() == SIGNS_ID {
             return SIGNS.as_ref();
@@ -334,7 +346,12 @@ impl Font {
         });
         known.map_or_else(
             || {
-                let own = Self::resolve(name, bold, italic).metrics(1.);
+                let font = Self::resolve(name, bold, italic);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(own) = installed::own(font.base_id()) {
+                    return installed::line(&own.face);
+                }
+                let own = font.metrics(1.);
                 [own.ascent, own.descent, own.line_gap]
             },
             |known| known.2,

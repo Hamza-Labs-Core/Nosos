@@ -225,6 +225,29 @@ fn a_tall_header_moves_the_body_and_one_too_tall_is_refused() {
     assert_eq!(ui.get_state().pages, pages);
 }
 
+/// One line of large text is no reason to refuse a header: it opens, and the
+/// text of the document is still there.
+#[test]
+fn a_header_of_large_text_is_changed_in_its_place() {
+    let (ui, editor) = show(report());
+    send(&ui, "header", "");
+    send(&ui, "text", "Big");
+    send(&ui, "all", "");
+    send(&ui, "size", "320");
+    assert_eq!(ui.get_notice(), "");
+    assert!(ui.get_margin().shown);
+    assert_eq!(ui.get_state().size, 320.);
+    send(&ui, "margin-close", "");
+    assert_eq!(now(&editor, true)[0], "Big");
+    send(&ui, "header", "");
+    assert_eq!(ui.get_notice(), "");
+    assert!(ui.get_margin().shown);
+    send(&ui, "document-end", "");
+    send(&ui, "text", "ger");
+    send(&ui, "margin-close", "");
+    assert_eq!(now(&editor, true)[0], "Bigger");
+}
+
 #[test]
 fn the_pages_are_set_up_in_a_dialog() {
     let (ui, editor) = show(report());

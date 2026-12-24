@@ -252,11 +252,11 @@ fn write_run_props(f: &Format, out: &mut String) {
         ));
     }
     if let Some(sz) = f.size.filter(|v| v.is_finite()) {
-        let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
+        let half_pt = (sz.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.0).round() as u32;
         inner.push_str(&format!("<w:sz w:val=\"{half_pt}\"/>"));
     }
     if let Some(sz) = f.cs_size.filter(|v| v.is_finite()) {
-        let half_pt = (sz.clamp(4.0, 144.0) * 2.0).round() as u32;
+        let half_pt = (sz.clamp(crate::SIZES[0], crate::SIZES[1]) * 2.0).round() as u32;
         inner.push_str(&format!("<w:szCs w:val=\"{half_pt}\"/>"));
     }
     if let Some(hl) = f.highlight {
@@ -762,21 +762,26 @@ fn write_para_xml(
         }
         ppr.push_str("/>");
     }
-    if f.indent.iter().any(|v| v.is_finite() && v.abs() > 0.01) {
+    // An item of a list says "0" where the list asks for an indent.
+    let level = num.lists.get(&f.list);
+    let level = level.map_or([None; 3], |list| list.levels[f.level.min(8)].indent);
+    let some = |v: f32| v.is_finite() && v.abs() > 0.01;
+    let told = [0, 1, 2].map(|i| some(f.indent[i]) || level[i].is_some_and(some));
+    if told.contains(&true) {
         ppr.push_str("<w:ind");
-        if f.indent[0].abs() > 0.01 {
+        if told[0] {
             ppr.push_str(&format!(
                 " w:left=\"{}\"",
                 (f.indent[0] * 20.0).round() as i64
             ));
         }
-        if f.indent[1].abs() > 0.01 {
+        if told[1] {
             ppr.push_str(&format!(
                 " w:right=\"{}\"",
                 (f.indent[1] * 20.0).round() as i64
             ));
         }
-        if f.indent[2] > 0.01 {
+        if told[2] && f.indent[2] > -0.01 {
             ppr.push_str(&format!(
                 " w:firstLine=\"{}\"",
                 (f.indent[2] * 20.0).round() as i64

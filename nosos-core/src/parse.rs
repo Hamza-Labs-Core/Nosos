@@ -325,7 +325,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
         match tag(prop) {
             "rPr" if tag(n) == "pPr" => {
                 if let Some(sz) = child(prop, "sz").and_then(|s| num(attr(s, "val"))) {
-                    f.para_mark_size = Some((sz / 2.).clamp(0.5, 144.));
+                    f.para_mark_size = Some((sz / 2.).clamp(0.5, crate::SIZES[1]));
                 }
                 if let Some(rf) = child(prop, "rFonts") {
                     for (key, theme_key) in SCRIPTS {
@@ -367,8 +367,8 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "vanish" => f.hidden = on(v) && !toggle.is_some_and(|base| base.hidden),
-            "sz" => f.size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
-            "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(4., 144.)),
+            "sz" => f.size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
+            "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
             "lang" => {
                 let lang = if attr(prop, "bidi").is_empty() {
                     v
@@ -537,7 +537,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     let v = a.value();
                     match a.name() {
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),
-                        "font-size" => f.size = length(v).map(|s| s.clamp(4., 144.)),
+                        "font-size" => {
+                            f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
+                        }
                         "font-weight" => f.bold = v == "bold",
                         "font-style" => f.italic = v == "italic",
                         "text-underline-style" => f.underline = on(v),
@@ -1678,7 +1680,7 @@ impl<'a> Reader<'a> {
                         lvl_color = Some(c);
                     }
                     if let Some(sz) = child(rpr, "sz").and_then(|s| self::num(attr(s, "val"))) {
-                        lvl_size = Some((sz / 2.).clamp(4., 144.));
+                        lvl_size = Some((sz / 2.).clamp(crate::SIZES[0], crate::SIZES[1]));
                     }
                     if let Some(b) = child(rpr, "b") {
                         lvl_bold = Some(on(attr(b, "val")));
@@ -2680,6 +2682,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             })
             .and_then(|name| parts.get(&name));
         reader.theme = Arc::new(read_theme(part.map(|p| &**p), settings, spare));
+        reader.doc.theme_colors = reader.theme.choices().into();
         let compat = settings.and_then(|s| child(s, "compat"));
         let old = compat.and_then(|c| child(c, "doNotUseHTMLParagraphAutoSpacing"));
         if old.is_some_and(|v| on(attr(v, "val"))) {

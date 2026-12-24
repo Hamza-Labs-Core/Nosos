@@ -20,7 +20,7 @@ mod replace;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
-pub use paragraphs::{Pitch, LINES, MAX_SPACE};
+pub use paragraphs::{Indents, Pitch, LINES, MAX_INDENT, MAX_SPACE};
 pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
@@ -96,6 +96,9 @@ impl DocRange {
     }
 }
 
+/// The size of text that names none.
+const DEFAULT_SIZE: f32 = 12.;
+
 /// Partial inline character-formatting update applied across a selection range.
 #[derive(Clone, Debug, Default)]
 pub struct RunFormatPatch {
@@ -116,7 +119,16 @@ pub struct RunFormatPatch {
     pub font: Option<Arc<str>>,
     pub cs_font: Option<Arc<str>>,
     pub size: Option<f32>,
+    /// The size of Latin text alone, and of Arabic text alone.
+    pub latin_size: Option<f32>,
+    pub cs_size: Option<f32>,
+    /// How many points each piece of text gets larger, or smaller below 0.
+    pub size_by: Option<f32>,
+    /// A colour of its own, or `None` for automatic. It takes the place of a
+    /// colour of the theme.
     pub color: Option<Option<Color>>,
+    /// A colour of the theme, which goes before `color`.
+    pub theme_color: Option<crate::ThemeColor>,
     pub highlight: Option<Option<Color>>,
     pub link: Option<Option<Arc<str>>>,
 }
@@ -136,6 +148,10 @@ impl RunFormatPatch {
             && self.font.is_none()
             && self.cs_font.is_none()
             && self.size.is_none()
+            && self.latin_size.is_none()
+            && self.cs_size.is_none()
+            && self.size_by.is_none()
+            && self.theme_color.is_none()
             && self.color.is_none()
             && self.highlight.is_none()
             && self.link.is_none()
@@ -180,21 +196,50 @@ impl RunFormatPatch {
             f.rtl = r;
         }
         if let Some(ref font) = self.font {
+            // Arabic text without a font of its own has that of Latin text,
+            // and keeps it when only the Latin text gets another one.
+            if self.cs_font.is_none() && f.cs_font.is_empty() {
+                let old = [&f.font, &f.western_font];
+                if let Some(old) = old.into_iter().find(|name| !name.is_empty()) {
+                    f.cs_font = Arc::clone(old)
+                }
+            }
             f.font = Arc::clone(font);
             f.western_font = Arc::clone(font);
         }
         if let Some(ref cs) = self.cs_font {
             f.cs_font = Arc::clone(cs);
         }
-        if let Some(sz) = self.size {
-            if sz.is_finite() {
-                let clamped = sz.clamp(4.0, 144.0);
-                f.size = Some(clamped);
-                f.cs_size = Some(clamped);
+        // The file has half points.
+        let fits = |size: f32| {
+            let size = size.is_finite().then_some(size)?;
+            Some(((size * 2.).round() / 2.).clamp(crate::SIZES[0], crate::SIZES[1]))
+        };
+        if let Some(size) = self.latin_size.or(self.size).and_then(fits) {
+            // Arabic text without a size of its own has that of Latin text.
+            if self.size.is_none() && f.cs_size.is_none() {
+                f.cs_size = Some(f.size.unwrap_or(DEFAULT_SIZE))
             }
+            f.size = Some(size)
+        }
+        if let Some(size) = self.cs_size.or(self.size).and_then(fits) {
+            f.cs_size = Some(size)
+        }
+        if let Some(by) = self.size_by {
+            let latin = f.size.unwrap_or(DEFAULT_SIZE);
+            f.cs_size = fits(f.cs_size.unwrap_or(latin) + by).or(f.cs_size);
+            f.size = fits(latin + by).or(f.size);
         }
         if let Some(col) = self.color {
             f.color = col;
+            if f.theme.as_ref().is_some_and(|t| t.color.is_some()) {
+                Arc::make_mut(f.theme.get_or_insert_default()).color = None
+            }
+        }
+        if let Some(color) = &self.theme_color {
+            f.color = Some(color.color);
+            Arc::make_mut(f.theme.get_or_insert_default()).color =
+                Some((color.color, color.attributes()))
         }
         if let Some(hl) = self.highlight {
             f.highlight = hl;
@@ -216,6 +261,9 @@ pub struct ParaFormatPatch {
     pub keep: Option<bool>,
     pub page_break: Option<bool>,
     pub indent: Option<[f32; 3]>,
+    /// The indents one by one. Each leaves the others as they are, unlike
+    /// `indent`.
+    pub indents: Indents,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -238,6 +286,7 @@ impl ParaFormatPatch {
             && self.keep.is_none()
             && self.page_break.is_none()
             && self.indent.is_none()
+            && self.indents.is_empty()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
@@ -282,6 +331,7 @@ impl ParaFormatPatch {
                 ];
             }
         }
+        self.indents.apply_to(f);
         if let Some(sp) = self.spacing {
             let old = f.spacing;
             for (i, val) in sp.iter().enumerate() {
@@ -1023,6 +1073,7 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         // An object is replaced whole. A caret inside one moves past it.
         start = self.clear_of_objects(start, raw_start == raw_end);
+        let [start, end] = [start, end].map(|pos| self.after_mark(pos));
         // Inside a form field, lines become line breaks, or spaces where the
         // field holds one line: a paragraph break cannot be written there.
         let mut in_field = false;
@@ -1429,6 +1480,10 @@ impl EditSession {
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
 
+        let mut lists = Vec::new();
+        if removed_blocks > 0 {
+            lists = lists_of(&self.doc.blocks[start.block..=end.block])
+        }
         let new_len = replacement_blocks.len();
         let old_text_bytes = self.text_bytes;
         let old_word_count = self.word_count;
@@ -1459,12 +1514,13 @@ impl EditSession {
             .saturating_add(new_range_words);
         self.last_typing_pos = None;
         let mut markers = Vec::new();
-        if let Some(list) = listed {
+        let added = listed.is_some();
+        lists.extend(listed);
+        if !lists.is_empty() {
             let new = start.block..start.block + new_len;
-            markers = relabel_list_markers(self.doc_mut(), &[list], new);
-            if let Some(Block::Paragraph(para)) = self.doc.blocks.get(pos.block) {
-                pos.offset += marker_len(para)
-            }
+            let before = if added { 0 } else { self.mark_at(pos.block) };
+            markers = relabel_list_markers(self.doc_mut(), &lists, new);
+            pos.offset = pos.offset - before + self.mark_at(pos.block);
             self.text_bytes = document_text_bytes(&self.doc);
             self.word_count = document_word_count(&self.doc);
         }
@@ -1528,6 +1584,7 @@ impl EditSession {
         }
         let start = self.clear_of_objects(self.clamp_pos(raw_start)?, false);
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
+        let [mut start, end] = [start, end].map(|pos| self.after_mark(pos));
         if start == end {
             return Ok(start);
         }
@@ -1666,6 +1723,17 @@ impl EditSession {
             .word_count
             .saturating_sub(old_range_words)
             .saturating_add(new_words);
+        // The items after the ones that went count on from here.
+        let mut markers = Vec::new();
+        let lists = lists_of(&old_blocks);
+        if !lists.is_empty() {
+            let before = self.mark_at(start.block);
+            let new = start.block..start.block + 1;
+            markers = relabel_list_markers(self.doc_mut(), &lists, new);
+            start.offset = start.offset - before + self.mark_at(start.block);
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
         self.record_change(
             UndoPayload::Blocks {
                 start: start.block,
@@ -1674,11 +1742,25 @@ impl EditSession {
                 old_sections,
                 old_text_bytes,
                 old_word_count,
-                markers: Vec::new(),
+                markers,
             },
             true,
         );
         Ok(start)
+    }
+
+    /// How long the number or bullet at the start of a paragraph is.
+    fn mark_at(&self, block: usize) -> usize {
+        match self.doc.blocks.get(block) {
+            Some(Block::Paragraph(p)) => marker_len(p),
+            _ => 0,
+        }
+    }
+
+    /// The same place, or the start of the text where it is in the number of a
+    /// list: that belongs to the paragraph and not to its text.
+    fn after_mark(&self, pos: DocPos) -> DocPos {
+        DocPos::new(pos.block, pos.offset.max(self.mark_at(pos.block)))
     }
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
@@ -3181,6 +3263,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.size == b.size
         && a.cs_size == b.cs_size
         && a.color == b.color
+        && a.color_in_theme() == b.color_in_theme()
         && a.highlight == b.highlight
         && a.shade == b.shade
         && a.link == b.link
@@ -3224,6 +3307,28 @@ fn marker_len(para: &Paragraph) -> usize {
         .take_while(|r| r.format.generated_marker)
         .map(|r| r.text.len())
         .sum()
+}
+
+/// The lists that these blocks have items of.
+fn lists_of(blocks: &[Block]) -> Vec<Arc<str>> {
+    let mut lists: Vec<Arc<str>> = Vec::new();
+    let mut add = |p: &Paragraph| {
+        let list = &p.format.list;
+        if !matches!(&**list, "" | "0") && !lists.contains(list) {
+            lists.push(list.clone())
+        }
+    };
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => add(p),
+            Block::Table(rows) => {
+                let cells = rows.iter().flatten();
+                cells.flat_map(|c| &c.paragraphs).for_each(&mut add)
+            }
+            Block::Break => {}
+        }
+    }
+    lists
 }
 
 /// Label the list markers the reader drew for `lists` again, in document order,

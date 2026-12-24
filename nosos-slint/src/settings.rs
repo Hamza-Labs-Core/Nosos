@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the user chose, kept between starts.
-use nosos_core::{write::write_bytes_atomic, Result};
+use nosos_core::{write::write_bytes_atomic, Color, Result};
 use std::{
     collections::HashSet,
     fs,
@@ -233,9 +233,72 @@ pub(crate) fn keep_symbols(folder: &Path, all: &[char]) {
     }
 }
 
+/// The fonts chosen last, and the colours, one on each line.
+const FONTS: &str = "fonts.txt";
+const INKS: &str = "colors.txt";
+const MOST_CHOICES: usize = 10;
+
+fn choices(folder: &Path, file: &str) -> Vec<String> {
+    let path = folder.join(file);
+    if fs::metadata(&path).map_or(0, |m| m.len()) > 4096 {
+        return vec![];
+    }
+    let mut all: Vec<String> = vec![];
+    for line in fs::read_to_string(path).unwrap_or_default().lines() {
+        let line = line.trim();
+        if !line.is_empty() && line.len() <= 128 && all.iter().all(|other| other != line) {
+            all.push(line.to_owned())
+        }
+    }
+    all.truncate(MOST_CHOICES);
+    all
+}
+fn keep_choices(folder: &Path, file: &str, all: impl Iterator<Item = String>) {
+    let text: String = all.take(MOST_CHOICES).map(|line| line + "\n").collect();
+    // Nothing is lost when they cannot be kept.
+    if fs::create_dir_all(folder).is_ok() {
+        let _ = write_bytes_atomic(text.as_bytes(), &folder.join(file), None, true);
+    }
+}
+/// The fonts chosen last, the newest first.
+pub(crate) fn fonts(folder: &Path) -> Vec<String> {
+    choices(folder, FONTS)
+}
+pub(crate) fn keep_fonts(folder: &Path, all: &[String]) {
+    keep_choices(folder, FONTS, all.iter().cloned())
+}
+/// The colours of text chosen last that were mixed or typed.
+pub(crate) fn inks(folder: &Path) -> Vec<Color> {
+    let all = choices(folder, INKS).into_iter();
+    all.filter(|line| line.len() == 6)
+        .filter_map(|line| u32::from_str_radix(&line, 16).ok())
+        .map(|v| [(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        .collect()
+}
+pub(crate) fn keep_inks(folder: &Path, all: &[Color]) {
+    let line = |[r, g, b]: &Color| format!("{r:02X}{g:02X}{b:02X}");
+    keep_choices(folder, INKS, all.iter().map(line))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fonts_and_colours_chosen_last_are_kept_in_their_order() {
+        let folder = std::env::temp_dir().join(format!("nosos-choices-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        assert!(fonts(&folder).is_empty() && inks(&folder).is_empty());
+        let names = ["Traditional Arabic", "ثلث", "Georgia"].map(String::from);
+        keep_fonts(&folder, &names);
+        assert_eq!(fonts(&folder), names);
+        keep_inks(&folder, &[[0x2f, 0x54, 0x96], [0, 1, 2]]);
+        assert_eq!(inks(&folder), [[0x2f, 0x54, 0x96], [0, 1, 2]]);
+        // Damaged lines are passed over.
+        fs::write(folder.join(INKS), "2F5496\r\nzzzzzz\n12\n\n2F5496\n000102").unwrap();
+        assert_eq!(inks(&folder), [[0x2f, 0x54, 0x96], [0, 1, 2]]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn the_characters_used_last_are_kept_in_their_order() {
