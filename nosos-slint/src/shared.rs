@@ -104,6 +104,30 @@ fn the_license_of_the_icons_is_in_the_notices() {
     assert!(notices.contains(license.trim()));
 }
 
+/// A font of the kit is shipped under a license this repository has: the
+/// release lists those next to the fonts of the text.
+#[test]
+fn the_licenses_of_the_kit_fonts_are_here() {
+    let words = |path: &std::path::Path| {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let kit = std::path::Path::new(env!("MAKTAB_KIT_UI")).join("fonts");
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../nosos-text/fonts");
+    let mut fonts = 0;
+    for entry in std::fs::read_dir(&kit).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(font) = name.strip_suffix(".ttf") {
+            let license = format!("{}-OFL.txt", font.split('-').next().unwrap());
+            assert_eq!(words(&kit.join(&license)), words(&here.join(&license)));
+            fonts += 1;
+        }
+    }
+    assert!(fonts > 0);
+}
+
 #[test]
 fn only_what_differs_from_the_start_of_an_older_version_was_chosen() {
     for before in [true, false] {

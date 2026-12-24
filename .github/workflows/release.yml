@@ -41,6 +41,19 @@ jobs:
       extra-files: |
         LICENSE
         THIRD-PARTY-NOTICES.txt
+        nosos-text/fonts/Alexandria-OFL.txt
+        nosos-text/fonts/Caladea-OFL.txt
+        nosos-text/fonts/Carlito-OFL.txt
+        nosos-text/fonts/Liberation-OFL.txt
+        nosos-text/fonts/NososSymbols-OFL.txt
+        nosos-text/fonts/NotoEmoji-OFL.txt
+        nosos-text/fonts/NotoNaskhArabic-OFL.txt
+        nosos-text/fonts/NotoSansSymbols2-OFL.txt
+        nosos-spell/words/ar-AUTHORS.txt
+        nosos-spell/words/ar-COPYING.txt
+        nosos-spell/words/ar-MPL-1.1.txt
+        nosos-spell/words/en-GB-LICENSE.txt
+        nosos-spell/words/en-US-LICENSE.txt
       # All that Nosos keeps for itself is in %LOCALAPPDATA%\Nosos, and no
       # document is. The language, theme and dark page of all Maktab apps are
       # elsewhere and stay.
