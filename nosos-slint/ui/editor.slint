@@ -1189,8 +1189,9 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
                         else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
                         else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
-                        else if e.text == Key.Backspace { root.dispatch("backspace",""); }
-                        else if e.text == Key.Delete { root.dispatch("delete",""); }
+                        // By words with Ctrl, on a Mac with Option, as in the text boxes.
+                        else if e.text == Key.Backspace { root.dispatch("backspace",(mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : ""); }
+                        else if e.text == Key.Delete { root.dispatch("delete",(mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : ""); }
                         else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
                         else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
                         else if e.text == Key.F12 { root.dispatch("save-as",""); }
