@@ -63,8 +63,9 @@ impl<'a> Saver<'a> {
         };
         let style = self.style_of(id, want);
         // A new paragraph says all of its look itself: nothing is known here
-        // of the table it goes to.
+        // of the table it goes to, but for a new cell of one of the file.
         let under = match id {
+            0 if self.in_cell => want.under.as_deref(),
             0 => None,
             id => self.base(id).under.as_deref(),
         };

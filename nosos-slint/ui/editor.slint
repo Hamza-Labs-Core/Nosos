@@ -20,6 +20,7 @@ import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar }
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
 import { StyleRow, StylePanel } from "styles.slint";
 import { InkTile, ColorPanel } from "colors.slint";
+import { TableState, TablePanel, TableBar } from "tables.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -288,6 +289,8 @@ export component DocumentEditor inherits Rectangle {
     private property <bool> beside;
     // The picture that is chosen.
     in property <PictureState> picture;
+    // The table the caret is in.
+    in property <TableState> table;
     // Lines under words that may be wrong, and the card about one of them.
     in property <[SpellMark]> spelling-marks;
     in property <SpellingState> spelling;
@@ -370,12 +373,14 @@ export component DocumentEditor inherits Rectangle {
         let x = sheet.x + root.state.x * root.scale * 1px;
         let y = sheet.y + root.state.y * root.scale * 1px;
         scroll.content-x = clamp(clamp(scroll.content-x,24px - x,scroll.width - x - 24px),scroll.width - scroll.content-width,0px);
-        let highest = scroll.height - y - 60px;
+        // The tools of a table are at the foot, in two rows when it is narrow.
+        let foot = root.table.shown && stage.width < 556px ? 100px : 60px;
+        let highest = scroll.height - y - foot;
         let lowest = min(32px - y, highest);
         let start = root.page-start();
         if scroll.content-y >= lowest && scroll.content-y <= highest {
             root.scroll-to(scroll.content-y);
-        } else if scroll.content-y < lowest && y < scroll.height - 60px {
+        } else if scroll.content-y < lowest && y < scroll.height - foot {
             root.scroll-to(0px);
         } else if (scroll.content-y < lowest - scroll.height || scroll.content-y > highest + scroll.height) && start >= lowest && start <= highest {
             root.scroll-to(start);
@@ -594,6 +599,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "fonts" { font-panel.start(); }
         else if root.dialog == "styles" { style-panel.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
+        else if root.dialog == "table" { table-panel.start(); }
     }
     // Opens the command palette (Alt+Q).
     public function open-palette() {
@@ -714,6 +720,21 @@ export component DocumentEditor inherits Rectangle {
         { id: 92, ar: "الأنماط…", en: "Styles…", keys: "Ctrl+Alt+Shift+S" },
         { id: 93, ar: "مسح التنسيق", en: "Clear formatting" },
         { id: 94, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
+        { id: 95, ar: "الجدول: إضافة صف فوق", en: "Table: add a row above" },
+        { id: 96, ar: "الجدول: إضافة صف تحت", en: "Table: add a row below" },
+        { id: 97, ar: "الجدول: إضافة عمود يسارًا", en: "Table: add a column to the left" },
+        { id: 98, ar: "الجدول: إضافة عمود يمينًا", en: "Table: add a column to the right" },
+        { id: 99, ar: "الجدول: حذف الصف", en: "Table: delete the row" },
+        { id: 100, ar: "الجدول: حذف العمود", en: "Table: delete the column" },
+        { id: 101, ar: "الجدول: حذف الجدول", en: "Table: delete the table" },
+        { id: 102, ar: "الجدول: نقل الصف لأعلى", en: "Table: move the row up", keys: "Alt+Shift+Up" },
+        { id: 103, ar: "الجدول: نقل الصف لأسفل", en: "Table: move the row down", keys: "Alt+Shift+Down" },
+        { id: 104, ar: "الجدول: نقل العمود يسارًا", en: "Table: move the column left", keys: "Alt+Shift+Left" },
+        { id: 105, ar: "الجدول: نقل العمود يمينًا", en: "Table: move the column right", keys: "Alt+Shift+Right" },
+        { id: 106, ar: "الجدول: تحديد الخلية", en: "Table: select the cell" },
+        { id: 107, ar: "الجدول: تحديد الصف", en: "Table: select the row", keys: "Alt+Shift+Home" },
+        { id: 108, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
+        { id: 109, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -744,7 +765,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "ltr", value: "" },
         { id: "bullet", value: "" },
         { id: "decimal", value: "" },
-        { id: "table", value: "" },
+        { id: "tables", value: "" },
         { id: "break", value: "" },
         { id: "nav", value: "" },
         { id: "thumbs", value: "" },
@@ -812,6 +833,21 @@ export component DocumentEditor inherits Rectangle {
         { id: "styles", value: "" },
         { id: "clear-format", value: "" },
         { id: "print", value: "" },
+        { id: "table-row-above", value: "" },
+        { id: "table-row-below", value: "" },
+        { id: "table-column-left", value: "" },
+        { id: "table-column-right", value: "" },
+        { id: "table-delete-row", value: "" },
+        { id: "table-delete-column", value: "" },
+        { id: "table-delete", value: "" },
+        { id: "table-move-up", value: "" },
+        { id: "table-move-down", value: "" },
+        { id: "table-move-left", value: "" },
+        { id: "table-move-right", value: "" },
+        { id: "table-select-cell", value: "" },
+        { id: "table-select-row", value: "" },
+        { id: "table-select-column", value: "" },
+        { id: "table-select", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1027,7 +1063,7 @@ export component DocumentEditor inherits Rectangle {
                     x: root.at(380px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: InsertIcons.table; text: root.ar ? "إدراج جدول" : "Insert table";
-                    clicked => { root.dispatch("table",""); }
+                    clicked => { root.dispatch("tables",""); }
                 }
                 IconButton {
                     x: root.at(414px,self.width); y: 8px;
@@ -1168,6 +1204,7 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
+                    accessible-description: root.table.place;
                     accessible-action-set-selection-offsets(anchor, caret) => {
                         if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
                     }
@@ -1193,6 +1230,15 @@ export component DocumentEditor inherits Rectangle {
                             root.dispatch("picture-leave","");
                             return accept;
                         }
+                        if e.text == Key.Escape && self.preedit-text == "" && root.table.moving {
+                            canvas.selecting = false;
+                            root.dispatch("table-drop","cancel");
+                            return accept;
+                        }
+                        if e.text == Key.Escape && self.preedit-text == "" && root.table.selected {
+                            root.dispatch("table-leave","");
+                            return accept;
+                        }
                         if e.text == Key.Escape && self.preedit-text == "" && root.margin.shown {
                             root.dispatch("margin-close","");
                             return accept;
@@ -1207,12 +1253,20 @@ export component DocumentEditor inherits Rectangle {
                         let shift = e.modifiers.shift;
                         let extend = shift ? "extend" : "";
                         let mac = Platform.os == OperatingSystemType.macos;
+                        // On a Mac, Option and Shift with an arrow select words.
+                        let in-table = root.table.shown && (mac ? ctrl && e.modifiers.alt : shift && e.modifiers.alt && !ctrl);
                         if e.text == Key.F6 {
                             if !root.focus-update-banner() { return reject; }
                         }
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
+                        else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
+                        else if in-table && e.text == Key.LeftArrow { root.dispatch("table-move-left",""); }
+                        else if in-table && e.text == Key.RightArrow { root.dispatch("table-move-right",""); }
+                        else if in-table && (e.text == Key.Home || e.text == Key.End) { root.dispatch("table-select-row",""); }
+                        else if in-table && (e.text == Key.PageUp || e.text == Key.PageDown) { root.dispatch("table-select-column",""); }
                         // Option+X writes a sign of its own on a Mac.
                         else if e.modifiers.alt && !ctrl && (root.letter(e.text) == "x" || e.text == "≈") { root.dispatch("symbol-code",""); }
                         // A Mac goes by words with Option, and to the ends with Cmd.
@@ -1338,7 +1392,7 @@ export component DocumentEditor inherits Rectangle {
                             Rectangle {
                                 x: root.state.x * root.scale * 1px; y: root.state.y * root.scale * 1px;
                                 height: root.state.caret-height * root.scale * 1px; width: 2px;
-                                background: root.p.cursor; visible: root.blink && keys.has-focus && !root.composing && !root.picture.shown;
+                                background: root.p.cursor; visible: root.blink && keys.has-focus && !root.composing && !root.picture.shown && !root.table.selected;
                             }
                             if root.composing: Rectangle {
                                 width: min(parent.width, composition.preferred-width + 6px);
@@ -1355,10 +1409,17 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                     }
+                    // Where the rows or columns go that the pointer holds.
+                    if root.table.dropping: Rectangle {
+                        x: scroll.content-width / 2 + root.table.x * 1px; y: root.above + root.table.y * 1px;
+                        width: max(3px, root.table.w * 1px); height: max(3px, root.table.h * 1px);
+                        border-radius: 1.5px; background: Tokens.accent;
+                    }
                     // Over every page, and the space between them.
                     canvas := TouchArea {
                         // The page is wanted there; a drag may go on anywhere.
                         private property <bool> over;
+                        private property <int> grip;
                         private property <bool> selecting;
                         // Where the pointer is in the window, also while the
                         // pages move under it.
@@ -1372,11 +1433,15 @@ export component DocumentEditor inherits Rectangle {
                             if root.flush-composition() { root.hit(to.page, to.x, to.y, true); }
                         }
                         x: 0px; y: 0px; width: scroll.content-width; height: scroll.content-height;
-                        mouse-cursor: self.over ? text : default;
+                        mouse-cursor: root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
                         pointer-event(e) => {
                             let spot = self.spot(self.mouse-x, self.mouse-y);
                             self.over = spot.inside;
-                            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { self.selecting = false; }
+                            self.grip = spot.grip;
+                            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                                if self.selecting && root.table.moving { root.command("table-drop", e.kind == PointerEventKind.up ? "" : "cancel"); }
+                                self.selecting = false;
+                            }
                             if root.update-installing || e.kind != PointerEventKind.down { return; }
                             root.touched = true;
                             self.at-x = self.mouse-x + scroll.content-x;
@@ -1454,6 +1519,13 @@ export component DocumentEditor inherits Rectangle {
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
                     picture: root.picture; enabled: !root.update-installing;
                     run(name, value) => { root.dispatch(name, value); }
+                }
+                if root.table.shown && !root.picture.shown && root.dialog == "" && !root.spelling.shown: TableBar {
+                    x: (parent.width - self.width) / 2;
+                    // At the foot, or beside the tools of the header.
+                    y: root.margin.shown && !root.margin.header && root.notice == "" ? 62px : parent.height - self.height - (root.margin.shown ? 62px : 14px);
+                    table: root.table; room: stage.width; enabled: !root.update-installing;
+                    run(name) => { root.dispatch(name, ""); }
                 }
                 spell-card := SpellCard {
                     // Under the word, or over it when there is no room.
@@ -1781,7 +1853,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -1941,10 +2013,10 @@ export component DocumentEditor inherits Rectangle {
             cancel => { root.dispatch("cancel",""); }
         }
     }
-    // The panels of the font, the style and the colour, by the button that opens them.
+    // The panels of the font, the style, the colour and a table, by the button that opens them.
     Rectangle {
         y: 40px; height: root.height - 40px;
-        visible: root.dialog == "fonts" || root.dialog == "styles" || root.dialog == "colors";
+        visible: root.dialog == "fonts" || root.dialog == "styles" || root.dialog == "colors" || root.dialog == "table";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         font-panel := FontPanel {
             fonts: root.font-rows;
@@ -1971,6 +2043,15 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("styles-show",""); }
             pick(key) => { root.dispatch("style",key); }
             clear => { root.dispatch("clear-format",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+        table-panel := TablePanel {
+            visible: root.dialog == "table";
+            x: root.at(max(4px, min(root.more-open ? 380px : 428px, root.width - self.width - 4px)), self.width);
+            y: max(0px, min(update-banner.height + (root.more-open ? 86px : 42px), parent.height - self.height - 4px));
+            open: root.dialog == "table" && !root.update-installing;
+            notice: root.notice;
+            insert(size) => { root.dispatch("table",size); }
             cancel => { root.dispatch("cancel",""); }
         }
         color-panel := ColorPanel {

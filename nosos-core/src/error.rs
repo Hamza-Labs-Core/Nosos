@@ -116,10 +116,6 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Unsupported,
     ),
     (
-        "table layout changes cannot be saved into this file yet",
-        ErrorKind::Unsupported,
-    ),
-    (
         "the document uses markup that cannot be edited safely",
         ErrorKind::Unsupported,
     ),

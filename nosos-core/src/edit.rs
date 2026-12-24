@@ -18,6 +18,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod styles;
+mod tables;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
@@ -26,6 +27,7 @@ pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
 pub use replace::{ParagraphAt, TextMatch};
+pub use tables::UNEVEN;
 
 /// Floating pictures used to keep a document out of the editor. They no longer
 /// do, and nothing returns this. It stays for hosts that still name it.
@@ -46,9 +48,11 @@ pub const MAX_DOC_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum bytes accepted in a single `insert_text` call.
 pub const MAX_INSERT_BYTES: usize = MAX_PARAGRAPH_BYTES;
 /// Maximum rows in a newly inserted table.
-pub const MAX_TABLE_ROWS: usize = 200;
-/// Maximum columns in a newly inserted table.
-pub const MAX_TABLE_COLS: usize = 32;
+pub const MAX_TABLE_ROWS: usize = 500;
+/// Maximum columns in a newly inserted table, as in Word.
+pub const MAX_TABLE_COLS: usize = 63;
+/// Maximum cells in a newly inserted table.
+pub const MAX_NEW_CELLS: usize = 10_000;
 
 /// Logical position within top-level paragraph blocks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -1225,6 +1229,7 @@ impl EditSession {
                     head_fmt.graphics = (!kept.is_empty()).then(|| Arc::from(kept));
                 }
             } else {
+                head_fmt.undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
                 let middle_graphics: Vec<crate::Graphic> = self.doc.blocks
                     [start.block + 1..end.block]
                     .iter()
@@ -1410,6 +1415,7 @@ impl EditSession {
                 Block::Paragraph(para) if own_tail => para.format.clone(),
                 _ => next_para_fmt.clone(),
             };
+            end_para_fmt.undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
             end_para_fmt.graphics = (!end_graphics.is_empty()).then(|| Arc::from(end_graphics));
 
             let head_run_fmt = format
@@ -1726,11 +1732,13 @@ impl EditSession {
             .cloned()
             .collect();
         let new_text = self.mark_follows(start, end, None);
+        let undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
         {
             let Document { blocks, lists, .. } = self.doc_mut();
             let Block::Paragraph(ref mut p_start) = blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
+            p_start.format.undrawn = undrawn;
             let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
             let mut merged_graphics: Vec<crate::Graphic> = p_start
                 .format
@@ -2073,6 +2081,7 @@ impl EditSession {
             }
             prev.format.graphics = Some(Arc::from(all));
         }
+        prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
                 .runs
@@ -2424,7 +2433,12 @@ impl EditSession {
     /// Insert a new table with `rows` × `cols` empty cells after `after_block`, returning its block index.
     pub fn insert_table(&mut self, after_block: usize, rows: usize, cols: usize) -> Result<usize> {
         self.ensure_editable()?;
-        if rows == 0 || cols == 0 || rows > MAX_TABLE_ROWS || cols > MAX_TABLE_COLS {
+        if rows == 0
+            || cols == 0
+            || rows > MAX_TABLE_ROWS
+            || cols > MAX_TABLE_COLS
+            || rows * cols > MAX_NEW_CELLS
+        {
             return Err("invalid table dimensions");
         }
         if after_block >= self.doc.blocks.len() {
@@ -3239,6 +3253,12 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     f.stands_in = false;
     f.change_author = Some(author());
     f
+}
+
+/// Whether one of these paragraphs holds something that is not shown.
+fn undrawn_in(blocks: &[Block]) -> bool {
+    let undrawn = |b: &Block| matches!(b, Block::Paragraph(p) if p.format.undrawn);
+    blocks.iter().any(undrawn)
 }
 
 /// The paragraph after a heading does not go on with the look of its mark. An

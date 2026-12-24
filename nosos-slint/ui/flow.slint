@@ -8,7 +8,9 @@ export struct FlowCanvas { w: float, h: float, x: float, y: float, columns: int,
 // A page that is in view, and its picture once it is drawn.
 export struct PageTile { page: int, x: float, y: float, w: float, h: float, image: image }
 // A point of the canvas: on which page it is, or near which, and where there.
-export struct PageSpot { page: int, x: float, y: float, inside: bool }
+// `grip` is what a press does with a table there: 1 selects a row, 2 a column,
+// and 3 takes the selected ones, to drag them.
+export struct PageSpot { page: int, x: float, y: float, inside: bool, grip: int }
 // A selected part of a line, a match, or the number of a list row. `deep` where
 // the blue of a selection would not show on the colour under the text.
 export struct PaperMark { x: float, y: float, w: float, h: float, label: string, deep: bool }
