@@ -20,7 +20,9 @@ use slint::{
     ComponentHandle,
 };
 use std::{
+    cell::RefCell,
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -456,6 +458,102 @@ fn the_document_rests_behind_the_print_window() {
     assert!(!STOPPED.load(Ordering::SeqCst));
     assert!(!controller.borrow().session().is_dirty());
     assert!(ui.get_editor_has_focus());
+}
+
+fn press(ui: &EditorWindow, text: impl Into<slint::SharedString>) {
+    let text = text.into();
+    ui.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    ui.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+}
+
+/// A document with a change that is not saved, and the print window over it.
+fn changed_and_printing(
+    printers: fn() -> Arc<dyn Printers>,
+) -> (EditorWindow, Rc<RefCell<EditorController>>) {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let edit = EditSession::open(SAMPLES[1].1).unwrap();
+    let controller = EditorController::new(edit, Some(Path::new("Loom Yard.docx").into()))
+        .unwrap()
+        .with_desktop(Desktop {
+            printers,
+            ..Desktop::default()
+        })
+        .attach(&ui);
+    ui.set_ui_rtl(false);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    press(&ui, "x");
+    assert!(controller.borrow().session().is_dirty());
+    ctrl_p(&ui);
+    wait(&ui, |s| s.get_open() && !s.get_busy() && s.get_can_print());
+    (ui, controller)
+}
+
+fn close(ui: &EditorWindow) {
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!(ui.window().is_visible());
+}
+
+#[test]
+fn closing_over_an_idle_print_window_asks_about_the_changes() {
+    let (ui, controller) = changed_and_printing(|| Arc::new(Notes));
+    close(&ui);
+    assert!(!ui.global::<PrintState>().get_open() && ui.get_unsaved_open());
+    press(&ui, Key::Escape);
+    assert!(!ui.get_unsaved_open() && ui.get_dialog() == "");
+    // The keyboard is in the document again.
+    assert!(ui.get_editor_has_focus());
+    press(&ui, "y");
+    assert!(controller.borrow().session().full_text().contains("xy"));
+}
+
+static LET_GO: AtomicBool = AtomicBool::new(false);
+/// A printer that is not done before it is told.
+struct Held;
+impl Printers for Held {
+    fn list(&self) -> Result<Vec<Printer>> {
+        Notes.list()
+    }
+    fn print(&self, _: &Printout, _: &JobOptions, cancel: &Cancel) -> Result<()> {
+        while !LET_GO.load(Ordering::SeqCst) {
+            cancel.check()?;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn closing_during_a_job_asks_only_about_the_job() {
+    let (ui, controller) = changed_and_printing(|| Arc::new(Held));
+    let state = ui.global::<PrintState>();
+    state.invoke_print();
+    wait(&ui, |s| s.get_printing());
+    for _ in 0..2 {
+        close(&ui);
+        assert!(state.get_open() && state.get_asking());
+        assert!(!ui.get_unsaved_open() && ui.get_dialog() == "");
+    }
+    // Should the other question come all the same, it gives way for good.
+    ui.invoke_ask_unsaved();
+    for _ in 0..3 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    }
+    assert!(!ui.get_unsaved_open() && ui.get_dialog() == "");
+    assert!(state.get_open() && state.get_printing() && state.get_asking());
+    LET_GO.store(true, Ordering::SeqCst);
+    wait(&ui, |s| !s.get_open());
+    assert_eq!(ui.get_notice(), "Sent to the printer.");
+    assert!(!ui.get_unsaved_open() && ui.window().is_visible());
+    assert!(controller.borrow().session().is_dirty());
+    // Now it is about the changes.
+    close(&ui);
+    assert!(ui.get_unsaved_open());
 }
 
 /// The print window at twice the size, in both languages and appearances.

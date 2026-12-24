@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! What the user chose, kept between starts.
-use nosos_core::{write::write_bytes_atomic, Color, Result};
+use nosos_core::{
+    write::{replace_file, write_bytes_atomic},
+    Color, Result,
+};
 use std::{
     collections::HashSet,
     fs, io,
@@ -121,8 +124,13 @@ const MOST_WORDS: usize = 50_000;
 const LONGEST_WORDS: u64 = 4 * 1024 * 1024;
 /// A word could not be added to the user's dictionary, or taken out.
 pub(crate) const WORDS_NOT_KEPT: &str = "the dictionary cannot be kept";
+/// Words are not in the dictionary because it is full.
+pub(crate) const WORDS_FULL: &str = "the dictionary is full";
 /// Another window or program holds the dictionary now. Later it can be kept.
 pub(crate) const WORDS_IN_USE: &str = "the dictionary is in use";
+/// Windows says so of a file that may not be written, but also of one that
+/// another program holds. Only trying again tells which it is.
+pub(crate) const WORDS_DENIED: &str = "the dictionary cannot be reached now";
 /// The time between two attempts.
 const PAUSE: Duration = Duration::from_millis(5);
 /// The choice to check spelling or not could not be kept.
@@ -142,14 +150,23 @@ fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
     lines.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty())
 }
 
+/// What became of words for the dictionary.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Kept {
+    /// All of its words.
+    pub words: HashSet<String>,
+    /// Some of them did not fit.
+    pub full: bool,
+}
+
 /// Add words to the user's dictionary, or take them out where the second is
-/// false. Gives all of its words. Waits this long for another window that
-/// writes, and gives [`WORDS_IN_USE`] when that was not enough.
+/// false. In all it waits this long for another window or program, and gives
+/// [`WORDS_IN_USE`] or [`WORDS_DENIED`] when that was not enough.
 pub(crate) fn keep_words(
     folder: &Path,
     changes: &[(String, bool)],
     patience: Duration,
-) -> Result<HashSet<String>> {
+) -> Result<Kept> {
     let path = folder.join(WORDS);
     let until = Instant::now() + patience;
     fs::create_dir_all(folder).map_err(|_| WORDS_NOT_KEPT)?;
@@ -163,30 +180,36 @@ pub(crate) fn keep_words(
         Err(error) if error.kind() == io::ErrorKind::NotFound => HashSet::new(),
         Err(error) => return Err(refused(&error)),
     };
-    for (word, keep) in changes {
-        if !keep {
-            all.retain(|w| w != word && *w != word.to_lowercase());
-        } else if !all.contains(word) {
-            if all.len() >= MOST_WORDS {
-                return Err(WORDS_NOT_KEPT);
-            }
-            all.insert(word.clone());
+    // What is taken out makes room for the others.
+    for (word, _) in changes.iter().filter(|(_, keep)| !keep) {
+        let small = word.to_lowercase();
+        all.retain(|w| w != word && *w != small);
+    }
+    let mut length: usize = all.iter().map(|w| w.len() + 1).sum();
+    let mut full = false;
+    for (word, _) in changes.iter().filter(|(_, keep)| *keep) {
+        if all.contains(word) {
+            continue;
         }
+        let longer = length + word.len() + 1;
+        if all.len() >= MOST_WORDS || longer as u64 > LONGEST_WORDS {
+            full = true;
+            continue;
+        }
+        length = longer;
+        all.insert(word.clone());
     }
     let mut lines: Vec<&str> = all.iter().map(String::as_str).collect();
     lines.sort_unstable();
     let mut text = lines.join("\n");
     text.push('\n');
-    write_bytes_atomic(text.as_bytes(), &path, None, true).map_err(|error| {
-        // It has tried for a while to put the new file in the place of one
-        // that another program holds.
-        if cfg!(windows) && error == "failed to commit saved file" {
-            WORDS_IN_USE
-        } else {
-            WORDS_NOT_KEPT
-        }
-    })?;
-    Ok(all)
+    // One that is longer would not be read again.
+    if text.len() as u64 > LONGEST_WORDS {
+        return Err(WORDS_NOT_KEPT);
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    replace_file(text.as_bytes(), &path, left).map_err(|error| refused(&error))?;
+    Ok(Kept { words: all, full })
 }
 
 /// Whether another program holds the file at this moment: a sharing violation
@@ -197,6 +220,8 @@ fn in_use(error: &io::Error) -> bool {
 fn refused(error: &io::Error) -> &'static str {
     if in_use(error) {
         WORDS_IN_USE
+    } else if cfg!(windows) && error.raw_os_error() == Some(5) {
+        WORDS_DENIED
     } else {
         WORDS_NOT_KEPT
     }
@@ -386,12 +411,39 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(100));
                 drop(held)
             });
-            assert_eq!(add("two", Duration::from_secs(60)).unwrap().len(), 2);
+            assert_eq!(add("two", Duration::from_secs(60)).unwrap().words.len(), 2);
         });
         assert_eq!(words(&folder).len(), 2);
         // What is no text is not written over, and waiting does not help.
         fs::write(folder.join(WORDS), [0xff, 0xfe, 0]).unwrap();
         assert_eq!(add("two", Duration::ZERO), Err(WORDS_NOT_KEPT));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A list that is full refuses the word that does not fit, and nothing
+    /// else. What is taken out makes room.
+    #[test]
+    fn a_full_dictionary_refuses_only_what_does_not_fit() {
+        let folder = std::env::temp_dir().join(format!("nosos-full-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(WORDS);
+        let list: String = (0..MOST_WORDS).map(|i| format!("w{i}\n")).collect();
+        fs::write(&file, list).unwrap();
+        let change = |changes: &[(&str, bool)]| {
+            let changes: Vec<_> = changes.iter().map(|(w, k)| (w.to_string(), *k)).collect();
+            keep_words(&folder, &changes, Duration::from_secs(60)).unwrap()
+        };
+        let kept = change(&[("one", true), ("two", true), ("w7", false)]);
+        assert!(kept.full && kept.words.len() == MOST_WORDS);
+        assert!(kept.words.contains("one") && !kept.words.contains("two"));
+        assert!(!kept.words.contains("w7"));
+        assert_eq!(words(&folder), kept.words);
+        // The same for a file that would be too long to be read again.
+        fs::write(&file, "x".repeat(LONGEST_WORDS as usize - 5) + "\n").unwrap();
+        let kept = change(&[("three", true), ("one", true)]);
+        assert!(kept.full && kept.words.len() == 2 && kept.words.contains("one"));
+        assert_eq!(words(&folder), kept.words);
         fs::remove_dir_all(&folder).unwrap();
     }
 

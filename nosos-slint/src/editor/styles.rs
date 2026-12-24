@@ -264,6 +264,9 @@ impl EditorController {
     /// nothing selected what is typed next.
     fn take_style(&mut self, key: &str) -> Result<()> {
         let range = self.cursor.range;
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, all| cell.apply_style(all, key));
+        }
         if self.edit.style_kind(key)? == StyleKind::Character && range.is_collapsed() {
             let paragraph = self.paragraph()?.clone();
             let offset = range.focus.offset;
@@ -283,6 +286,9 @@ impl EditorController {
     }
 
     fn clear_formatting(&mut self) -> Result<()> {
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, all| cell.clear_formatting(all));
+        }
         let range = self.cursor.range;
         self.typing = None;
         self.keep_place(|e| match e.cursor.cell {

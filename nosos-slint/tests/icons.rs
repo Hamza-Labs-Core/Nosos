@@ -531,6 +531,21 @@ fn ribbon_preserves_quick_commands() {
                 "Styles…",
                 "Clear formatting",
                 "Print or save as PDF…",
+                "Table: add a row above",
+                "Table: add a row below",
+                "Table: add a column to the left",
+                "Table: add a column to the right",
+                "Table: delete the row",
+                "Table: delete the column",
+                "Table: delete the table",
+                "Table: move the row up",
+                "Table: move the row down",
+                "Table: move the column left",
+                "Table: move the column right",
+                "Table: select the cell",
+                "Table: select the row",
+                "Table: select the column",
+                "Table: select all of it",
             ]
         );
     }

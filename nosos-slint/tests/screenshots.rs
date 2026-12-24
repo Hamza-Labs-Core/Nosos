@@ -232,6 +232,105 @@ fn screenshots() {
     updates(&surface, folder);
     copies(&surface, folder);
     together(&surface, folder);
+    tables(&surface, folder);
+}
+
+/// A table with its tools, selected rows and cells, and the size of a new one.
+fn tables(surface: &MinimalSoftwareWindow, folder: &Path) {
+    for (lang, rtl) in [("ar", true), ("en", false)] {
+        look(rtl, true);
+        let ui = EditorWindow::new().unwrap();
+        let controller = EditorController::new(EditSession::new_blank(rtl), None)
+            .unwrap()
+            .attach(&ui);
+        let view = ui.global::<nosos_slint::PageView>();
+        view.on_remember(|_| {});
+        ui.show().unwrap();
+        ui.set_more_open(true);
+        let send = |command: &str, value: &str| {
+            ui.invoke_dispatch(command.into(), value.into());
+            assert_eq!(ui.get_notice(), "", "{command}");
+        };
+        let words = if rtl {
+            [
+                "الفرع",
+                "الزوار",
+                "الإعارة",
+                "الواحة",
+                "1,240",
+                "410",
+                "النخيل",
+                "980",
+                "355",
+                "الميناء",
+                "1,515",
+                "620",
+            ]
+        } else {
+            [
+                "Branch", "Visitors", "Loans", "Oasis", "1,240", "410", "Palms", "980", "355",
+                "Harbor", "1,515", "620",
+            ]
+        };
+        send("table", "4x3");
+        for (i, word) in words.into_iter().enumerate() {
+            if i > 0 {
+                send("next", "")
+            }
+            send("text", word)
+        }
+        let table = {
+            let editor = controller.borrow();
+            let blocks = &editor.session().document().blocks;
+            let found = blocks.iter().position(|b| matches!(b, Block::Table(_)));
+            found.unwrap().to_string()
+        };
+        send("block", &table);
+        send("table-select-row", "");
+        send("bold", "");
+        for (theme, dark) in [("dark", true), ("light", false)] {
+            if ui.get_dark() != dark {
+                ui.invoke_dispatch("theme".into(), "".into());
+            }
+            view.set_choice(if dark { 1 } else { -1 });
+            let shot = |name: &str| {
+                CLOCK.set(CLOCK.get() + Duration::from_millis(400));
+                save(
+                    surface,
+                    &folder.join(format!("feature-table-{name}-{lang}-{theme}.png")),
+                )
+            };
+            send("block", &table);
+            for _ in 0..4 {
+                send("next", "")
+            }
+            shot("caret");
+            send("table-select-row", "");
+            shot("row");
+            send("table-select-cell", "");
+            ui.invoke_dispatch("down".into(), "extend".into());
+            // With the format panel the tools of the table have two rows.
+            surface.set_size(PhysicalSize::new(900, 700));
+            ui.set_inspector_open(true);
+            shot("narrow");
+            ui.set_inspector_open(false);
+            surface.set_size(PhysicalSize::new(WIDTH, HEIGHT));
+            send("tables", "");
+            for key in [
+                slint::platform::Key::DownArrow,
+                slint::platform::Key::DownArrow,
+            ] {
+                let text = slint::SharedString::from(key);
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text });
+            }
+            shot("size");
+            send("cancel", "");
+        }
+        ui.hide().unwrap();
+    }
 }
 
 /// The window as the app starts it, on a new document, with every row and pane

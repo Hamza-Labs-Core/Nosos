@@ -149,6 +149,11 @@ impl EditorController {
     }
 
     fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, all| {
+                cell.apply_paragraph_format(0, all.focus.block, patch)
+            });
+        }
         let range = self.cursor.range;
         let (from, to) = (range.anchor.block, range.focus.block);
         match self.cursor.cell {
@@ -177,6 +182,19 @@ impl EditorController {
             let starts = self.runs_rtl(f, block) == right;
             if starts { "start" } else { "end" }.into()
         };
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, _| {
+                let aligns = cell.document().blocks.iter().map(|b| match b {
+                    Block::Paragraph(p) => {
+                        let starts = p.format.bidi.unwrap_or(p.format.rtl) == right;
+                        if starts { "start" } else { "end" }.into()
+                    }
+                    _ => "".into(),
+                });
+                let aligns: Vec<Arc<str>> = aligns.collect();
+                cell.align_paragraphs(0, &aligns)
+            });
+        }
         if self.cursor.cell.is_some() {
             let patch = ParaFormatPatch {
                 align: Some(align(&self.paragraph()?.format, end.block)),

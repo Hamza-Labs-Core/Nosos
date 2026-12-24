@@ -11,6 +11,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 24 MiB cap).
@@ -1852,12 +1854,13 @@ pub(crate) fn temporary_parts(file: &str) -> Option<(&str, u32)> {
 }
 
 /// A new file beside `target` that holds `bytes`, written through to the disk.
+/// Gives what failed and why when it cannot be written.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_temporary(
+fn write_temporary(
     bytes: &[u8],
     target: &Path,
     permissions: Option<fs::Permissions>,
-) -> Result<PathBuf> {
+) -> std::result::Result<PathBuf, (&'static str, std::io::Error)> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1890,11 +1893,14 @@ pub(crate) fn write_temporary(
                 break;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err("failed to create temporary file"),
+            Err(err) => return Err(("failed to create temporary file", err)),
         }
     }
     let Some((temp, mut file)) = created else {
-        return Err("failed to allocate unique temporary file");
+        return Err((
+            "failed to allocate unique temporary file",
+            std::io::ErrorKind::AlreadyExists.into(),
+        ));
     };
     let write_res = file
         .write_all(bytes)
@@ -1905,31 +1911,59 @@ pub(crate) fn write_temporary(
             Ok(())
         })
         .and_then(|_| file.sync_all());
-    if write_res.is_err() {
+    if let Err(err) = write_res {
         drop(file);
         let _ = fs::remove_file(&temp);
-        return Err("failed to write temporary file");
+        return Err(("failed to write temporary file", err));
     }
     drop(file);
     Ok(temp)
 }
 
 /// Move a file over another one. On Windows a virus scanner or the search index
-/// can hold either of them for a moment, so this tries again for a short time.
+/// can hold either of them for a moment, so this tries again for that long, and
+/// once when it is nothing.
 #[cfg(not(target_arch = "wasm32"))]
-fn moved_over(from: &Path, to: &Path) -> bool {
-    let start = std::time::Instant::now();
+fn move_over(from: &Path, to: &Path, patience: Duration) -> std::io::Result<()> {
+    let start = Instant::now();
     loop {
         let Err(error) = fs::rename(from, to) else {
-            return true;
+            return Ok(());
         };
         // Access denied, a sharing violation and a lock violation.
         let held = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
-        if !held || start.elapsed().as_millis() > 800 {
-            return false;
+        let left = patience.saturating_sub(start.elapsed());
+        if !held || left.is_zero() {
+            return Err(error);
         }
-        std::thread::sleep(std::time::Duration::from_millis(20))
+        std::thread::sleep(left.min(Duration::from_millis(20)))
     }
+}
+
+/// Write a new name in a folder through to the disk.
+#[cfg(unix)]
+fn sync_parent(target: &Path) -> std::io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::File::open(parent)?.sync_all()
+}
+
+/// Put `bytes` in the place of the file at `target`, all of them or none. Waits
+/// this long for another program that holds the file, and gives the error of
+/// the system, so that the caller can tell whether trying again later helps.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io::Result<()> {
+    let permissions = fs::metadata(target).ok().map(|m| m.permissions());
+    let temp = write_temporary(bytes, target, permissions).map_err(|(_, err)| err)?;
+    if let Err(err) = move_over(&temp, target, patience) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    sync_parent(target)?;
+    Ok(())
 }
 
 /// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
@@ -1952,9 +1986,9 @@ pub fn write_bytes_atomic(
     } else {
         None
     };
-    let temp = write_temporary(bytes, target, permissions)?;
+    let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
     if allow_overwrite {
-        if !moved_over(&temp, target) {
+        if move_over(&temp, target, Duration::from_millis(800)).is_err() {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
@@ -1975,15 +2009,7 @@ pub fn write_bytes_atomic(
         }
     }
     #[cfg(unix)]
-    {
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| "failed to sync parent directory")?;
-    }
+    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
     Ok(())
 }
 

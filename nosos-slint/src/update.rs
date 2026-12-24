@@ -887,9 +887,7 @@ impl UpdateHost for EditorWindow {
     }
     fn show_save_question(&self) {
         self.set_asking_update(true);
-        self.set_dialog("close".into());
-        // Its keys answer the question.
-        self.invoke_focus_editor();
+        self.invoke_ask_unsaved();
         // The user is in another window of the app.
         raise(self);
     }
@@ -904,6 +902,8 @@ impl UpdateHost for EditorWindow {
     }
     fn flush_before_update(&self) -> bool {
         crate::print::dismiss(self);
+        // No menu may cover the question.
+        maktab_kit::window::close_popups(self.window());
         self.invoke_flush_composition()
     }
     fn set_installing(&self, installing: bool) {

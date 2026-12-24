@@ -454,8 +454,9 @@ impl EditorController {
     /// A file was dropped on the window: a document is opened, and anything
     /// else has to be a picture.
     fn dropped(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
-        // The document is as it is printed until that window closes.
-        if ui.global::<crate::PrintState>().get_open() {
+        // Nothing changes behind a question, such as the one about unsaved changes,
+        // and the document is as it is printed until that window closes.
+        if !ui.get_dialog().is_empty() || ui.global::<crate::PrintState>().get_open() {
             return Ok(());
         }
         if has_extension(path, &["docx", "docm", "odt"]) {
