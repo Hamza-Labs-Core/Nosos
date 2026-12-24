@@ -518,11 +518,14 @@ fn accessible_actions_edit_the_active_paragraph_and_follow_ui_language() {
         "من اليمين إلى اليسار",
         "من اليسار إلى اليمين",
         "نوع الخط",
-        "حجم الخط",
+        "أحجام شائعة",
+        "لون النص",
         "تباعد الأسطر",
     ] {
         find(label, AccessibleRole::Button);
     }
+    // A size is typed: its box is a field, with the list of sizes beside it.
+    find("حجم الخط", AccessibleRole::TextInput);
     ui.invoke_dispatch("language".into(), "".into());
     find("Document text", AccessibleRole::TextInput);
     find("Bold", AccessibleRole::Button);

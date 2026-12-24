@@ -15,7 +15,9 @@ import { MarginState, PageForm } from "pages.slint";
 import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
-export { MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
+import { FontRow } from "fonts.slint";
+import { InkTile, InkTools, TypedInk } from "colors.slint";
+export { MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -127,6 +129,18 @@ export component EditorWindow inherits Window {
     in-out property <int> symbol-group <=> view.symbol-group;
     in property <[SymbolTile]> symbol-tiles <=> view.symbol-tiles;
     in-out property <int> symbol-chosen <=> view.symbol-chosen;
+    in-out property <string> font-query <=> view.font-query;
+    in-out property <int> font-script <=> view.font-script;
+    in property <[FontRow]> font-rows <=> view.font-rows;
+    in-out property <int> font-chosen <=> view.font-chosen;
+    in property <string> font-current <=> view.font-current;
+    in property <string> font-size <=> view.font-size;
+    in property <string> font-missing <=> view.font-missing;
+    in property <[InkTile]> ink-tiles <=> view.ink-tiles;
+    in property <int> ink-theme-rows <=> view.ink-theme-rows;
+    in property <int> ink-rows <=> view.ink-rows;
+    in property <color> ink-now <=> view.ink-now;
+    in-out property <int> ink-chosen <=> view.ink-chosen;
     in property <PictureState> picture <=> view.picture;
     in property <MarginState> margin <=> view.margin;
     in property <[SpellMark]> spelling-marks <=> view.spelling-marks;
