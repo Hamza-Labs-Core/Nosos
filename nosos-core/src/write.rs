@@ -2,6 +2,8 @@
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 mod markdown;
 mod styled;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::store::{FileStamp, CHANGED_MEANWHILE};
 use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
@@ -11,6 +13,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::{Duration, Instant};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 /// Maximum single XML part size (matches `package.rs` 24 MiB cap).
@@ -1852,12 +1856,13 @@ pub(crate) fn temporary_parts(file: &str) -> Option<(&str, u32)> {
 }
 
 /// A new file beside `target` that holds `bytes`, written through to the disk.
+/// Gives what failed and why when it cannot be written.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_temporary(
+fn write_temporary(
     bytes: &[u8],
     target: &Path,
     permissions: Option<fs::Permissions>,
-) -> Result<PathBuf> {
+) -> std::result::Result<PathBuf, (&'static str, std::io::Error)> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -1890,11 +1895,14 @@ pub(crate) fn write_temporary(
                 break;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err("failed to create temporary file"),
+            Err(err) => return Err(("failed to create temporary file", err)),
         }
     }
     let Some((temp, mut file)) = created else {
-        return Err("failed to allocate unique temporary file");
+        return Err((
+            "failed to allocate unique temporary file",
+            std::io::ErrorKind::AlreadyExists.into(),
+        ));
     };
     let write_res = file
         .write_all(bytes)
@@ -1905,31 +1913,128 @@ pub(crate) fn write_temporary(
             Ok(())
         })
         .and_then(|_| file.sync_all());
-    if write_res.is_err() {
+    if let Err(err) = write_res {
         drop(file);
         let _ = fs::remove_file(&temp);
-        return Err("failed to write temporary file");
+        return Err(("failed to write temporary file", err));
     }
     drop(file);
     Ok(temp)
 }
 
-/// Move a file over another one. On Windows a virus scanner or the search index
-/// can hold either of them for a moment, so this tries again for a short time.
+/// Whether Windows says that another program holds a file: access denied, a
+/// sharing violation or a lock violation.
 #[cfg(not(target_arch = "wasm32"))]
-fn moved_over(from: &Path, to: &Path) -> bool {
-    let start = std::time::Instant::now();
+fn held(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// A virus scanner or the search index can hold a file for a moment, so this
+/// tries again until then, and at least once. Anything can happen to the file
+/// between two attempts, so `attempt` has to look at it each time.
+#[cfg(not(target_arch = "wasm32"))]
+fn while_held<T>(
+    until: Instant,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     loop {
-        let Err(error) = fs::rename(from, to) else {
-            return true;
-        };
-        // Access denied, a sharing violation and a lock violation.
-        let held = cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33));
-        if !held || start.elapsed().as_millis() > 800 {
-            return false;
+        let result = attempt();
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() || !result.as_ref().is_err_and(held) {
+            return result;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20))
+        std::thread::sleep(left.min(Duration::from_millis(20)))
     }
+}
+
+/// How long a file that is written waits for another program.
+#[cfg(not(target_arch = "wasm32"))]
+const PATIENCE: Duration = Duration::from_millis(800);
+
+/// What a file holds now. Nothing when it is not there.
+#[cfg(not(target_arch = "wasm32"))]
+fn look(path: &Path) -> std::io::Result<Option<FileStamp>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(FileStamp::of(&bytes))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Move a file over another one that still holds what it held `before`. What
+/// another program wrote into it since stays.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_over(
+    from: &Path,
+    to: &Path,
+    before: Option<FileStamp>,
+    until: Instant,
+) -> std::io::Result<()> {
+    while_held(until, || {
+        if look(to)? != before {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
+    })
+}
+
+/// Write a new name in a folder through to the disk.
+#[cfg(unix)]
+fn sync_parent(target: &Path) -> std::io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::File::open(parent)?.sync_all()
+}
+
+/// Put `bytes` in the place of the file at `target`, all of them or none. Waits
+/// this long for another program that holds the file, and gives the error of
+/// the system, so that the caller can tell whether trying again later helps.
+/// What that program writes meanwhile is lost: this is for a file whose writers
+/// take turns.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn replace_file(bytes: &[u8], target: &Path, patience: Duration) -> std::io::Result<()> {
+    let permissions = fs::metadata(target).ok().map(|m| m.permissions());
+    let temp = write_temporary(bytes, target, permissions).map_err(|(_, err)| err)?;
+    let until = Instant::now() + patience;
+    if let Err(err) = while_held(until, || fs::rename(&temp, target)) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    sync_parent(target)?;
+    Ok(())
+}
+
+/// Put `bytes` in a new file at `target`. One that is there by then stays.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_new_file(bytes: &[u8], target: &Path) -> Result<()> {
+    let temp = write_temporary(bytes, target, None).map_err(|(what, _)| what)?;
+    // Not with a hard link: the file systems of USB drives have none.
+    move_into_place(&temp, target, None, Instant::now() + PATIENCE)
+}
+
+/// Move the finished file at `temp` over one that still is as `before`, or
+/// remove it.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_into_place(
+    temp: &Path,
+    target: &Path,
+    before: Option<FileStamp>,
+    until: Instant,
+) -> Result<()> {
+    if let Err(err) = move_over(temp, target, before, until) {
+        let _ = fs::remove_file(temp);
+        return Err(if err.kind() == std::io::ErrorKind::AlreadyExists {
+            CHANGED_MEANWHILE
+        } else {
+            "failed to commit saved file"
+        });
+    }
+    #[cfg(unix)]
+    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
+    Ok(())
 }
 
 /// Atomically write raw bytes to `target` using exclusive temporary-file creation (`create_new`),
@@ -1947,14 +2052,29 @@ pub fn write_bytes_atomic(
     if !allow_overwrite && target.exists() {
         return Err("destination file already exists (pass --force to overwrite)");
     }
+    // For reading and replacing together.
+    let until = Instant::now() + PATIENCE;
+    // The file may be replaced as it is now, and not what comes after.
+    let before = if allow_overwrite {
+        match while_held(until, || look(target)) {
+            Err(err) if held(&err) => return Err("failed to commit saved file"),
+            before => before.ok(),
+        }
+    } else {
+        None
+    };
     let permissions = if allow_overwrite {
         fs::metadata(target).ok().map(|m| m.permissions())
     } else {
         None
     };
-    let temp = write_temporary(bytes, target, permissions)?;
+    let temp = write_temporary(bytes, target, permissions).map_err(|(what, _)| what)?;
     if allow_overwrite {
-        if !moved_over(&temp, target) {
+        if let Some(before) = before {
+            return move_into_place(&temp, target, before, until);
+        }
+        // One that may be replaced but not read.
+        if while_held(until, || fs::rename(&temp, target)).is_err() {
             let _ = fs::remove_file(&temp);
             return Err("failed to commit saved file");
         }
@@ -1968,22 +2088,12 @@ pub fn write_bytes_atomic(
                 let _ = fs::remove_file(&temp);
                 return Err("destination file already exists (pass --force to overwrite)");
             }
-            Err(_) => {
-                let _ = fs::remove_file(&temp);
-                return Err("failed to commit saved file without overwrite");
-            }
+            // The file systems of USB drives have no hard links.
+            Err(_) => return move_into_place(&temp, target, None, until),
         }
     }
     #[cfg(unix)]
-    {
-        let parent = target
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::File::open(parent)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| "failed to sync parent directory")?;
-    }
+    sync_parent(target).map_err(|_| "failed to sync parent directory")?;
     Ok(())
 }
 
@@ -2055,6 +2165,50 @@ mod tests {
         other.join().unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         fs::remove_file(path).unwrap();
+    }
+
+    /// What another program saved since stays, also when it held the file.
+    #[test]
+    fn only_the_file_that_was_seen_is_replaced() {
+        let folder = std::env::temp_dir().join(format!("nosos-seen-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let (ours, file) = (folder.join("ours"), folder.join("file"));
+        fs::write(&ours, "ours").unwrap();
+        fs::write(&file, "before").unwrap();
+        let before = look(&file).unwrap();
+        let until = || Instant::now() + Duration::from_secs(60);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_READ: u32 = 1;
+            let mut options = OpenOptions::new();
+            options.write(true).share_mode(FILE_SHARE_READ);
+            let mut theirs = options.open(&file).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(100));
+                    // Before it lets go, so that nothing comes between.
+                    theirs.write_all(b"theirs").unwrap();
+                    drop(theirs)
+                });
+                assert!(move_over(&ours, &file, before, until()).is_err());
+            });
+        }
+        #[cfg(not(windows))]
+        fs::write(&file, "theirs").unwrap();
+        assert!(move_over(&ours, &file, before, until()).is_err());
+        assert!(move_over(&ours, &file, None, until()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        // The same where nothing was before.
+        assert_eq!(write_new_file(b"new", &file), Err(CHANGED_MEANWHILE));
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        write_new_file(b"new", &folder.join("new")).unwrap();
+        assert_eq!(fs::read(folder.join("new")).unwrap(), b"new");
+        move_over(&ours, &file, look(&file).unwrap(), until()).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"ours");
+        fs::remove_dir_all(folder).unwrap();
     }
 
     /// A DOCX package with the given numbering definitions and body.

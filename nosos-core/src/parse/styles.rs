@@ -497,6 +497,71 @@ impl<'a> Open<'a> {
         Ok(f)
     }
 
+    /// What a table style says of the text in a cell: of every cell, and of
+    /// those in `parts` of the table, the strongest last.
+    pub(crate) fn under(&mut self, table: &str, parts: &[&str]) -> Result<Format> {
+        self.reader.work = 0;
+        let mut f = self.reader.default.clone();
+        self.reader.style(table, &mut f, false)?;
+        let mut chain = vec![];
+        let mut id = table;
+        while let Some(style) = self.reader.styles.get(id).copied() {
+            if chain.len() == 24 || chain.contains(&style) {
+                break;
+            }
+            chain.push(style);
+            id = value(style, "basedOn")
+        }
+        for part in parts {
+            for style in chain.iter().rev() {
+                for n in style.children().filter(|n| tag(*n) == "tblStylePr") {
+                    if attr(n, "type") == *part {
+                        properties(n, &mut f, &self.reader.theme)
+                    }
+                }
+            }
+        }
+        Ok(f)
+    }
+
+    /// Turn a format of the paragraph `of` that was over what one place in a
+    /// table says into the same over what another place says.
+    pub(crate) fn over_other(
+        &mut self,
+        f: &mut Format,
+        of: &Format,
+        under: &Arc<Format>,
+    ) -> Result<()> {
+        let old = self.look(of.under.as_deref(), &of.style_id)?;
+        let new = self.look(Some(under), &of.style_id)?;
+        let style = f.char_style.clone();
+        let (old, new) = (self.over(&old, &style)?, self.over(&new, &style)?);
+        let had = f.clone();
+        carry(f, &old, &new);
+        macro_rules! take {
+            ($($field:ident)*) => { $(
+                if had.$field == old.$field {
+                    f.$field.clone_from(&new.$field)
+                }
+            )* };
+        }
+        take!(align spacing auto_spacing line_rule_at_least keep keep_lines contextual_spacing
+            indent frame);
+        if f.under.is_some() {
+            f.under = Some(under.clone())
+        }
+        Ok(())
+    }
+
+    /// Put a paragraph of a cell over what another place in the table says.
+    pub(crate) fn put_over(&mut self, p: &mut Paragraph, under: &Arc<Format>) -> Result<()> {
+        let of = p.format.clone();
+        for r in &mut p.runs {
+            self.over_other(&mut r.format, &of, under)?
+        }
+        self.over_other(&mut p.format, &of, under)
+    }
+
     /// The format of text in a character style, over that of its paragraph.
     pub(crate) fn over(&mut self, base: &Format, id: &str) -> Result<Format> {
         self.reader.work = 0;

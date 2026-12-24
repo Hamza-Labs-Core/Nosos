@@ -11,7 +11,10 @@ use nosos_core::{
     edit::{list_kind, DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
-    write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
+    write::{
+        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file,
+        ExportFormat,
+    },
     Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
     TextLine, MAX_PAGES,
 };
@@ -51,6 +54,7 @@ mod replace;
 mod spelling;
 mod styles;
 mod symbols;
+mod tables;
 use super::matching::Query;
 use caret::Taken;
 
@@ -177,6 +181,8 @@ struct Cursor {
     left_down: Option<bool>,
     // How far from the left of the page the up and down arrows go on.
     across: Option<f32>,
+    // Cells of a table that are selected whole. The caret is in the last.
+    cells: Option<tables::Chosen>,
     // The range that Backspace or Delete selected, to delete it with the next
     // press.
     whole: Option<DocRange>,
@@ -271,6 +277,7 @@ pub struct EditorController {
     flow: flow::Flow,
     spelling: spelling::Spelling,
     symbols: symbols::Symbols,
+    tables: tables::Tables,
     /// The window an update closed: the place in its document.
     resume: Option<View>,
     /// The language and theme the window shows: Arabic, dark.
@@ -419,6 +426,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
         ),
+        store::CHANGED_MEANWHILE => (
+            "غيّر برنامج آخر هذا الملف أثناء الحفظ، فلم يُستبدل. احفظ مرة أخرى لاستبداله، أو اختر اسمًا آخر.",
+            "Another program changed that file while you were saving, so it was not replaced. Save again to replace it, or choose another name.",
+        ),
         store::READ_ONLY_ERROR => (
             "الملف للقراءة فقط. احفظ نسختك باسم جديد.",
             "The file is read-only. Save your version under a new name.",
@@ -459,6 +470,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         crate::settings::WORDS_NOT_KEPT => (
             "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
             "Your dictionary could not be saved. The change holds in this window only.",
+        ),
+        crate::settings::WORDS_IN_USE => (
+            "قاموسك قيد الاستخدام الآن. سيواصل نصوص محاولة حفظ كلمتك.",
+            "Your dictionary is in use. Nosos will keep trying to save your word.",
+        ),
+        crate::settings::WORDS_FULL => (
+            "قاموسك ممتلئ، فلم تُحفظ الكلمة. أزل كلمة منه، ثم أضفها مرة أخرى.",
+            "Your dictionary is full, so the word was not saved. Remove a word from it, then add this one again.",
         ),
         crate::settings::SPELLING_NOT_KEPT => (
             "تعذّر حفظ هذا الاختيار. يسري في هذه النافذة فقط.",
@@ -627,6 +646,26 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         nosos_core::edit::NOT_LINKABLE => (
             "لا يمكن وضع رابط هنا. الروابط للنص فقط.",
             "A link can't go here. Only text can be a link.",
+        ),
+        tables::NOT_IN_TABLE => (
+            "ضع المؤشر في خلية من جدول أولًا.",
+            "Put the cursor in a cell of a table first.",
+        ),
+        tables::NOT_CUT => (
+            "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية أو تعليق، فلم يُقص شيء.",
+            "The selected cells hold something that isn't copied with the text, such as a picture, a chart, a note or a comment. Nothing was cut.",
+        ),
+        "invalid table dimensions" => (
+            "يتسع الجدول لما بين 1 و63 عمودًا. يمكن إضافة 500 صف و10,000 خلية على الأكثر في المرة الواحدة.",
+            "A table can have 1 to 63 columns. Up to 500 rows and 10,000 cells can be added at a time.",
+        ),
+        nosos_core::edit::UNEVEN => (
+            "لا يمكن نقل أعمدة هذا الجدول، لأن صفوفه لا تبدأ أو لا تنتهي عند العمود نفسه.",
+            "The columns of this table can't be moved, because its rows don't all start and end at the same column.",
+        ),
+        "select text within one cell" => (
+            "حدد نصًا أو خلايا داخل جدول واحد.",
+            "Select text or cells inside one table.",
         ),
         replace::KEPT => (
             "لا يمكن تعديل هذه النتيجة هنا، كنص في حاشية أو تعليق، أو نص حُذف في المراجعة. لتعديل ترويسة أو تذييل، انقر نصه نقرًا مزدوجًا، أو استخدم «استبدال الكل».",
@@ -805,6 +844,7 @@ impl EditorController {
             flow: Default::default(),
             spelling: Default::default(),
             symbols: Default::default(),
+            tables: Default::default(),
             resume: None,
             look: (false, false),
             turning: false,
@@ -1110,14 +1150,18 @@ impl EditorController {
     /// The session of the computer ends: a copy of unsaved work is written when
     /// this returns, or `left` is over. Whether nothing is missing. It asks
     /// nothing, and the window can go on after it.
+    ///
+    /// Words that wait for the dictionary are kept too. Another program can
+    /// hold it for long, so the copy of the document does not wait for them.
     pub fn keep_now(editor: &RefCell<Self>, ui: &EditorWindow, left: Duration) -> bool {
+        let start = std::time::Instant::now();
         // In the middle of a command, the last regular copy is what is left.
-        let Ok(held) = editor.try_borrow_mut() else {
+        let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
         // An update that closes the window has asked about the changes.
         if held.is_update_installing(ui) {
-            return true;
+            return held.keep_waiting(left).is_ok();
         }
         drop(held);
         // The word that the input method has not finished is typed text too.
@@ -1125,19 +1169,31 @@ impl EditorController {
         let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
+        let rest = || left.saturating_sub(start.elapsed());
         if !held.dirty() {
-            return true;
+            return held.keep_waiting(rest()).is_ok();
         }
-        let place = held.place().map(Path::to_owned);
-        let (whole, part) = held.whole();
+        // One try now, and the time that the copy leaves after it.
+        let mut words = held.keep_waiting(Duration::ZERO);
+        let kept = held.copy_now(rest());
+        if words == Err(crate::settings::WORDS_IN_USE) {
+            words = held.keep_waiting(rest());
+        }
+        kept && words.is_ok()
+    }
+
+    /// Write a copy of the document as it is now. Whether all of it is there.
+    fn copy_now(&mut self, left: Duration) -> bool {
+        let place = self.place().map(Path::to_owned);
+        let (whole, part) = self.whole();
         // A header that does not go into the document is not in the copy.
         let complete = whole.is_some() || part == 0;
-        let Some(mut recovery) = held.recovery.take() else {
+        let Some(mut recovery) = self.recovery.take() else {
             return false;
         };
-        let edit = whole.as_ref().unwrap_or_else(|| held.body());
-        let kept = recovery.copy_now(edit, part, place.as_deref(), held.stamp, left);
-        held.recovery = Some(recovery);
+        let edit = whole.as_ref().unwrap_or_else(|| self.body());
+        let kept = recovery.copy_now(edit, part, place.as_deref(), self.stamp, left);
+        self.recovery = Some(recovery);
         kept && complete
     }
 
@@ -1295,8 +1351,10 @@ impl EditorController {
                 if editor.is_update_installing(&ui) {
                     return;
                 }
-                if editor.keep_copy() {
-                    editor.sync(&ui, None);
+                let copied = editor.keep_copy();
+                let told = editor.words_later();
+                if copied || told.is_some() {
+                    editor.sync(&ui, told);
                 }
             });
             shared.borrow_mut().timer = Some(timer);
@@ -1827,11 +1885,9 @@ impl EditorController {
             }
             // Another page is shown: never replace a selection out of sight,
             // and do not type past a match that only looks selected.
-            if self
-                .viewed
-                .as_ref()
-                .is_some_and(|(_, found)| !found.is_empty() || !before.range.is_collapsed())
-            {
+            if self.viewed.as_ref().is_some_and(|(_, found)| {
+                !found.is_empty() || !before.range.is_collapsed() || before.cells.is_some()
+            }) {
                 return Err(AWAY);
             }
             // As Word does, a signed document is edited only once the user
@@ -1990,6 +2046,7 @@ impl EditorController {
             recent: std::mem::take(&mut self.recent),
             late: std::mem::take(&mut self.late),
             flow: self.flow.turned(),
+            spelling: self.spelling_goes_on(next.spelling),
             ..next
         };
     }
@@ -2318,6 +2375,7 @@ impl EditorController {
         } else {
             // Nothing stays selected out of sight.
             self.cursor.range = DocRange::new(start, start);
+            self.cursor.cells = None;
             self.cursor.forget();
             self.viewed = Some((page, from..to));
         }
@@ -2385,9 +2443,14 @@ impl EditorController {
         let pos = DocPos::new(src.block, offset);
         if extend
             && (cell != self.cursor.cell
-                || (cell.is_some() && pos.block != self.cursor.range.focus.block))
+                || (cell.is_some() && pos.block != self.cursor.range.focus.block)
+                || self.has_cells())
         {
-            return Err("select text within one cell");
+            self.extend_over(src.block, cell, offset)?;
+            self.viewed = None;
+            self.typing = None;
+            self.edit.break_typing_coalesce();
+            return Ok(());
         }
         self.cursor = Cursor {
             range: DocRange::new(
@@ -2421,6 +2484,14 @@ impl EditorController {
         let Some(page) = self.page_of(page) else {
             return Ok(());
         };
+        self.hit_page(page, x, y, extend)
+    }
+
+    /// The same, with the page of the document that is edited.
+    fn hit_page(&mut self, page: usize, x: f32, y: f32, extend: bool) -> Result<()> {
+        if self.hit_table(page, x, y, extend)? {
+            return Ok(());
+        }
         // A hand that shakes while it clicks a picture selects no text.
         if if extend {
             page == self.shown() && self.on_chosen(x, y)
@@ -2446,13 +2517,19 @@ impl EditorController {
             };
             dx.hypot(dy)
         };
-        let (li, src) = self
+        // A drag that began in a table stays in it.
+        let block = self.cursor.range.focus.block;
+        let within = extend && self.cursor.cell.is_some();
+        let nearest = self
             .layout
             .page_lines(page)
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
-            .ok_or("empty page")?;
+            .filter(|(_, line)| !within || line.block == block)
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
+        let Some((li, src)) = nearest else {
+            return Ok(());
+        };
         let src = *src;
         let row = self.line(&src);
         let x = x - row.bounds.x;
@@ -2535,6 +2612,9 @@ impl EditorController {
     }
 
     fn move_cursor(&mut self, cmd: &str, extend: bool) -> Result<()> {
+        if extend && self.has_cells() {
+            return self.step_cells(cmd);
+        }
         if !matches!(cmd, "up" | "down" | "next" | "previous") {
             return self.go_along(cmd, extend);
         }
@@ -2559,6 +2639,11 @@ impl EditorController {
             } else {
                 candidates.filter(|(k, _)| *k < here).max()
             };
+            // In the last cell of a table, Tab adds a row.
+            let leaves = target.is_none_or(|((block, _), _)| block != src.block);
+            if forward && leaves && src.cell.is_some() && self.can_edit() {
+                return self.add_last_row();
+            }
             if let Some((_, target)) = target {
                 self.go_to_edge(target, !forward, extend)?;
             }
@@ -2621,6 +2706,7 @@ impl EditorController {
             DocPos::new(block, aligned)
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
+        self.cursor.cells = None;
         self.cursor.forget();
         self.viewed = None;
         self.typing = None;
@@ -2841,6 +2927,9 @@ impl EditorController {
     }
 
     fn replace_input(&mut self, range: DocRange, value: &str, coalesce: bool) -> Result<()> {
+        if self.has_cells() {
+            return self.type_over_cells(value, coalesce);
+        }
         let (start, end) = range.ordered();
         if start.block < end.block
             && self.edit.document().blocks[start.block..end.block]
@@ -2947,6 +3036,9 @@ impl EditorController {
     /// Delete what is selected, or else the letter before the caret or after
     /// it, or up to where a word starts.
     fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
+        if self.has_cells() {
+            return self.erase_cells(back);
+        }
         if self.has_picture() {
             return self.remove_picture();
         }
@@ -3046,6 +3138,14 @@ impl EditorController {
 
     /// Change the selected text, or the text typed next, and its paragraphs.
     fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, all| {
+                if !para.is_empty() {
+                    cell.apply_paragraph_format(0, all.focus.block, &para)?
+                }
+                cell.apply_run_format(all, &run)
+            });
+        }
         let range = self.cursor.range;
         if let Some(cell) = self
             .cursor
@@ -3100,6 +3200,12 @@ impl EditorController {
         if self.has_picture() {
             return self.copy_picture();
         }
+        if let Some(text) = self.cells_text() {
+            let clipboard = self.clipboard()?;
+            return clipboard
+                .set_text(text)
+                .map_err(|_| "clipboard write failed");
+        }
         let (a, b) = self.cursor.range.ordered();
         if a == b {
             return Ok(());
@@ -3139,12 +3245,14 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
-        self.write_to(path, false)
+        self.write_to(path, None)
     }
 
     /// Save or export to `path`. A text export takes the place of a file that
-    /// is there only with `replace`, a document never does here.
-    fn write_to(&mut self, path: &Path, replace: bool) -> Result<()> {
+    /// is there only when it was `chosen`: in the system's window, which has
+    /// asked, with what the file held then, if it was there. A document never
+    /// does here.
+    fn write_to(&mut self, path: &Path, chosen: Option<(Option<FileStamp>, bool)>) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 path = %path.display(),
@@ -3180,7 +3288,21 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        write_bytes_atomic(text.as_bytes(), path, source, replace)
+        let (stamp, arabic) = match chosen {
+            None => return write_bytes_atomic(text.as_bytes(), path, source, false),
+            // No file was there, and one that is there by now stays.
+            Some((None, _)) => return write_new_file(text.as_bytes(), path),
+            Some((Some(stamp), arabic)) => (stamp, arabic),
+        };
+        if source.is_some_and(|source| same_file_identity(source, path)) {
+            return Err("refusing to overwrite protected input document");
+        }
+        let Err(refused) = saving::save(path, text.as_bytes(), stamp, arabic) else {
+            return Ok(());
+        };
+        let reason = saving::reason_elsewhere(&refused);
+        self.save_refused = Some(refused);
+        Err(reason)
     }
 
     /// The document was written to the file at `path`, as `bytes`. From here on
@@ -3265,18 +3387,17 @@ impl EditorController {
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         if !has_extension(path, &["docx", "docm"]) {
-            return self.write_to(path, true);
+            let seen = saving::seen(path)?;
+            return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
         let own = self
             .place()
             .is_some_and(|own| same_file_identity(own, path));
-        let stamp = match std::fs::read(path) {
+        let stamp = match saving::seen(path)? {
             // What another program wrote into the open file since is not
             // known to the user, so it is not replaced here either.
-            Ok(_) if own => self.stamp,
-            Ok(now) => Some(FileStamp::of(&now)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("failed to commit saved file"),
+            Some(_) if own => self.stamp,
+            seen => seen,
         };
         let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
             // A new file, or one that is never saved over.
@@ -3291,7 +3412,11 @@ impl EditorController {
         let Some(refused) = refused else {
             return Ok(());
         };
-        let reason = saving::reason(&refused);
+        let reason = if own {
+            saving::reason(&refused)
+        } else {
+            saving::reason_elsewhere(&refused)
+        };
         self.save_refused = Some(refused);
         Err(reason)
     }
@@ -3420,6 +3545,7 @@ impl EditorController {
     /// or discarded.
     pub fn closed(&mut self) {
         self.timer = None;
+        self.last_words();
         if let Some(updater) = self.updater.take() {
             updater.shutdown();
         }
@@ -3562,6 +3688,10 @@ impl EditorController {
         if self.picture_command(ui, cmd, arg)? {
             return Ok(());
         }
+        // These are about one place.
+        if matches!(cmd, "paragraph-text" | "symbol-code" | "link-save") {
+            self.cursor.cells = None;
+        }
         match cmd {
             "refresh" => {}
             "language" => self.follow_language(ui.get_ui_rtl())?,
@@ -3629,6 +3759,8 @@ impl EditorController {
                     self.typing = None;
                 }
             }
+            // Enter does not take the text of many cells away.
+            "enter" if self.has_cells() => self.cursor.cells = None,
             "commit" => self.replace_input(range, arg, false)?,
             "paragraph-text" => self.replace_paragraph_text(arg)?,
             "text" => {
@@ -3666,18 +3798,9 @@ impl EditorController {
                     self.erase(cmd == "backspace", arg.starts_with("word"))?
                 }
             }
-            "table" => {
-                let block = self.edit.insert_table(pos.block, 2, 2)?;
-                // There is always a place to go on after it, as in Word.
-                let after = self.edit.document().blocks.get(block + 1);
-                if !matches!(after, Some(Block::Paragraph(_))) {
-                    self.edit.exit_table(block)?;
-                    self.edit.join_steps()
-                }
-                self.cursor = Cursor::at(DocPos::new(block, 0));
-                self.cursor.cell = Some((0, 0, 0));
-                self.typing = None;
-            }
+            "tables" => self.table_command(ui, cmd, arg)?,
+            _ if cmd == "table" || cmd.starts_with("table-") => self.table_command(ui, cmd, arg)?,
+            "all" if self.all_in_table()? => {}
             "break" => {
                 self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
                 self.typing = None;
@@ -3711,6 +3834,7 @@ impl EditorController {
                 self.typing = None;
                 self.edit.break_typing_coalesce();
             }
+            "cut" if self.has_cells() => self.cut_cells()?,
             "copy" | "cut" => {
                 self.copy()?;
                 if cmd == "cut" && self.has_picture() {
@@ -3724,9 +3848,9 @@ impl EditorController {
                 if text.is_empty() {
                     self.paste_picture(ui)?;
                 } else {
-                    let before = self.cursor.cell;
+                    let (start, before) = self.typed_at();
                     self.replace(range, &text)?;
-                    let (start, end) = (range.ordered().0, self.cursor.range.focus);
+                    let end = self.cursor.range.focus;
                     self.put_signs(start, before, end, &text, &symbols::copied(&text));
                 }
             }
@@ -3880,6 +4004,7 @@ impl EditorController {
         ui.set_state(state);
         ui.set_picture(self.picture_state());
         ui.set_margin(self.margin_state());
+        ui.set_table(self.table_state(ui.get_ui_rtl()));
         ui.set_spelling(self.spelling_state());
         self.mark_spelling(ui);
         self.show_pages(ui);
@@ -3976,7 +4101,6 @@ impl EditorController {
             "rich paragraph formatting cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال فقرة منسّقة أو ذات روابط بنص عادي."
             }
-            "select text within one cell" if ar => "حدد النص داخل خلية واحدة.",
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
             _ => message,
         };
@@ -4106,7 +4230,7 @@ impl EditorController {
     /// The part of the selection that is on a page.
     fn chosen_marks(&self, page: usize, marks: &mut Vec<PaperMark>) {
         // A picture that is chosen has a frame instead.
-        if self.cursor.range.is_collapsed() || self.has_picture() {
+        if !self.has_cells() && (self.cursor.range.is_collapsed() || self.has_picture()) {
             return;
         }
         let (a, b) = self.cursor.range.ordered();
@@ -4122,6 +4246,20 @@ impl EditorController {
                 _ => None,
             })
             .collect();
+        let deep_at = |x: f32, y: f32| grounds.iter().any(|r| r.contains(x, y));
+        for r in self.cell_rects(page) {
+            marks.push(PaperMark {
+                deep: deep_at(r.x + r.w / 2., r.y + r.h / 2.),
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: r.h,
+                label: SharedString::default(),
+            });
+        }
+        if self.has_cells() {
+            return;
+        }
         for s in self.layout.page_lines(page) {
             let l = self.line(s);
             if s.block < a.block
@@ -4139,11 +4277,8 @@ impl EditorController {
             for span in l.line.selection(start..end) {
                 let x = l.bounds.x + (span.start + span.end) / 2.;
                 let y = l.bounds.y + l.bounds.h / 2.;
-                let deep = grounds
-                    .iter()
-                    .any(|r| r.x <= x && x <= r.x + r.w && r.y <= y && y <= r.y + r.h);
                 marks.push(PaperMark {
-                    deep,
+                    deep: deep_at(x, y),
                     x: l.bounds.x + span.start,
                     y: l.bounds.y,
                     w: span.end - span.start,

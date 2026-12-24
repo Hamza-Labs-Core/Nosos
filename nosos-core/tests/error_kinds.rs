@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// String literals in error position: `Err("...")`, `ok_or("...")` and
-/// `map_err(|_| "...")`, also when the literal is on the next line.
+/// `map_err(|_| "...")`, also when the literal is on the next line or comes with
+/// the error of the system: `Err(("...", error))`.
 fn phrases(source: &str, found: &mut BTreeSet<String>) {
     for opener in ["Err(", "ok_or(", "map_err(|"] {
         let mut rest = source;
@@ -18,7 +19,8 @@ fn phrases(source: &str, found: &mut BTreeSet<String>) {
                 let Some(bar) = tail.find('|') else { continue };
                 tail = &tail[bar + 1..];
             }
-            let Some(literal) = tail.trim_start().strip_prefix('"') else {
+            let tail = tail.trim_start().trim_start_matches('(').trim_start();
+            let Some(literal) = tail.strip_prefix('"') else {
                 continue;
             };
             if let Some(end) = literal.find('"') {

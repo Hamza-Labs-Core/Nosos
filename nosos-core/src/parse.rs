@@ -3,6 +3,7 @@ use super::*;
 use package::{unpack, xml, Parts};
 use std::collections::HashMap;
 use std::ops::Range;
+use table::{resolve, CellDress, CellOrigin, Dress, Sides, TableLook, PARTS};
 use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
 pub(crate) mod styles;
@@ -632,9 +633,6 @@ struct CellStyle<'a> {
     table: usize,
     parts: Vec<Node<'a>>,
 }
-/// The borders of a table or a cell, in the order of [`SIDES`]: nothing said,
-/// no border, or its line.
-type Sides = [Option<Option<Border>>; 6];
 const SIDES: [&str; 6] = ["top", "right", "bottom", "left", "insideH", "insideV"];
 /// A border of ODF, such as `0.5pt solid #000000`. The width of a double one
 /// is that of both lines and the space between them.
@@ -676,12 +674,6 @@ fn sides(borders: Option<Node<'_>>, theme: &Theme) -> Sides {
     }
     std::array::from_fn(|i| out[i].or(read[i]))
 }
-/// What a part of a table's style says of its cells.
-#[derive(Clone, Copy, Default)]
-struct Dress {
-    shade: Option<Option<Color>>,
-    sides: Sides,
-}
 impl Dress {
     fn read(part: Node<'_>, theme: &Theme) -> Self {
         let cell = child(part, "tcPr");
@@ -690,29 +682,7 @@ impl Dress {
             sides: sides(cell.and_then(|c| child(c, "tcBorders")), theme),
         }
     }
-    /// What `self` says, and `base` where it says nothing.
-    fn over(self, base: Self) -> Self {
-        Self {
-            shade: self.shade.or(base.shade),
-            sides: std::array::from_fn(|i| self.sides[i].or(base.sides[i])),
-        }
-    }
 }
-/// The parts of a table that a style can treat specially.
-const PARTS: [&str; 12] = [
-    "band1Horz",
-    "band2Horz",
-    "band1Vert",
-    "band2Vert",
-    "firstCol",
-    "lastCol",
-    "firstRow",
-    "lastRow",
-    "nwCell",
-    "neCell",
-    "swCell",
-    "seCell",
-];
 /// What one table style says itself, read once however many tables and cells
 /// use it.
 struct TableStyle<'a> {
@@ -760,6 +730,9 @@ impl<'a> TableStyle<'a> {
 const MOST_WORK: usize = 20_000_000;
 #[derive(Default)]
 struct Reader<'a> {
+    /// The number of the last row and of the last cell read in the main part.
+    table_rows: u32,
+    table_cells: u32,
     table_styles: HashMap<&'a str, Arc<TableStyle<'a>>>,
     doc: Document,
     theme: Arc<Theme>,
@@ -825,6 +798,9 @@ pub(crate) struct Trace {
     pub units: Vec<TraceUnit>,
     /// The paragraph that ends each of the sections but the last.
     pub sections: Vec<u32>,
+    /// Where each row and each cell of the tables starts.
+    pub rows: Vec<usize>,
+    pub cells: Vec<usize>,
 }
 pub(crate) struct TextLeaf {
     pub at: usize,
@@ -1149,10 +1125,15 @@ impl<'a> Reader<'a> {
             match tag(n) {
                 "object" | "oleObject" | "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
+                    p.format.undrawn = true;
                     return Ok(());
                 }
-                "pPr" | "rPr" | "object" | "oleObject" | "control" | "script" | "scripts"
-                | "binary-data" | "tracked-changes" | "annotation-end" => return Ok(()),
+                "object" | "oleObject" | "control" => {
+                    p.format.undrawn = true;
+                    return Ok(());
+                }
+                "pPr" | "rPr" | "script" | "scripts" | "binary-data" | "tracked-changes"
+                | "annotation-end" => return Ok(()),
                 "instrText" => {
                     if let Some((instr, false, ..)) = self.fields.last_mut() {
                         let s = n.text().unwrap_or_default();
@@ -1229,6 +1210,8 @@ impl<'a> Reader<'a> {
                 "AlternateContent" => {
                     if let Some(x) = self.branch(n) {
                         self.inline(x, &f, p)?
+                    } else {
+                        p.format.undrawn = true
                     }
                     return Ok(());
                 }
@@ -1447,6 +1430,7 @@ impl<'a> Reader<'a> {
                                     graphic.preserve_on_text_edit = true;
                                 }
                             }
+                            p.format.undrawn |= undrawn_count > 0;
                             for _ in 0..undrawn_count {
                                 self.note_undrawn(UndrawnKind::Shape);
                             }
@@ -1477,6 +1461,7 @@ impl<'a> Reader<'a> {
                         else {
                             let kind = classify_undrawn(n);
                             self.note_undrawn(kind);
+                            p.format.undrawn = true;
                             if let Some(ph) = undrawn_placeholder(n, kind) {
                                 let text_offset: usize = p.runs.iter().map(|r| r.text.len()).sum();
                                 let source_id = self.graphic_source(n);
@@ -1567,6 +1552,9 @@ impl<'a> Reader<'a> {
             }
         }
         if f.hidden {
+            let shown =
+                |x: Node<'_>| matches!(tag(x), "t" | "tab" | "sym" | "drawing" | "pict" | "object");
+            p.format.undrawn |= !text.is_empty() || n.descendants().any(shown);
             return Ok(());
         }
         if !text.is_empty() {
@@ -2070,7 +2058,7 @@ impl<'a> Reader<'a> {
         // The whole table, and the parts those styles treat specially: what a
         // style says goes before the one it is based on.
         let mut whole = Dress::default();
-        let mut special: Vec<(&str, Vec<Node<'a>>, Dress)> = vec![];
+        let mut special: Vec<(&'static str, Vec<Node<'a>>, Dress)> = vec![];
         for style in chain.iter().rev() {
             whole = style.whole.over(whole);
             for (kind, node, dress) in &style.parts {
@@ -2136,10 +2124,24 @@ impl<'a> Reader<'a> {
             .filter(|g| tag(*g) == "gridCol")
             .map(|g| num(attr(g, "w")).unwrap_or(0.) / 20.)
             .collect();
-        let mut inside: Vec<Vec<[Option<Border>; 2]>> = vec![];
-        // Whether each side comes from the cell itself, or from its part of
-        // the table: such a border goes before one of the whole table.
-        let mut own: Vec<Vec<[bool; 4]>> = vec![];
+        // What the parts of the style say, for the cells to be told how they
+        // look, also when they get another place.
+        let look = Arc::new(TableLook {
+            word: self.word,
+            look,
+            style: props.map_or("", |v| value(v, "tblStyle")).into(),
+            borders,
+            ground,
+            whole,
+            special: special
+                .iter()
+                .map(|(name, nodes, dress)| {
+                    let mut said = nodes.iter().flat_map(|n| n.children());
+                    let text = said.any(|n| matches!(tag(n), "rPr" | "pPr"));
+                    (*name, *dress, text)
+                })
+                .collect(),
+        });
         let outer = self.cell.take();
         let grid: Vec<_> = n
             .children()
@@ -2175,13 +2177,28 @@ impl<'a> Reader<'a> {
                     let val = num(attr(h, "val")).filter(|v| *v > 0.)? / 20.;
                     Some((val.clamp(1., 2000.), attr(h, "hRule") == "exact"))
                 });
+            let row_number = self.main.then(|| {
+                self.table_rows += 1;
+                if self.record_trace {
+                    self.trace.rows.push(tr.range().start)
+                }
+                self.table_rows
+            });
             let mut row = vec![];
-            let mut col: usize = 0;
             let mut covered = 0;
-            let mut inner = vec![];
-            let mut owned = vec![];
             let mut cells = vec![];
             cells_of(tr, &mut cells);
+            // The columns the row leaves out before its first cell.
+            let skipped = child(tr, "trPr").map_or("", |pr| value(pr, "gridBefore"));
+            let skipped = skipped.parse::<usize>().unwrap_or(0);
+            let wide = |c: &Node<'_>| {
+                let span = child(*c, "tcPr").map_or("", |pr| value(pr, "gridSpan"));
+                span.parse::<usize>().unwrap_or(1).clamp(1, 64)
+            };
+            let mut col = match skipped {
+                0 => 0,
+                n => n.min(64usize.saturating_sub(cells.iter().map(wide).sum())),
+            };
             let cell_count = cells.iter().filter(|x| tag(**x) == "tc").count();
             for c in cells {
                 if tag(c) == "covered-table-cell" && covered > 0 {
@@ -2242,58 +2259,43 @@ impl<'a> Reader<'a> {
                 } else if self.word {
                     cell.width = grid_width
                 }
-                // The borders and shading of the parts of the table this cell
-                // is in, from the weakest to the strongest.
-                let mut styled: Vec<(Dress, [bool; 4])> = vec![];
-                let mut text = vec![];
-                if !chain.is_empty() {
-                    let at = [rows.len(), row.len()];
-                    for (name, sides) in look.parts(at, [row_count, cell_count]) {
-                        if name.is_empty() {
-                            // Its shading is the ground of the table.
-                            let shade = None;
-                            styled.push((Dress { shade, ..whole }, sides))
-                        } else if let Some(part) = special.iter().find(|s| s.0 == name) {
-                            styled.push((part.2, sides));
-                            text.extend_from_slice(&part.1)
-                        }
-                    }
-                }
-                if self.word {
-                    cell.fill = child(pr, "shd")
-                        .map(|sh| theme.shading(sh))
-                        .or_else(|| styled.iter().rev().find_map(|(part, _)| part.shade))
-                        .unwrap_or(ground);
-                }
+                // The parts of the table this cell is in that say something of
+                // its text, from the weakest to the strongest.
+                let parts = look.text([rows.len(), row.len()], [row_count, cell_count]);
+                let text: Vec<_> = parts
+                    .iter()
+                    .filter_map(|name| special.iter().find(|s| s.0 == *name))
+                    .flat_map(|s| s.1.iter().copied())
+                    .collect();
                 self.cell = (!text.is_empty()).then(|| CellStyle {
                     table: n.range().start,
                     parts: text,
                 });
                 let odf = open_border(attr(pr, "border"));
                 cell.border = odf.map(|b| b.color);
-                // Of the cell itself, or of its parts of the table. A side in
-                // the middle of a part has that part's inside border.
                 let direct = sides(child(pr, "tcBorders"), &theme);
-                let local: [_; 4] = std::array::from_fn(|i| {
-                    direct[i].or_else(|| {
-                        styled.iter().rev().find_map(|(part, outer)| {
-                            part.sides[if outer[i] { i } else { 4 + i % 2 }]
-                        })
-                    })
-                });
-                owned.push(local.map(|side| side.flatten().is_some()));
-                for (i, side) in local.into_iter().enumerate() {
-                    let table = match i {
-                        0 if !rows.is_empty() => 4,
-                        3 if col > 0 => 5,
-                        _ => i,
-                    };
-                    cell.sides[i] = side.or(borders[table]).unwrap_or(odf);
-                }
-                inner.push([
-                    local[1].or(borders[5]).unwrap_or(odf),
-                    local[2].or(borders[4]).unwrap_or(odf),
-                ]);
+                let fill = match self.word {
+                    true => child(pr, "shd").map(|sh| theme.shading(sh)),
+                    false => Some(cell.fill),
+                };
+                cell.origin = CellOrigin {
+                    look: Some(look.clone()),
+                    dress: CellDress {
+                        fill,
+                        sides: std::array::from_fn(|i| direct[i]),
+                        plain: odf,
+                    },
+                    text: parts,
+                    row: row_number.unwrap_or(0),
+                    cell: row_number.map_or(0, |_| {
+                        self.table_cells += 1;
+                        if self.record_trace {
+                            self.trace.cells.push(c.range().start)
+                        }
+                        self.table_cells
+                    }),
+                    ..Default::default()
+                };
                 if child(pr, "vMerge").is_some_and(|v| attr(v, "val") != "restart") {
                     cell.continuation = true;
                     for prev in rows.iter_mut().rev() {
@@ -2301,15 +2303,6 @@ impl<'a> Reader<'a> {
                         if let Some(root) = prev.iter_mut().find(|x| x.column == col) {
                             root.continues = true;
                             if !root.continuation {
-                                // Merged cells are one, with the shade of
-                                // the first.
-                                cell.fill = root.fill;
-                                if local[2].is_none() && root.sides[2].is_some() {
-                                    cell.sides[2] = root.sides[2];
-                                    if let Some(edges) = inner.last_mut() {
-                                        edges[1] = root.sides[2]
-                                    }
-                                }
                                 root.rows += 1;
                                 break;
                             }
@@ -2334,50 +2327,13 @@ impl<'a> Reader<'a> {
                 col += span;
             }
             if !row.is_empty() {
-                inside.push(inner);
-                own.push(owned);
                 rows.push(row)
             }
         }
         self.cell = outer;
-        // Two cells share the line between them. One that says how it looks
-        // goes before one that only has the look of the whole table.
-        for i in 0..rows.len() {
-            for j in 0..rows[i].len() {
-                if j + 1 < rows[i].len() {
-                    match (own[i][j][1], own[i][j + 1][3]) {
-                        (true, false) => rows[i][j + 1].sides[3] = inside[i][j][0],
-                        (false, true) => inside[i][j][0] = rows[i][j + 1].sides[3],
-                        _ => (),
-                    }
-                }
-                let (column, span) = (rows[i][j].column, rows[i][j].span);
-                let Some(below) = rows.get(i + 1).and_then(|next| {
-                    let k = next.binary_search_by_key(&column, |c| c.column).ok()?;
-                    (next[k].span == span && !next[k].continuation).then_some(k)
-                }) else {
-                    continue;
-                };
-                match (own[i][j][2], own[i + 1][below][0]) {
-                    (true, false) => rows[i + 1][below].sides[0] = inside[i][j][1],
-                    (false, true) => inside[i][j][1] = rows[i + 1][below].sides[0],
-                    _ => (),
-                }
-            }
-        }
-        let len = rows.len();
+        resolve(&mut rows);
         for (i, row) in rows.iter_mut().enumerate() {
-            let cols = row.len();
-            for (j, cell) in row.iter_mut().enumerate() {
-                if j + 1 < cols {
-                    cell.sides[1] = inside[i][j][0]
-                }
-                if i + 1 < len {
-                    cell.sides[2] = inside[i][j][1]
-                }
-                if mirrored {
-                    cell.sides.swap(1, 3)
-                }
+            for cell in row {
                 if cell.rows > 1 {
                     through[cell.column] = i + cell.rows;
                 }

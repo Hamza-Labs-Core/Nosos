@@ -74,6 +74,9 @@ impl EditorController {
     /// Make the selected paragraphs items of a `bullet` or `decimal` list, or
     /// of none.
     pub(super) fn make_list(&mut self, kind: &str) -> Result<()> {
+        if self.has_cells() {
+            return self.in_chosen_cells(|cell, all| cell.set_list(0, all.focus.block, kind));
+        }
         let (start, end) = self.cursor.range.ordered();
         self.keep_place(|e| match e.cursor.cell {
             Some((r, c, p)) => e

@@ -12,6 +12,7 @@ mod patch;
 pub mod plain;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
+pub mod table;
 mod theme;
 mod vml;
 pub mod write;
@@ -166,6 +167,9 @@ pub struct Format {
     /// Vector graphics (e.g. VML shapes, dividers, and text boxes) and quiet
     /// placeholders attached to a paragraph.
     pub graphics: Option<Arc<[Graphic]>>,
+    /// The paragraph holds, or held, something that nothing here stands for,
+    /// such as an embedded object, a drawing without a size or hidden text.
+    pub undrawn: bool,
     /// Run-level character spacing (`w:rPr/w:spacing/@w:val`), in points.
     pub letter_spacing: f32,
     /// Whether positive `spacing[2]` uses `atLeast` rather than `exact`.
@@ -432,6 +436,8 @@ pub struct Cell {
     pub cell_margins: Option<[f32; 4]>,
     /// Table width is `auto` (`w:tblW w:type="auto"`), using natural column widths without stretching.
     pub auto_width: bool,
+    /// Where the file has it, and what the file says of its look.
+    pub origin: table::CellOrigin,
 }
 #[derive(Clone, Debug)]
 pub enum Block {

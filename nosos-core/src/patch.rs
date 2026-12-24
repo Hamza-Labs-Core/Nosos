@@ -22,6 +22,7 @@ use crate::{
 };
 pub(crate) mod pages;
 mod styled;
+mod tables;
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
@@ -322,6 +323,12 @@ struct Saver<'a> {
     known: HashSet<Arc<str>>,
     /// The fields and bookmarks that must be in the saved file.
     kept: Vec<Kept>,
+    /// Rows and cells of the file that are still in their table, by where
+    /// they start, and the marks that go with those that are not.
+    placed: HashSet<usize>,
+    unmarked: HashSet<usize>,
+    /// The comments whose mark was in one of those that are not.
+    uncommented: HashSet<&'a str>,
     lists: Vec<(String, String)>,
     abstracts: String,
     numbers: String,
@@ -336,6 +343,8 @@ struct Saver<'a> {
     goals: Vec<Option<Rc<Format>>>,
     /// The names of the bookmarks written here, in small letters.
     bookmarked: HashSet<String>,
+    /// A new cell of a table of the file is being written.
+    in_cell: bool,
     /// The next free number for a tracked change; zero until it is needed.
     next_id: u64,
     /// The file asks that changes carry no name, as Word's "remove personal
@@ -474,10 +483,13 @@ fn same_table_layout(a: &Rows, b: &Rows) -> bool {
         && a.iter().zip(b).all(|(a, b)| {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
-                    a.span == b.span
+                    a.origin.same(&b.origin)
+                        && a.span == b.span
                         && a.rows == b.rows
                         && a.continuation == b.continuation
                         && a.width == b.width
+                        && a.relative_width == b.relative_width
+                        && a.table_width == b.table_width
                         && a.fill == b.fill
                         && a.border == b.border
                         && a.sides == b.sides
@@ -819,14 +831,19 @@ impl<'a> Saver<'a> {
             };
         }
         let mut of = HashMap::new();
+        // A table that kept none of its first cells has some that look so.
+        let mut tables = HashMap::new();
         for (i, unit) in units.iter().enumerate() {
             if unit.paragraph != 0 {
                 of.insert(unit.paragraph, i);
             }
             for piece in &unit.read {
                 if let Piece::Table(rows) = piece {
-                    for p in rows.iter().flatten().flat_map(|c| &c.paragraphs) {
-                        of.insert(p.format.source, i);
+                    for cell in rows.iter().flatten() {
+                        tables.insert(cell.origin.cell, i);
+                        for p in &cell.paragraphs {
+                            of.insert(p.format.source, i);
+                        }
                     }
                 }
             }
@@ -839,8 +856,8 @@ impl<'a> Saver<'a> {
             Piece::Table(rows) => rows
                 .iter()
                 .flatten()
-                .flat_map(|c| &c.paragraphs)
-                .find_map(|p| of.get(&p.format.source).copied())
+                .filter(|c| c.origin.cell != 0)
+                .find_map(|c| tables.get(&c.origin.cell).copied())
                 .filter(|u| units[*u].paragraph == 0),
             Piece::Break => None,
         };
@@ -1252,11 +1269,15 @@ impl<'a> Saver<'a> {
                     self.edits.push((unit.range.end..unit.range.end, text))
                 }
             }
-            _ => self.edits.push((unit.range.clone(), text)),
+            _ => {
+                text += &self.marks_of_table(unit);
+                self.edits.push((unit.range.clone(), text))
+            }
         }
         for (i, unit) in units.iter().enumerate().take(range.end).skip(range.start) {
             if i != base {
-                self.edits.push((unit.range.clone(), String::new()))
+                let marks = self.marks_of_table(unit);
+                self.edits.push((unit.range.clone(), marks))
             }
         }
         Ok(())
@@ -1272,93 +1293,96 @@ impl<'a> Saver<'a> {
 
     fn table(&mut self, unit: &Unit<'a>, read: &'a Rows, new: &'a Rows) -> Result<()> {
         if !same_table_layout(read, new) {
-            return Err("table layout changes cannot be saved into this file yet");
+            return self.table_shape(unit, read, new);
         }
+        let table = self.elements.get(&unit.range.start).copied();
+        let table = table.ok_or("the document uses markup that cannot be edited safely")?;
         for (old, new) in read.iter().flatten().zip(new.iter().flatten()) {
-            let same = old.paragraphs.len() == new.paragraphs.len()
-                && old
-                    .paragraphs
-                    .iter()
-                    .zip(&new.paragraphs)
-                    .all(|(a, b)| same_paragraph(a, b));
-            if same {
-                continue;
-            }
-            let units: Vec<Unit<'a>> = old
-                .paragraphs
-                .iter()
-                .filter_map(|p| {
-                    let (range, _) = self.trace.paragraphs.get(p.format.source as usize - 1)?;
-                    Some(Unit {
-                        range: range.clone(),
-                        paragraph: p.format.source,
-                        read: vec![Piece::Paragraph(p)],
-                    })
-                })
-                .collect();
-            // Every table cell needs a paragraph of its own, so the last one
-            // of a cell of a table inside this one may not go.
-            let outer = units
-                .first()
-                .and_then(|u| self.elements.get(&unit.range.start).map(|t| (u, *t)));
-            if let Some((_, table)) = outer {
-                let mut inner: Vec<(Node<'_>, bool)> = vec![];
-                for u in &units {
-                    let Some(p) = self.elements.get(&u.range.start) else {
-                        continue;
-                    };
-                    let mut around = p.ancestors().skip(1).take_while(|a| *a != table);
-                    // The cell of the table itself comes last.
-                    let own = around.clone().filter(|a| name(*a) == "tc").count() < 2;
-                    let Some(cell) = around.find(|a| name(*a) == "tc").filter(|_| !own) else {
-                        continue;
-                    };
-                    let kept = new
-                        .paragraphs
-                        .iter()
-                        .any(|p| p.format.source == u.paragraph);
-                    match inner.iter_mut().find(|(c, _)| *c == cell) {
-                        Some((_, any)) => *any |= kept,
-                        None => inner.push((cell, kept)),
-                    }
-                }
-                if inner.iter().any(|(_, kept)| !kept) {
-                    return Err("this edit would break a table inside a table cell");
-                }
-            }
-            let pieces: Vec<_> = new.paragraphs.iter().map(Piece::Paragraph).collect();
-            self.blocks(&units, &pieces, &[])?
+            self.cell_text(table, old, new)?
         }
         Ok(())
+    }
+
+    /// The paragraphs of a cell of the source.
+    fn cell_text(&mut self, table: Node<'a>, old: &'a Cell, new: &'a Cell) -> Result<()> {
+        let same = old.paragraphs.len() == new.paragraphs.len()
+            && old
+                .paragraphs
+                .iter()
+                .zip(&new.paragraphs)
+                .all(|(a, b)| same_paragraph(a, b));
+        if same {
+            return Ok(());
+        }
+        let units: Vec<Unit<'a>> = old
+            .paragraphs
+            .iter()
+            .filter_map(|p| {
+                let (range, _) = self.trace.paragraphs.get(p.format.source as usize - 1)?;
+                Some(Unit {
+                    range: range.clone(),
+                    paragraph: p.format.source,
+                    read: vec![Piece::Paragraph(p)],
+                })
+            })
+            .collect();
+        // Every table cell needs a paragraph of its own, so the last one
+        // of a cell of a table inside this one may not go.
+        if !units.is_empty() {
+            let mut inner: Vec<(Node<'_>, bool)> = vec![];
+            for u in &units {
+                let Some(p) = self.elements.get(&u.range.start) else {
+                    continue;
+                };
+                let mut around = p.ancestors().skip(1).take_while(|a| *a != table);
+                // The cell of the table itself comes last.
+                let own = around.clone().filter(|a| name(*a) == "tc").count() < 2;
+                let Some(cell) = around.find(|a| name(*a) == "tc").filter(|_| !own) else {
+                    continue;
+                };
+                let kept = new
+                    .paragraphs
+                    .iter()
+                    .any(|p| p.format.source == u.paragraph);
+                match inner.iter_mut().find(|(c, _)| *c == cell) {
+                    Some((_, any)) => *any |= kept,
+                    None => inner.push((cell, kept)),
+                }
+            }
+            if inner.iter().any(|(_, kept)| !kept) {
+                return Err("this edit would break a table inside a table cell");
+            }
+        }
+        let pieces: Vec<_> = new.paragraphs.iter().map(Piece::Paragraph).collect();
+        self.blocks(&units, &pieces, &[])
     }
 
     /// A table the source does not have.
     fn new_table(&mut self, rows: &'a Rows, out: &mut String) -> Result<()> {
         let mut failed = Ok(());
         table_xml(rows, out, &mut |p, out| {
-            let mut tokens = vec![];
-            push_tokens(p, &mut tokens);
-            tokens.push(NewToken {
-                token: Token::End(0),
-                format: &p.format,
-                field: None,
-                picture: None,
-            });
-            let goal = self.goal(0, Some(&p.format));
-            let result = goal
-                .and_then(|goal| {
-                    self.goals = vec![goal];
-                    self.place(&[], &[], &[], &tokens, &[0])
-                })
-                .and_then(|(contents, _)| {
-                    let content = contents.into_iter().next().unwrap_or_default();
-                    self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
-                });
+            let result = self.new_paragraph(p, out);
             if failed.is_ok() {
                 failed = result
             }
         });
         failed
+    }
+
+    /// A paragraph the source does not have.
+    fn new_paragraph(&mut self, p: &'a Paragraph, out: &mut String) -> Result<()> {
+        let mut tokens = vec![];
+        push_tokens(p, &mut tokens);
+        tokens.push(NewToken {
+            token: Token::End(0),
+            format: &p.format,
+            field: None,
+            picture: None,
+        });
+        self.goals = vec![self.goal(0, Some(&p.format))?];
+        let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
+        let content = contents.into_iter().next().unwrap_or_default();
+        self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
     }
 
     /// The content of a source paragraph: what holds text, and the marks
@@ -1590,7 +1614,7 @@ impl<'a> Saver<'a> {
                     }
                 }
                 Kind::Mark(Mark::Start("comment") | Mark::Stop("comment")) => {
-                    out[i] = gone_comments.contains(id)
+                    out[i] = gone_comments.contains(id) || self.uncommented.contains(id)
                 }
                 Kind::Mark(Mark::Start(kind)) => {
                     open.insert((kind, id), i);
@@ -3498,7 +3522,8 @@ enum Setup {
 /// Write the text of `doc` into the package. A header or footer (`story`) is
 /// saved on its own, as the body of the package.
 fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, Setup)> {
-    let (read, trace) = parse_traced(&origin.0)?;
+    let (mut read, mut trace) = parse_traced(&origin.0)?;
+    tables::settle_places(&mut read, &mut trace, doc)?;
     let dropped = read
         .sections
         .len()
@@ -3570,7 +3595,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     }
     let mut elements = HashMap::new();
     for n in tree.descendants().filter(|n| n.is_element()) {
-        if matches!(name(n), "p" | "r" | "tbl") {
+        if matches!(name(n), "p" | "r" | "tbl" | "tr" | "tc") {
             elements.insert(n.range().start, n);
         }
     }
@@ -3636,6 +3661,9 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         strict,
         known: links_of(&read),
         kept: vec![],
+        placed: HashSet::new(),
+        unmarked: HashSet::new(),
+        uncommented: HashSet::new(),
         lists: vec![],
         abstracts: String::new(),
         numbers: String::new(),
@@ -3647,6 +3675,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             .map(|(name, _)| name.to_lowercase())
             .collect(),
         next_id: 0,
+        in_cell: false,
         nameless: setting_on(&parts, "removePersonalInformation"),
         timeless: setting_on(&parts, "removeDateAndTime"),
     };
@@ -3968,8 +3997,9 @@ fn has_kept(tree: &roxmltree::Document<'_>, kept: Vec<Kept>) -> bool {
 
 /// Edits without those inside a range that another one replaces.
 fn outermost(mut edits: Vec<(Range<usize>, String)>) -> Vec<(Range<usize>, String)> {
-    // Stable, so insertions at one place keep their order.
-    edits.sort_by_key(|(r, _)| r.start);
+    // Stable, so insertions at one place keep their order. They go before what
+    // begins there, and that before what is in it.
+    edits.sort_by_key(|(r, _)| (r.start, !r.is_empty(), std::cmp::Reverse(r.end)));
     let mut out: Vec<(Range<usize>, String)> = vec![];
     for (range, text) in edits {
         match out.last() {
@@ -4041,20 +4071,7 @@ impl<'a> Saver<'a> {
                 out.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
                 Ok(())
             }
-            Piece::Paragraph(p) => {
-                let mut tokens = vec![];
-                push_tokens(p, &mut tokens);
-                tokens.push(NewToken {
-                    token: Token::End(0),
-                    format: &p.format,
-                    field: None,
-                    picture: None,
-                });
-                self.goals = vec![self.goal(0, Some(&p.format))?];
-                let (contents, _) = self.place(&[], &[], &[], &tokens, &[0])?;
-                let content = contents.into_iter().next().unwrap_or_default();
-                self.paragraph(0, Some(&p.format), content, None, &[], &[], out)
-            }
+            Piece::Paragraph(p) => self.new_paragraph(p, out),
         }
     }
 }

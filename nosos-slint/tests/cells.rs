@@ -636,7 +636,10 @@ fn the_arrows_go_up_and_down_a_column() {
             send(&ui, "text", text);
             send(&ui, "enter", "");
             send(&ui, "text", text);
-            send(&ui, "next", "");
+            // In the last cell it would add a row.
+            if text != "d" {
+                send(&ui, "next", "")
+            }
         }
         let run = |keys: &[&str], mark: &str| {
             for key in keys {

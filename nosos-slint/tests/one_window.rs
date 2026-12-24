@@ -564,6 +564,35 @@ fn the_system_window_asks_where_to_export() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A virus scanner that looks at the file for a moment does not stop an export
+/// over it.
+#[cfg(windows)]
+#[test]
+fn an_export_waits_for_a_program_that_holds_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-scan-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("copy.txt");
+    std::fs::write(&file, "old").unwrap();
+    let (ui, _editor) = show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+    send(&ui, "text", "one");
+    let chosen = file.clone();
+    files::stand_in_save(move |_| Answer::Files(vec![chosen.clone()]));
+    let mut options = std::fs::File::options();
+    let held = options.read(true).share_mode(0).open(&file).unwrap();
+    let scanner = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(held)
+    });
+    send(&ui, "export", "");
+    scanner.join().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("one"), "{}", ui.get_notice());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn hold_control(ui: &EditorWindow, key: &str) {
     let control = SharedString::from(Key::Control);
     for event in [
