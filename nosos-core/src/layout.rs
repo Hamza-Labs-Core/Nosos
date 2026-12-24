@@ -31,6 +31,8 @@ pub enum Item {
     /// A run background, followed by any link and rules and then its glyphs.
     Highlight(Rect, Color),
     Line([f32; 2], [f32; 2], Color),
+    /// A line under or through text, in the color of the text.
+    TextLine([f32; 2], [f32; 2], Color),
     /// One tab decoration regardless of how many dots or dashes are visible.
     Leader(Range<f32>, f32, nosos_text::TabLeader, Color),
     Image(Rect, Option<Arc<[u8]>>),
@@ -484,6 +486,7 @@ fn shown(f: &Format, p: &Format) -> Style {
     Style {
         script: f.script,
         raised: f.raised,
+        mark: f.generated_marker,
         fixed_line: matches!(crate::edit::Pitch::of(p), crate::edit::Pitch::Exactly(_)),
         caps: if f.caps {
             Caps::All
@@ -1617,7 +1620,7 @@ impl<'a> Pager<'a> {
                 (f.double_strike, through + size * 0.05),
             ] {
                 if enabled {
-                    page.items.push(Item::Line(
+                    page.items.push(Item::TextLine(
                         [rect.x, baseline + offset],
                         [rect.x + w, baseline + offset],
                         color,

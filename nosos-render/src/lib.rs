@@ -270,6 +270,13 @@ fn contrast(a: Color, b: Color) -> f32 {
     });
     a.max(b) / a.min(b)
 }
+/// The color of text at a place, to be read on the fill that is there.
+fn on_ground(grounds: &[(Rect, Color)], [x, y]: [f32; 2], color: Color) -> Color {
+    let under = |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
+    // The nearest ones only: text comes soon after its fill.
+    let ground = grounds.iter().rev().take(256).find(|(r, _)| under(r));
+    ground.map_or(color, |(_, ground)| readable(color, *ground))
+}
 /// Whether the blue laid over selected text hardly changes this colour.
 pub fn selection_fades(ground: Color) -> bool {
     let blue = [38., 134., 235.];
@@ -379,15 +386,9 @@ pub fn render_display(
                 color,
             } => {
                 let mut color = ink(*color, marked);
-                let ground = glyphs.first().filter(|_| !marked).and_then(|g| {
-                    let (x, y) = (origin[0] + g.x + g.advance / 2., origin[1] - 1.);
-                    let under =
-                        |r: &Rect| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y);
-                    // The nearest ones only: text comes soon after its fill.
-                    grounds.iter().rev().take(256).find(|(r, _)| under(r))
-                });
-                if let Some((_, ground)) = ground {
-                    color = readable(color, *ground)
+                if let Some(g) = glyphs.first().filter(|_| !marked) {
+                    let at = [origin[0] + g.x + g.advance / 2., origin[1] - 1.];
+                    color = on_ground(&grounds, at, color)
                 }
                 let p = paint(color);
                 marked = false;
@@ -468,6 +469,13 @@ pub fn render_display(
                     ink(*c, marked)
                 };
                 canvas.line(*a, *b, rule, 0.7);
+            }
+            Item::TextLine(a, b, c) => {
+                let mut color = ink(*c, marked);
+                if !marked {
+                    color = on_ground(&grounds, [(a[0] + b[0]) / 2., a[1] - 3.], color)
+                }
+                canvas.line(*a, *b, color, 0.7);
             }
             Item::Highlight(r, c) => {
                 marked = true;

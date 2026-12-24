@@ -208,7 +208,7 @@ fn two_lines_go_through_the_letters_where_they_stand() {
         page.items
             .iter()
             .filter_map(|item| match item {
-                Item::Line(a, _, _) => Some(a[1] - base),
+                Item::TextLine(a, _, _) => Some(a[1] - base),
                 _ => None,
             })
             .collect()

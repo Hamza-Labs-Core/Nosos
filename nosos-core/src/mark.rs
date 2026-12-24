@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The look of the mark of a list item. As in Word it is that of the paragraph
 //! mark (`w:pPr/w:rPr`), under what the level of the list says.
-use crate::{edit::RunFormatPatch, Color, Format, ListLevel, ListStyle, Paragraph, Run};
+use crate::{
+    edit::{fonts, RunFormatPatch},
+    Color, Format, ListLevel, ListStyle, Paragraph, Run, SymbolFont,
+};
 use std::sync::Arc;
 
 /// What the paragraph mark says for itself. The rest is as its paragraph.
@@ -15,6 +18,8 @@ pub struct MarkLook {
     pub cs_bold: Option<bool>,
     pub italic: Option<bool>,
     pub cs_italic: Option<bool>,
+    /// The fonts, by script: `ascii`, `hAnsi` and `cs`.
+    pub fonts: [Option<Arc<str>>; 3],
 }
 
 impl MarkLook {
@@ -40,10 +45,19 @@ impl MarkLook {
         f.cs_size = self.cs_size.or(f.cs_size);
         f.cs_bold = self.cs_bold.or(f.cs_bold);
         f.cs_italic = self.cs_italic.or(f.cs_italic);
+        for (own, font) in self
+            .fonts
+            .iter()
+            .zip([&mut f.font, &mut f.western_font, &mut f.cs_font])
+        {
+            if let Some(own) = own {
+                *font = own.clone()
+            }
+        }
     }
 
-    /// The elements that say it, in schema order, each with its attributes or
-    /// nothing where it is not said.
+    /// The elements that say it, without the fonts, in schema order, each with
+    /// its attributes or nothing where it is not said.
     pub(crate) fn elements(&self) -> [(&'static str, Option<String>); 7] {
         let val = |value: &dyn std::fmt::Display| format!(" w:val=\"{value}\"");
         let toggle = |on: Option<bool>| on.map(|on| val(&u8::from(on)));
@@ -70,6 +84,17 @@ impl MarkLook {
     /// The properties of the paragraph mark in a new file.
     pub(crate) fn xml(&self) -> String {
         let mut out = String::from("<w:rPr>");
+        if self.fonts.iter().any(Option::is_some) {
+            out.push_str("<w:rFonts");
+            for (key, font) in ["ascii", "hAnsi", "cs"].into_iter().zip(&self.fonts) {
+                if let Some(font) = font {
+                    out.push_str(&format!(" w:{key}=\""));
+                    crate::write::escape_xml_attr(font, &mut out);
+                    out.push('"')
+                }
+            }
+            out.push_str("/>")
+        }
         for (tag, value) in self.elements() {
             // A new file has no theme: a color is written as it is for text.
             let plain = match self.color {
@@ -113,6 +138,7 @@ pub(crate) fn mark_format(paragraph: &Format, level: Option<&ListLevel>) -> Form
             cs_bold: level.cs_bold,
             italic: level.italic,
             cs_italic: level.cs_italic,
+            fonts: Default::default(),
         };
         own.apply_to(&mut f)
     }
@@ -129,6 +155,9 @@ fn texts(runs: &[Run]) -> impl Iterator<Item = &Format> {
             && f.object == 0
             && f.link.is_none()
             && f.change.is_none()
+            // Its letters are signs.
+            && f.symbol.is_none()
+            && fonts(f).iter().all(|name| SymbolFont::named(name).is_none())
             && !r.text.trim().is_empty()
     };
     runs.iter().filter(plain).map(|r| &r.format)
@@ -154,14 +183,19 @@ pub(crate) fn dress(
         return;
     };
     let mut look = para.format.mark.as_deref().cloned().unwrap_or_default();
+    let level = lists.get(&para.format.list);
+    let level = level.map(|l: &ListStyle| &l.levels[para.format.level.min(8)]);
     {
         let own = [&para.runs[at].format];
         let mut all: Vec<&Format> = texts(&para.runs).collect();
-        if all.is_empty() {
+        // Without text, only what was changed on the mark itself counts, and
+        // not what the level of its list says.
+        let on_mark = all.is_empty();
+        if on_mark {
             all.extend(own)
         }
         let base = &para.format;
-        let now = mark_format(base, None);
+        let now = mark_format(base, level.filter(|_| on_mark));
         // The value all of the text has, where the paragraph has another.
         macro_rules! shared {
             ($part:expr, $field:ident, $value:expr) => {{
@@ -186,12 +220,37 @@ pub(crate) fn dress(
         shared!(weights, cs_bold, |f: &Format| f.cs_bold);
         shared!(slants, italic, |f: &Format| Some(f.italic));
         shared!(slants, cs_italic, |f: &Format| f.cs_italic);
+        if changes(|p| p.font.is_some() || p.cs_font.is_some()) {
+            for (i, own) in look.fonts.iter_mut().enumerate() {
+                let first = fonts(all[0])[i];
+                // Signs stay in their font, whatever the text is in.
+                let signs = own.as_ref().is_some_and(|f| SymbolFont::named(f).is_some());
+                let same = signs || first == fonts(&now)[i];
+                if !same && all.iter().all(|f| fonts(f)[i] == first) {
+                    let other = !first.is_empty() && first != fonts(base)[i];
+                    *own = other.then(|| first.clone())
+                }
+            }
+        }
     }
     if para.format.mark.as_ref().and_then(|m| m.size) != look.size {
         para.format.para_mark_size = look.size
     }
     para.format.mark = look.kept();
+    para.runs[at].format = mark_format(&para.format, level)
+}
+
+/// Take the look a paragraph without text was given away, for a style: the
+/// style says how its text will look.
+pub(crate) fn plain(para: &mut Paragraph, lists: &crate::write::Lists) {
+    let written = |r: &Run| !r.format.generated_marker && !r.text.trim().is_empty();
+    if para.runs.iter().any(written) || para.format.mark.take().is_none() {
+        return;
+    }
+    para.format.para_mark_size = None;
     let level = lists.get(&para.format.list);
     let level = level.map(|l: &ListStyle| &l.levels[para.format.level.min(8)]);
-    para.runs[at].format = mark_format(&para.format, level)
+    if let Some(at) = para.runs.iter().position(|r| r.format.generated_marker) {
+        para.runs[at].format = mark_format(&para.format, level)
+    }
 }
