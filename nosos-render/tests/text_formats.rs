@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fonts, sizes and colours of text, from the edit to the file and back.
+#![cfg(feature = "bundled-fonts")]
+use nosos_core::{edit::*, layout, parse, write::write_docx, Block, Document, Format};
+use std::io::{Read, Write};
+const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+const OD: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// A file with this body, and the colours of Office for a theme.
+fn docx(body: &str) -> Vec<u8> {
+    let mut colors = String::new();
+    for (name, color) in [
+        ("dk1", "000000"),
+        ("lt1", "FFFFFF"),
+        ("dk2", "44546A"),
+        ("lt2", "E7E6E6"),
+        ("accent1", "4472C4"),
+        ("accent2", "ED7D31"),
+        ("accent3", "A5A5A5"),
+        ("accent4", "FFC000"),
+        ("accent5", "5B9BD5"),
+        ("accent6", "70AD47"),
+    ] {
+        colors += &format!(r#"<a:{name}><a:srgbClr val="{color}"/></a:{name}>"#)
+    }
+    let theme = format!(
+        r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x">{colors}</a:clrScheme></a:themeElements></a:theme>"#
+    );
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    for (name, data) in [
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#.to_owned(),
+        ),
+        (
+            "_rels/.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="{OD}/officeDocument" Target="word/document.xml"/></Relationships>"#
+            ),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="t" Type="{OD}/theme" Target="theme/theme1.xml"/></Relationships>"#
+            ),
+        ),
+        ("word/theme/theme1.xml", theme),
+        (
+            "word/document.xml",
+            format!("<w:document {W}><w:body>{body}</w:body></w:document>"),
+        ),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data.as_bytes()).unwrap()
+    }
+    zip.finish().unwrap().into_inner()
+}
+fn saved(edit: &EditSession) -> (String, Document) {
+    let bytes = write_docx(edit.document()).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+    let mut xml = String::new();
+    let mut part = zip.by_name("word/document.xml").unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    (xml, parse(&bytes).unwrap())
+}
+fn words(from: usize, to: usize) -> DocRange {
+    DocRange::new(DocPos::new(0, from), DocPos::new(0, to))
+}
+fn formats(document: &Document) -> Vec<Format> {
+    match &document.blocks[0] {
+        Block::Paragraph(p) => p.runs.iter().map(|run| run.format.clone()).collect(),
+        _ => panic!("a paragraph"),
+    }
+}
+
+#[test]
+fn a_colour_of_the_theme_keeps_its_name_in_the_file() {
+    let run = r#"<w:p><w:r><w:rPr><w:color w:val="8EAADB" w:themeColor="accent1" w:themeTint="99"/></w:rPr><w:t xml:space="preserve">kept </w:t></w:r><w:r><w:t>words</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&docx(run)).unwrap();
+    let colors = edit.document().theme_colors.clone();
+    // Ten colours, then five lighter or darker ones of each.
+    assert_eq!(colors.len(), 60);
+    let names: Vec<_> = colors[..5].iter().map(|c| c.name).collect();
+    assert_eq!(
+        names,
+        ["background1", "text1", "background2", "text2", "accent1"]
+    );
+    let pick = |name, lighter| {
+        let mut all = colors.iter();
+        *all.find(|c| (c.name, c.lighter) == (name, lighter))
+            .unwrap()
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+    // As Word has them.
+    let darker = pick("accent1", -25);
+    assert!(near(darker.color, [0x2f, 0x54, 0x96]), "{darker:?}");
+    let lighter = pick("accent1", 40);
+    assert!(near(lighter.color, [0x8e, 0xaa, 0xdb]), "{lighter:?}");
+
+    let patch = RunFormatPatch {
+        theme_color: Some(darker),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(5, 10), &patch).unwrap();
+    let (xml, document) = saved(&edit);
+    assert!(
+        xml.contains(r#"w:themeColor="accent1" w:themeShade="BF""#),
+        "{xml}"
+    );
+    // The colour that was there is written as it was.
+    assert!(
+        xml.contains(r#"<w:color w:val="8EAADB" w:themeColor="accent1" w:themeTint="99"/>"#),
+        "{xml}"
+    );
+    let again = &formats(&document)[1];
+    assert_eq!(again.color, Some(darker.color));
+    assert!(again.color_in_theme().is_some());
+
+    // A plain colour takes its place, the same one too.
+    let patch = RunFormatPatch {
+        color: Some(Some(darker.color)),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(5, 10), &patch).unwrap();
+    let (xml, document) = saved(&edit);
+    assert!(!xml.contains("themeShade"), "{xml}");
+    assert!(xml.contains("themeTint"), "{xml}");
+    assert_eq!(formats(&document)[1].color, Some(darker.color));
+    assert!(formats(&document)[1].color_in_theme().is_none());
+}
+
+#[test]
+fn latin_and_arabic_text_take_a_font_and_a_size_of_their_own() {
+    let run = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia" w:hAnsi="Georgia" w:cs="Amiri"/><w:sz w:val="24"/><w:szCs w:val="28"/></w:rPr><w:t>words</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&docx(run)).unwrap();
+    let latin = RunFormatPatch {
+        font: Some("Some Font Not Here".into()),
+        latin_size: Some(13.5),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 5), &latin).unwrap();
+    let (xml, document) = saved(&edit);
+    for part in [
+        r#"w:ascii="Some Font Not Here""#,
+        r#"w:hAnsi="Some Font Not Here""#,
+        r#"w:cs="Amiri""#,
+        r#"<w:sz w:val="27"/>"#,
+        r#"<w:szCs w:val="28"/>"#,
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}")
+    }
+    let fonts: Vec<_> = document.fonts().iter().map(|f| f.to_string()).collect();
+    assert_eq!(fonts, ["Some Font Not Here"], "no Arabic letter, no font");
+
+    let arabic = RunFormatPatch {
+        cs_font: Some("Other Font Not Here".into()),
+        cs_size: Some(1638.),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 5), &arabic).unwrap();
+    let (xml, _) = saved(&edit);
+    for part in [
+        r#"w:ascii="Some Font Not Here""#,
+        r#"w:cs="Other Font Not Here""#,
+        r#"<w:sz w:val="27"/>"#,
+        r#"<w:szCs w:val="3276"/>"#,
+    ] {
+        assert!(xml.contains(part), "{part} in {xml}")
+    }
+}
+
+/// Arabic text with no size and font of its own is as the Latin text: it stays
+/// so when only the Latin text changes.
+#[test]
+fn arabic_text_stays_when_only_latin_text_changes() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(DocPos::new(0, 0), "one", None, false).unwrap();
+    let both = |font: &str, size| RunFormatPatch {
+        font: Some(font.into()),
+        cs_font: Some(font.into()),
+        size: Some(size),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 3), &both("Caladea", 20.))
+        .unwrap();
+    let latin = RunFormatPatch {
+        font: Some("Carlito".into()),
+        latin_size: Some(9.),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 3), &latin).unwrap();
+    let format = &formats(edit.document())[0];
+    assert_eq!((&*format.font, &*format.cs_font), ("Carlito", "Caladea"));
+    assert_eq!((format.size, format.cs_size), (Some(9.), Some(20.)));
+}
+
+#[test]
+fn sizes_go_from_1_to_1638_and_each_piece_grows_from_its_own() {
+    let run = r#"<w:p><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t>small</w:t></w:r><w:r><w:rPr><w:sz w:val="61"/><w:szCs w:val="61"/></w:rPr><w:t>large</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&docx(run)).unwrap();
+    let sizes = |edit: &EditSession| -> Vec<f32> {
+        let all = formats(&saved(edit).1);
+        all.iter().map(|f| f.size.unwrap()).collect()
+    };
+    let by = |points| RunFormatPatch {
+        size_by: Some(points),
+        ..Default::default()
+    };
+    edit.apply_run_format(words(0, 10), &by(1.)).unwrap();
+    assert_eq!(sizes(&edit), [11., 31.5]);
+    edit.apply_run_format(words(0, 10), &by(-20.)).unwrap();
+    assert_eq!(sizes(&edit), [1., 11.5]);
+    for (size, kept) in [
+        (0.2, 1.),
+        (1., 1.),
+        (7.3, 7.5),
+        (1638., 1638.),
+        (4000., 1638.),
+    ] {
+        let patch = RunFormatPatch {
+            size: Some(size),
+            ..Default::default()
+        };
+        edit.apply_run_format(words(0, 10), &patch).unwrap();
+        let all = sizes(&edit);
+        assert!(all.iter().all(|size| *size == kept), "{size}: {all:?}");
+        // The pages end, with letters higher than the paper too.
+        let pages = layout(edit.document()).unwrap();
+        assert!(!pages.is_empty() && pages.len() < 50, "{}", pages.len());
+    }
+}

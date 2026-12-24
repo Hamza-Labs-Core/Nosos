@@ -49,9 +49,9 @@ or more.
 | What people do | Works today | Missing | Weight | Size | Checked |
 |---|---|---|---|---|---|
 | Bold, italic, underline, strikethrough | Buttons, with Ctrl+B, I and U | Other kinds of underline | Low | S | T `keyboard_and_shell` |
-| Font | Six fonts that come with the app | The fonts of the system, and typing a name | High | M | R |
-| Size | Fifteen sizes | Typing a size, larger and smaller with the keyboard | Medium | S | R |
-| Text colour | Five inks. The file's own colours are drawn, with those of its theme | More colours to pick from, and the theme's own | Medium | S | T `text_takes_the_fonts_and_colours_of_the_theme` (drawing); the rest R |
+| Font | Every font of the computer, with a search, a preview and the last ones on top; for all text, or for the Latin or the Arabic part. A missing font is named, and the file keeps its name | Fonts embedded in the file | Low | M | T `fonts`, `text_is_drawn_in_the_fonts_of_the_computer` |
+| Size | Any from 1 to 1638 pt, typed or from a list; larger and smaller by a point with the keyboard | Nothing | Medium | S | T `any_size_is_typed_and_the_keys_change_it_by_a_point` |
+| Text colour | The colours of the document's theme with their lighter and darker ones, common and last ones, and any other, mixed or typed. A colour of the theme keeps its name in the file | Nothing | Medium | S | T `a_colour_of_the_theme_keeps_its_name_in_the_file`, `any_colour_is_typed_and_is_among_the_last_ones_after_that` |
 | Highlight | Drawn, and kept by the engine | A button | Medium | S | R |
 | Superscript and subscript | Nothing | Both, with their shortcuts | Medium | M | R |
 | Clear formatting, copy formatting | Nothing | Both | Medium | S | R |
@@ -65,7 +65,7 @@ or more.
 | Align, justify | All four, following the direction of the paragraph. Arabic is justified by kashida | Shortcuts (Ctrl+L, E, R, J) | Medium | S | T `hit_test_format_and_navigate_across_pages_and_table_cells`, `justified_line_is_flush`, `kashida_report_golden_paragraph` |
 | Line spacing | Six steps | Exact values, space before and after | Medium | S | R |
 | Space between paragraphs | Drawn as in Word: the larger of the space after one and before the next, or both where the file asks for that, and none between paragraphs of one style that say so. In cells, headers and notes too | Changing it | Medium | S | T `paragraphs_stand_where_word_puts_them` (drawing); the rest R |
-| Height of Arabic lines | As with the font the file names, also when its letters are drawn in the bundled one | The letters of that font | Medium | M | T `arabic_lines_are_as_high_as_in_word` |
+| Height of Arabic lines | As with the font the file names, also when its letters are drawn in the bundled one because the computer has no such font | Nothing | Medium | M | T `arabic_lines_are_as_high_as_in_word` |
 | Indents | Drawn as the file has them | Any way to change them | High | S | T `indentation_applied` (drawing); the rest R |
 | Headings | Levels 1 to 6. Enter after a heading starts body text | The text does not take the look of a heading until the file is opened again | High | M | T `heading_enter_resets_heading_and_table_and_page_break_work`; the look R |
 | The file's own styles | Drawn | A list to pick from, changing a style, making one from the selection | High | L | T `inheritance_review_and_links` (drawing); the rest R |

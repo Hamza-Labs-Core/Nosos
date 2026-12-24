@@ -3,6 +3,7 @@
 //! [`use_installed_fonts`]. From then on text is drawn in the font its file
 //! names, when that font is here, and in one of the bundled fonts otherwise.
 use super::{variable_weight, Error, Font, SymbolFont};
+use rustybuzz::ttf_parser::{self, name_id, GlyphId};
 use rustybuzz::{Face, UnicodeBuffer};
 use std::{
     collections::HashMap,
@@ -12,7 +13,6 @@ use std::{
         LazyLock, Mutex, OnceLock, RwLock,
     },
 };
-use ttf_parser::{name_id, GlyphId};
 
 /// The first ID of these fonts. The ones below are the bundled fonts and those
 /// a host registers.

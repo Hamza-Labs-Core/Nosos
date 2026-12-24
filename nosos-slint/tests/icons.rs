@@ -108,6 +108,9 @@ const EDITOR_EN: &[&str] = &[
     "Bold",
     "Italic",
     "Underline",
+    "Text color",
+    "Common sizes",
+    "More colors",
     "Strikethrough",
     "Superscript",
     "Subscript",
@@ -139,6 +142,9 @@ const EDITOR_AR: &[&str] = &[
     "غامق",
     "مائل",
     "تسطير",
+    "لون النص",
+    "أحجام شائعة",
+    "ألوان أخرى",
     "يتوسطه خط",
     "مرتفع",
     "منخفض",
@@ -241,7 +247,11 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             assert_eq!(tip(&ui).as_deref(), Some(label));
         }
         // The choosers show their value, and their name as the tooltip.
-        let label = if rtl { "حجم الخط" } else { "Font size" };
+        let label = if rtl {
+            "نوع الخط"
+        } else {
+            "Font family"
+        };
         assert!(!words(ui.window(), label).is_empty(), "{label}");
         focus(ui.window(), label);
         assert_eq!(tip(&ui).as_deref(), Some(label));
@@ -262,7 +272,6 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
             false,
             [
                 "Font family",
-                "Font size",
                 "Paragraph style",
                 "Line spacing",
                 "Text position",
@@ -272,7 +281,6 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
             true,
             [
                 "نوع الخط",
-                "حجم الخط",
                 "نمط الفقرة",
                 "تباعد الأسطر",
                 "موضع النص من السطر",
