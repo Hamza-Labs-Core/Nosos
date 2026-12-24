@@ -45,41 +45,77 @@ impl EditSession {
     pub fn edit_cell<T>(
         &mut self,
         block: usize,
-        (row, col): (usize, usize),
+        at: (usize, usize),
         edit: impl FnOnce(&mut EditSession) -> Result<T>,
     ) -> Result<T> {
+        let (mut edit, mut out) = (Some(edit), None);
+        self.edit_cells(block, &[at], |cell| {
+            out = edit.take().map(|edit| edit(cell)).transpose()?;
+            Ok(())
+        })?;
+        out.ok_or("table cell out of bounds")
+    }
+
+    /// The same with many cells of a table, each by itself. All of it is one
+    /// step to undo.
+    pub fn edit_cells(
+        &mut self,
+        block: usize,
+        cells: &[(usize, usize)],
+        mut edit: impl FnMut(&mut EditSession) -> Result<()>,
+    ) -> Result<()> {
         self.ensure_editable()?;
-        let cell = match self.doc.blocks.get(block) {
-            Some(Block::Table(rows)) => rows.get(row).and_then(|r| r.get(col)),
-            _ => None,
+        let Some(Block::Table(rows)) = self.doc.blocks.get(block) else {
+            return Err("table cell out of bounds");
         };
-        let cell = cell.ok_or("table cell out of bounds")?;
         let list = |p: &Paragraph| p.format.list.clone();
-        let mut lists: Vec<_> = cell.paragraphs.iter().map(list).collect();
-        let mut inside = self.inside(&cell.paragraphs);
-        let out = edit(&mut inside)?;
-        if inside.revision == 0 {
-            return Ok(out);
-        }
-        let edited = inside.doc.blocks.into_iter().map(|block| match block {
-            Block::Paragraph(p) => Ok(*p),
-            _ => Err("select text without crossing a table"),
-        });
-        let edited = edited.collect::<Result<Vec<_>>>()?;
-        lists.extend(edited.iter().map(list));
-        lists.retain(|list| !list.is_empty());
         let bytes = |all: &[Paragraph]| all.iter().map(paragraph_text_bytes).sum::<usize>();
-        if self.text_bytes - bytes(&cell.paragraphs) + bytes(&edited) > MAX_DOC_BYTES {
-            return Err("document text exceeds size limit");
+        let mut lists = vec![];
+        // The lists and styles that the edit of a cell left.
+        let mut known = None;
+        let mut new = vec![];
+        let mut text_bytes = self.text_bytes;
+        for &(row, col) in cells {
+            let cell = rows.get(row).and_then(|r| r.get(col));
+            let cell = cell.ok_or("table cell out of bounds")?;
+            let mut inside = self.inside(&cell.paragraphs);
+            if let Some((lists, styles)) = &known {
+                (inside.doc.lists, inside.doc.styles) = (Clone::clone(lists), Clone::clone(styles));
+            }
+            edit(&mut inside)?;
+            if inside.revision == 0 {
+                continue;
+            }
+            let edited = inside.doc.blocks.into_iter().map(|block| match block {
+                Block::Paragraph(p) => Ok(*p),
+                _ => Err("select text without crossing a table"),
+            });
+            let edited = edited.collect::<Result<Vec<_>>>()?;
+            lists.extend(cell.paragraphs.iter().map(list));
+            lists.extend(edited.iter().map(list));
+            text_bytes = text_bytes - bytes(&cell.paragraphs) + bytes(&edited);
+            if text_bytes > MAX_DOC_BYTES {
+                return Err("document text exceeds size limit");
+            }
+            known = Some((inside.doc.lists, inside.doc.styles));
+            new.push((row, col, edited));
         }
+        let Some((known, styles)) = known else {
+            return Ok(());
+        };
+        lists.sort();
+        lists.dedup();
+        lists.retain(|list| !list.is_empty());
         let old_blocks = vec![self.doc.blocks[block].clone()];
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         self.break_typing_coalesce();
         let doc = self.doc_mut();
-        doc.lists = inside.doc.lists;
-        doc.styles = inside.doc.styles;
+        doc.lists = known;
+        doc.styles = styles;
         if let Some(Block::Table(rows)) = doc.blocks.get_mut(block) {
-            rows[row][col].paragraphs = edited
+            for (row, col, edited) in new {
+                rows[row][col].paragraphs = edited
+            }
         }
         // The numbers go on over the whole document.
         let markers = relabel_list_markers(doc, &lists, block..block + 1);
@@ -97,7 +133,7 @@ impl EditSession {
             },
             true,
         );
-        Ok(out)
+        Ok(())
     }
 
     /// Whether these two paragraphs of a cell, one after the other, can become

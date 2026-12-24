@@ -310,7 +310,7 @@ fn across_of(all: &[Option<f32>], of: Range<usize>, own: Option<f32>) -> Option<
 }
 
 /// Whether all rows stand in the same columns from the first to the last.
-fn even(rows: &Rows) -> bool {
+fn even(rows: &[Vec<Cell>]) -> bool {
     let all = columns(rows);
     let end = |c: &Cell| c.column + c.span.max(1);
     let full = |row: &Vec<Cell>| {
@@ -599,7 +599,7 @@ fn shift<T>(all: &mut [T], range: Range<usize>, to: usize) {
 
 /// Whether columns can change places: not where rows begin or end at different
 /// columns, as no row can have a hole.
-pub(crate) fn columns_move(rows: &Rows) -> bool {
+pub(crate) fn columns_move(rows: &[Vec<Cell>]) -> bool {
     even(rows)
 }
 

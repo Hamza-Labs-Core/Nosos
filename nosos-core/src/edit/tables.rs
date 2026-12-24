@@ -115,9 +115,7 @@ impl EditSession {
         range: Range<usize>,
         to: usize,
     ) -> Result<Range<usize>> {
-        let rows = self.rows_at(block)?;
-        let range = table::whole_rows(rows, range);
-        let to = place(to, &range, rows.len(), |r| table::whole_rows(rows, r));
+        let (range, to) = self.rows_go(block, range, to)?;
         if range.is_empty() || range.start <= to && to <= range.end {
             return Ok(range);
         }
@@ -132,18 +130,44 @@ impl EditSession {
         range: Range<usize>,
         to: usize,
     ) -> Result<Range<usize>> {
+        let (range, to) = self.columns_go(block, range, to)?;
+        if range.is_empty() || range.start <= to && to <= range.end {
+            return Ok(range);
+        }
+        self.change_table(block, |rows| table::move_columns(rows, range.clone(), to))?;
+        Ok(landed(range, to))
+    }
+
+    /// Which rows would move, and before which row, when these are to stand
+    /// before the row `to`.
+    pub fn rows_go(
+        &self,
+        block: usize,
+        range: Range<usize>,
+        to: usize,
+    ) -> Result<(Range<usize>, usize)> {
+        let rows = self.rows_at(block)?;
+        let range = table::whole_rows(rows, range);
+        let to = place(to, &range, rows.len(), |r| table::whole_rows(rows, r));
+        Ok((range, to))
+    }
+
+    /// The same with columns of the grid.
+    pub fn columns_go(
+        &self,
+        block: usize,
+        range: Range<usize>,
+        to: usize,
+    ) -> Result<(Range<usize>, usize)> {
         let rows = self.rows_at(block)?;
         let all = table::columns(rows);
         let range = table::whole_columns(rows, range);
         let to = place(to, &range, all, |r| table::whole_columns(rows, r));
-        if range.is_empty() || range.start <= to && to <= range.end {
-            return Ok(range);
-        }
-        if !table::columns_move(rows) {
+        let moves = !range.is_empty() && (to < range.start || range.end < to);
+        if moves && !table::columns_move(rows) {
             return Err(UNEVEN);
         }
-        self.change_table(block, |rows| table::move_columns(rows, range.clone(), to))?;
-        Ok(landed(range, to))
+        Ok((range, to))
     }
 
     /// Take the text out of cells, by their row and their place in it. Each
