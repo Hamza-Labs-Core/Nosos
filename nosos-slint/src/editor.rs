@@ -176,8 +176,8 @@ struct Cursor {
     left_down: Option<bool>,
     // How far from the left of the page the up and down arrows go on.
     across: Option<f32>,
-    // The range that a press which deletes by words selected, to delete it
-    // with the next one.
+    // The range that Backspace or Delete selected, to delete it with the next
+    // press.
     whole: Option<DocRange>,
 }
 
@@ -2888,20 +2888,21 @@ impl EditorController {
             }
         }
         let taken = if by_word {
-            match self.word_to_delete(back)? {
-                Some(Taken::Whole(range)) => {
-                    self.choose_whole(range);
-                    return Ok(());
-                }
-                Some(Taken::Text(range)) => Some(range),
-                None => None,
-            }
+            self.word_to_delete(back)?
         } else {
-            self.letter_to_delete(back)?
+            let letter = self.letter_to_delete(back)?;
+            letter.map(|letter| self.letter_taken(letter)).transpose()?
         };
-        if let Some(taken) = taken {
-            let [start, end] = [taken.start, taken.end].map(|at| DocPos::new(pos.block, at));
-            return self.take_out(DocRange::new(start, end), back, by_word);
+        match taken {
+            Some(Taken::Whole(range)) => {
+                self.choose_whole(range);
+                return Ok(());
+            }
+            Some(Taken::Text(range)) => {
+                let [start, end] = [range.start, range.end].map(|at| DocPos::new(pos.block, at));
+                return self.take_out(DocRange::new(start, end), back, by_word);
+            }
+            None => {}
         }
         if self.cursor.cell.is_none() {
             let block = pos.block + usize::from(!back);
@@ -3539,7 +3540,14 @@ impl EditorController {
                 self.cursor = Cursor::at(next);
                 self.typing = look;
             }
-            "backspace" | "delete" => self.erase(cmd == "backspace", arg == "word")?,
+            "backspace" | "delete" => {
+                // What a press selected goes with the next one, not while the
+                // key is held.
+                let is_held = arg.ends_with("held");
+                if !is_held || self.cursor.whole != Some(range) {
+                    self.erase(cmd == "backspace", arg.starts_with("word"))?
+                }
+            }
             "table" => {
                 let block = self.edit.insert_table(pos.block, 2, 2)?;
                 // There is always a place to go on after it, as in Word.
