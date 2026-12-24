@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-// The space around the lines of a paragraph, and how pages divide it.
+// The space around the lines of a paragraph, its indents, and how pages
+// divide it.
 import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
 import { Label, Length, Choice } from "pages.slint";
 
-// The paragraph settings as they are typed, in points.
+// The paragraph settings as they are typed: the indents in centimeters, the
+// rest in points.
 export struct ParagraphForm {
     // 0 a number of lines, 1 at least and 2 exactly so many points, or -1
     // where the selected paragraphs differ.
@@ -11,6 +13,10 @@ export struct ParagraphForm {
     line: string,
     // Empty where the selected paragraphs differ.
     before: string, after: string,
+    start: string, end: string,
+    // 0 none, 1 the first line further in and 2 the other lines, or -1 where
+    // the selected paragraphs differ, and how far.
+    special: int, by: string,
     // 0 off, 1 on, 2 where the selected paragraphs differ.
     next: int, together: int, page: int, alone: int,
     // The text is on the pages of the document, not in a cell or a header.
@@ -69,16 +75,20 @@ export component ParagraphDialog inherits Rectangle {
     in-out property <ParagraphForm> form;
     in property <string> notice;
     callback rule(int);
+    callback special-indent(int);
     callback save();
     callback cancel();
     private property <bool> ar: Tokens.rtl;
     private property <string> points: root.ar ? "نقطة" : "pt";
     private property <string> points-name: root.ar ? "بالنقاط" : "in points";
+    // The dialog has two columns.
+    private property <length> half: 280px;
+    private property <length> second: root.width - 18px - root.half;
     public function start() { line.start(); }
     pure function place(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
     }
-    width: 520px; height: 426px;
+    width: 620px; height: 438px;
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
     accessible-role: groupbox; accessible-label: title.text;
     TouchArea {}
@@ -111,39 +121,64 @@ export component ParagraphDialog inherits Rectangle {
             clicked => { root.rule(i); line.start(); }
         }
         Rectangle { x: 18px; y: 134px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
-        Label { x: 18px; y: 144px; width: parent.width - 36px; height: 18px; text: root.ar ? "المسافة" : "Space"; font-weight: 600; }
+        Label { x: root.place(18px, self.width); y: 144px; width: root.half; height: 18px; text: root.ar ? "المسافة البادئة" : "Indents"; font-weight: 600; }
         Length {
-            x: root.place(18px, self.width); y: 166px; label: root.ar ? "قبل الفقرة" : "Before";
+            x: root.place(18px, self.width); y: 166px; label: root.ar ? "من البداية" : "At the start";
+            enabled: root.open; value <=> root.form.start;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(142px, self.width); y: 166px; label: root.ar ? "من النهاية" : "At the end";
+            enabled: root.open; value <=> root.form.end;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        by := Length {
+            x: root.place(18px, self.width); y: 230px;
+            label: root.form.special == 2 ? (root.ar ? "مقدار التعليق" : "Hanging by") : (root.ar ? "السطر الأول" : "First line by");
+            enabled: root.open && root.form.special != 0; value <=> root.form.by;
+            edited => { if root.form.special < 0 { root.form.special = 1; } }
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        for i in 3: Choice {
+            x: root.place(142px + i * 122px, self.width); y: 251px; width: 114px;
+            label: root.ar ? ["بلا","السطر الأول","معلقة"][i] : ["None","First line","Hanging"][i];
+            enabled: root.open; chosen: root.form.special == i;
+            // The size is what is typed next.
+            clicked => { root.special-indent(i); if i > 0 { by.start(); } }
+        }
+        Label { x: root.place(root.second, self.width); y: 144px; width: root.half; height: 18px; text: root.ar ? "المسافة" : "Space"; font-weight: 600; }
+        Length {
+            x: root.place(root.second, self.width); y: 166px; label: root.ar ? "قبل الفقرة" : "Before";
             unit: root.points; unit-name: root.points-name;
             enabled: root.open; value <=> root.form.before;
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
         Length {
-            x: root.place(142px, self.width); y: 166px; label: root.ar ? "بعد الفقرة" : "After";
+            x: root.place(root.second + 124px, self.width); y: 166px; label: root.ar ? "بعد الفقرة" : "After";
             unit: root.points; unit-name: root.points-name;
             enabled: root.open; value <=> root.form.after;
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
-        Rectangle { x: 18px; y: 230px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
-        Label { x: 18px; y: 240px; width: parent.width - 36px; height: 18px; text: root.ar ? "عند نهاية الصفحة" : "At the end of a page"; font-weight: 600; }
+        Rectangle { x: 18px; y: 296px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
+        Label { x: 18px; y: 306px; width: parent.width - 36px; height: 18px; text: root.ar ? "عند نهاية الصفحة" : "At the end of a page"; font-weight: 600; }
         Check {
-            x: 18px; y: 262px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            x: root.place(18px, self.width); y: 328px; width: root.half; enabled: root.open && root.form.paged;
             label: root.ar ? "إبقاء الفقرة مع التالية" : "Keep with the next paragraph"; value <=> root.form.next;
         }
         Check {
-            x: 18px; y: 290px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            x: root.place(root.second, self.width); y: 328px; width: root.half; enabled: root.open && root.form.paged;
             label: root.ar ? "إبقاء أسطرها معًا" : "Keep its lines together"; value <=> root.form.together;
         }
         Check {
-            x: 18px; y: 318px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            x: root.place(18px, self.width); y: 356px; width: root.half; enabled: root.open && root.form.paged;
             label: root.ar ? "عدم ترك سطر وحيد في صفحة" : "Leave no single line alone on a page"; value <=> root.form.alone;
         }
         Check {
-            x: 18px; y: 346px; width: parent.width - 36px; enabled: root.open && root.form.paged;
+            x: root.place(root.second, self.width); y: 356px; width: root.half; enabled: root.open && root.form.paged;
             label: root.ar ? "بدء الفقرة في صفحة جديدة" : "Start on a new page"; value <=> root.form.page;
         }
         Text {
-            x: root.place(18px, self.width); y: parent.height - 52px; width: 290px; height: 40px; text: root.notice;
+            x: root.place(18px, self.width); y: parent.height - 52px; width: 390px; height: 40px; text: root.notice;
             color: Tokens.info-ink; font-size: 12px; wrap: word-wrap; overflow: elide;
             horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
         }

@@ -562,6 +562,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب المسافة بالنقاط، من 0 إلى 1000، مثل 6.",
             "Type the space in points, from 0 to 1000, such as 6.",
         ),
+        paragraphs::BAD_INDENT => (
+            "اكتب المسافة البادئة بالسنتيمتر، حتى 55.88، مثل 1.27.",
+            "Type the indent in centimeters, up to 55.88, such as 1.27.",
+        ),
         paragraphs::BAD_LINES => (
             "اكتب عدد الأسطر من 0.1 إلى 10، مثل 1.5.",
             "Type a number of lines from 0.1 to 10, such as 1.5.",
@@ -3628,7 +3632,7 @@ impl EditorController {
                 self.follow(ui, link.to_string())?;
             }
             "link-edit" => self.edit_link(ui)?,
-            "paragraph" | "paragraph-rule" | "paragraph-save" => {
+            "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
             }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,

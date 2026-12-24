@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 /// The most space above or below a paragraph, and the highest line, in points.
 pub const MAX_SPACE: f32 = 1000.;
+/// The largest indent, in points: 22 inches, as in Word.
+pub const MAX_INDENT: f32 = 1584.;
 /// The least and the most lines that one line can take the room of.
 pub const LINES: [f32; 2] = [0.1, 10.];
 
@@ -48,6 +50,47 @@ pub(super) fn set_space(f: &mut Format, side: usize, points: f32) {
     if points.is_finite() {
         f.spacing[side] = Some(points.clamp(0., MAX_SPACE));
         f.auto_spacing[side] = false
+    }
+}
+
+/// How far a paragraph stands in from the margins, in points, or what of it to
+/// change. The start is on the right in text that runs from right to left.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Indents {
+    /// The lines, or in a paragraph with a hanging indent the first one, where
+    /// a list has its number.
+    pub start: Option<f32>,
+    pub end: Option<f32>,
+    /// How much further in the first line starts, or, below zero, how much
+    /// further in the others do.
+    pub first: Option<f32>,
+}
+
+impl Indents {
+    pub fn of(f: &Format) -> Self {
+        let [left, right, first] = f.indent;
+        Self {
+            start: Some(left + first.min(0.)),
+            end: Some(right),
+            first: Some(first),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+    pub(super) fn apply_to(&self, f: &mut Format) {
+        let fits = |v: f32| v.clamp(-MAX_INDENT, MAX_INDENT);
+        let new = |v: Option<f32>| v.filter(|v| v.is_finite()).map(fits);
+        let [left, _, old] = f.indent;
+        if let Some(end) = new(self.end) {
+            f.indent[1] = end
+        }
+        let first = new(self.first).unwrap_or(old);
+        if new(self.start).is_some() || first != old {
+            let start = new(self.start).unwrap_or(left + old.min(0.));
+            f.indent[0] = fits(start - first.min(0.));
+            f.indent[2] = first
+        }
     }
 }
 

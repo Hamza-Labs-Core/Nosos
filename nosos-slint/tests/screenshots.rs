@@ -801,6 +801,7 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
         let mut form = ui.get_paragraph_form();
         (form.before, form.after) = ("12".into(), "6".into());
         (form.next, form.together) = (1, 2);
+        (form.special, form.by) = (1, "1.27".into());
         ui.set_paragraph_form(form);
         for (theme, dark) in [("dark", true), ("light", false)] {
             if ui.get_dark() != dark {

@@ -20,7 +20,7 @@ mod replace;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
 pub use pages::{digits, paragraphs, PageSetup, StoryAt, EVEN, EVERY, FIRST, NO_ROOM};
-pub use paragraphs::{Pitch, LINES, MAX_SPACE};
+pub use paragraphs::{Indents, Pitch, LINES, MAX_INDENT, MAX_SPACE};
 pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
@@ -216,6 +216,9 @@ pub struct ParaFormatPatch {
     pub keep: Option<bool>,
     pub page_break: Option<bool>,
     pub indent: Option<[f32; 3]>,
+    /// The indents one by one. Each leaves the others as they are, unlike
+    /// `indent`.
+    pub indents: Indents,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -238,6 +241,7 @@ impl ParaFormatPatch {
             && self.keep.is_none()
             && self.page_break.is_none()
             && self.indent.is_none()
+            && self.indents.is_empty()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
@@ -282,6 +286,7 @@ impl ParaFormatPatch {
                 ];
             }
         }
+        self.indents.apply_to(f);
         if let Some(sp) = self.spacing {
             let old = f.spacing;
             for (i, val) in sp.iter().enumerate() {
