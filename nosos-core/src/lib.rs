@@ -5,6 +5,8 @@ pub mod edit;
 mod error;
 mod layout;
 mod mark;
+#[cfg(not(target_arch = "wasm32"))]
+mod new_name;
 mod numbering;
 mod package;
 mod parse;

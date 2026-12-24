@@ -12,13 +12,18 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  # Rust for every job. Raise it on purpose, together with the
+  # fixes the new version needs.
+  STABLE_RUST: "1.100.1"
 jobs:
   wasm32-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -41,7 +46,7 @@ jobs:
       # The same check as in the release, with the Kit of release.yml.
       - name: Every library in the app has its license text
         if: ${{ !cancelled() }}
-        uses: Hamza-Labs-Core/Maktab-Kit/.github/actions/library-notices@v0.9.35
+        uses: Hamza-Labs-Core/Maktab-Kit/.github/actions/library-notices@v0.9.37
         with:
           package: nosos
           title: Nosos
@@ -58,8 +63,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-dejavu-core
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy, rustfmt
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
@@ -72,6 +78,21 @@ jobs:
       - name: Check saved Word files with the Open XML SDK
         if: runner.os == 'Linux'
         run: dotnet run --project packaging/validate -- "$RUNNER_TEMP/packages"
+      # USB sticks have exFAT or FAT32, which know no hard links and more.
+      - name: Make a drive with exFAT and one with FAT32
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/usb-sticks.sh
+      - name: Save and export on exFAT
+        if: ${{ !cancelled() && env.STICK_EXFAT }}
+        env:
+          STICK_DIR: ${{ env.STICK_EXFAT }}
+        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
+      - name: Save and export on FAT32
+        if: ${{ !cancelled() && env.STICK_FAT32 }}
+        env:
+          STICK_DIR: ${{ env.STICK_FAT32 }}
+        run: cargo test --release --locked -j 4 -p nosos-slint --test usb_stick
       # Text, fonts and links as programs that share no code with ours read them.
       - name: Read the PDFs with Poppler and PDFium
         if: runner.os == 'Linux'
