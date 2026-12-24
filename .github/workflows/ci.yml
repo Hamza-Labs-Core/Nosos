@@ -12,13 +12,18 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  # Rust for every job. Raise it on purpose, together with the
+  # fixes the new version needs.
+  STABLE_RUST: "1.100.1"
 jobs:
   wasm32-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy
       - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -58,8 +63,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-dejavu-core
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.STABLE_RUST }}
           components: clippy, rustfmt
       - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
