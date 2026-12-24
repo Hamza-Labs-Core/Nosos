@@ -302,7 +302,13 @@ fn saving_keeps_the_spacing_and_lines_of_the_file() {
     assert_eq!(p.format.auto_spacing, [false, true]);
     let saved = body(&write_docx(session.document()).unwrap());
     assert!(saved.contains(r#"w:before="600""#), "{saved}");
-    assert_eq!(saved.matches("beforeAutospacing").count(), 1, "{saved}");
+    assert_eq!(
+        saved.matches(r#"beforeAutospacing="1""#).count(),
+        1,
+        "{saved}"
+    );
+    // The style may ask for it, so the paragraph says no.
+    assert!(saved.contains(r#"w:beforeAutospacing="0""#), "{saved}");
     assert_eq!(saved.matches("afterAutospacing").count(), 2, "{saved}");
 }
 
