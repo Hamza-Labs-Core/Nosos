@@ -228,6 +228,9 @@ pub struct EditorController {
     mark: Mark,
     /// Restored work that was not saved yet. Its file may have lost the mark.
     restored: bool,
+    /// It was saved since it was opened or restored. Then its file knows better
+    /// than `mark` what a copy of later changes gets.
+    in_file: bool,
     /// The user does not want the changes: the end of the window keeps no copy.
     let_go: bool,
     /// The window closes once the document is saved.
@@ -810,6 +813,7 @@ impl EditorController {
             source,
             mark,
             restored: false,
+            in_file: false,
             let_go: false,
             saved: None,
             layout,
@@ -1137,6 +1141,7 @@ impl EditorController {
             return false;
         }
         let dirty = self.dirty();
+        let mark = self.mark_of_work();
         let (whole, part) = self.whole();
         let Some(mut recovery) = self.recovery.take() else {
             return false;
@@ -1150,7 +1155,7 @@ impl EditorController {
                 self.warned = false;
             }
             let edit = whole.as_ref().unwrap_or_else(|| self.body());
-            recovery.copy_with(edit, part, place.as_deref(), self.stamp, &self.mark);
+            recovery.copy_with(edit, part, place.as_deref(), self.stamp, &mark);
         } else {
             recovery.clear();
         }
@@ -1189,7 +1194,10 @@ impl EditorController {
             return false;
         };
         let rest = || left.saturating_sub(start.elapsed());
-        if !held.dirty() {
+        // What the user let go is not kept, as at the end of the window. After an
+        // update that was called off, the window is still there and so is the work.
+        let is_let_go = held.let_go && !ui.window().is_visible();
+        if is_let_go || !held.dirty() {
             return held.keep_waiting(rest()).is_ok() && composed;
         }
         // One try now, and the time that the copy leaves after it.
@@ -1201,9 +1209,15 @@ impl EditorController {
         kept && words.is_ok() && composed
     }
 
+    fn mark_of_work(&self) -> Mark {
+        let file = self.place().filter(|_| self.in_file);
+        file.map_or_else(|| self.mark.clone(), |file| self.mark.now(file))
+    }
+
     /// Write a copy of the document as it is now. Whether all of it is there.
     fn copy_now(&mut self, left: Duration) -> bool {
         let place = self.place().map(Path::to_owned);
+        let mark = self.mark_of_work();
         let (whole, part) = self.whole();
         // A header that does not go into the document is not in the copy.
         let complete = whole.is_some() || part == 0;
@@ -1211,7 +1225,7 @@ impl EditorController {
             return false;
         };
         let edit = whole.as_ref().unwrap_or_else(|| self.body());
-        let kept = recovery.copy_now(edit, part, place.as_deref(), self.stamp, &self.mark, left);
+        let kept = recovery.copy_now(edit, part, place.as_deref(), self.stamp, &mark, left);
         self.recovery = Some(recovery);
         kept && complete
     }
@@ -1268,6 +1282,7 @@ impl EditorController {
         self.source = found.path.clone();
         self.mark = found.mark();
         self.restored = true;
+        self.in_file = false;
         self.protection = self
             .source
             .as_deref()
@@ -3582,6 +3597,7 @@ impl EditorController {
     /// on Linux takes the display away: unsaved work gets its last copy then.
     pub fn closed(&mut self) {
         self.timer = None;
+        let start = std::time::Instant::now();
         let updating = self.update_installing.load(Ordering::SeqCst);
         if self.dirty() && !self.let_go && !updating && !self.copy_now(LAST_COPY) {
             tracing::warn!("the window ended without a copy of the last changes");
@@ -3591,7 +3607,8 @@ impl EditorController {
             updater.shutdown();
         }
         if let Some(recovery) = &mut self.recovery {
-            recovery.finish()
+            // One that is stuck has had its time.
+            recovery.finish_in(LAST_COPY.saturating_sub(start.elapsed()))
         }
     }
 
@@ -3658,6 +3675,7 @@ impl EditorController {
     fn in_place(&mut self, bytes: &[u8]) {
         self.stamp = Some(FileStamp::of(bytes));
         self.restored = false;
+        self.in_file = true;
         self.unsigned(bytes);
         self.settled();
     }
@@ -4550,6 +4568,10 @@ mod tests {
             editor.edit.mark_unsaved();
             editor.save_in_place(&ui).unwrap();
             assert!(!marked(&path));
+            // And after the next crash too.
+            editor.edit.mark_unsaved();
+            assert!(editor.copy_now(Duration::from_secs(60)));
+            assert_eq!(editor.mark_of_work(), Mark::default());
         }
         fs::remove_dir_all(folder).unwrap();
     }

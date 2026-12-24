@@ -318,10 +318,15 @@ impl Recovery {
     /// The window is closed: a copy being written ends first, and one of
     /// work that was saved or discarded does not stay to be offered.
     pub fn finish(&mut self) {
+        self.finish_in(LAST_COPY)
+    }
+
+    /// The same, with no more than `limit` for the wait.
+    pub fn finish_in(&mut self, limit: std::time::Duration) {
         if std::mem::replace(&mut self.finished, true) {
             return;
         }
-        self.settle(LAST_COPY);
+        self.settle(limit);
         if self.cleared {
             self.place.remove()
         }

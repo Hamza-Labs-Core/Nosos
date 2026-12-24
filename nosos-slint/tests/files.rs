@@ -425,6 +425,10 @@ fn a_window_that_ends_by_itself_leaves_a_last_copy() {
     ui.invoke_focus_editor();
     key(&ui, "A");
     act(&ui, "discard", "");
+    // A shutdown can come before the app has ended.
+    let long = Duration::from_secs(60);
+    assert!(EditorController::keep_now(&editor, &ui, long));
+    assert_eq!(copies(&folder), 0);
     editor.borrow_mut().closed();
     assert_eq!(copies(&folder), 0);
     drop((ui, editor));
