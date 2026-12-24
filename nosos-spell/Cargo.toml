@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos-spell"
-version="0.1.45"
+version="0.1.46"
 edition="2021"
 rust-version="1.95"
 

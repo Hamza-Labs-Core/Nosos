@@ -1028,6 +1028,7 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         // An object is replaced whole. A caret inside one moves past it.
         start = self.clear_of_objects(start, raw_start == raw_end);
+        let [start, end] = [start, end].map(|pos| self.after_mark(pos));
         // Inside a form field, lines become line breaks, or spaces where the
         // field holds one line: a paragraph break cannot be written there.
         let mut in_field = false;
@@ -1434,6 +1435,10 @@ impl EditSession {
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
 
+        let mut lists = Vec::new();
+        if removed_blocks > 0 {
+            lists = lists_of(&self.doc.blocks[start.block..=end.block])
+        }
         let new_len = replacement_blocks.len();
         let old_text_bytes = self.text_bytes;
         let old_word_count = self.word_count;
@@ -1464,12 +1469,13 @@ impl EditSession {
             .saturating_add(new_range_words);
         self.last_typing_pos = None;
         let mut markers = Vec::new();
-        if let Some(list) = listed {
+        let added = listed.is_some();
+        lists.extend(listed);
+        if !lists.is_empty() {
             let new = start.block..start.block + new_len;
-            markers = relabel_list_markers(self.doc_mut(), &[list], new);
-            if let Some(Block::Paragraph(para)) = self.doc.blocks.get(pos.block) {
-                pos.offset += marker_len(para)
-            }
+            let before = if added { 0 } else { self.mark_at(pos.block) };
+            markers = relabel_list_markers(self.doc_mut(), &lists, new);
+            pos.offset = pos.offset - before + self.mark_at(pos.block);
             self.text_bytes = document_text_bytes(&self.doc);
             self.word_count = document_word_count(&self.doc);
         }
@@ -1533,6 +1539,7 @@ impl EditSession {
         }
         let start = self.clear_of_objects(self.clamp_pos(raw_start)?, false);
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
+        let [mut start, end] = [start, end].map(|pos| self.after_mark(pos));
         if start == end {
             return Ok(start);
         }
@@ -1671,6 +1678,17 @@ impl EditSession {
             .word_count
             .saturating_sub(old_range_words)
             .saturating_add(new_words);
+        // The items after the ones that went count on from here.
+        let mut markers = Vec::new();
+        let lists = lists_of(&old_blocks);
+        if !lists.is_empty() {
+            let before = self.mark_at(start.block);
+            let new = start.block..start.block + 1;
+            markers = relabel_list_markers(self.doc_mut(), &lists, new);
+            start.offset = start.offset - before + self.mark_at(start.block);
+            self.text_bytes = document_text_bytes(&self.doc);
+            self.word_count = document_word_count(&self.doc);
+        }
         self.record_change(
             UndoPayload::Blocks {
                 start: start.block,
@@ -1679,11 +1697,25 @@ impl EditSession {
                 old_sections,
                 old_text_bytes,
                 old_word_count,
-                markers: Vec::new(),
+                markers,
             },
             true,
         );
         Ok(start)
+    }
+
+    /// How long the number or bullet at the start of a paragraph is.
+    fn mark_at(&self, block: usize) -> usize {
+        match self.doc.blocks.get(block) {
+            Some(Block::Paragraph(p)) => marker_len(p),
+            _ => 0,
+        }
+    }
+
+    /// The same place, or the start of the text where it is in the number of a
+    /// list: that belongs to the paragraph and not to its text.
+    fn after_mark(&self, pos: DocPos) -> DocPos {
+        DocPos::new(pos.block, pos.offset.max(self.mark_at(pos.block)))
     }
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
@@ -3229,6 +3261,28 @@ fn marker_len(para: &Paragraph) -> usize {
         .take_while(|r| r.format.generated_marker)
         .map(|r| r.text.len())
         .sum()
+}
+
+/// The lists that these blocks have items of.
+fn lists_of(blocks: &[Block]) -> Vec<Arc<str>> {
+    let mut lists: Vec<Arc<str>> = Vec::new();
+    let mut add = |p: &Paragraph| {
+        let list = &p.format.list;
+        if !matches!(&**list, "" | "0") && !lists.contains(list) {
+            lists.push(list.clone())
+        }
+    };
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => add(p),
+            Block::Table(rows) => {
+                let cells = rows.iter().flatten();
+                cells.flat_map(|c| &c.paragraphs).for_each(&mut add)
+            }
+            Block::Break => {}
+        }
+    }
+    lists
 }
 
 /// Label the list markers the reader drew for `lists` again, in document order,
