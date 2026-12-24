@@ -3,6 +3,11 @@
 // window. `console` keeps the command line and the errors working.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 use maktab_kit::{console, update::reopen};
+#[cfg(test)]
+use maktab_kit::{
+    settings,
+    shared::{Choices, Language, Theme},
+};
 use nosos_slint::{
     desktop,
     nosos_core::{
@@ -41,44 +46,6 @@ fn arabic(tag: &str) -> Option<bool> {
         "ar" => Some(true),
         _ => Some(false),
     }
-}
-/// The language of the user's desktop, where the system says.
-#[cfg(windows)]
-fn desktop() -> Option<bool> {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn GetUserDefaultUILanguage() -> u16;
-    }
-    // SAFETY: the function takes no arguments and only reads a setting.
-    let id = unsafe { GetUserDefaultUILanguage() };
-    // The primary language is the low ten bits. Arabic is 1.
-    Some(id & 0x3ff == 1)
-}
-#[cfg(not(windows))]
-fn desktop() -> Option<bool> {
-    None
-}
-/// The language of the interface, from the first of these that says:
-///
-/// 1. `--lang`, when it names a language.
-/// 2. The locale of messages. As POSIX has it, that is the first of
-///    `LC_ALL`, `LC_MESSAGES` and `LANG` that is set and not empty, and that
-///    one alone: `LC_ALL=C` is not overruled by `LANG=ar`. The neutral
-///    locales `C` and `POSIX` ask for no language and give English.
-/// 3. The language of the desktop, where the system tells (Windows).
-/// 4. English.
-fn choose(flag: Option<&str>, locale: [Option<&str>; 3], desktop: Option<bool>) -> bool {
-    if let Some(choice) = flag.and_then(arabic) {
-        return choice;
-    }
-    match locale.into_iter().flatten().find(|value| !value.is_empty()) {
-        Some(tag) => arabic(tag).unwrap_or(false),
-        None => desktop.unwrap_or(false),
-    }
-}
-fn interface_is_arabic(flag: Option<&str>) -> bool {
-    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).ok());
-    choose(flag, [0, 1, 2].map(|i| locale[i].as_deref()), desktop())
 }
 /// The window has no system frame: the Maktab title bar of the kit moves,
 /// resizes and snaps it through the system. Only the shadow is the app's.
@@ -416,9 +383,6 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // A start that asks for nothing brings back what an update closed.
     let (closed, lost) = reopen::plain_start(&args, nosos_slint::update::default_update_config);
     let (mut start, language) = start(args)?;
-    if let Some((path, view)) = closed {
-        start = Start::Again(path, view);
-    }
     // Tracked changes made here are recorded under the name the user chose,
     // and under Word's "Author" until they choose one: the name they log in
     // with is never written into their files without being asked.
@@ -428,9 +392,18 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
         nosos_slint::move_page_view(folder);
     }
     let recovery = nosos_slint::recovery_folder();
-    let rtl = interface_is_arabic(language.as_deref());
+    // Language, theme and page are one choice for all Maktab apps. `--lang`
+    // counts for this run only.
+    let rtl = nosos_slint::start_settings(
+        language.as_deref().and_then(arabic),
+        closed.as_ref().map(|(_, view)| view.as_str()),
+    );
+    if let Some((path, view)) = closed {
+        start = Start::Again(path, view);
+    }
     let Opened { window, controller } =
         open(start, rtl, recovery.as_deref(), data.as_deref(), lost)?;
+    window.set_app_menu(cfg!(target_os = "macos"));
     frame::shadow(&window);
     drop::accept(&window);
     window.invoke_focus_editor();
@@ -470,12 +443,27 @@ fn every_start_opens_the_editor() {
     assert!(start(os(&["a.docx", "b.docx"])).is_err());
 }
 
+/// Settings in memory, in English and light: never those of the person at this
+/// computer.
+#[cfg(test)]
+fn settings_of_this_test() {
+    settings::start_in(
+        None,
+        Choices {
+            language: Some(Language::English),
+            theme: Some(Theme::Light),
+            ..Choices::default()
+        },
+    );
+}
+
 /// Starts the app the way the shortcut and an opened file do, up to the
 /// window, and closes it.
 #[test]
 fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     use slint::platform::WindowEvent;
     i_slint_backend_testing::init_no_event_loop();
+    settings_of_this_test();
     let dir = std::env::temp_dir().join(format!("nosos-start-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let recovery = dir.join("recovery");
@@ -532,7 +520,7 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     // again, it keeps its direction whatever the interface is.
     for (flag, rtl) in [("--lang=ar", true), ("--lang=en", false)] {
         let (asked, language) = start(vec![flag.into()]).unwrap();
-        let interface = interface_is_arabic(language.as_deref());
+        let interface = nosos_slint::start_settings(language.as_deref().and_then(arabic), None);
         assert_eq!(interface, rtl);
         let app = open(asked, interface, Some(&recovery), Some(&data), false).unwrap();
         app.window.show().unwrap();
@@ -551,6 +539,10 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
         assert!(!app.window.get_state().dirty);
         close(app);
         for interface in [true, false] {
+            assert_eq!(
+                nosos_slint::start_settings(Some(interface), None),
+                interface
+            );
             let start = Start::Edit(Some(saved.clone()));
             let app = open(start, interface, Some(&recovery), Some(&data), false).unwrap();
             app.window.show().unwrap();
@@ -579,21 +571,19 @@ fn the_shortcut_and_an_opened_file_show_the_editor_and_leave_no_trace() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// New starts the app the way the shortcut does, in the language of the window
-/// it came from, and never brings back what an update closed.
+/// New starts the app the way the shortcut does, but never brings back what an
+/// update closed.
 #[test]
-fn new_starts_a_blank_document_in_the_same_language() {
-    for (arabic, tag) in [(true, "ar"), (false, "en")] {
-        let args = desktop::arguments(None, arabic);
-        let (closed, lost) = reopen::plain_start(&args, || panic!("not a plain start"));
-        assert!(closed.is_none() && !lost);
-        assert_eq!(start(args), Ok((Start::Edit(None), Some(tag.into()))));
-        let path = PathBuf::from("a b.docx");
-        assert_eq!(
-            start(desktop::arguments(Some(&path), arabic)),
-            Ok((Start::Edit(Some(path)), Some(tag.into())))
-        );
-    }
+fn new_starts_a_blank_document_and_brings_nothing_back() {
+    let args = desktop::arguments(None);
+    let (closed, lost) = reopen::plain_start(&args, || panic!("not a plain start"));
+    assert!(closed.is_none() && !lost);
+    assert_eq!(start(args), Ok((Start::Edit(None), None)));
+    let path = PathBuf::from("a b.docx");
+    assert_eq!(
+        start(desktop::arguments(Some(&path))),
+        Ok((Start::Edit(Some(path)), None))
+    );
 }
 
 #[test]
@@ -606,6 +596,7 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     use slint::Model;
     use std::time::Duration;
     i_slint_backend_testing::init_no_event_loop();
+    settings_of_this_test();
     let dir = std::env::temp_dir().join(format!("nosos-recent-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let (data, documents) = (dir.join("data"), dir.join("مستندات"));
@@ -699,15 +690,19 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     assert!(names(&first).is_empty());
     assert!(Store::at(&data).read().files.is_empty());
 
-    // So is the choice of the page, for the next window.
-    third.window.set_dark(true);
+    // The page chosen in one window is that of the others and of the next.
+    // It is a choice for all Maktab apps, so it is not in this folder.
+    settings::change(Choices {
+        theme: Some(Theme::Dark),
+        ..Choices::default()
+    });
     let view = third.window.global::<PageView>();
     assert!(view.get_active() > 0);
     view.invoke_choose(0);
     assert_eq!(view.get_active(), 0);
-    assert!(data.join("page-view").is_file());
+    assert_eq!(second.window.global::<PageView>().get_active(), 0);
+    assert!(!data.join("page-view").exists());
     let next = show(Start::Edit(None));
-    next.window.set_dark(true);
     assert_eq!(next.window.global::<PageView>().get_active(), 0);
     drop(next);
     drop((first, second, third));
@@ -725,46 +720,6 @@ fn language_tags() {
     assert_eq!(arabic("C.UTF-8"), None);
     assert_eq!(arabic("POSIX"), None);
     assert_eq!(arabic(""), None);
-}
-
-#[test]
-fn language_precedence() {
-    const NONE: [Option<&str>; 3] = [None; 3];
-    // The command line wins, unless it names no language.
-    assert!(choose(
-        Some("ar"),
-        [Some("en_US.UTF-8"), None, None],
-        Some(false)
-    ));
-    assert!(!choose(
-        Some("en"),
-        [Some("ar_EG"), None, Some("ar")],
-        Some(true)
-    ));
-    assert!(choose(Some("C"), [None, None, Some("ar_SA.UTF-8")], None));
-    // The first locale variable that is set decides alone.
-    assert!(!choose(None, [Some("C"), None, Some("ar")], None));
-    assert!(!choose(
-        None,
-        [Some("C"), Some("ar"), Some("ar")],
-        Some(true)
-    ));
-    assert!(!choose(None, [Some("en_GB"), Some("ar"), Some("ar")], None));
-    assert!(choose(
-        None,
-        [Some("ar_EG.UTF-8"), Some("en"), Some("en")],
-        None
-    ));
-    assert!(choose(None, [None, Some("ar_SA"), Some("en_US")], None));
-    assert!(!choose(None, [None, Some("POSIX"), Some("ar")], None));
-    assert!(choose(None, [None, None, Some("ar")], Some(false)));
-    // A variable set to nothing is not set.
-    assert!(choose(None, [Some(""), Some(""), Some("ar")], None));
-    assert!(!choose(None, [Some(""), None, Some("C.UTF-8")], Some(true)));
-    // With no locale the desktop decides, and without one it is English.
-    assert!(choose(None, NONE, Some(true)));
-    assert!(!choose(None, NONE, Some(false)));
-    assert!(!choose(None, NONE, None));
 }
 
 #[test]

@@ -67,6 +67,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | Keys | Action |
 | --- | --- |
 | <kbd>Ctrl</kbd> + click | Open a link |
+| <kbd>Ctrl+,</kbd> | Open Settings |
+| <kbd>F1</kbd> | Open Help |
 | <kbd>F7</kbd> | Go to the next word to check for spelling |
 | <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
 | <kbd>Alt+Q</kbd> | Open the command field |

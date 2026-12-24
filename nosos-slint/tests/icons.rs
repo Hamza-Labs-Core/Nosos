@@ -10,6 +10,7 @@ use i_slint_core::{
     items::{AccessibleRole, ItemRc},
     window::WindowInner,
 };
+use maktab_kit::{settings, shared::Choices};
 use nosos_core::edit::EditSession;
 use nosos_slint::{EditorController, EditorWindow, KitText, TooltipState};
 use slint::{
@@ -87,6 +88,8 @@ fn drawn(window: &slint::Window, label: &str) -> String {
 
 fn editor() -> EditorWindow {
     i_slint_backend_testing::init_no_event_loop();
+    // In memory: never the settings of the person at this computer.
+    settings::start_in(None, Choices::default());
     let ui = EditorWindow::new().unwrap();
     // Leaked on purpose: the controller lives as long as the test.
     std::mem::forget(
@@ -218,8 +221,8 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Save", "حفظ"),
             ("White page", "صفحة بيضاء"),
             ("Page view", "عرض الصفحة"),
-            ("Appearance", "المظهر"),
-            ("Language", "اللغة"),
+            ("Help", "المساعدة"),
+            ("Settings", "الإعدادات"),
             ("More", "المزيد"),
             ("Export", "تصدير"),
             ("Undo", "تراجع"),

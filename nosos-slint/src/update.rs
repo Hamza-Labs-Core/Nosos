@@ -868,6 +868,16 @@ trait UpdateHost: ComponentHandle + 'static {
     fn on_dismiss_update_action(&self, f: impl FnMut() + 'static);
 }
 
+/// Bring the window with a question in front of the others of the app.
+pub(crate) fn raise(ui: &EditorWindow) {
+    use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
+    ui.window().with_winit_window(|window| {
+        window.set_minimized(false);
+        window.focus_window();
+        window.request_user_attention(Some(UserAttentionType::Informational));
+    });
+}
+
 impl UpdateHost for EditorWindow {
     fn is_rtl(&self) -> bool {
         self.get_ui_rtl()
@@ -881,12 +891,7 @@ impl UpdateHost for EditorWindow {
         // Its keys answer the question.
         self.invoke_focus_editor();
         // The user is in another window of the app.
-        use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
-        self.window().with_winit_window(|window| {
-            window.set_minimized(false);
-            window.focus_window();
-            window.request_user_attention(Some(UserAttentionType::Informational));
-        });
+        raise(self);
     }
     fn hide_save_question(&self) {
         if self.get_asking_update() {

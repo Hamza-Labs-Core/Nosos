@@ -4,6 +4,7 @@ use maktab_kit::{
     files::{self, Answer, Ask, Save},
     print::session::{Outcome, Printers},
     recent::Shown,
+    settings,
     store::Refused,
 };
 use nosos_core::{
@@ -20,7 +21,7 @@ use std::{
     collections::HashMap,
     ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -48,6 +49,10 @@ use super::matching::Query;
 
 /// How often unsaved work is copied for recovery, when it changed.
 const COPY_EVERY: Duration = Duration::from_secs(10);
+/// How soon a window that was busy looks again at what Settings chose.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// The work of others in the app, for the About box. Setup installs it too.
+const NOTICES: &str = include_str!("../../THIRD-PARTY-NOTICES.txt");
 
 /// Why the file a document was opened from is not saved over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,11 +253,19 @@ pub struct EditorController {
     flow: flow::Flow,
     spelling: spelling::Spelling,
     symbols: symbols::Symbols,
-    /// The window an update closed: its language, its look and its place.
+    /// The window an update closed: the place in its document.
     resume: Option<View>,
+    /// The language and theme the window shows: Arabic, dark.
+    look: (bool, bool),
+    /// The blank document has yet to turn with the language: a dialog is open.
+    turning: bool,
+    /// What the window says went wrong, until the next command.
+    said: Option<String>,
+    /// A page of the website help asked for, while a dialog is open.
+    online: Option<String>,
     desktop: Desktop,
-    /// The app's own data folder, where the list of recent files and the
-    /// choice of the page are kept. Without one they live in this window only.
+    /// The app's own data folder, where the list of recent files is kept.
+    /// Without one it lives in this window only.
     recent_folder: Option<PathBuf>,
     /// The files opened last, in every window of the app.
     recent: Shown,
@@ -284,7 +297,7 @@ pub struct Desktop {
     pub pick: bool,
     /// Shows a document, or a new one without a path, in a window of its own.
     /// Whether it started.
-    pub window: fn(Option<&Path>, bool) -> bool,
+    pub window: fn(Option<&Path>) -> bool,
     /// Opens a web or mail address the user confirmed. Whether it started.
     pub browse: fn(&str) -> bool,
     /// Asks where to save a PDF, in Arabic or English, starting from this
@@ -619,6 +632,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا التعديل يحذف عنصرًا لا يظهر في الصفحة، مثل مخطط. تراجع عنه ثم احفظ.",
             "This edit would delete an object that the page does not show, such as a chart. Undo it, then save.",
         ),
+        nosos_core::edit::NO_LIST_IN_CELL => (
+            "لا يمكن تغيير القوائم داخل خلية جدول بعد.",
+            "Lists can't be changed in a table cell yet.",
+        ),
         "this edit would break a table inside a table cell" => (
             "هذا التعديل يفسد جدولًا داخل خلية. تراجع عنه ثم احفظ.",
             "This edit would break a table inside a cell. Undo it, then save.",
@@ -749,6 +766,10 @@ impl EditorController {
             spelling: Default::default(),
             symbols: Default::default(),
             resume: None,
+            look: (false, false),
+            turning: false,
+            said: None,
+            online: None,
             desktop: Desktop::default(),
             recent_folder: None,
             recent: Shown::default(),
@@ -799,11 +820,10 @@ impl EditorController {
 
     /// The document an update closed, from its file as it is now, and where
     /// the user was in it: `view` is what the closed window told the updater.
-    /// Without the file the window is blank and names it. `rtl` is the
-    /// language of a window whose view cannot be read.
+    /// Without the file the window is blank, as in an interface that is Arabic
+    /// or not (`rtl`), and names it.
     pub fn reopened(path: &Path, view: &str, rtl: bool) -> Result<Self> {
         let view = View::parse(view);
-        let rtl = view.map_or(rtl, |view| view.rtl);
         let mut editor = Self::found_again(path, view.as_ref(), rtl)?;
         editor.resume = view.map(|view| View {
             // A blank document has nothing to scroll to.
@@ -843,8 +863,7 @@ impl EditorController {
         // A header that is open is closed then: back to the text.
         let cursor = self.body_cursor();
         View {
-            rtl: ui.get_ui_rtl(),
-            dark: ui.get_dark(),
+            older: None,
             copy: self.protection == Some(Protection::Copy),
             zoom: self.zoom,
             anchor: place(cursor.range.anchor),
@@ -1147,21 +1166,18 @@ impl EditorController {
         attach_updater: impl FnOnce(&EditorWindow, Arc<AtomicBool>, HostGuards) -> Option<UpdateHandle>,
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
-        // The kit keeps the choice in a folder of its own. Here it is in that
-        // of the app, which "Delete my data" removes. Until the user chooses,
-        // the page is dark in the dark theme.
-        let folder = self.recent_folder.clone();
-        let view = ui.global::<crate::PageView>();
-        let choice = folder.as_deref().and_then(crate::settings::page_view);
-        view.set_choice(choice.unwrap_or(1));
-        view.on_remember(move |choice| {
-            if let Some(folder) = &folder {
-                // The page is shown as chosen in any case.
-                let _ = crate::settings::set_page_view(folder, choice);
-            }
-        });
+        if let Some(look) = settings::look() {
+            ui.set_ui_rtl(look.rtl);
+            ui.set_dark(look.dark);
+        } else {
+            // A host that did not start the shared settings. The page is dark in
+            // the dark theme, and another choice is for this window only.
+            let view = ui.global::<crate::PageView>();
+            view.set_choice(1);
+            view.on_remember(|_| {});
+        }
         ui.set_version(env!("CARGO_PKG_VERSION").into());
-        ui.set_word_list_notices(nosos_spell::NOTICES.into());
+        ui.set_licenses(format!("{NOTICES}\n\n{}", nosos_spell::NOTICES).into());
         // A file the user opened is a recent one. A passing copy is not, and
         // neither is one an update closed: it is in the list already.
         let recent = self
@@ -1169,11 +1185,10 @@ impl EditorController {
             .clone()
             .filter(|_| self.resume.is_none() && self.protection != Some(Protection::Copy));
         if let Some(view) = self.resume.take() {
-            ui.set_ui_rtl(view.rtl);
-            ui.set_dark(view.dark);
             ui.invoke_restore_reading(view.scroll.0, view.scroll.1);
         }
         ui.set_tiles(self.flow.tiles());
+        self.look = (ui.get_ui_rtl(), ui.get_dark());
         self.tell_interrupted(ui.get_ui_rtl());
         self.sync(ui, None);
         self.offer(ui);
@@ -1230,6 +1245,19 @@ impl EditorController {
                     drop(editor);
                     crate::print::open(&ui, Rc::downgrade(&c));
                     return;
+                }
+                // The choice is for every window of every Maktab app. It comes
+                // back through `follow_look`, so the editor is not held.
+                match cmd.as_str() {
+                    "toggle-theme" => {
+                        settings::toggle_theme();
+                        return;
+                    }
+                    "toggle-language" => {
+                        settings::toggle_language();
+                        return;
+                    }
+                    _ => {}
                 }
                 // The window closes for an update and lets the changes go. The
                 // updater asks the editor for its place, so it is not held.
@@ -1497,7 +1525,121 @@ impl EditorController {
                 CloseRequestResponse::HideWindow
             }
         });
+        if settings::active() {
+            crate::shared::install(ui, &Rc::downgrade(&shared));
+        }
         shared
+    }
+
+    /// The shared settings gave the window a language and a theme. The words
+    /// the editor put on screen, and a document that is still blank, follow.
+    pub(crate) fn follow_look(shared: &Weak<RefCell<Self>>, ui: &EditorWindow) {
+        let Some(editor) = shared.upgrade() else {
+            return;
+        };
+        let look = (ui.get_ui_rtl(), ui.get_dark());
+        // A command that is running, and a word the input method has not
+        // finished, have their turn first.
+        let later = || Self::again(shared, ui, Self::follow_look);
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            later();
+            return;
+        };
+        let changed = editor.look != look;
+        if !changed && !editor.turning {
+            return;
+        }
+        if editor.is_update_installing(ui) || ui.get_has_composition() {
+            later();
+            return;
+        }
+        let dialog = ui.get_dialog();
+        if editor.look.0 != look.0 {
+            editor.turning = true;
+            if dialog == "symbols" {
+                let chosen = ui.get_symbol_chosen();
+                editor.show_symbols(ui);
+                ui.set_symbol_chosen(chosen);
+            }
+        }
+        editor.look = look;
+        // A dialog is about the document as it is: a blank one turns after it.
+        if editor.turning && !dialog.is_empty() {
+            later();
+            if !changed {
+                return;
+            }
+        }
+        // What went wrong and may not have been read yet stays.
+        let said = editor.said.take();
+        let mut error = None;
+        if editor.turning && dialog.is_empty() {
+            editor.turning = false;
+            error = editor.transact(|e| e.follow_language(look.0)).err();
+        }
+        editor.sync(ui, error.or(said.as_deref()));
+    }
+
+    /// Try again soon, when the window is less busy.
+    fn again(
+        shared: &Weak<RefCell<Self>>,
+        ui: &EditorWindow,
+        what: fn(&Weak<RefCell<Self>>, &EditorWindow),
+    ) {
+        let (shared, ui) = (shared.clone(), ui.as_weak());
+        slint::Timer::single_shot(LOOK_AGAIN, move || {
+            if let Some(ui) = ui.upgrade() {
+                what(&shared, &ui);
+            }
+        });
+    }
+
+    /// Help has a link to the website: ask here before it is opened. A dialog
+    /// that is open is answered first. After the answer the user types on where
+    /// they were.
+    pub(crate) fn ask_online(shared: &Weak<RefCell<Self>>, ui: &EditorWindow, address: &str) {
+        let Some(editor) = shared.upgrade() else {
+            return;
+        };
+        // It is asked already.
+        if ui.get_dialog() == "link" && ui.get_destination() == address {
+            return;
+        }
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            return;
+        };
+        let waits = editor.online.replace(address.to_owned()).is_some();
+        drop(editor);
+        if !waits {
+            Self::ask_waiting(shared, ui);
+        }
+    }
+
+    fn ask_waiting(shared: &Weak<RefCell<Self>>, ui: &EditorWindow) {
+        let Some(editor) = shared.upgrade() else {
+            return;
+        };
+        let missing = ui.global::<crate::RecentFiles>().get_missing();
+        let printing = ui.global::<crate::PrintState>().get_open();
+        let free = ui.get_dialog().is_empty() && missing.is_empty() && !printing;
+        if !free || !ui.invoke_flush_composition() {
+            Self::again(shared, ui, Self::ask_waiting);
+            return;
+        }
+        let Ok(mut editor) = editor.try_borrow_mut() else {
+            Self::again(shared, ui, Self::ask_waiting);
+            return;
+        };
+        let address = editor.online.take();
+        if editor.is_update_installing(ui) {
+            return;
+        }
+        if let Some(address) = address {
+            let error = editor.ask_link(ui, address).err();
+            editor.sync(ui, error);
+            drop(editor);
+            ui.invoke_focus_question();
+        }
     }
 
     /// What an update asks of this window.
@@ -1683,7 +1825,7 @@ impl EditorController {
             if !path.is_file() {
                 return Err(FILE_UNREADABLE);
             }
-            if !(self.desktop.window)(Some(&path), ui.get_ui_rtl()) {
+            if !(self.desktop.window)(Some(&path)) {
                 return Err(NO_WINDOW);
             }
             self.opened(&path);
@@ -1727,6 +1869,8 @@ impl EditorController {
             update_installing: self.update_installing.clone(),
             update_install_dir: self.update_install_dir.take(),
             desktop: self.desktop,
+            look: self.look,
+            online: self.online.take(),
             recent_folder: self.recent_folder.take(),
             recent: std::mem::take(&mut self.recent),
             flow: self.flow.turned(),
@@ -2728,9 +2872,6 @@ impl EditorController {
     }
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
-        if self.cursor.cell.is_some() {
-            return Err("formatting is available in body paragraphs");
-        }
         let f = self.run()?;
         let p = &self.paragraph()?.format;
         let mut run = RunFormatPatch::default();
@@ -2795,7 +2936,23 @@ impl EditorController {
             _ => return Err("unknown command"),
         }
         let range = self.cursor.range;
-        if !para.is_empty() {
+        if let Some(cell) = self
+            .cursor
+            .cell
+            .filter(|_| !(run.is_empty() || range.is_collapsed()))
+        {
+            let (start, end) = range.ordered();
+            let at = (start.block, Some(cell));
+            self.edit
+                .format_cell_text(at, start.offset..end.offset, &run)?;
+        } else if let Some(cell) = self.cursor.cell.filter(|_| !para.is_empty()) {
+            self.edit
+                .format_cell_paragraph((range.focus.block, Some(cell)), &para)?;
+            if let (Some(rtl), Some(f)) = (para.rtl, &mut self.typing) {
+                f.bidi = Some(rtl);
+                f.rtl = rtl;
+            }
+        } else if !para.is_empty() {
             let markers = [
                 self.marker_len(range.anchor.block),
                 self.marker_len(range.focus.block),
@@ -2830,14 +2987,19 @@ impl EditorController {
     /// Whether pieces of the selected text are at different heights.
     fn raised_differs(&self) -> bool {
         let (start, end) = self.cursor.range.ordered();
-        if start == end || self.cursor.cell.is_some() {
+        if start == end {
             return false;
         }
         let blocks = self.edit.document().blocks.iter().enumerate();
         let mut first = None;
         for (i, block) in blocks.take(end.block + 1).skip(start.block) {
-            let Block::Paragraph(p) = block else {
-                continue;
+            let p = match (block, self.cursor.cell) {
+                (Block::Paragraph(p), None) => p.as_ref(),
+                (_, Some(_)) => match self.paragraph() {
+                    Ok(p) => p,
+                    Err(_) => return false,
+                },
+                _ => continue,
             };
             let from = if i == start.block { start.offset } else { 0 };
             let to = if i == end.block {
@@ -3343,7 +3505,7 @@ impl EditorController {
             "language" => self.follow_language(ui.get_ui_rtl())?,
             // In a window of its own: nothing happens to what is open here.
             "new" => {
-                if !(self.desktop.window)(None, ui.get_ui_rtl()) {
+                if !(self.desktop.window)(None) {
                     return Err(NO_WINDOW);
                 }
             }
@@ -3589,6 +3751,7 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        self.said = error.map(str::to_owned);
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.
         if !self.dirty() {
@@ -3707,7 +3870,6 @@ impl EditorController {
             }
             "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
-            "formatting is available in body paragraphs" if ar => "التنسيق متاح لفقرات المستند.",
             "rich table cells cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال محتوى خلية منسّقة بنص عادي."
             }
@@ -4151,16 +4313,15 @@ mod tests {
         };
         assert_eq!(open(&copy).protection, Some(Protection::Copy));
 
-        // The file is gone: a blank document that names it, in the language
-        // of the window that closed.
+        // The file is gone: a blank document that names it.
         std::fs::remove_file(&path).unwrap();
         let view = View {
-            rtl: true,
             zoom: 100,
             ..View::default()
         };
-        let editor = EditorController::reopened(&path, &view.to_string(), false).unwrap();
+        let editor = EditorController::reopened(&path, &view.to_string(), true).unwrap();
         assert!(editor.untouched());
+        assert_eq!(editor.edit.document().section.rtl, Some(true));
         assert_eq!(editor.hint, Some(NOT_REOPENED));
         for arabic in [false, true] {
             assert!(editor.not_reopened(arabic).contains("again.docx"));
