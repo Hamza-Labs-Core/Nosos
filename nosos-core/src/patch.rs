@@ -2847,6 +2847,8 @@ impl<'a> Placing<'_, 'a> {
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
+            // Written below by its font and code.
+            Token::Sign(..) => new.format.symbol.as_ref().ok_or("invalid selection")?.shown,
         };
         let to = self.paragraph();
         let home = self
@@ -2943,7 +2945,8 @@ impl<'a> Placing<'_, 'a> {
         }
         let start = home.and_then(|h| h.run).map(|r| r.range().start);
         let run = Some((start, properties));
-        let sign = sign_xml(new.format, c).filter(|_| matches!(new.token, Token::Char(..)));
+        let sign = sign_xml(new.format, c)
+            .filter(|_| matches!(new.token, Token::Char(..) | Token::Sign(..)));
         let (text, xml) = match c {
             _ if sign.is_some() => (false, sign.unwrap_or_default()),
             '\t' => (false, "<w:tab/>".to_owned()),
