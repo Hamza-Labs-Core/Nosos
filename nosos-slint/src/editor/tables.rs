@@ -416,12 +416,16 @@ impl EditorController {
     /// Backspace or Delete with cells selected. As in Word, Backspace takes
     /// whole rows and columns away and Delete only what is in them.
     pub(super) fn erase_cells(&mut self, back: bool) -> Result<()> {
-        match self.cursor.cells.map(|chosen| chosen.kind) {
+        let kind = self.cursor.cells.map(|chosen| chosen.kind);
+        match kind {
             Some(Kind::Rows) if back => self.delete_from_table("table-delete-row"),
             Some(Kind::Columns) if back => self.delete_from_table("table-delete-column"),
             Some(Kind::Table) if back => self.delete_from_table("table-delete"),
             _ => self.clear_chosen(),
-        }
+        }?;
+        // A key that is held does not go on in the next cell.
+        self.cursor.whole = Some(self.cursor.range);
+        Ok(())
     }
 
     /// Change the paragraphs of each selected cell, all of them as one step.

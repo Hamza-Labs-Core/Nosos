@@ -331,6 +331,16 @@ fn cells_are_selected_with_the_keyboard() {
     send(&ui, "table-select-column", "");
     press(&ui, &[], Key::Backspace);
     assert_eq!(texts(&editor), ["b c", "e f"]);
+    // And nothing more while it is held.
+    send(&ui, "end", "");
+    send(&ui, "table-select-row", "");
+    send(&ui, "backspace", "");
+    send(&ui, "end", "");
+    assert_eq!(texts(&editor), ["e f"]);
+    send(&ui, "table-select-cell", "");
+    send(&ui, "delete", "");
+    send(&ui, "delete", " held");
+    assert_eq!(texts(&editor), ["- f"]);
 }
 
 #[test]
