@@ -24,8 +24,9 @@ impl EditorController {
         })?;
         let cell = Some((r, c, next.block));
         // A list counts on from before the cell, so its numbers can be longer.
-        let marker = self.marker_at(block, cell).saturating_sub(marker);
-        self.cursor = Cursor::at(DocPos::new(block, next.offset + marker));
+        // Or shorter: "ii." alone can be "v." in the document.
+        let offset = next.offset.saturating_sub(marker) + self.marker_at(block, cell);
+        self.cursor = Cursor::at(DocPos::new(block, offset));
         self.cursor.cell = cell;
         Ok(())
     }
