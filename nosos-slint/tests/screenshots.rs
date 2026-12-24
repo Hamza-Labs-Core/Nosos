@@ -637,10 +637,30 @@ fn matches(surface: &MinimalSoftwareWindow, folder: &Path) {
                 ui.invoke_dispatch("text".into(), letter.to_string().into());
             }
         }
-        // And some of it above the line.
-        ui.invoke_dispatch("position".into(), "6".into());
-        for letter in ["O", "K", " "] {
-            ui.invoke_dispatch("text".into(), letter.into());
+        // And some of it above the line and under it.
+        ui.invoke_dispatch("small-caps".into(), "".into());
+        for (points, word) in [
+            (
+                "6",
+                if lang == "ar" {
+                    "مرفوع "
+                } else {
+                    "raised "
+                },
+            ),
+            (
+                "-6",
+                if lang == "ar" {
+                    "مخفوض "
+                } else {
+                    "lowered "
+                },
+            ),
+        ] {
+            ui.invoke_dispatch("position".into(), points.into());
+            for letter in word.chars() {
+                ui.invoke_dispatch("text".into(), letter.to_string().into());
+            }
         }
         ui.invoke_dispatch("inspector".into(), "".into());
         for (theme, dark) in [("dark", true), ("light", false)] {
