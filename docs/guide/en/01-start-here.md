@@ -27,7 +27,7 @@ Hold the pointer over an icon button to see its name.
 
 ## Change the language and the appearance
 
-Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps.
+Click **Settings** in the title bar, or press <kbd>Ctrl+,</kbd>. The language and the theme are one choice for all Maktab apps that use the shared Settings.
 
 See [Settings and themes](08-settings-and-themes.md).
 
