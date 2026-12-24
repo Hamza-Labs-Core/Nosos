@@ -319,7 +319,11 @@ fn cells_are_selected_with_the_keyboard() {
     saved(&editor);
     send(&ui, "undo", "");
     assert_eq!(texts(&editor), ["a b c", "d e f"]);
+    // The row of each selected cell, and then of one.
+    send(&ui, "table-select-row", "");
+    assert_eq!(state().place, "Selected rows: 2");
     // What is typed takes the place of all of it, as one step too.
+    send(&ui, "block", "1");
     send(&ui, "table-select-row", "");
     assert_eq!(state().place, "Selected rows: 1");
     press(&ui, &[], "x");
