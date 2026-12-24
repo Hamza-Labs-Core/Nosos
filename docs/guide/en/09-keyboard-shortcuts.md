@@ -7,7 +7,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | Keys | Action |
 | --- | --- |
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
-| <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word |
+| <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
 | <kbd>Home</kbd>, <kbd>End</kbd> | Start or end of the line |
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |

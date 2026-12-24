@@ -276,6 +276,8 @@ fn buttons(surface: &MinimalSoftwareWindow, folder: &Path) {
 fn menus(surface: &MinimalSoftwareWindow, folder: &Path) {
     let data = std::env::temp_dir().join(format!("nosos-menus-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&data);
+    // These files are not on this computer, and nothing is to say so.
+    maktab_kit::files::stand_in_disk(|_| true);
     let store = maktab_kit::recent::Store::at(&data);
     for path in [
         "/home/sara/المراسلات/رسالة شكر.odt",

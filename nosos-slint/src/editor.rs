@@ -3029,7 +3029,7 @@ impl EditorController {
     fn took(&mut self, path: &Path, bytes: &[u8]) {
         self.saved = Some(path.to_owned());
         self.protection = None;
-        self.recent.opened(path);
+        self.recent.saved(path);
         self.in_place(bytes);
     }
 
