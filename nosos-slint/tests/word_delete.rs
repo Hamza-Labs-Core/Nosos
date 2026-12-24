@@ -18,6 +18,8 @@ use std::{
 };
 
 type Editor = Rc<RefCell<EditorController>>;
+/// Writes a field with this code and this result.
+type Field<'a> = &'a dyn Fn(&str, &str) -> String;
 
 fn show(edit: EditSession) -> (EditorWindow, Editor) {
     thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
@@ -297,7 +299,7 @@ fn a_field_is_selected_before_all_of_it_goes() {
     let simple = |code: &str, result: &str| {
         format!(r#"<w:fldSimple w:instr=" {code} ">{result}</w:fldSimple>"#)
     };
-    let kinds: [&dyn Fn(&str, &str) -> String; 2] = [&simple, &complex];
+    let kinds: [Field; 2] = [&simple, &complex];
     for kind in kinds {
         let field = |code: &str, words: &str| {
             let field = kind(code, &r(words));
