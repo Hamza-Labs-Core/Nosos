@@ -1338,7 +1338,13 @@ impl EditSession {
                 }
             }
             head_fmt.graphics = (!head_graphics.is_empty()).then(|| Arc::from(head_graphics));
-            let mut end_para_fmt = next_para_fmt.clone();
+            // Text left of the last paragraph stays in a paragraph of its own
+            // kind: an item stays an item, and plain text stays plain.
+            let own_tail = start.block != end.block && !tail_runs.is_empty();
+            let mut end_para_fmt = match &self.doc.blocks[end.block] {
+                Block::Paragraph(para) if own_tail => para.format.clone(),
+                _ => next_para_fmt.clone(),
+            };
             end_para_fmt.graphics = (!end_graphics.is_empty()).then(|| Arc::from(end_graphics));
 
             let head_run_fmt = format
@@ -1359,25 +1365,32 @@ impl EditSession {
                     )
                 });
 
-            let unlinked = |f: &Format| {
-                let mut fmt = authored(f.clone(), &head_fmt);
+            let unlinked = |f: &Format, para: &Format| {
+                let mut fmt = authored(f.clone(), para);
                 // Never propagate an inherited hyperlink from a pending typing format
                 // across a paragraph break into a new paragraph.
                 fmt.link = None;
                 fmt
             };
             let tail_run_fmt = match format {
-                Some(f) => unlinked(f),
-                None => inherited([tail_runs.first()], (&[], &tail_runs), &next_para_fmt),
+                Some(f) => unlinked(f, if own_tail { &end_para_fmt } else { &head_fmt }),
+                None => inherited([tail_runs.first()], (&[], &tail_runs), &end_para_fmt),
             };
             let mid_run_fmt = match format {
-                Some(f) => unlinked(f),
+                Some(f) => unlinked(f, &head_fmt),
                 None => authored(next_para_fmt.clone(), &next_para_fmt),
             };
 
             // Each line pasted into a list is an item of it, as with Enter.
             let mark = first_runs.iter().find(|r| r.format.generated_marker);
             let mark = mark.cloned();
+            let end_mark = match &self.doc.blocks[end.block] {
+                Block::Paragraph(para) if own_tail => {
+                    para.runs.iter().find(|r| r.format.generated_marker)
+                }
+                _ => mark.as_ref(),
+            };
+            let end_mark = end_mark.cloned();
             let mut head_runs = first_runs;
             if !first.is_empty() {
                 head_runs.push(Run {
@@ -1423,13 +1436,12 @@ impl EditSession {
                 format: end_para_fmt,
                 runs: coalesce_runs(end_runs),
             })));
-            if let Some(mark) = mark {
-                for block in &mut new_blocks[1..] {
-                    if let Block::Paragraph(para) = block {
-                        shift_graphics(para, 0, mark.text.len());
-                        para.runs.insert(0, mark.clone());
-                        listed = Some(para.format.list.clone())
-                    }
+            for (i, block) in new_blocks.iter_mut().enumerate().skip(1) {
+                let mark = if i == breaks { &end_mark } else { &mark };
+                if let (Some(mark), Block::Paragraph(para)) = (mark, block) {
+                    shift_graphics(para, 0, mark.text.len());
+                    para.runs.insert(0, mark.clone());
+                    listed = Some(para.format.list.clone())
                 }
             }
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
@@ -2583,7 +2595,8 @@ fn paragraph_text_bytes(p: &Paragraph) -> usize {
 fn paragraph_word_count(p: &Paragraph) -> usize {
     let mut words = 0usize;
     let mut in_word = false;
-    for r in &p.runs {
+    // The mark of a list item is not a word, as in Word.
+    for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
         for ch in r.text.chars() {
             if ch.is_whitespace() {
                 in_word = false;

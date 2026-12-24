@@ -3,7 +3,7 @@
 //! are part of the text.
 use nosos_slint::{
     nosos_core::{
-        edit::EditSession,
+        edit::{DocPos, DocRange, EditSession},
         write::{export_text, write_docx, ExportFormat},
         Block, Document, Paragraph,
     },
@@ -49,7 +49,10 @@ fn now(editor: &Rc<RefCell<EditorController>>) -> Vec<String> {
 }
 /// The file as it is saved. CI checks the ones it keeps with the Open XML SDK.
 fn saved(editor: &Rc<RefCell<EditorController>>, name: &str) -> EditSession {
-    let bytes = write_docx(editor.borrow().session().document()).unwrap();
+    kept(editor.borrow().session().document(), name)
+}
+fn kept(doc: &Document, name: &str) -> EditSession {
+    let bytes = write_docx(doc).unwrap();
     if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
         std::fs::create_dir_all(&folder).unwrap();
         let file = std::path::Path::new(&folder).join(format!("page-lists-{name}.docx"));
@@ -201,4 +204,215 @@ fn all_the_text_of_an_item_in_a_cell_gives_way_to_lines() {
     assert_eq!(words.len(), 2, "{words:?}");
     assert!(words[0].starts_with("1.") && words[0].ends_with("one"));
     assert!(words[1].starts_with("2.") && words[1].ends_with("two"));
+}
+
+/// The numbers get one digit less and one more again, with the caret after
+/// them. Letters and digits of Arabic take more bytes, not more places.
+#[test]
+fn the_caret_stays_in_the_text_when_a_number_loses_a_digit() {
+    for (format, ninth, tenth) in [
+        ("decimal", "9.", "10."),
+        ("lowerRoman", "ix.", "x."),
+        ("hindiNumbers", "\u{0669}.", "\u{0661}\u{0660}."),
+    ] {
+        let mut edit = EditSession::new_blank(format == "hindiNumbers");
+        let start = DocRange::collapsed(DocPos::new(0, 0));
+        edit.replace_selection(start, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj", None)
+            .unwrap();
+        edit.set_list(0, 9, "decimal").unwrap();
+        let mut doc = edit.document().clone();
+        for list in doc.lists.values_mut() {
+            list.levels[0].format = format.into()
+        }
+        let file = write_docx(&doc).unwrap();
+        let (ui, editor) = show(EditSession::open(&file).unwrap());
+        assert_eq!(now(&editor)[9], format!("{tenth} j"));
+        send(&ui, "block", "0");
+        send(&ui, "end", "");
+        send(&ui, "down", "extend");
+        send(&ui, "delete", "");
+        assert_eq!(now(&editor)[8], format!("{ninth} j"));
+        send(&ui, "undo", "");
+        assert_eq!(now(&editor)[9], format!("{tenth} j"));
+        send(&ui, "redo", "");
+        assert_eq!(now(&editor)[8], format!("{ninth} j"));
+        send(&ui, "block", "8");
+        send(&ui, "end", "");
+        send(&ui, "commit", "\nk");
+        send(&ui, "text", "x");
+        assert_eq!(now(&editor)[9], format!("{tenth} kx"));
+        send(&ui, "home", "");
+        send(&ui, "text", "y");
+        assert_eq!(now(&editor)[9], format!("{tenth} ykx"));
+        let again = saved(&editor, &format!("digits-{format}"));
+        assert_eq!(lines(again.document()), now(&editor));
+    }
+}
+
+/// Lines pasted over a selection that ends in the text of another paragraph
+/// leave what is left of it as it was.
+#[test]
+fn the_rest_of_the_last_paragraph_keeps_its_kind() {
+    let start = |items: (usize, usize)| {
+        let mut edit = EditSession::new_blank(false);
+        let start = DocRange::collapsed(DocPos::new(0, 0));
+        edit.replace_selection(start, "ab\ncd\nef\ngh", None)
+            .unwrap();
+        edit.set_list(items.0, items.1, "decimal").unwrap();
+        edit
+    };
+    let after = |edit: &EditSession, block: usize, letter: char| {
+        let text = edit.paragraph_text(block).unwrap();
+        DocPos::new(block, text.find(letter).unwrap() + 1)
+    };
+    // From plain text into an item.
+    let mut edit = start((1, 3));
+    let before = lines(edit.document());
+    assert_eq!(before, ["ab", "1. cd", "2. ef", "3. gh"]);
+    let range = DocRange::new(after(&edit, 0, 'a'), after(&edit, 1, 'c'));
+    let at = edit.replace_selection(range, "x\ny\nz", None).unwrap();
+    assert_eq!(
+        lines(edit.document()),
+        ["ax", "y", "1. zd", "2. ef", "3. gh"]
+    );
+    assert_eq!(at, after(&edit, 2, 'z'));
+    let again = kept(edit.document(), "into-item");
+    for doc in [edit.document(), again.document()] {
+        let indents: Vec<_> = paragraphs(doc).iter().map(|p| p.format.indent[0]).collect();
+        assert_eq!(indents, [0., 0., 36., 36., 36.]);
+    }
+    assert_eq!(lines(again.document()), lines(edit.document()));
+    edit.undo().unwrap();
+    assert_eq!(lines(edit.document()), before);
+    edit.redo().unwrap();
+    assert_eq!(lines(edit.document())[2], "1. zd");
+    // From an item into plain text.
+    let mut edit = start((0, 1));
+    let before = lines(edit.document());
+    assert_eq!(before, ["1. ab", "2. cd", "ef", "gh"]);
+    let range = DocRange::new(after(&edit, 1, 'c'), after(&edit, 2, 'e'));
+    let at = edit.replace_selection(range, "x\ny\nz", None).unwrap();
+    assert_eq!(
+        lines(edit.document()),
+        ["1. ab", "2. cx", "3. y", "zf", "gh"]
+    );
+    assert_eq!(at, DocPos::new(3, 1));
+    let again = kept(edit.document(), "out-of-item");
+    assert_eq!(lines(again.document()), lines(edit.document()));
+    edit.undo().unwrap();
+    assert_eq!(lines(edit.document()), before);
+    // From inside one number to inside another: numbers are not text.
+    for text in ["", "x", "x\ny"] {
+        let mut edit = start((0, 3));
+        let before = lines(edit.document());
+        let range = DocRange::new(DocPos::new(1, 1), DocPos::new(3, 1));
+        let at = if text.is_empty() {
+            edit.delete_range(range).unwrap()
+        } else {
+            edit.replace_selection(range, text, None).unwrap()
+        };
+        let expected: &[&str] = match text {
+            "" => &["1. ab", "2. gh"],
+            "x" => &["1. ab", "2. xgh"],
+            _ => &["1. ab", "2. x", "3. ygh"],
+        };
+        assert_eq!(lines(edit.document()), expected);
+        let text = edit.paragraph_text(at.block).unwrap();
+        assert_eq!(&text[at.offset..], "gh");
+        edit.undo().unwrap();
+        assert_eq!(lines(edit.document()), before);
+    }
+}
+
+/// Text becomes an item of the first level, also beside a deeper one.
+#[test]
+fn text_beside_a_deeper_item_becomes_one_of_the_first_level() {
+    let mut edit = EditSession::new_blank(false);
+    let start = DocRange::collapsed(DocPos::new(0, 0));
+    edit.replace_selection(start, "a\nb\nc", None).unwrap();
+    edit.set_list(0, 1, "decimal").unwrap();
+    let mut doc = edit.document().clone();
+    let Block::Paragraph(second) = &mut doc.blocks[1] else {
+        panic!()
+    };
+    second.format.level = 1;
+    let mut edit = kept(&doc, "levels");
+    edit.set_list(2, 2, "decimal").unwrap();
+    let doc = edit.document();
+    let levels: Vec<_> = paragraphs(doc).iter().map(|p| p.format.level).collect();
+    assert_eq!(levels, [0, 1, 0]);
+    assert_eq!(lines(doc)[2], "2. c");
+}
+
+/// What was chosen for the next text stays when a cell takes no more of it.
+#[test]
+fn a_paste_that_is_refused_keeps_the_chosen_look() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "table", "");
+    send(&ui, "bold", "");
+    let long = format!("a\n{}", "b".repeat(200 * 1024));
+    ui.invoke_dispatch("commit".into(), long.into());
+    assert_ne!(ui.get_notice(), "");
+    ui.invoke_dispatch("text".into(), "x".into());
+    let editor = editor.borrow();
+    let blocks = &editor.session().document().blocks;
+    let table = blocks.iter().find_map(|b| match b {
+        Block::Table(rows) => Some(rows),
+        _ => None,
+    });
+    let runs = &table.unwrap()[0][0].paragraphs[0].runs;
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].text == "x" && runs[0].format.bold);
+}
+
+#[test]
+fn a_mark_is_not_a_word() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    send(&ui, "commit", "one two\nthree");
+    assert_eq!(editor.borrow().session().word_count(), 3);
+    send(&ui, "all", "");
+    for command in ["decimal", "bullet"] {
+        send(&ui, command, "");
+        assert_eq!(editor.borrow().session().word_count(), 3);
+    }
+    let again = saved(&editor, "words");
+    assert_eq!(again.word_count(), 3);
+}
+
+#[test]
+fn a_list_made_in_a_header_is_in_the_file() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    // The text has a list of its own, of another kind.
+    send(&ui, "text", "body");
+    send(&ui, "bullet", "");
+    send(&ui, "margin-at", "300 30");
+    assert!(ui.get_margin().shown);
+    send(&ui, "text", "one");
+    send(&ui, "decimal", "");
+    send(&ui, "enter", "");
+    send(&ui, "text", "two");
+    send(&ui, "margin-close", "");
+    let header = |doc: &Document| {
+        let name = doc.section.headers[0].as_ref().unwrap();
+        let text = |p: &Paragraph| p.runs.iter().map(|r| &*r.text).collect::<String>();
+        let words = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let found = doc.running[name].iter().map(|p| words(text(p)));
+        found.collect::<Vec<_>>()
+    };
+    let again = saved(&editor, "header");
+    for doc in [editor.borrow().session().document(), again.document()] {
+        assert_eq!(header(doc), ["1. one", "2. two"]);
+        assert_eq!(lines(doc), ["\u{2022} body"]);
+    }
+    // It goes on after the file is opened again.
+    let (ui, editor) = show(again);
+    send(&ui, "margin-at", "300 30");
+    send(&ui, "block", "1");
+    send(&ui, "end", "");
+    send(&ui, "enter", "");
+    send(&ui, "text", "three");
+    send(&ui, "margin-close", "");
+    let again = saved(&editor, "header-again");
+    assert_eq!(header(again.document()), ["1. one", "2. two", "3. three"]);
+    assert_eq!(lines(again.document()), ["\u{2022} body"]);
 }
