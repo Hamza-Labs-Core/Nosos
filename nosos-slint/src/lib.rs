@@ -8,6 +8,7 @@ mod editor;
 mod matching;
 mod photo;
 pub mod plural;
+pub mod print;
 mod recovery;
 pub mod reopen;
 mod saving;
@@ -27,6 +28,7 @@ use unicode_casefold::UnicodeCaseFold;
 
 // The window, compiled by the build script with the Maktab kit.
 slint::include_modules!();
+maktab_kit::print_window!(EditorWindow);
 pub use nosos_core;
 pub use nosos_spell;
 pub use nosos_text::use_installed_fonts;

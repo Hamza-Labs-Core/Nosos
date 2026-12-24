@@ -39,6 +39,7 @@ fn desktop() -> Desktop {
             ASKED.with_borrow_mut(|asked| asked.push(url.to_owned()));
             true
         },
+        ..Desktop::default()
     }
 }
 fn paragraph(text: &str) -> Paragraph {

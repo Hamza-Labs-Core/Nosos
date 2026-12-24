@@ -530,6 +530,7 @@ fn ribbon_preserves_quick_commands() {
                 "Smaller text by 1 pt",
                 "Styles…",
                 "Clear formatting",
+                "Print or save as PDF…",
             ]
         );
     }

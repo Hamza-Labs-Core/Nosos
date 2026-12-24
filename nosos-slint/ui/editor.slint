@@ -5,9 +5,9 @@ import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
     Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
-    FormatIcons, InsertIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
+    FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
     MissingFile, OpeningFile, RecentFiles, MaktabSettings,
-    Field,
+    Field, PrintState,
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
@@ -454,7 +454,8 @@ export component DocumentEditor inherits Rectangle {
         }
     }
     public function focus-editor() {
-        if root.update-installing { return; }
+        // The keys belong to the print window while it is open.
+        if root.update-installing || PrintState.open { return; }
         if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
@@ -508,6 +509,9 @@ export component DocumentEditor inherits Rectangle {
             else if name == "window-maximize" { root.chrome("maximize"); }
             return;
         }
+        // The document is behind the print window: nothing there may change it.
+        if PrintState.open && name != "theme" && name != "language"
+            && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
@@ -546,6 +550,8 @@ export component DocumentEditor inherits Rectangle {
             let room = (stage.width - (stage.width < 850px ? 24px : 72px)) / 1px;
             root.command("zoom-to", floor(((root.canvas.side ? (room - 20) / 2 : room) - 2) / max(1, root.state.w) / 0.0124) + "");
         }
+        // The print window takes the keyboard.
+        else if name == "print" { root.command(name,value); return; }
         else { root.command(name,value); }
         // What moves the caret shows it, also when it is there already.
         if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
@@ -559,6 +565,7 @@ export component DocumentEditor inherits Rectangle {
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
     public function focus-dialog() {
+        if PrintState.open { return; }
         if root.dialog == "" && root.back != "" && !root.update-installing {
             if root.back == "find" { find-field.focus(); }
             else if root.back == "replace" { replace-field.focus(); }
@@ -591,7 +598,7 @@ export component DocumentEditor inherits Rectangle {
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
             : key == "ي" ? "d" : key == "ج" ? "[" : key == "د" ? "]"
-            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" ? "r"
+            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" ? "r" : key == "ح" ? "p"
             : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
@@ -694,6 +701,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 91, ar: "تصغير الخط نقطة واحدة", en: "Smaller text by 1 pt", keys: "Ctrl+[" },
         { id: 92, ar: "الأنماط…", en: "Styles…", keys: "Ctrl+Alt+Shift+S" },
         { id: 93, ar: "مسح التنسيق", en: "Clear formatting" },
+        { id: 94, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -791,6 +799,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "smaller", value: "" },
         { id: "styles", value: "" },
         { id: "clear-format", value: "" },
+        { id: "print", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -805,7 +814,8 @@ export component DocumentEditor inherits Rectangle {
         can-rename: false;
         maximized: root.maximized;
         // A dialog is open: it answers first, so the palette has nothing to run.
-        commands: root.dialog == "" && RecentFiles.missing == "" ? root.commands : [];
+        commands: root.dialog == "" && RecentFiles.missing == "" && !PrintState.open ? root.commands : [];
+        can-save: !PrintState.open;
         installed: root.installed;
         maximize-hovered: root.maximize-hovered;
         maximize-pressed: root.maximize-pressed;
@@ -953,6 +963,11 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.more-open = !root.more-open; }
             }
             IconButton {
+                x: root.at(root.width - export-button.width - self.width - 18px,self.width); y: 8px;
+                icon: MailIcons.print; text: KitText.print; enabled: !root.update-installing;
+                clicked => { root.dispatch("print",""); }
+            }
+            export-button := IconButton {
                 x: root.at(root.width - self.width - 14px,self.width); y: 8px;
                 icon: AppIcons.export; text: root.ar ? "تصدير" : "Export"; enabled: !root.update-installing;
                 clicked => { root.dispatch("export",""); }
@@ -1236,6 +1251,7 @@ export component DocumentEditor inherits Rectangle {
                             else if key == "r" && !shift { root.dispatch("to-right",""); }
                             else if key == "e" && !shift { root.dispatch("center",""); }
                             else if key == "j" && !shift { root.dispatch("justify",""); }
+                            else if key == "p" { root.dispatch("print",""); }
                             else { return reject; }
                         }
                         else if !e.modifiers.alt && e.text != "" && e.text != Key.Shift && e.text != Key.Escape && e.text != Key.Control {
