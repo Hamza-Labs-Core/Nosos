@@ -13,7 +13,7 @@ cargo run --release --locked -p nosos -- notes.odt
 
 ## Editing
 
-Run `nosos` for a blank document or `nosos --lang=ar report.docx` to open a DOCX or ODT for editing. A double click, Open with and the Start menu do the same. `nosos edit` and `--edit` from earlier versions are still accepted. The interface language does not change the direction of paragraphs. **Settings** (Ctrl+,) holds the language, the theme and the dark page, shared by all Maktab apps. **Help** (F1) shows the guide in [docs/guide](docs/guide), which is built into the app.
+Run `nosos` for a blank document or `nosos --lang=ar report.docx` to open a DOCX or ODT for editing. A double click, Open with and the Start menu do the same. `nosos edit` and `--edit` from earlier versions are still accepted. The interface language does not change the direction of paragraphs. **Settings** (Ctrl+,) holds the language, the theme and the dark page, shared by all Maktab apps that use the shared Settings. **Help** (F1) shows the guide in [docs/guide](docs/guide), which is built into the app.
 
 A document that was not read in full, is too long to lay out in full, or holds no text opens read-only in the same window, with a line that says why. A file that cannot be read at all leaves a blank document and a line with the reason. On Windows `nosos` is a GUI program and opens no console window; from a terminal, the commands still write to it, and an error that keeps the window from opening is shown in a message box when there is no terminal.
 
@@ -142,6 +142,6 @@ Slint is used under its royalty-free license. The application includes the About
 
 ## Page view and shortcuts
 
-In the dark theme the page is dark too, and in the light theme it is white. To switch between a dark and a white page in the dark theme, press **Ctrl+Shift+9** (macOS **⌘⇧9**) or choose **White page** in the title toolbar, which shows the original colours. Open the adjacent **Page view** arrow to choose Graphite, Slate or Warm charcoal. The choice is also in Settings and holds for all Maktab apps. Press **Alt+Q** to find the same commands by name.
+In the dark theme the page is dark too, and in the light theme it is white. To switch between a dark and a white page in the dark theme, press **Ctrl+Shift+9** (macOS **⌘⇧9**) or choose **White page** in the title toolbar, which shows the original colours. Open the adjacent **Page view** arrow to choose Graphite, Slate or Warm charcoal. The choice is also in Settings and holds for all Maktab apps that use the shared Settings. Press **Alt+Q** to find the same commands by name.
 
-في المظهر الداكن تكون الصفحة داكنة أيضًا. اضغط **Ctrl+Shift+9** (macOS **⌘⇧9**) للتبديل بين **صفحة داكنة** و**صفحة بيضاء**. افتح قائمة **عرض الصفحة** لاختيار رمادي أو أزرق رمادي أو بنّي دافئ. تجد الاختيار نفسه في الإعدادات، وهو لكل تطبيقات مكتب. لا تتغيّر ألوان المستند عند الحفظ أو الطباعة.
+في المظهر الداكن تكون الصفحة داكنة أيضًا. اضغط **Ctrl+Shift+9** (macOS **⌘⇧9**) للتبديل بين **صفحة داكنة** و**صفحة بيضاء**. افتح قائمة **عرض الصفحة** لاختيار رمادي أو أزرق رمادي أو بنّي دافئ. تجد الاختيار نفسه في الإعدادات، وهو لكل تطبيقات مكتب التي تستخدم الإعدادات المشتركة. لا تتغيّر ألوان المستند عند الحفظ أو الطباعة.
