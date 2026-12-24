@@ -11,7 +11,10 @@ use nosos_core::{
     edit::{list_kind, DocPos, DocRange, EditSession, ParaFormatPatch, Pitch, RunFormatPatch},
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
-    write::{export_text, same_file_identity, write_bytes_atomic, write_docx, ExportFormat},
+    write::{
+        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file,
+        ExportFormat,
+    },
     Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
     TextLine, MAX_PAGES,
 };
@@ -423,6 +426,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تغيّر الملف على القرص منذ فتحه. احفظ نسختك باسم جديد كي لا يضيع أي من التعديلين.",
             "The file changed on disk since you opened it. Save your version under a new name so that neither is lost.",
         ),
+        store::CHANGED_MEANWHILE => (
+            "غيّر برنامج آخر هذا الملف أثناء الحفظ، فلم يُستبدل. احفظ مرة أخرى لاستبداله، أو اختر اسمًا آخر.",
+            "Another program changed that file while you were saving, so it was not replaced. Save again to replace it, or choose another name.",
+        ),
         store::READ_ONLY_ERROR => (
             "الملف للقراءة فقط. احفظ نسختك باسم جديد.",
             "The file is read-only. Save your version under a new name.",
@@ -463,6 +470,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         crate::settings::WORDS_NOT_KEPT => (
             "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
             "Your dictionary could not be saved. The change holds in this window only.",
+        ),
+        crate::settings::WORDS_IN_USE => (
+            "قاموسك قيد الاستخدام الآن. سيواصل نصوص محاولة حفظ كلمتك.",
+            "Your dictionary is in use. Nosos will keep trying to save your word.",
+        ),
+        crate::settings::WORDS_FULL => (
+            "قاموسك ممتلئ، فلم تُحفظ الكلمة. أزل كلمة منه، ثم أضفها مرة أخرى.",
+            "Your dictionary is full, so the word was not saved. Remove a word from it, then add this one again.",
         ),
         crate::settings::SPELLING_NOT_KEPT => (
             "تعذّر حفظ هذا الاختيار. يسري في هذه النافذة فقط.",
@@ -1286,8 +1301,10 @@ impl EditorController {
                 if editor.is_update_installing(&ui) {
                     return;
                 }
-                if editor.keep_copy() {
-                    editor.sync(&ui, None);
+                let copied = editor.keep_copy();
+                let told = editor.words_later();
+                if copied || told.is_some() {
+                    editor.sync(&ui, told);
                 }
             });
             shared.borrow_mut().timer = Some(timer);
@@ -1979,6 +1996,7 @@ impl EditorController {
             recent: std::mem::take(&mut self.recent),
             late: std::mem::take(&mut self.late),
             flow: self.flow.turned(),
+            spelling: self.spelling_goes_on(next.spelling),
             ..next
         };
     }
@@ -3177,12 +3195,14 @@ impl EditorController {
     }
 
     fn save(&mut self, path: &Path) -> Result<()> {
-        self.write_to(path, false)
+        self.write_to(path, None)
     }
 
     /// Save or export to `path`. A text export takes the place of a file that
-    /// is there only with `replace`, a document never does here.
-    fn write_to(&mut self, path: &Path, replace: bool) -> Result<()> {
+    /// is there only when it was `chosen`: in the system's window, which has
+    /// asked, with what the file held then, if it was there. A document never
+    /// does here.
+    fn write_to(&mut self, path: &Path, chosen: Option<(Option<FileStamp>, bool)>) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
                 path = %path.display(),
@@ -3218,7 +3238,21 @@ impl EditorController {
             _ => return Err("choose .docx, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
-        write_bytes_atomic(text.as_bytes(), path, source, replace)
+        let (stamp, arabic) = match chosen {
+            None => return write_bytes_atomic(text.as_bytes(), path, source, false),
+            // No file was there, and one that is there by now stays.
+            Some((None, _)) => return write_new_file(text.as_bytes(), path),
+            Some((Some(stamp), arabic)) => (stamp, arabic),
+        };
+        if source.is_some_and(|source| same_file_identity(source, path)) {
+            return Err("refusing to overwrite protected input document");
+        }
+        let Err(refused) = saving::save(path, text.as_bytes(), stamp, arabic) else {
+            return Ok(());
+        };
+        let reason = saving::reason_elsewhere(&refused);
+        self.save_refused = Some(refused);
+        Err(reason)
     }
 
     /// The document was written to the file at `path`, as `bytes`. From here on
@@ -3303,18 +3337,17 @@ impl EditorController {
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
         if !has_extension(path, &["docx", "docm"]) {
-            return self.write_to(path, true);
+            let seen = saving::seen(path)?;
+            return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
         let own = self
             .place()
             .is_some_and(|own| same_file_identity(own, path));
-        let stamp = match std::fs::read(path) {
+        let stamp = match saving::seen(path)? {
             // What another program wrote into the open file since is not
             // known to the user, so it is not replaced here either.
-            Ok(_) if own => self.stamp,
-            Ok(now) => Some(FileStamp::of(&now)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err("failed to commit saved file"),
+            Some(_) if own => self.stamp,
+            seen => seen,
         };
         let Some(stamp) = stamp.filter(|_| !self.is_in_managed_install_dir(path)) else {
             // A new file, or one that is never saved over.
@@ -3329,7 +3362,11 @@ impl EditorController {
         let Some(refused) = refused else {
             return Ok(());
         };
-        let reason = saving::reason(&refused);
+        let reason = if own {
+            saving::reason(&refused)
+        } else {
+            saving::reason_elsewhere(&refused)
+        };
         self.save_refused = Some(refused);
         Err(reason)
     }
@@ -3458,6 +3495,7 @@ impl EditorController {
     /// or discarded.
     pub fn closed(&mut self) {
         self.timer = None;
+        self.last_words();
         if let Some(updater) = self.updater.take() {
             updater.shutdown();
         }

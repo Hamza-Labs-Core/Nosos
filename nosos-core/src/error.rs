@@ -132,10 +132,6 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("expected table", ErrorKind::Other),
     ("failed to allocate unique temporary file", ErrorKind::Other),
     ("failed to commit saved file", ErrorKind::Other),
-    (
-        "failed to commit saved file without overwrite",
-        ErrorKind::Other,
-    ),
     ("failed to create temporary file", ErrorKind::Other),
     ("failed to finish zip archive", ErrorKind::Other),
     ("failed to inspect docx zip entry", ErrorKind::Other),
