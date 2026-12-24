@@ -3084,6 +3084,8 @@ impl EditorController {
                         })
                     });
                     let closing = std::mem::take(&mut editor.closing);
+                    // A notice, such as the place of another version, is there to be read.
+                    let closing = closing && saved.is_ok();
                     editor.sync(&ui, saved.err());
                     if closing && !editor.dirty() {
                         drop(editor);
@@ -3388,7 +3390,13 @@ impl EditorController {
             "save-close" => {
                 // For an update the window stays until every window is ready.
                 self.closing = !ui.get_asking_update();
-                self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e))?;
+                let saved = self.save_in_place(ui).map_err(|e| self.offer_copy(ui, e));
+                // Back to the document, with the reason. An update still waits for an answer.
+                if saved.is_err() && self.closing && ui.get_dialog() == "close" {
+                    self.closing = false;
+                    ui.set_dialog("".into());
+                }
+                saved?;
                 if self.edit.is_dirty() {
                     // It asks for a name now.
                 } else if ui.get_asking_update() {
