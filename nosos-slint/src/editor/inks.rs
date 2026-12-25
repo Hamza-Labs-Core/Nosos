@@ -84,6 +84,11 @@ fn theme_name(color: &ThemeColor, arabic: bool) -> String {
 
 /// What the panel asks about colours.
 pub(super) fn attach(ui: &EditorWindow) {
+    let window = ui.as_weak();
+    ui.global::<crate::Fields>().on_is_away(move || {
+        let window = window.upgrade();
+        window.is_some_and(|ui| crate::composing::is_away(ui.window()))
+    });
     let tools = ui.global::<InkTools>();
     tools.on_digits(|c| digits([c.red(), c.green(), c.blue()]).to_uppercase().into());
     tools.on_read(|text| {

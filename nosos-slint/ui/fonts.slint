@@ -9,6 +9,11 @@ import { Tokens, Tooltip, Field } from "@maktab-kit/kit.slint";
 // and that this computer has no font of.
 export struct FontRow { name: string, picture: image, sample: image, recent: bool, missing: bool }
 
+export global Fields {
+    // Another program is in front, so a field without the keyboard was not left.
+    callback is-away() -> bool;
+}
+
 export component FontPanel inherits Rectangle {
     in property <bool> open;
     in-out property <string> query <=> field.text;
@@ -182,8 +187,10 @@ export component FontPanel inherits Rectangle {
             x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open; text: root.size;
             horizontal-alignment: root.ar ? right : left;
             accessible-role: text-input; accessible-label: root.ar ? "الحجم بالنقاط" : "Size in points";
+            private property <bool> away;
             changed has-focus => {
-                if self.has-focus { self.select-all(); }
+                if self.has-focus { if !self.away { self.select-all(); } self.away = false; }
+                else if Fields.is-away() { self.away = true; }
                 else { self.text = root.size; root.held(""); }
             }
             edited => { root.held(self.text == root.size ? "" : self.text); }
@@ -221,10 +228,15 @@ export component SizeField inherits Rectangle {
             x: 9px; width: parent.width - 14px; enabled: root.enabled; text: root.value; font-size: 13px;
             horizontal-alignment: root.ar ? right : left;
             accessible-role: text-input; accessible-label: root.name;
+            private property <bool> away;
             changed has-focus => {
-                self.text = root.value;
-                root.held("");
-                if self.has-focus { self.select-all(); }
+                if !self.has-focus && Fields.is-away() { self.away = true; }
+                else if self.has-focus && self.away { self.away = false; }
+                else {
+                    self.text = root.value;
+                    root.held("");
+                    if self.has-focus { self.select-all(); }
+                }
             }
             edited => { root.held(self.text == root.value ? "" : self.text); }
             accepted => { root.picked(self.text); root.held(""); }

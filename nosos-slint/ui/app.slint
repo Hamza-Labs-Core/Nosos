@@ -15,11 +15,11 @@ import { MarginState, PageForm } from "pages.slint";
 import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
-import { FontRow } from "fonts.slint";
+import { FontRow, Fields } from "fonts.slint";
 import { StyleRow } from "styles.slint";
 import { TableState } from "tables.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
+export { FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, Fields, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -183,6 +183,8 @@ export component EditorWindow inherits Window {
         unsaved.ask();
     }
     out property <bool> unsaved-open: unsaved.open;
+    // The value of a dialog or a field went into the document for the question.
+    in-out property <bool> brought-in;
     // Why the last try to save before an update did not work.
     private property <string> unsaved-note;
     changed dialog => {
@@ -253,7 +255,8 @@ export component EditorWindow inherits Window {
     unsaved := UnsavedDialog {
         occasion: view.asking-update ? UnsavedOccasion.update : UnsavedOccasion.close;
         name: view.state.named ? view.state.name : "";
-        note: root.unsaved-note;
+        note: root.unsaved-note != "" ? root.unsaved-note : !root.brought-in ? ""
+            : Tokens.rtl ? "يشمل ذلك ما أدخلته أو اخترته ولم تطبّقه بعد." : "This includes what you entered or chose but had not applied yet.";
         answered(chosen) => { root.answer-unsaved(chosen); }
     }
     about-popup := PopupWindow {

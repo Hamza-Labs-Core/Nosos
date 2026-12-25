@@ -501,6 +501,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تعذّر حفظ اسم المؤلف. سيبقى الاسم السابق ظاهرًا مع التغييرات المتعقّبة.",
             "Couldn't save the author name. Tracked changes will still show the previous name.",
         ),
+        crate::settings::AUTHOR_WAITS => (
+            "لم يُحفظ الاسم الجديد بعد. اختر «حفظ» أو «إلغاء» أولًا.",
+            "The new name is not saved yet. Choose Save or Cancel first.",
+        ),
         "some objects are not shown" => (
             "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
             "Some objects couldn't be shown here. They stay in the file when you save.",

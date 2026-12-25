@@ -317,6 +317,126 @@ fn first(editor: &Editor) -> nosos_core::Paragraph {
     }
 }
 
+const APPLIED: &str = "This includes what you entered or chose but had not applied yet.";
+
+/// Whether a screen reader reads this in the question.
+fn question_says(ui: &EditorWindow, words: &str) -> bool {
+    let save = accessible(ui, "Save", AccessibleRole::Button).unwrap();
+    save.accessible_string_property(AccessibleStringProperty::Description)
+        .is_some_and(|read| read.contains(words))
+}
+
+/// The name of the author is in the settings, not in the document. It is never
+/// kept without the user's own answer.
+#[test]
+fn a_changed_author_name_keeps_the_window_and_is_not_kept() {
+    let folder = folder("author");
+    let kept = || nosos_slint::settings_folder().map(|folder| nosos_slint::author(&folder));
+    let before = kept();
+    for rtl in [false, true] {
+        let (ui, _editor) = clean(&folder.join("plan.docx"));
+        ui.set_ui_rtl(rtl);
+        ui.invoke_dispatch("author".into(), "".into());
+        wait(1);
+        assert_eq!(ui.get_dialog(), "author", "{}", ui.get_notice());
+        press(&ui, "Z");
+        press(&ui, "q");
+        for _ in 0..2 {
+            ask_to_close(&ui);
+            assert!(ui.window().is_visible() && !ui.get_unsaved_open());
+            assert_eq!(ui.get_dialog(), "author");
+            assert!(ui.get_destination().contains("Zq"));
+            let words = ["Choose Save or Cancel", "اختر «حفظ» أو «إلغاء»"];
+            assert!(ui.get_notice().contains(words[usize::from(rtl)]));
+        }
+        assert_eq!(kept(), before);
+        ui.invoke_dispatch("cancel".into(), "".into());
+        ask_to_close(&ui);
+        assert!(!ui.window().is_visible());
+        assert_eq!(kept(), before);
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// A width counts for the picture it was typed for, and for no other one.
+#[test]
+fn a_typed_width_stays_with_its_picture() {
+    let folder = folder("widths");
+    let image = folder.join("blue.png");
+    image::RgbImage::from_pixel(80, 40, image::Rgb([40, 120, 200]))
+        .save(&image)
+        .unwrap();
+    for other in [false, true] {
+        let (ui, editor) = changed(&folder.join("pictures.docx"));
+        let drop = || ui.invoke_dispatch("drop".into(), image.to_string_lossy().as_ref().into());
+        drop();
+        let one = ui.get_picture();
+        ui.invoke_dispatch("document-end".into(), "".into());
+        ui.invoke_dispatch("enter".into(), "".into());
+        drop();
+        let two = ui.get_picture();
+        assert!(one.shown && two.shown && one.place != two.place);
+        assert_eq!(one.width, two.width);
+        ui.invoke_dispatch("save".into(), "".into());
+        wait(1);
+        assert!(!ui.get_state().dirty && ui.get_picture().shown);
+        let label = "Picture width in centimeters";
+        let field = accessible(&ui, label, AccessibleRole::TextInput).unwrap();
+        let middle = field.map_to_window(field.geometry().center());
+        click(&ui, LogicalPosition::new(middle.x, middle.y));
+        press(&ui, Key::End);
+        for _ in 0..4 {
+            press(&ui, Key::Backspace);
+        }
+        press(&ui, "1");
+        assert_eq!(ui.get_unsent_value(), "1");
+        if other {
+            ui.invoke_hit(ui.get_state().page, one.x + 5., one.y + 5., false);
+            wait(1);
+            assert_eq!(ui.get_picture().place, one.place);
+            assert_eq!(ui.get_unsent(), "");
+        }
+        ask_to_close(&ui);
+        assert_eq!(ui.get_unsaved_open(), !other);
+        let document = editor.borrow().session().document().clone();
+        let widths: Vec<f32> = (document.blocks.iter())
+            .filter_map(|block| match block {
+                Block::Paragraph(p) => Some(p.runs.iter().filter_map(|r| r.picture.as_ref())),
+                _ => None,
+            })
+            .flatten()
+            .map(|picture| picture.width)
+            .collect();
+        assert_eq!(widths.len(), 2);
+        let changed = (widths[0] - widths[1]).abs() > 1.;
+        assert_eq!(changed, !other, "{widths:?}");
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// Another program in front does not drop what is typed in a field.
+#[test]
+fn a_size_counts_when_another_program_is_in_front() {
+    let folder = folder("away");
+    let (ui, editor) = clean(&folder.join("size.docx"));
+    ui.invoke_dispatch("all".into(), "".into());
+    let field = accessible(&ui, "Font size", AccessibleRole::TextInput).unwrap();
+    let middle = field.map_to_window(field.geometry().center());
+    click(&ui, LogicalPosition::new(middle.x, middle.y));
+    press(&ui, "3");
+    press(&ui, "1");
+    ui.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    wait(1);
+    close(&ui);
+    let sizes: Vec<_> = first(&editor).runs.iter().map(|r| r.format.size).collect();
+    assert!(sizes.iter().all(|size| *size == Some(31.)), "{sizes:?}");
+    assert!(question_says(&ui, APPLIED));
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
 /// The values of a dialog that has not been confirmed count as changes.
 #[test]
 fn a_dialog_that_was_changed_is_asked_about() {
@@ -353,8 +473,12 @@ fn a_dialog_that_was_changed_is_asked_about() {
         }
         close(&ui);
         assert!(ui.get_state().dirty);
+        assert!(ui.get_brought_in() && question_says(&ui, APPLIED));
         press(&ui, Key::Escape);
         assert!(ui.window().is_visible() && ui.get_dialog().is_empty());
+        close(&ui);
+        assert!(!question_says(&ui, APPLIED), "it is no news any more");
+        press(&ui, Key::Escape);
         let document = editor.borrow().session().document().clone();
         match dialog {
             "link-edit" => assert!(first(&editor).runs.iter().any(|run| {

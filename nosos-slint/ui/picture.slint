@@ -5,6 +5,8 @@ import { NososIcons } from "icons.slint";
 
 export struct PictureState {
     shown: bool,
+    // Which picture of the document it is.
+    place: string,
     // It stays as it is in the file, except that it can be deleted.
     locked: bool,
     // It is in the body, where text can go beside it, and not in a table.
@@ -114,6 +116,9 @@ export component PictureBar inherits Rectangle {
             private property <string> now: root.picture.width;
             // Typing cuts the field off from the picture.
             changed now => { field.text = self.now; root.held(""); }
+            // What was typed was for the picture before, also when both are as wide.
+            private property <string> place: root.picture.place;
+            changed place => { field.text = self.now; root.held(""); }
             private property <bool> on: root.type-on;
             changed on => { if self.on { field.focus(); } }
             field := Field {

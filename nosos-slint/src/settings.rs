@@ -20,6 +20,8 @@ const PAGE: &str = "page-view";
 const LONGEST: usize = 255;
 /// The author name could not be kept.
 pub(crate) const AUTHOR_NOT_KEPT: &str = "the author name cannot be kept";
+/// The window is asked to close while a new author name is typed.
+pub(crate) const AUTHOR_WAITS: &str = "the author name is not saved yet";
 
 /// The folder the app keeps the user's choices in, for this user only.
 pub fn settings_folder() -> Option<PathBuf> {

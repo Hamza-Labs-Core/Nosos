@@ -247,6 +247,7 @@ impl EditorController {
             let picture = self.edit.picture_at(at, offset)?;
             Some(PictureState {
                 shown: true,
+                place: format!("{at:?} {offset}").into(),
                 locked: picture.locked || self.view_only.is_some() || self.restricted,
                 body: at.1.is_none(),
                 side: match picture.side {

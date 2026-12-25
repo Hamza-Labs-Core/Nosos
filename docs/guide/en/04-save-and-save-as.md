@@ -42,7 +42,7 @@ When you click **Close** with unsaved changes, Nosos asks whether to save them, 
 - **Keep editing**, or <kbd>Esc</kbd>, keeps the window open.
 - **Discard changes** closes the window without saving.
 
-What you changed in an open box, such as **Page setup**, or typed in a field without <kbd>Enter</kbd>, goes into the document first, so the question counts it. If a value cannot be used, the window stays open and says why.
+What you changed in an open box, such as **Page setup**, or typed in a field without <kbd>Enter</kbd>, goes into the document first, so the question counts it and says so. If a value cannot be used, the window stays open and says why. A new **author name** is not part of the document, so the window stays open until you choose **Save** or **Cancel** there.
 
 ## Your work if Nosos closes unexpectedly
 

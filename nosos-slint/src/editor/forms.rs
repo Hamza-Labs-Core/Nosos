@@ -36,11 +36,19 @@ impl EditorController {
     /// did not confirm goes into the document, as its button or Enter does, so that
     /// the question about unsaved changes counts it. `false` when it can not be
     /// used: the dialog stays, and says why. What is as it was does nothing.
+    /// The question then says that such values are in it.
     pub(crate) fn settle(editor: &RefCell<Self>, ui: &EditorWindow) -> bool {
+        if !ui.get_unsaved_open() {
+            ui.set_brought_in(false);
+        }
         crate::composing::finish(ui.window());
         let run = |command: &str, value: SharedString| {
             ui.invoke_command(command.into(), value);
-            editor.try_borrow().is_ok_and(|e| e.said.is_none())
+            let done = editor.try_borrow().is_ok_and(|e| e.said.is_none());
+            if done {
+                ui.set_brought_in(true);
+            }
+            done
         };
         if let Some(form) = values(ui) {
             let Ok(opened) = editor.try_borrow().map(|e| e.form.clone()) else {
@@ -48,6 +56,16 @@ impl EditorController {
             };
             if opened.as_ref().is_none_or(|opened| *opened == form) {
                 return true;
+            }
+            // The name is not in the document but in the settings, for every
+            // window. No question asks about it and nothing undoes it, so only
+            // the user's own Save keeps it.
+            if form.0 == "author" {
+                if let Ok(mut editor) = editor.try_borrow_mut() {
+                    editor.sync(ui, Some(crate::settings::AUTHOR_WAITS));
+                }
+                ui.invoke_focus_dialog();
+                return false;
             }
             let done = match form.0.as_str() {
                 "link-edit" => run("link-save", "".into()),
