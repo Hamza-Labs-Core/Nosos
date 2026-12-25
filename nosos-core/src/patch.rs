@@ -1923,6 +1923,8 @@ impl<'a> Saver<'a> {
                     .get(spot)
                     .copied()
                     .or_else(|| item_of.get(to).copied().filter(|i| *i != usize::MAX));
+                // Looked for once: a long text has too many letters to look from each.
+                let last = (j..k).rev().find(|n| home(&state, &new[*n]).is_some());
                 for (n, token) in (j..).zip(&new[j..k]) {
                     if first.is_some() {
                         while let (Some(i), Some(own)) = (gap.get(spot), home(&state, token)) {
@@ -1935,8 +1937,8 @@ impl<'a> Saver<'a> {
                     }
                     // A mark that comes next is in what it is in; text further
                     // on that took the place of other text, in what that was.
-                    let next = (n + 1..k)
-                        .any(|n| home(&state, &new[n]).is_some())
+                    let next = last
+                        .is_some_and(|last| last > n)
                         .then_some(inside[n + 1])
                         .flatten()
                         .or_else(|| after.map(|i| &items[i].path[..]))

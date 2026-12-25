@@ -1357,3 +1357,38 @@ fn many_edits(seeds: std::ops::RangeInclusive<u64>) {
     }
     assert!(saves > 75, "{saves} saved");
 }
+
+/// The time to save grows with the text, not with its square: looking from each letter
+/// through all that follow took minutes for this one.
+#[test]
+fn a_long_text_is_saved_in_seconds() {
+    let paragraph = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+    for word in ["river", "نهر"] {
+        let line = format!("{word} ").repeat(120_000 / (word.len() + 1));
+        let mut session =
+            EditSession::open(&package(&(paragraph(word) + &paragraph("After")), &[])).unwrap();
+        let mut at = DocPos::new(0, word.len());
+        for _ in 0..5 {
+            let text = format!("\n{}", line.trim_end());
+            at = session
+                .replace_selection(DocRange::new(at, at), &text, None)
+                .unwrap();
+        }
+        let started = std::time::Instant::now();
+        let saved = write_docx(session.document()).unwrap();
+        let took = started.elapsed();
+        let texts: Vec<String> = parse(&saved)
+            .unwrap()
+            .blocks
+            .iter()
+            .map(|block| match block {
+                Block::Paragraph(p) => p.runs.iter().map(|r| r.text.as_str()).collect(),
+                _ => panic!("not a paragraph"),
+            })
+            .collect();
+        assert_eq!(texts.len(), 7);
+        assert!(texts[0] == word && texts[6] == "After");
+        assert!(texts[1..6].iter().all(|text| text == line.trim_end()));
+        assert!(took.as_secs() < 20, "{word}: {took:?}");
+    }
+}

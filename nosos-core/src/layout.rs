@@ -544,7 +544,7 @@ fn lines(
     total_pages: Option<usize>,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
-    let lines = |plain| {
+    let lines = |cut| {
         lines_with(
             p,
             width,
@@ -556,17 +556,32 @@ fn lines(
             page_num,
             default_tab_stop,
             total_pages,
-            plain,
+            cut,
             beside,
         )
     };
-    match lines(false) {
-        Err(SPANS) => lines(true).map_err(|e| if e == SPANS { "paragraph limit" } else { e }),
-        done => done,
+    // Each is tried only when the one before it takes too many spans, so
+    // nothing that is shown already looks different for the later ones.
+    for cut in [Cut::Full, Cut::Plain, Cut::Joined] {
+        match lines(cut) {
+            Err(SPANS) => continue,
+            done => return done,
+        }
     }
+    Err("paragraph limit")
 }
-/// `plain` keeps to one font for the text that is not Arabic, which takes
-/// fewer spans: a long paragraph then has less of its look, but is shown.
+/// How the text of a run is cut into spans. A long paragraph with fewer has
+/// less of its look, but is shown.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// A font for each script.
+    Full,
+    /// One font for the text that is not Arabic.
+    Plain,
+    /// Also, spaces and punctuation stay with the text before them. Otherwise
+    /// every Arabic word takes two spans, its own and that of the space.
+    Joined,
+}
 #[allow(clippy::too_many_arguments)]
 fn lines_with(
     p: &Paragraph,
@@ -579,9 +594,10 @@ fn lines_with(
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
-    plain: bool,
+    cut: Cut,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
+    let plain = cut != Cut::Full;
     let mut text = String::new();
     // Floating pictures are not part of the laid out text. An editor still
     // counts them in the paragraph's offsets: where each was, and its length.
@@ -737,6 +753,10 @@ fn lines_with(
         for (pos, c) in run_text.char_indices() {
             if c.is_alphabetic() {
                 latin = !is_arabic(c)
+            }
+            let neutral = c.is_whitespace() || c.is_ascii_punctuation();
+            if cut == Cut::Joined && neutral && prev.is_some() {
+                continue;
             }
             let number = numerals
                 && !latin

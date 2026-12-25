@@ -1035,3 +1035,36 @@ fn invoice_and_dense_rtl_tabs_match_fresh_layout() {
         }
     }
 }
+
+/// Each Arabic word took two pieces of its paragraph, its own and that of the
+/// space, so from some 8,000 words on the paragraph had no lines at all: it
+/// was not drawn, and there was no place for a caret.
+#[test]
+fn a_very_long_arabic_paragraph_is_drawn_in_full() {
+    for word in ["كتاب ", "كتاب. ", "كتاب كتاب كتاب 12 "] {
+        let text = word.repeat(120_000 / word.len()) + "نهاية";
+        let letters: Vec<bool> = text.chars().map(char::is_alphabetic).collect();
+        let changes = letters.windows(2).filter(|two| two[0] != two[1]).count();
+        assert!(changes > 16_384, "{changes}");
+        let body = format!("<w:p><w:pPr><w:bidi/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let xml = format!(
+            r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:tbl><w:tr><w:tc>{body}</w:tc></w:tr></w:tbl>{body}</w:body></w:document>"#
+        );
+        let doc = parse(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
+        let (pages, editable) = layout_for_editing(&doc).unwrap();
+        assert!(pages
+            .iter()
+            .all(|page| page.truncation == TruncationKind::None));
+        for block in [0, 1] {
+            // All of the text is in some line, but for spaces a line ends with.
+            let mut end = 0;
+            for src in editable.iter().filter(|src| src.block == block) {
+                let line = &pages[src.page].lines[src.line].line;
+                assert!(text[end..line.range.start].trim().is_empty());
+                assert!(!line.glyphs.is_empty() && !line.truncated);
+                end = line.range.end;
+            }
+            assert_eq!(end, text.len(), "{word}, block {block}");
+        }
+    }
+}
