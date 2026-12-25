@@ -869,7 +869,7 @@ trait UpdateHost: ComponentHandle + 'static {
 }
 
 /// Bring the window with a question in front of the others of the app.
-pub(crate) fn raise(ui: &EditorWindow) {
+pub(crate) fn raise(ui: &impl ComponentHandle) {
     use slint::winit_030::{winit::window::UserAttentionType, WinitWindowAccessor};
     ui.window().with_winit_window(|window| {
         window.set_minimized(false);

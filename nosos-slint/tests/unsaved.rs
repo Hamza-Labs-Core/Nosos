@@ -155,6 +155,29 @@ fn a_double_click_on_close_answers_nothing() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// Asked to close once more, the window does not take that for an answer. For a print job,
+/// tests/print.rs has the same.
+#[test]
+fn closing_again_answers_nothing() {
+    let folder = folder("again");
+    let path = folder.join("plan.docx");
+    let (ui, editor) = changed(&path);
+    let before = fs::read(&path).unwrap();
+    for _ in 0..3 {
+        close(&ui);
+        wait(1500);
+        assert!(ui.get_unsaved_open() && ui.get_state().dirty);
+    }
+    press(&ui, Key::Escape);
+    assert!(!ui.get_unsaved_open() && ui.window().is_visible());
+    // The keyboard is back in the document.
+    press(&ui, "B");
+    assert_eq!(editor.borrow().session().full_text(), "ABtext");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
 /// The window can close while a menu is open, with Alt+F4 or from the taskbar.
 #[test]
 fn an_open_menu_closes_before_the_question_comes() {
