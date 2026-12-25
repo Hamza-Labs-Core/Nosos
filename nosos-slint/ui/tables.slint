@@ -26,6 +26,8 @@ export component TablePanel inherits Rectangle {
     // The rows and the columns, as "3x4".
     callback insert(string);
     callback cancel();
+    // The size that is typed and not confirmed yet, or nothing.
+    callback held(string);
     private property <bool> ar: Tokens.rtl;
     private property <int> rows: 2;
     private property <int> columns: 2;
@@ -36,6 +38,7 @@ export component TablePanel inherits Rectangle {
         : "Rows: " + root.rows + ", columns: " + root.columns;
     public function start() {
         root.choose(2, 2);
+        root.held("");
         grid.focus();
     }
     function choose(rows: int, columns: int) {
@@ -44,12 +47,15 @@ export component TablePanel inherits Rectangle {
         row-field.value = root.rows + "";
         column-field.value = root.columns + "";
     }
+    pure function size() -> string { return row-field.value + "x" + column-field.value; }
+    // Pointing at the squares only looks at a size. The keys and the numbers set one.
+    function set() { root.held(root.size() == "2x2" ? "" : root.size()); }
     // The squares follow the numbers. What can't be is told when it is used.
     function read() {
         root.rows = row-field.value.is-float() ? clamp(row-field.value.to-float(), 0, 500) : 0;
         root.columns = column-field.value.is-float() ? clamp(column-field.value.to-float(), 0, 63) : 0;
     }
-    function use() { root.insert(row-field.value + "x" + column-field.value); }
+    function use() { root.insert(root.size()); }
 
     width: 264px; height: 348px + (root.notice != "" ? 52px : 0px);
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
@@ -82,10 +88,10 @@ export component TablePanel inherits Rectangle {
             key-pressed(e) => {
                 let on = root.ar ? Key.LeftArrow : Key.RightArrow;
                 let back = root.ar ? Key.RightArrow : Key.LeftArrow;
-                if e.text == on { root.choose(root.rows, root.columns + 1); return accept; }
-                if e.text == back { root.choose(root.rows, root.columns - 1); return accept; }
-                if e.text == Key.DownArrow { root.choose(root.rows + 1, root.columns); return accept; }
-                if e.text == Key.UpArrow { root.choose(root.rows - 1, root.columns); return accept; }
+                if e.text == on { root.choose(root.rows, root.columns + 1); root.set(); return accept; }
+                if e.text == back { root.choose(root.rows, root.columns - 1); root.set(); return accept; }
+                if e.text == Key.DownArrow { root.choose(root.rows + 1, root.columns); root.set(); return accept; }
+                if e.text == Key.UpArrow { root.choose(root.rows - 1, root.columns); root.set(); return accept; }
                 if e.text == Key.Return || e.text == " " { root.use(); return accept; }
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 return reject;
@@ -112,13 +118,13 @@ export component TablePanel inherits Rectangle {
         x: root.ar ? parent.width - self.width - 12px : 12px; y: 240px; width: 114px;
         label: root.ar ? "الصفوف" : "Rows"; unit: ""; unit-name: "";
         enabled: root.open;
-        edited => { root.read(); } accepted => { root.use(); } escaped => { root.cancel(); }
+        edited => { root.read(); root.set(); } accepted => { root.use(); } escaped => { root.cancel(); }
     }
     column-field := Length {
         x: root.ar ? 12px : parent.width - self.width - 12px; y: 240px; width: 114px;
         label: root.ar ? "الأعمدة" : "Columns"; unit: ""; unit-name: "";
         enabled: root.open;
-        edited => { root.read(); } accepted => { root.use(); } escaped => { root.cancel(); }
+        edited => { root.read(); root.set(); } accepted => { root.use(); } escaped => { root.cancel(); }
     }
     if root.notice != "": Text {
         x: 12px; y: 298px; width: parent.width - 24px; height: 48px; text: root.notice;

@@ -110,6 +110,10 @@ export component EditorWindow inherits Window {
     out property <[PaletteItem]> commands: view.commands;
     in-out property <string> dialog <=> view.dialog;
     in-out property <string> destination <=> view.destination;
+    // What a field has that its Enter has not given to the document yet.
+    out property <string> unsent: view.unsent;
+    out property <string> unsent-value: view.unsent-value;
+    out property <string> unsent-in: view.unsent-in;
     in property <string> recovered <=> view.recovered;
     in property <string> recovered-folder <=> view.recovered-folder;
     callback command <=> view.command;

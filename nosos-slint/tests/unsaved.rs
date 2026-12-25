@@ -9,6 +9,7 @@ use i_slint_core::{
 use nosos_core::{
     edit::{DocPos, EditSession},
     write::write_docx,
+    Block,
 };
 use nosos_slint::{EditorController, EditorWindow};
 use slint::{
@@ -267,6 +268,148 @@ fn the_language_can_change_while_the_question_is_open() {
     press(&ui, "B");
     assert_eq!(editor.borrow().session().full_text(), "ABtext");
     ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// A window on this file with nothing to save.
+fn clean(path: &Path) -> (EditorWindow, Editor) {
+    let (ui, editor) = changed(path);
+    ui.invoke_dispatch("save".into(), "".into());
+    wait(1);
+    assert!(!ui.get_state().dirty, "{}", ui.get_notice());
+    (ui, editor)
+}
+
+/// Close it, without a look at what comes.
+fn ask_to_close(ui: &EditorWindow) {
+    ui.window().dispatch_event(WindowEvent::CloseRequested);
+    wait(1);
+}
+
+/// The first paragraph.
+fn first(editor: &Editor) -> nosos_core::Paragraph {
+    match &editor.borrow().session().document().blocks[0] {
+        Block::Paragraph(first) => (**first).clone(),
+        _ => panic!("not a paragraph"),
+    }
+}
+
+/// The values of a dialog that has not been confirmed count as changes.
+#[test]
+fn a_dialog_that_was_changed_is_asked_about() {
+    let folder = folder("dialogs");
+    for dialog in ["link-edit", "page-setup", "paragraph"] {
+        let path = folder.join(format!("{dialog}.docx"));
+        // Only looked at: nothing to ask about.
+        let (ui, editor) = clean(&path);
+        ui.invoke_dispatch(dialog.into(), "".into());
+        wait(1);
+        assert_eq!(ui.get_dialog(), dialog);
+        ask_to_close(&ui);
+        assert!(!ui.get_unsaved_open() && !ui.window().is_visible());
+        assert_eq!(editor.borrow().session().full_text(), "Atext");
+
+        let (ui, editor) = clean(&path);
+        ui.invoke_dispatch(dialog.into(), "".into());
+        wait(1);
+        match dialog {
+            "link-edit" => {
+                ui.set_link_text("site".into());
+                ui.set_link_address("example.com".into());
+            }
+            "page-setup" => {
+                let mut form = ui.get_page_form();
+                form.top = "3".into();
+                ui.set_page_form(form);
+            }
+            _ => {
+                let mut form = ui.get_paragraph_form();
+                form.before = "12".into();
+                ui.set_paragraph_form(form);
+            }
+        }
+        close(&ui);
+        assert!(ui.get_state().dirty);
+        press(&ui, Key::Escape);
+        assert!(ui.window().is_visible() && ui.get_dialog().is_empty());
+        let document = editor.borrow().session().document().clone();
+        match dialog {
+            "link-edit" => assert!(first(&editor).runs.iter().any(|run| {
+                let link = run.format.link.as_deref();
+                run.text == "site" && link.is_some_and(|link| link.contains("example.com"))
+            })),
+            "page-setup" => assert!((document.section.margins[0] - 85.04).abs() < 0.1),
+            _ => assert_eq!(first(&editor).format.spacing[0], Some(12.)),
+        }
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_dialog_that_cannot_be_used_keeps_the_window_and_says_why() {
+    let folder = folder("refused");
+    let (ui, editor) = clean(&folder.join("plan.docx"));
+    ui.invoke_dispatch("page-setup".into(), "".into());
+    let mut form = ui.get_page_form();
+    form.top = "wide".into();
+    ui.set_page_form(form.clone());
+    for _ in 0..2 {
+        ask_to_close(&ui);
+        assert!(ui.window().is_visible() && !ui.get_unsaved_open());
+        assert_eq!(ui.get_dialog(), "page-setup");
+        assert_eq!(ui.get_page_form().top, "wide");
+        assert!(ui.get_notice().contains("centimeters"));
+    }
+    form.top = "3".into();
+    ui.set_page_form(form);
+    close(&ui);
+    assert!(ui.get_state().dirty);
+    wait(600);
+    click(&ui, answer(&ui, "Discard changes"));
+    assert!(!ui.window().is_visible());
+    drop(editor);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// A field that waits for Enter.
+#[test]
+fn a_value_that_waits_for_enter_is_asked_about() {
+    let folder = folder("fields");
+    for types in [false, true] {
+        let (ui, editor) = clean(&folder.join("size.docx"));
+        ui.invoke_dispatch("all".into(), "".into());
+        let field = accessible(&ui, "Font size", AccessibleRole::TextInput).unwrap();
+        let middle = field.map_to_window(field.geometry().center());
+        click(&ui, LogicalPosition::new(middle.x, middle.y));
+        if types {
+            press(&ui, "3");
+            press(&ui, "1");
+        }
+        // The button in the title bar.
+        ui.invoke_dispatch("window-close".into(), "".into());
+        wait(1);
+        assert_eq!(ui.get_unsaved_open(), types);
+        assert_eq!(ui.window().is_visible(), types);
+        let sizes: Vec<_> = first(&editor).runs.iter().map(|r| r.format.size).collect();
+        assert_eq!(sizes.iter().all(|size| *size == Some(31.)), types);
+        ui.hide().unwrap();
+    }
+    for sets in [false, true] {
+        let (ui, editor) = clean(&folder.join("table.docx"));
+        ui.invoke_dispatch("tables".into(), "".into());
+        wait(1);
+        if sets {
+            press(&ui, Key::DownArrow);
+        }
+        ask_to_close(&ui);
+        assert_eq!(ui.get_unsaved_open(), sets);
+        assert_eq!(ui.window().is_visible(), sets);
+        let blocks = editor.borrow().session().document().blocks.clone();
+        let tables = blocks.iter().filter(|b| matches!(b, Block::Table(_)));
+        assert_eq!(tables.count(), usize::from(sets));
+        ui.hide().unwrap();
+    }
     fs::remove_dir_all(folder).unwrap();
 }
 

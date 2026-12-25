@@ -584,6 +584,7 @@ impl EditorController {
                 }
                 ui.set_destination(picture.alt.as_ref().into());
                 ui.set_dialog(cmd.into());
+                self.note_form(ui);
             }
             "write" if dialog == "picture-describe" => {
                 let words: String = arg.trim().chars().take(1000).collect();

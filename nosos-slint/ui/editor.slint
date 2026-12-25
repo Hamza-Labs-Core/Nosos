@@ -158,6 +158,7 @@ component SizeBox inherits Rectangle {
     in property <bool> enabled: true;
     callback picked(string);
     callback leave();
+    callback held(string);
     private property <bool> ar: Tokens.rtl;
     SizeField {
         x: root.ar ? 24px : 0px; width: parent.width - 24px; enabled: root.enabled;
@@ -165,6 +166,7 @@ component SizeBox inherits Rectangle {
         value: root.state.size-mixed ? "" : root.state.size + "";
         picked(size) => { root.picked(size); }
         leave => { root.leave(); }
+        held(size) => { root.held(size); }
     }
     Pick {
         x: root.ar ? 0px : parent.width - 22px; width: 22px; height: parent.height;
@@ -470,6 +472,16 @@ export component DocumentEditor inherits Rectangle {
         keys.focus();
         root.blink = true;
     }
+    // What a field has that its Enter has not given to the document yet: the command, its
+    // value and the dialog the field is in. The window gives it when it closes.
+    out property <string> unsent;
+    out property <string> unsent-value;
+    out property <string> unsent-in;
+    function hold(name: string, value: string) {
+        root.unsent = name;
+        root.unsent-value = value;
+        root.unsent-in = root.dialog;
+    }
     // The field that gets the keyboard back once a question is answered: "find",
     // "replace" or "width", and the page without one.
     private property <string> back;
@@ -544,7 +556,8 @@ export component DocumentEditor inherits Rectangle {
         else if name == "cancel" { root.dialog = ""; root.command("refresh",""); }
         else if name == "window-minimize" { root.chrome("minimize"); }
         else if name == "window-maximize" { root.chrome("maximize"); }
-        else if name == "window-close" { root.chrome("close"); }
+        // A field keeps the keyboard and what is typed in it: the window looks for that.
+        else if name == "window-close" { root.chrome("close"); return; }
         else if name == "suite" { root.launch(value.to-float()); }
         else if name == "check-updates" { root.check-updates(); }
         else if name == "about" { root.about(); }
@@ -968,6 +981,7 @@ export component DocumentEditor inherits Rectangle {
                 p: root.p; state: root.state; enabled: !root.update-installing;
                 picked(size) => { root.dispatch("size",size); }
                 leave => { root.focus-editor(); }
+                held(size) => { root.hold(size == "" ? "" : "size", size); }
             }
             IconButton {
                 x: root.at(296px,self.width); y: 8px; enabled: !root.update-installing;
@@ -1515,12 +1529,13 @@ export component DocumentEditor inherits Rectangle {
                 }
                 // A question about a link leaves what is typed in its field.
                 if root.picture.shown && (root.dialog == "" || root.dialog == "link"): PictureBar {
-                    init => { root.width-on = false; }
+                    init => { root.width-on = false; if root.unsent == "picture-centimeters" { root.hold("", ""); } }
                     type-on: root.width-on;
                     changed typing => { if self.typing { root.typing-in = "width"; root.width-on = false; } }
                     x: (parent.width - self.width) / 2; y: parent.height - self.height - 14px;
                     picture: root.picture; enabled: !root.update-installing;
                     run(name, value) => { root.dispatch(name, value); }
+                    held(width) => { root.hold(width == "" ? "" : "picture-centimeters", width); }
                 }
                 if root.table.shown && !root.picture.shown && root.dialog == "" && !root.spelling.shown: TableBar {
                     x: (parent.width - self.width) / 2;
@@ -1683,6 +1698,7 @@ export component DocumentEditor inherits Rectangle {
                             p: root.p; state: root.state; enabled: !root.update-installing;
                             picked(size) => { root.dispatch("size",size); }
                             leave => { root.focus-editor(); }
+                            held(size) => { root.hold(size == "" ? "" : "size", size); }
                         }
                         Pick {
                             before-open => { return !root.update-installing && root.flush-composition(); }
@@ -2040,6 +2056,7 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("fonts-show",""); }
             pick(name) => { root.dispatch("font-pick",name); }
             pick-size(size) => { root.dispatch("font-size",size); }
+            held(size) => { root.hold(size == "" ? "" : "font-size", size); }
             cancel => { root.dispatch("cancel",""); }
         }
         style-panel := StylePanel {
@@ -2061,6 +2078,7 @@ export component DocumentEditor inherits Rectangle {
             open: root.dialog == "table" && !root.update-installing;
             notice: root.notice;
             insert(size) => { root.dispatch("table",size); }
+            held(size) => { root.hold(size == "" ? "" : "table", size); }
             cancel => { root.dispatch("cancel",""); }
         }
         color-panel := ColorPanel {
@@ -2074,6 +2092,7 @@ export component DocumentEditor inherits Rectangle {
             open: root.dialog == "colors" && !root.update-installing;
             notice: root.notice;
             pick(command,value) => { root.dispatch(command,value); }
+            held(value) => { root.hold(value == "" ? "" : "ink", value); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

@@ -937,6 +937,8 @@ pub(crate) struct HostGuards {
     /// The file of the document and where the user is in it.
     pub(crate) document: Box<dyn Fn() -> Option<(PathBuf, String)>>,
     pub(crate) has_unsaved_changes: Box<dyn Fn() -> bool>,
+    /// What a dialog or a field has joins the document. `false` when it can not.
+    pub(crate) settle: Box<dyn Fn() -> bool>,
     /// The editor is in the middle of something, such as the file picker of
     /// the system.
     pub(crate) is_busy: Box<dyn Fn() -> bool>,
@@ -1061,6 +1063,12 @@ impl<W: UpdateHost> UpdateRuntime<W> {
         }
         // Half-typed text joins the document first.
         let flushed = ui.flush_before_update();
+        if flushed && !(self.guards.settle)() {
+            // The dialog says why. The user is in another window of the app.
+            self.refuse_update();
+            raise(&ui);
+            return;
+        }
         if flushed && !(self.guards.has_unsaved_changes)() {
             self.agree_to_update();
         } else if asked_before {

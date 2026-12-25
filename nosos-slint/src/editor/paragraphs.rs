@@ -333,6 +333,7 @@ impl EditorController {
                 }
                 ui.set_paragraph_form(self.paragraph_form(ui.get_ui_rtl())?);
                 ui.set_dialog("paragraph".into());
+                self.note_form(ui);
                 Ok(())
             }
             "paragraph-rule" => {

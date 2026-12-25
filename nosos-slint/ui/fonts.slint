@@ -27,6 +27,8 @@ export component FontPanel inherits Rectangle {
     callback show();
     callback pick(string);
     callback pick-size(string);
+    // The size that is typed and not confirmed yet, or nothing.
+    callback held(string);
     callback cancel();
     private property <bool> ar: Tokens.rtl;
     private property <length> pitch: 32px;
@@ -35,6 +37,7 @@ export component FontPanel inherits Rectangle {
     public function start() {
         if root.chosen >= 0 { root.choose(root.chosen); } else { rows.content-y = 0px; }
         size-field.text = root.size;
+        root.held("");
         field.focus();
     }
     function choose(index: int) {
@@ -174,20 +177,21 @@ export component FontPanel inherits Rectangle {
         border-radius: 6px; border-width: 1px;
         background: Tokens.base; border-color: size-field.has-focus ? Tokens.accent : Tokens.border-control;
         private property <string> now: root.size;
-        changed now => { size-field.text = self.now; }
+        changed now => { size-field.text = self.now; root.held(""); }
         size-field := Field {
             x: 9px; width: parent.width - 18px; font-size: 12.5px; enabled: root.open; text: root.size;
             horizontal-alignment: root.ar ? right : left;
             accessible-role: text-input; accessible-label: root.ar ? "الحجم بالنقاط" : "Size in points";
             changed has-focus => {
                 if self.has-focus { self.select-all(); }
-                else { self.text = root.size; }
+                else { self.text = root.size; root.held(""); }
             }
+            edited => { root.held(self.text == root.size ? "" : self.text); }
             // The keyboard stays here, and the size is shown as it was taken:
             // a file has only half points.
             accepted => {
                 root.pick-size(self.text);
-                if root.notice == "" { self.text = root.size; self.select-all(); }
+                if root.notice == "" { self.text = root.size; root.held(""); self.select-all(); }
             }
             pressed(e) => {
                 if e.text == Key.Escape { root.cancel(); return accept; }
@@ -204,6 +208,8 @@ export component SizeField inherits Rectangle {
     in property <string> name;
     callback picked(string);
     callback leave();
+    // The size that is typed and not confirmed yet, or nothing.
+    callback held(string);
     private property <bool> ar: Tokens.rtl;
     changed value => { if !field.has-focus { field.text = root.value; } }
     background: Tokens.base;
@@ -217,11 +223,13 @@ export component SizeField inherits Rectangle {
             accessible-role: text-input; accessible-label: root.name;
             changed has-focus => {
                 self.text = root.value;
+                root.held("");
                 if self.has-focus { self.select-all(); }
             }
-            accepted => { root.picked(self.text); }
+            edited => { root.held(self.text == root.value ? "" : self.text); }
+            accepted => { root.picked(self.text); root.held(""); }
             pressed(e) => {
-                if e.text == Key.Escape { self.text = root.value; root.leave(); return accept; }
+                if e.text == Key.Escape { self.text = root.value; root.held(""); root.leave(); return accept; }
                 return reject;
             }
         }

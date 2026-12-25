@@ -809,6 +809,55 @@ fn text_that_is_still_composed_joins_the_document_before_the_question() {
 }
 
 #[test]
+fn a_dialog_that_was_changed_is_asked_about_before_the_update() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("dialog-block");
+        let cfg = test_config(&dir);
+        let backend = ScriptedBackend::new(
+            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
+            move |_staged, _lang| Ok(()),
+        );
+        let ui = EditorWindow::new().unwrap();
+        ui.set_ui_rtl(false);
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_updater(&ui, cfg, false, backend.clone());
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+        ui.invoke_check_updates();
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
+        ui.invoke_dispatch("page-setup".into(), "".into());
+        let mut form = ui.get_page_form();
+        form.top = "wide".into();
+        ui.set_page_form(form.clone());
+
+        // What can not be used calls the update off, and the dialog says why.
+        ui.invoke_install_update();
+        wait_until(LONG, || !ui.get_notice().is_empty());
+        assert!(ui.window().is_visible() && !ui.get_asking_update());
+        assert_eq!(ui.get_dialog(), "page-setup");
+        wait_until(LONG, || !ui.get_update_installing());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 0);
+
+        form.top = "3".into();
+        ui.set_page_form(form);
+        wait_until(LONG, || !ui.get_update_busy());
+        ui.invoke_install_update();
+        wait_until(LONG, || ui.get_asking_update());
+        assert!(ui.get_state().dirty && ui.get_unsaved_open());
+        let top = editor.borrow().session().document().section.margins[0];
+        assert!((top - 85.04).abs() < 0.1);
+        press(ui.window(), "Discard changes");
+        wait_until(LONG, || !ui.window().is_visible());
+        assert_eq!(backend.handoff_calls.load(Ordering::SeqCst), 1);
+
+        editor.borrow_mut().closed();
+        let _ = ui.hide();
+        let _ = std::fs::remove_dir_all(&dir);
+    });
+}
+
+#[test]
 fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("coop-cancel");
