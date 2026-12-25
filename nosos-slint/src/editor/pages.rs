@@ -514,6 +514,7 @@ impl EditorController {
         write_form(&mut form, &PageSetup::of(self.edit.section(index)));
         ui.set_page_form(form);
         ui.set_dialog("page-setup".into());
+        self.note_form(ui);
         Ok(())
     }
 

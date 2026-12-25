@@ -158,6 +158,7 @@ impl EditorController {
             places,
             revision: self.edit.revision(),
         });
+        self.note_form(ui);
         Ok(())
     }
 

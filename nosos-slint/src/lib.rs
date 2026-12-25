@@ -3,6 +3,7 @@
 //! documents import the component in ui/viewer.slint and drive it with a
 //! [`Session`].
 mod chrome;
+mod composing;
 pub mod desktop;
 mod download_mark;
 mod editor;

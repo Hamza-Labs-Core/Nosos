@@ -26,6 +26,8 @@ export component ColorPanel inherits Rectangle {
     // A tile, -1 for automatic, or -2 for nothing.
     in-out property <int> chosen;
     callback pick(string, string);
+    // The color that is typed and not confirmed yet, or nothing.
+    callback held(string);
     callback cancel();
     private property <bool> ar: Tokens.rtl;
     private property <length> step: 26px;
@@ -42,6 +44,7 @@ export component ColorPanel inherits Rectangle {
     public function start() {
         root.take(root.start-ink);
         typed.text = "#" + InkTools.digits(root.start-ink);
+        root.held("");
         if root.chosen == -1 { auto-keys.focus(); } else { grid.focus(); }
     }
     function take(ink: color) {
@@ -56,7 +59,10 @@ export component ColorPanel inherits Rectangle {
         root.saturation = clamp(saturation, 0, 1);
         root.brightness = clamp(brightness, 0, 1);
         typed.text = "#" + InkTools.digits(hsv(root.hue, root.saturation, root.brightness));
+        root.set();
     }
+    // The color that is there now is no change.
+    function set() { root.held(typed.text == "#" + InkTools.digits(root.start-ink) ? "" : typed.text); }
     function use(i: int) {
         if i >= 0 && i < root.tiles.length { root.pick(root.tiles[i].command, root.tiles[i].value); }
     }
@@ -207,6 +213,7 @@ export component ColorPanel inherits Rectangle {
                 edited => {
                     let read = InkTools.read(self.text);
                     if read.ok { root.take(read.ink); }
+                    root.set();
                 }
                 accepted => { root.use-typed(); }
                 pressed(e) => {

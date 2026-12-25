@@ -46,6 +46,7 @@ mod caret;
 mod cells;
 mod flow;
 mod fonts;
+mod forms;
 mod inks;
 mod links;
 mod pages;
@@ -233,6 +234,8 @@ pub struct EditorController {
     in_file: bool,
     /// The user does not want the changes: the end of the window keeps no copy.
     let_go: bool,
+    /// The dialog with values that came up last, and what these were.
+    form: Option<(slint::SharedString, String)>,
     /// The window closes once the document is saved.
     closing: bool,
     /// Something to know about the document, until the first command.
@@ -497,6 +500,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         crate::settings::AUTHOR_NOT_KEPT => (
             "تعذّر حفظ اسم المؤلف. سيبقى الاسم السابق ظاهرًا مع التغييرات المتعقّبة.",
             "Couldn't save the author name. Tracked changes will still show the previous name.",
+        ),
+        crate::settings::AUTHOR_WAITS => (
+            "لم يُحفظ الاسم الجديد بعد. اختر «حفظ» أو «إلغاء» أولًا.",
+            "The new name is not saved yet. Choose Save or Cancel first.",
         ),
         "some objects are not shown" => (
             "لا تظهر بعض العناصر هنا، وتبقى محفوظة في الملف عند الحفظ.",
@@ -815,6 +822,7 @@ impl EditorController {
             restored: false,
             in_file: false,
             let_go: false,
+            form: None,
             saved: None,
             layout,
             outline_dirty: true,
@@ -1190,6 +1198,7 @@ impl EditorController {
         // The word that the input method has not finished is typed text too.
         // One that the document did not take is missing.
         let composed = ui.invoke_flush_composition();
+        let composed = Self::settle(editor, ui) && composed;
         let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
@@ -1702,6 +1711,16 @@ impl EditorController {
                 if !agreed && !ui.invoke_flush_composition() {
                     return CloseRequestResponse::KeepWindowShown;
                 }
+                // What a dialog or a field has is asked about too, or stays with
+                // the reason.
+                let settled = agreed
+                    || c_close
+                        .upgrade()
+                        .is_none_or(|editor| Self::settle(&editor, &ui));
+                if !settled {
+                    crate::update::raise(&ui);
+                    return CloseRequestResponse::KeepWindowShown;
+                }
                 if agreed || !ui.get_state().dirty {
                     if let Some(updater) = &updater {
                         updater.shutdown();
@@ -1765,7 +1784,11 @@ impl EditorController {
                 editor.show_inks(ui);
                 ui.set_ink_chosen(chosen);
             } else if dialog == "paragraph" {
-                Self::turn_paragraph_form(ui, look.0)
+                let same = editor.form == forms::values(ui);
+                Self::turn_paragraph_form(ui, look.0);
+                if same {
+                    editor.note_form(ui)
+                }
             }
         }
         editor.look = look;
@@ -1863,9 +1886,16 @@ impl EditorController {
         };
         let changed = weak.clone();
         let busy = weak.clone();
+        let asked = weak.clone();
+        let window = ui.as_weak();
+        let settle = move || {
+            let both = asked.upgrade().zip(window.upgrade());
+            both.is_none_or(|(editor, ui)| Self::settle(&editor, &ui))
+        };
         let printing = ui.as_weak();
         HostGuards {
             document: Box::new(document),
+            settle: Box::new(settle),
             has_unsaved_changes: Box::new(move || {
                 changed
                     .upgrade()
@@ -4005,6 +4035,7 @@ impl EditorController {
                 let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
                 ui.set_destination(crate::settings::author(folder).as_str().into());
                 ui.set_dialog("author".into());
+                self.note_form(ui);
             }
             "extension" => {
                 if !matches!(arg, "docx" | "html" | "md" | "txt") {

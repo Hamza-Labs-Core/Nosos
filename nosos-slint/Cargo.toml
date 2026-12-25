@@ -15,6 +15,8 @@ nosos-spell.workspace=true
 # The kit enables the native window behaviour, which needs a renderer: the
 # app's own, the software one.
 slint={workspace=true,features=["renderer-software"]}
+# Finishes the word of an input method before a question takes the keyboard.
+i-slint-core={version="=1.19.1",default-features=false}
 # The Maktab chrome shared by every suite app: title bar, tokens, window
 # behaviour, suite switcher, command field, Snap Layouts and signed self-update.
 maktab-kit={workspace=true,features=["winit","update","save","files","settings","help","print"]}

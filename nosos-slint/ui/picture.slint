@@ -5,6 +5,8 @@ import { NososIcons } from "icons.slint";
 
 export struct PictureState {
     shown: bool,
+    // Which picture of the document it is.
+    place: string,
     // It stays as it is in the file, except that it can be deleted.
     locked: bool,
     // It is in the body, where text can go beside it, and not in a table.
@@ -74,6 +76,8 @@ export component PictureBar inherits Rectangle {
     in property <PictureState> picture;
     in property <bool> enabled: true;
     callback run(string, string);
+    /// The width that is typed and not confirmed yet, or nothing.
+    callback held(string);
     /// The user types the width.
     out property <bool> typing;
     /// Set to give the keyboard back to the field of the width.
@@ -111,7 +115,10 @@ export component PictureBar inherits Rectangle {
             background: Tokens.base; border-width: 1px; border-color: field.has-focus ? Tokens.accent : Tokens.border-control;
             private property <string> now: root.picture.width;
             // Typing cuts the field off from the picture.
-            changed now => { field.text = self.now; }
+            changed now => { field.text = self.now; root.held(""); }
+            // What was typed was for the picture before, also when both are as wide.
+            private property <string> place: root.picture.place;
+            changed place => { field.text = self.now; root.held(""); }
             private property <bool> on: root.type-on;
             changed on => { if self.on { field.focus(); } }
             field := Field {
@@ -120,9 +127,10 @@ export component PictureBar inherits Rectangle {
                 vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
                 accessible-role: text-input; accessible-label: root.ar ? "عرض الصورة بالسنتيمتر" : "Picture width in centimeters";
                 changed has-focus => { root.typing = self.has-focus; }
-                accepted => { root.run("picture-centimeters", self.text); self.text = root.picture.width; }
+                edited => { root.held(self.text == root.picture.width ? "" : self.text); }
+                accepted => { root.run("picture-centimeters", self.text); self.text = root.picture.width; root.held(""); }
                 pressed(e) => {
-                    if e.text == Key.Escape { self.text = root.picture.width; root.run("refresh", ""); return accept; }
+                    if e.text == Key.Escape { self.text = root.picture.width; root.held(""); root.run("refresh", ""); return accept; }
                     return reject;
                 }
             }
