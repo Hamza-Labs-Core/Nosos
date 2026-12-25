@@ -4,7 +4,9 @@ use maktab_kit::{
     settings,
     shared::{Choices, Language, Theme},
 };
-use nosos_slint::{nosos_core::edit::EditSession, EditorController, EditorWindow, PageView};
+use nosos_slint::{
+    nosos_core::edit::EditSession, EditorController, EditorWindow, PageView, Tokens,
+};
 use slint::{
     platform::{
         self,
@@ -70,8 +72,17 @@ fn mirrored_maktab_shell_and_live_paper() {
     ui.invoke_dispatch("inspector".into(), "".into());
     assert!(ui.get_inspector_open());
     let blank = draw();
-    // The Maktab title bar and the ribbon under it.
-    check(&blank, 700, 2, 0xffffff);
+    // The Maktab title bar, first without its cloth, and the ribbon under it.
+    let bar = |cloth: &SharedPixelBuffer<Rgb8Pixel>, card: u32| {
+        ui.global::<Tokens>().set_bar_graphics(false);
+        let plain = draw();
+        check(&plain, 700, 2, card);
+        ui.global::<Tokens>().set_bar_graphics(true);
+        let row = 1360 * 2 + 20..1360 * 3 - 20;
+        let differs = row.filter(|&i| cloth.as_slice()[i] != plain.as_slice()[i]);
+        assert!(differs.count() > 1200, "the title bar has no cloth");
+    };
+    bar(&blank, 0xffffff);
     check(&blank, 700, 39, 0xdce2ea);
     check(&blank, 700, 60, 0xe8ecf2);
     // The outline pane on the right, the stage and the sheet.
@@ -103,7 +114,7 @@ fn mirrored_maktab_shell_and_live_paper() {
     ui.invoke_dispatch("language".into(), "".into());
     let dark = draw();
     // The whole chrome changes theme, title bar included.
-    check(&dark, 700, 2, 0x1b1e24);
+    bar(&dark, 0x1b1e24);
     check(&dark, 700, 60, 0x21252d);
     check(&dark, 20, 500, 0x1b1e24);
     check(&dark, 234, 500, 0x191c22);

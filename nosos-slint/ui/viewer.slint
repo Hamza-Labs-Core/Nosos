@@ -8,6 +8,7 @@ import {
     Tokens, KitText, TitleBar, PaletteItem, IconButton, IconLabelButton, StateIcon,
     StateKind, Icon, AppIcons, EditIcons, TooltipState, UpdateBanner, UpdatePhase,
 } from "@maktab-kit/kit.slint";
+import { NososCashmere } from "@maktab-kit/cashmere/nosos.slint";
 import { NososIcons } from "icons.slint";
 export struct SheetSize { w: float, h: float, offset: float }
 export struct Highlight { x: float, y: float, w: float, h: float }
@@ -227,6 +228,7 @@ export component DocumentViewer inherits Rectangle {
         padding: 0px;
         bar := TitleBar {
             app: 1;
+            graphic: NososCashmere.graphic;
             document: root.doc-title;
             // The viewer does not save, rename or switch language.
             show-save: false;
