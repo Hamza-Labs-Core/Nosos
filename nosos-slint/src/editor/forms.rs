@@ -40,7 +40,7 @@ impl EditorController {
     pub(crate) fn settle(editor: &RefCell<Self>, ui: &EditorWindow) -> bool {
         let settled = Self::bring_in(editor, ui);
         if let Ok(mut editor) = editor.try_borrow_mut() {
-            editor.refused = !settled;
+            editor.stuck = !settled;
         }
         settled
     }

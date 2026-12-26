@@ -44,7 +44,7 @@ impl EditorController {
             return Unsaved::NOTHING;
         }
         Unsaved::of(
-            held.dirty() || held.refused,
+            held.dirty() || held.stuck,
             crate::print::busy(ui) || held.naming || held.is_saving_to_close(ui),
         )
     }

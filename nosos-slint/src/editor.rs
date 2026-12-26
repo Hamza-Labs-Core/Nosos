@@ -242,7 +242,7 @@ pub struct EditorController {
     /// The system's window that asks where to save or export is open.
     naming: bool,
     /// Something typed could not be used when the window was asked to close.
-    refused: bool,
+    stuck: bool,
     /// The copy for the end of the session brought something typed into the
     /// document. The question that comes next says so.
     brought: bool,
@@ -846,7 +846,7 @@ impl EditorController {
             protection: None,
             closing: false,
             naming: false,
-            refused: false,
+            stuck: false,
             brought: false,
             hint: None,
             recovery: None,
@@ -1213,7 +1213,7 @@ impl EditorController {
         let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
-        held.refused = !composed;
+        held.stuck = !composed;
         if !ui.get_unsaved_open() {
             held.brought = ui.get_brought_in();
         }
