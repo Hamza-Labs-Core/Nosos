@@ -13,7 +13,9 @@
 - <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. The last character of a field, such as a cross-reference, is selected first, because the field goes with it. The next press deletes both. If you type over the selected character, your text replaces the field. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
 - <kbd>Enter</kbd> inside a table adds a paragraph after the table.
-- <kbd>Ctrl+X</kbd>, <kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> cut, copy and paste text. Copy puts plain text on the clipboard.
+- <kbd>Ctrl+X</kbd> cuts and <kbd>Ctrl+C</kbd> copies. Press <kbd>Ctrl+V</kbd> to keep formatting, links, lists, tables and embedded pictures from Nosos or HTML copied from Word, Excel or a browser. Nosos does not download linked pictures.
+- Press <kbd>Ctrl+Shift+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
+- To fill a table, place the caret in the first destination cell and paste copied cells. Leave enough unmerged cells below and across. Arabic and English stay in reading order when you copy a paragraph with its direction.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
 ## Change the look of text

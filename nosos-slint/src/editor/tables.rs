@@ -495,6 +495,25 @@ impl EditorController {
 
     /// The text of the selected cells, with a tab between two of them, as
     /// spreadsheets take it.
+    pub(super) fn cells_html(&self) -> Option<String> {
+        let area = self.chosen_area()?;
+        let rows = self.edit.table(area.block)?;
+        let selected: Vec<Vec<Cell>> = rows[area.down.clone()]
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .filter(|c| meets(c, &area.wide))
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        Some(clipboard::table_html(self.edit.document(), &selected))
+    }
+    pub(super) fn paste_origin(&self) -> Option<(usize, usize)> {
+        self.chosen_cells()
+            .and_then(|(_, cells)| cells.first().copied())
+            .or_else(|| self.cursor.cell.map(|(r, c, _)| (r, c)))
+    }
     pub(super) fn cells_text(&self) -> Option<String> {
         let area = self.chosen_area()?;
         let rows = self.edit.table(area.block)?;

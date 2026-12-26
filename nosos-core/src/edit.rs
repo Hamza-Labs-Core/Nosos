@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod cells;
 mod links;
 mod lists;
+mod paste;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
@@ -1175,7 +1176,7 @@ impl EditSession {
         }
 
         let mut listed = None;
-        let (replacement_blocks, mut pos) = if breaks == 0 {
+        let (replacement_blocks, pos) = if breaks == 0 {
             if start
                 .offset
                 .saturating_add(text.len())
@@ -1533,9 +1534,22 @@ impl EditSession {
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
 
-        let mut lists = Vec::new();
-        if removed_blocks > 0 {
-            lists = lists_of(&self.doc.blocks[start.block..=end.block])
+        self.splice_selection(start, end, replacement_blocks, pos, listed, Vec::new())
+    }
+
+    fn splice_selection(
+        &mut self,
+        start: DocPos,
+        end: DocPos,
+        replacement_blocks: Vec<Block>,
+        mut pos: DocPos,
+        listed: Option<Arc<str>>,
+        mut lists: Vec<Arc<str>>,
+    ) -> Result<DocPos> {
+        let removed_blocks = end.block - start.block;
+        let breaks = replacement_blocks.len() - 1;
+        if removed_blocks > 0 || !lists.is_empty() || self.mark_at(start.block) != 0 {
+            lists.extend(lists_of(&self.doc.blocks[start.block..=end.block]));
         }
         let new_len = replacement_blocks.len();
         let old_text_bytes = self.text_bytes;
