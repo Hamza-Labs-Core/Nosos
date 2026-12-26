@@ -758,7 +758,7 @@ mod tests {
         assert_eq!(&*para(&again[0]).runs[0].format.cs_font, "Amiri");
         let reopened = EditSession::open(&write_docx(e.document()).unwrap()).unwrap();
         assert_eq!(reopened.paragraph_text(0).unwrap(), "مرحباً ABC");
-        assert!(para(&reopened.document().blocks[0]).format.rtl);
+        assert_eq!(para(&reopened.document().blocks[0]).format.bidi, Some(true));
     }
     #[test]
     fn lists_and_table_are_a_single_edit() {
