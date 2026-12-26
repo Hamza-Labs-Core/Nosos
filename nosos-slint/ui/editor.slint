@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { TitleBar } from "editor-caption.slint";
-import { ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
+import { Button, LineEdit, TextEdit, ComboBox, CheckBox, ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
@@ -271,6 +271,16 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists;
+    in-out property <string> merge-source;
+    in-out property <string> merge-filter;
+    in-out property <string> merge-field;
+    in-out property <string> merge-output;
+    in-out property <string> merge-subject;
+    in-out property <bool> merge-arabic;
+    in-out property <[string]> merge-headers;
+    in-out property <string> merge-status;
+    in-out property <string> merge-preview;
+    in-out property <bool> merge-included;
     in-out property <string> symbol-query <=> symbol-dialog.query;
     in property <[string]> symbol-groups;
     in-out property <int> symbol-group <=> symbol-dialog.group;
@@ -623,6 +633,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
+        else if root.dialog == "merge" { source-file.focus(); }
         else if root.dialog == "fonts" { font-panel.start(); }
         else if root.dialog == "styles" { style-panel.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
@@ -768,6 +779,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 113, ar: "خيارات اللصق: الاحتفاظ بالتنسيق", en: "Paste options: keep source formatting" },
         { id: 114, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
         { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
+        { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -887,6 +899,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "paste-option", value: "keep" },
         { id: "paste-option", value: "match" },
         { id: "paste-option", value: "plain" },
+        { id: "mail-merge", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1989,7 +2002,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "merge" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2194,6 +2207,81 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("symbols-show",""); }
             insert(code) => { root.dispatch("symbol-insert",code); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "merge"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        FocusScope {
+            enabled: root.dialog == "merge" && !root.update-installing;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+                return reject;
+            }
+            Rectangle {
+                background: root.p.page; border-radius: Tokens.radius;
+                width: min(parent.width, 680px); height: min(parent.height, 510px);
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 14px; spacing: 7px;
+                    HorizontalLayout {
+                        Text { text: root.ar ? "دمج المراسلات" : "Mail merge"; color: root.p.strong; font-size: 18px; }
+                        CheckBox { text: root.ar ? "تحية وأرقام عربية" : "Arabic greetings and digits"; checked <=> root.merge-arabic; }
+                        Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        source-file := LineEdit {
+                            text <=> root.merge-source;
+                            placeholder-text: root.ar ? "مسار ملف CSV أو TSV أو XLSX أو ODS" : "Path to CSV, TSV, XLSX or ODS";
+                            accessible-label: root.ar ? "مسار قائمة المستلمين" : "Recipient list path";
+                            accepted => { root.command("mail-merge","load"); }
+                        }
+                        Button { text: root.ar ? "تحميل" : "Load"; clicked => { root.command("mail-merge","load"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ComboBox {
+                            model: root.merge-headers;
+                            current-value <=> root.merge-field;
+                            accessible-label: root.ar ? "العمود" : "Column";
+                        }
+                        Button { text: root.ar ? "إدراج حقل" : "Insert field"; clicked => { root.dispatch("mail-merge","insert"); } }
+                        Button { text: root.ar ? "سطر التحية" : "Greeting line"; clicked => { root.dispatch("mail-merge","greeting"); } }
+                        Button { text: root.ar ? "كتلة العنوان" : "Address block"; clicked => { root.dispatch("mail-merge","address"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { text <=> root.merge-filter; placeholder-text: root.ar ? "تصفية الصفوف" : "Filter rows";
+                            accessible-label: root.ar ? "تصفية الصفوف" : "Filter rows";
+                            accepted => { root.command("mail-merge","preview"); }
+                        }
+                        Button { text: root.ar ? "معاينة" : "Preview"; clicked => { root.command("mail-merge","preview"); } }
+                        Button { text: root.ar ? "السابق" : "Previous"; clicked => { root.command("mail-merge","prev"); } }
+                        Button { text: root.ar ? "التالي" : "Next"; clicked => { root.command("mail-merge","next"); } }
+                        Button { text: root.merge-included ? (root.ar ? "استبعاد" : "Exclude") : (root.ar ? "تضمين" : "Include");
+                            clicked => { root.command("mail-merge","toggle"); }
+                        }
+                    }
+                    Text { text: root.merge-status; color: root.p.primary; wrap: word-wrap; accessible-role: text; accessible-label: self.text; }
+                    TextEdit { horizontal-alignment: root.ar ? right : left; wrap: word-wrap; text: root.merge-preview; read-only: true; accessible-label: root.ar ? "معاينة الرسالة" : "Letter preview"; vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { text <=> root.merge-output; placeholder-text: root.ar ? "مسار ملف جديد" : "New output path"; accessible-label: root.ar ? "مسار الإخراج" : "Output path"; }
+                        Button { text: "DOCX"; clicked => { root.command("mail-merge","docx"); } }
+                        Button { text: "PDF"; clicked => { root.command("mail-merge","pdf"); } }
+                        Button { text: root.ar ? "ملف لكل شخص" : "One file each"; clicked => { root.command("mail-merge","each"); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        LineEdit { text <=> root.merge-subject; placeholder-text: root.ar ? "الموضوع" : "Subject"; accessible-label: root.ar ? "الموضوع" : "Subject"; }
+                        Button { text: root.ar ? "فتح مسودة لهذا الشخص…" : "Open draft for this person…"; clicked => { root.dispatch("mail-merge","email"); } }
+                    }
+                }
+            }
         }
     }
     // The panels of the font, the style, the colour and a table, by the button that opens them.
