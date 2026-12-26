@@ -443,7 +443,8 @@ fn a_document_is_saved_where_the_system_window_says() {
     };
     let answer = |answer: Answer| {
         files::stand_in_save(move |save| {
-            assert_eq!(save.kinds.len(), 1);
+            assert_eq!(save.kinds.len(), 2);
+            assert_eq!(save.kinds[1].1, ["odt"]);
             assert_eq!(save.kinds[0].1, ["docx"]);
             ASKED.with_borrow_mut(|asked| asked.push(save.name.clone()));
             answer.clone()
@@ -522,7 +523,7 @@ fn the_system_window_asks_where_to_export() {
     let answer = |answer: Answer| {
         files::stand_in_save(move |save| {
             let endings: Vec<_> = save.kinds.iter().flat_map(|kind| &kind.1).collect();
-            assert_eq!(endings, ["docx", "md", "html", "txt"]);
+            assert_eq!(endings, ["docx", "odt", "md", "html", "txt"]);
             answer.clone()
         });
     };
@@ -982,4 +983,29 @@ fn a_new_document_ends_the_wait_for_a_slow_file() {
     }
     assert_eq!(ui.get_state().name, "Untitled");
     assert!(ASKED.take().is_empty());
+}
+
+#[test]
+fn save_as_offers_opendocument_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    for arabic in [true, false] {
+        let (ui, _editor) =
+            show(EditorController::new(EditSession::new_blank(arabic), None).unwrap());
+        ui.set_ui_rtl(arabic);
+        files::stand_in_save(move |save| {
+            let (label, _) = save
+                .kinds
+                .iter()
+                .find(|(_, extensions)| extensions.iter().any(|ext| ext == "odt"))
+                .unwrap();
+            assert!(label.contains(if arabic {
+                "نص OpenDocument"
+            } else {
+                "OpenDocument Text"
+            }));
+            Answer::Cancelled
+        });
+        send(&ui, "save-as", "");
+        ui.hide().unwrap();
+    }
 }

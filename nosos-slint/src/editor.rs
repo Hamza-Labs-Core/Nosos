@@ -12,7 +12,7 @@ use nosos_core::{
     plain::{plain_copy, Lost, PlainCopy},
     store::{self, FileStamp},
     write::{
-        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file,
+        export_text, same_file_identity, write_bytes_atomic, write_docx, write_new_file, write_odt,
         ExportFormat,
     },
     Block, BodyLine, Document, DocumentLayout, Format, Item, Page, Paragraph, Result, Script,
@@ -71,7 +71,7 @@ const NOTICES: &str = include_str!("../../THIRD-PARTY-NOTICES.txt");
 /// Why the file a document was opened from is not saved over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Protection {
-    /// It is not a Word file.
+    /// Its extension does not match the document format.
     Format,
     /// The system lets nobody write it.
     ReadOnly,
@@ -79,8 +79,9 @@ enum Protection {
     Copy,
 }
 impl Protection {
-    fn of(path: &Path, copy: bool) -> Option<Self> {
-        if !has_extension(path, &["docx", "docm"]) {
+    fn of(path: &Path, copy: bool, odt: bool) -> Option<Self> {
+        let extensions: &[&str] = if odt { &["odt"] } else { &["docx", "docm"] };
+        if !has_extension(path, extensions) {
             Some(Self::Format)
         } else if copy || passing(path) {
             Some(Self::Copy)
@@ -910,12 +911,13 @@ impl EditorController {
     }
 
     /// The editor of the file at `path`, whose content is `bytes`. Saving
-    /// writes the file itself. A file that cannot be written, is not a Word
-    /// file, or is a passing copy is saved under a new name instead; `copy`
+    /// writes the file itself. A file that cannot be written, has a mismatched
+    /// extension, or is a passing copy is saved under a new name instead; `copy`
     /// says that it is one, such as a mail attachment.
     pub fn for_file(edit: EditSession, path: PathBuf, bytes: &[u8], copy: bool) -> Result<Self> {
         let mut editor = Self::new(edit, Some(path.clone()))?;
-        editor.protection = Protection::of(&path, copy);
+        editor.protection =
+            Protection::of(&path, copy, editor.edit.document().odt_origin.is_some());
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
         if editor.protection.is_none() {
             // Saves of this file that ended with their program left these.
@@ -1319,10 +1321,13 @@ impl EditorController {
         self.mark = found.mark();
         self.restored = true;
         self.in_file = false;
-        self.protection = self
-            .source
-            .as_deref()
-            .and_then(|path| Protection::of(path, found.stamp.is_none()));
+        self.protection = self.source.as_deref().and_then(|path| {
+            Protection::of(
+                path,
+                found.stamp.is_none(),
+                self.edit.document().odt_origin.is_some(),
+            )
+        });
         let lost = found.lost.clone();
         self.recovery = Some(found.adopt());
         self.offers.clear();
@@ -3385,7 +3390,6 @@ impl EditorController {
     fn write_to(&mut self, path: &Path, chosen: Option<(Option<FileStamp>, bool)>) -> Result<()> {
         if self.is_in_managed_install_dir(path) {
             tracing::warn!(
-                path = %path.display(),
                 "refusing to save or export document inside managed installation directory"
             );
             return Err(INSTALL_DIR_SAVE_ERROR);
@@ -3399,15 +3403,8 @@ impl EditorController {
             .to_ascii_lowercase()
             .as_str()
         {
-            "docx" | "docm" => {
-                if self.extension() != path.extension().unwrap_or_default().to_ascii_lowercase() {
-                    return Err(if self.extension() == "docm" {
-                        "save as .docm"
-                    } else {
-                        "save as .docx"
-                    });
-                }
-                let bytes = self.written()?;
+            "docx" | "docm" | "odt" => {
+                let bytes = self.written(path)?;
                 write_bytes_atomic(&bytes, path, source, false)?;
                 self.mark.settle(path, &bytes);
                 self.took(path, &bytes);
@@ -3416,7 +3413,7 @@ impl EditorController {
             "txt" => ExportFormat::PlainText,
             "md" => ExportFormat::Markdown,
             "html" => ExportFormat::Html,
-            _ => return Err("choose .docx, .md, .html or .txt"),
+            _ => return Err("choose .docx, .odt, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
         let (stamp, arabic) = match chosen {
@@ -3457,7 +3454,24 @@ impl EditorController {
         let dialog = ui.get_dialog();
         ui.set_dialog("".into());
         let extension = shared.borrow().extension();
-        let mut kinds = vec![(say("مستند Word", "Word document"), extension)];
+        let word = if shared.borrow().edit.document().has_macros() {
+            "docm"
+        } else {
+            "docx"
+        };
+        let mut kinds = vec![
+            (say("مستند Word", "Word document"), word),
+            (
+                say(
+                    "نص OpenDocument ‏(.odt) — دون وحدات ماكرو Word أو تخطيطات المقاطع المتعددة",
+                    "OpenDocument Text (.odt) — excludes Word macros and multiple section layouts",
+                ),
+                "odt",
+            ),
+        ];
+        if extension == "odt" {
+            kinds.reverse()
+        }
         let title = if dialog == "export" {
             kinds.extend([
                 ("Markdown".to_owned(), "md"),
@@ -3525,7 +3539,7 @@ impl EditorController {
     /// Save to the place the user chose in the system's window. It has asked
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
-        if !has_extension(path, &["docx", "docm"]) {
+        if !has_extension(path, &["docx", "docm", "odt"]) {
             let seen = saving::seen(path)?;
             return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
@@ -3542,7 +3556,7 @@ impl EditorController {
             // A new file, or one that is never saved over.
             return self.save(path);
         };
-        let bytes = self.written()?;
+        let bytes = self.written(path)?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
         // The open file itself keeps the mark it has, or that the user took away.
         if !own || matches!(done, Err(Refused::Deleted(_))) {
@@ -3568,9 +3582,27 @@ impl EditorController {
     }
 
     /// The document as its file is to be.
-    fn written(&mut self) -> Result<Vec<u8>> {
+    fn written(&mut self, path: &Path) -> Result<Vec<u8>> {
         self.unwritten = None;
-        write_docx(self.edit.document()).inspect_err(|reason| self.unwritten = Some(reason))
+        let doc = self.edit.document();
+        if has_extension(path, &["odt"]) {
+            let result = write_odt(doc);
+            tracing::info!(
+                success = result.is_ok(),
+                "OpenDocument serialization completed"
+            );
+            result
+        } else {
+            if doc.has_macros() != has_extension(path, &["docm"]) {
+                return Err(if doc.has_macros() {
+                    "save as .docm"
+                } else {
+                    "save as .docx"
+                });
+            }
+            write_docx(doc)
+        }
+        .inspect_err(|reason| self.unwritten = Some(reason))
     }
 
     /// A save was refused. When that is because the file cannot take the
@@ -3681,6 +3713,12 @@ impl EditorController {
 
     /// The kind of file this document can be saved as.
     fn extension(&self) -> &'static str {
+        if self.saved.as_deref().map_or_else(
+            || self.edit.document().odt_origin.is_some(),
+            |p| has_extension(p, &["odt"]),
+        ) {
+            return "odt";
+        }
         match self.edit.document().has_macros() {
             true => "docm",
             false => "docx",
@@ -3723,10 +3761,7 @@ impl EditorController {
     fn save_in_place(&mut self, ui: &EditorWindow) -> Result<()> {
         if let Some(path) = self.place() {
             if self.is_in_managed_install_dir(path) {
-                tracing::warn!(
-                    path = %path.display(),
-                    "refusing in-place save inside managed installation directory"
-                );
+                tracing::warn!("refusing in-place save inside managed installation directory");
                 let _ = self.ask_for_name(ui, "save");
                 return Err(INSTALL_DIR_SAVE_ERROR);
             }
@@ -3737,10 +3772,9 @@ impl EditorController {
         if !self.edit.is_dirty() {
             return Ok(());
         }
-        let bytes = self.written()?;
-        let Some(path) = self.place() else {
-            return Err("no destination");
-        };
+        let destination = self.place().ok_or("no destination")?.to_owned();
+        let path = destination.as_path();
+        let bytes = self.written(path)?;
         let done = saving::save(path, &bytes, stamp, ui.get_ui_rtl());
         if self.restored {
             self.mark.give_back(path, &bytes, &done);
@@ -4106,8 +4140,8 @@ impl EditorController {
                 self.note_form(ui);
             }
             "extension" => {
-                if !matches!(arg, "docx" | "html" | "md" | "txt") {
-                    return Err("choose .docx, .md, .html or .txt");
+                if !matches!(arg, "docx" | "docm" | "odt" | "html" | "md" | "txt") {
+                    return Err("choose .docx, .odt, .md, .html or .txt");
                 }
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
@@ -4122,8 +4156,8 @@ impl EditorController {
             "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
             "write" => {
                 let path = Path::new(arg);
-                if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm"]) {
-                    return Err("save as .docx");
+                if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm", "odt"]) {
+                    return Err("save as .docx, .docm or .odt");
                 }
                 self.unwritten = None;
                 self.save(path).map_err(|e| self.offer_copy(ui, e))?;
@@ -4259,7 +4293,10 @@ impl EditorController {
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }
-            "choose .docx, .md, .html or .txt" if ar => "اختر صيغة .docx أو .md أو .html أو .txt",
+            "choose .docx, .odt, .md, .html or .txt" if ar => {
+                "اختر صيغة .docx أو .odt أو .md أو .html أو .txt"
+            }
+            "save as .docx, .docm or .odt" if ar => "اختر اسم ملف ينتهي بـ .docx أو .docm أو .odt",
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
             "inline pictures cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال الصور المضمّنة بنص عادي."

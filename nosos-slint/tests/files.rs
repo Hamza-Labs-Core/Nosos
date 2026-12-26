@@ -817,3 +817,30 @@ fn a_refused_save_offers_a_copy() {
     ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn keyboard_save_as_odt_then_save_in_place() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("odt");
+    let word = folder.join("letter.docx");
+    let odt = folder.join("letter.odt");
+    fs::write(&word, document("letter")).unwrap();
+    let (ui, _editor) = open(&word, false);
+    act(&ui, "save-as", "");
+    act(&ui, "extension", "odt");
+    assert!(ui.get_destination().ends_with(".odt"));
+    act(&ui, "write", odt.to_str().unwrap());
+    assert!(nosos_core::parse(&fs::read(&odt).unwrap())
+        .unwrap()
+        .odt_origin
+        .is_some());
+    ui.hide().unwrap();
+    let (ui, _editor) = open(&odt, false);
+    key(&ui, "A");
+    save(&ui);
+    assert!(!ui.get_state().dirty);
+    assert_eq!(text(&fs::read(&odt).unwrap()), "Aletter");
+    assert_eq!(text(&fs::read(&word).unwrap()), "letter");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}

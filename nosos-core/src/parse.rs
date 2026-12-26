@@ -553,6 +553,26 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 for a in prop.attributes() {
                     let v = a.value();
                     match a.name() {
+                        "font-name-complex" | "font-family-complex" => {
+                            f.cs_font = v.trim_matches('\'').into()
+                        }
+                        "font-weight-complex" => f.cs_bold = Some(v == "bold"),
+                        "font-style-complex" => f.cs_italic = Some(v == "italic"),
+                        "font-size-complex" => {
+                            f.cs_size = length(v).map(|x| x.clamp(crate::SIZES[0], crate::SIZES[1]))
+                        }
+                        "margin-left" | "margin-right" | "text-indent"
+                            if tag(prop) == "paragraph-properties" =>
+                        {
+                            let i = match a.name() {
+                                "margin-left" => 0,
+                                "margin-right" => 1,
+                                _ => 2,
+                            };
+                            if let Some(x) = length(v) {
+                                f.indent[i] = x.clamp(-1000., 1000.)
+                            }
+                        }
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),
                         "font-size" => {
                             f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
@@ -1292,9 +1312,16 @@ impl<'a> Reader<'a> {
                         f.size = Some(9.)
                     }
                 }
+                "desc" | "title"
+                    if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
+                {
+                    return Ok(())
+                }
+                "page-number" if !self.word => f.field = Some(PageField::Page),
+                "page-count" if !self.word => f.field = Some(PageField::NumPages),
                 "annotation" | "note" => {
                     let comment = tag(n) == "annotation";
-                    let mut note = Paragraph::default();
+                    let mut paragraphs = Vec::new();
                     self.charge(n.descendants().count())?;
                     for c in n.descendants().filter(|c| tag(*c) == "p") {
                         if c.ancestors()
@@ -1304,17 +1331,42 @@ impl<'a> Reader<'a> {
                         {
                             continue;
                         }
+                        let mut note = Paragraph::default();
+                        self.style(attr(c, "style-name"), &mut note.format, false)?;
+                        let base = note.format.clone();
                         for x in c.children() {
-                            self.inline(x, &f, &mut note)?
+                            self.inline(x, &base, &mut note)?
                         }
+                        paragraphs.push(note);
+                    }
+                    if paragraphs.is_empty() {
+                        paragraphs.push(Paragraph::default())
                     }
                     if comment {
+                        let mut note = Paragraph::default();
+                        for mut p in paragraphs {
+                            note.runs.append(&mut p.runs)
+                        }
                         self.doc.comments.push(note);
                         text.push_str("[*]")
                     } else {
-                        self.doc.footnotes.push(note);
-                        f.note = Some(self.doc.footnotes.len().to_string().into());
-                        text = format!("[{}]", self.doc.footnotes.len())
+                        let (notes, prefix) = if attr(n, "note-class") == "endnote" {
+                            (&mut self.doc.endnotes, "end:")
+                        } else {
+                            (&mut self.doc.footnotes, "")
+                        };
+                        let number = notes
+                            .last()
+                            .and_then(|p| p.format.note.as_deref())
+                            .and_then(|id| id.trim_start_matches("end:").parse::<usize>().ok())
+                            .unwrap_or(0)
+                            .saturating_add(1);
+                        f.note = Some(format!("{prefix}{number}").into());
+                        for mut note in paragraphs {
+                            note.format.note = f.note.clone();
+                            notes.push(note);
+                        }
+                        text = format!("[{number}]")
                     }
                 }
                 // A paragraph break cannot be written inside these.
@@ -1521,10 +1573,16 @@ impl<'a> Reader<'a> {
                     let side = Some(n)
                         .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
                         .and_then(crate::drawing::side);
-                    let alt = n
-                        .descendants()
-                        .find(|x| tag(*x) == "docPr")
-                        .map_or("", |x| attr(x, "descr"));
+                    let alt = if !self.word {
+                        n.parent_element()
+                            .and_then(|a| child(a, "desc"))
+                            .and_then(|n| n.text())
+                            .unwrap_or("")
+                    } else {
+                        n.descendants()
+                            .find(|x| tag(*x) == "docPr")
+                            .map_or("", |x| attr(x, "descr"))
+                    };
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
                             child(a, dir)
@@ -1956,6 +2014,12 @@ impl<'a> Reader<'a> {
         let level = level.filter(|_| tag(n) == "h" || self.heading_level(id) > 0);
         self.headed(id, level, &mut f);
         if let Some(list) = n.ancestors().find(|x| tag(*x) == "list") {
+            f.level = n
+                .ancestors()
+                .filter(|x| tag(*x) == "list")
+                .count()
+                .saturating_sub(1)
+                .min(8);
             f.list = attr(list, "style-name").into();
             if f.list.is_empty() {
                 f.list = "bullet".into()
@@ -2632,6 +2696,8 @@ pub fn parse(bytes: &[u8]) -> Result<Document> {
     let (mut doc, _) = parse_inner(bytes, false)?;
     if doc.directed_runs {
         doc.origin = Some(Origin(bytes.into()))
+    } else {
+        doc.odt_origin = Some(Origin(bytes.into()))
     }
     Ok(doc)
 }

@@ -195,6 +195,13 @@ impl Recovery {
         let doc = edit.document().clone();
         let download = mark.clone();
         let stamp = stamp.map_or_else(String::new, FileStamp::to_text);
+        let odt = path.map_or_else(
+            || doc.odt_origin.is_some(),
+            |p| {
+                p.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("odt"))
+            },
+        );
         let path = path.map_or_else(String::new, |p| p.to_string_lossy().into_owned());
         #[cfg(test)]
         let pause_after_idle = self.pause_after_idle.take();
@@ -203,8 +210,14 @@ impl Recovery {
             // A copy never depends on the file taking the changes: when it does
             // not, what is on screen is written as a new file, and the note
             // has what that one lacks in the place of the stamp.
-            let written = catch_unwind(AssertUnwindSafe(|| write_docx(&doc)))
-                .unwrap_or(Err("the document cannot be written"));
+            let written = catch_unwind(AssertUnwindSafe(|| {
+                if odt {
+                    nosos_core::write::write_odt(&doc)
+                } else {
+                    write_docx(&doc)
+                }
+            }))
+            .unwrap_or(Err("the document cannot be written"));
             let written = written.map(|bytes| (bytes, stamp)).or_else(|reason| {
                 let copy = plain_copy(&doc).map_err(|_| reason)?;
                 let mut mark = PLAIN.to_owned();

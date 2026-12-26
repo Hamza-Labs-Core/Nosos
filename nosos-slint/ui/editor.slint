@@ -2025,9 +2025,9 @@ export component DocumentEditor inherits Rectangle {
                     accepted => { root.dispatch("write",self.text); }
                 }
             }
-            if root.dialog == "export": Rectangle {
-                x: 18px; y: 113px; height: 28px; width: 260px;
-                for ext[i] in ["docx","md","html","txt"]: Action {
+            if root.dialog == "export" || root.dialog == "save": Rectangle {
+                x: 18px; y: 113px; height: 28px; width: parent.width - 36px;
+                for ext[i] in (root.dialog == "save" ? ["docx","odt"] : ["docx","odt","md","html","txt"]): Action {
                     p: root.p; x: i * 64px; width: 60px; height: 26px; kind: "ghost";
                     label: "." + ext; clicked => { root.dispatch("extension",ext); }
                 }
