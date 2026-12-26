@@ -32,7 +32,7 @@ export struct EditorState {
     raised: float,
     // Parts of what is selected are at different heights.
     raised-mixed: bool,
-    align: string, list: string, heading: int, font: string, size: float, spacing: float, ink: string,
+    align: string, list: string, list-level: int, heading: int, font: string, size: float, spacing: float, ink: string,
     // What is selected has more than one font, or more than one size.
     font-mixed: bool, size-mixed: bool,
     // The font shown in place of `font` when this computer does not have it.
@@ -544,6 +544,7 @@ export component DocumentEditor inherits Rectangle {
         if PrintState.open && name != "cancel" && name != "theme" && name != "language"
             && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
+        if name == "lists" { root.dialog = "lists"; restart-field.focus(); restart-field.select-all(); return; }
         if name == "nav" { root.nav-open = !root.nav-open; }
         else if name == "inspector" { root.inspector-open = !root.inspector-open; }
         else if name == "fonts" || name == "colors" { root.beside = value == "beside"; root.command(name,""); }
@@ -750,6 +751,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 107, ar: "الجدول: تحديد الصف", en: "Table: select the row", keys: "Alt+Shift+Home" },
         { id: 108, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
         { id: 109, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
+        { id: 110, ar: "مستويات القائمة والترقيم…", en: "List levels and numbering…", keys: "F8" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -863,6 +865,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-select-row", value: "" },
         { id: "table-select-column", value: "" },
         { id: "table-select", value: "" },
+        { id: "lists", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1220,7 +1223,8 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
-                    accessible-description: root.table.place;
+                    accessible-description: root.state.list == "" ? root.table.place :
+                        root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level;
                     accessible-action-set-selection-offsets(anchor, caret) => {
                         if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
                     }
@@ -1294,7 +1298,11 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
-                        else if e.text == Key.Tab { root.dispatch(shift ? "previous" : "next",""); }
+                        else if e.text == Key.F8 { root.dispatch("lists",""); }
+                        else if (e.text == Key.Tab || e.text == Key.Backtab) && root.state.list != "" && !root.table.shown {
+                            root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
+                        }
+                        else if e.text == Key.Tab || e.text == Key.Backtab { root.dispatch(shift || e.text == Key.Backtab ? "previous" : "next",""); }
                         else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
                         // By words with Ctrl, on a Mac with Option, as in the text boxes.
                         // A key that is held does not go past what it selected.
@@ -1868,10 +1876,89 @@ export component DocumentEditor inherits Rectangle {
         root.seen = root.state;
         if moved && !canvas.pressed { root.reveal(); }
     }
+    FocusScope {
+        visible: root.dialog == "lists";
+        enabled: self.visible;
+        x: 0px; width: root.width; y: 40px; height: root.height - 40px;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+            return reject;
+        }
+        Rectangle { background: Tokens.scrim; TouchArea { clicked => { root.dispatch("cancel",""); } } }
+        gallery := Rectangle {
+            width: 480px; height: 386px;
+            x: (parent.width - self.width) / 2; y: max(0px, (parent.height - self.height) / 2);
+            background: Tokens.popover; border-radius: 10px;
+            function apply(command: string, value: string) {
+                root.dialog = "";
+                root.dispatch(command,value);
+            }
+            pure function column(i: int) -> length {
+                return 12px + (root.ar ? 1 - i : i) * 230px;
+            }
+            TouchArea {}
+            Text {
+                width: parent.width; y: 8px; height: 30px; color: root.p.primary; font-weight: 600;
+                horizontal-alignment: center; vertical-alignment: center;
+                text: root.ar ? "مستويات القائمة والترقيم" : "List levels and numbering";
+            }
+            for item[i] in [
+                {cmd:"list-indent",arg:"",en:"Increase level",ar:"زيادة المستوى"},
+                {cmd:"list-outdent",arg:"",en:"Decrease level",ar:"إنقاص المستوى"},
+                {cmd:"list-style",arg:"decimal",en:"1. 2. 3.   Decimal",ar:"أرقام غربية  1. 2. 3."},
+                {cmd:"list-style",arg:"outline",en:"1. 1.1.   Outline",ar:"ترقيم متدرج  1. 1.1."},
+                {cmd:"list-style",arg:"lowerLetter",en:"(a) (b)   Lowercase",ar:"حروف صغيرة  (a) (b)"},
+                {cmd:"list-style",arg:"upperLetter",en:"A. B.   Uppercase",ar:"حروف كبيرة  A. B."},
+                {cmd:"list-style",arg:"lowerRoman",en:"i. ii.   Lower Roman",ar:"رومانية صغيرة  i. ii."},
+                {cmd:"list-style",arg:"upperRoman",en:"I. II.   Upper Roman",ar:"رومانية كبيرة  I. II."},
+                {cmd:"list-style",arg:"arabicAlpha",en:"أ ب ت   Arabic alphabet",ar:"ترتيب هجائي  أ ب ت"},
+                {cmd:"list-style",arg:"arabicAbjad",en:"أ ب ج   Abjad",ar:"ترتيب أبجدي  أ ب ج"},
+                {cmd:"list-style",arg:"hindiNumbers",en:"١ ٢ ٣   Arabic-Indic",ar:"أرقام هندية  ١ ٢ ٣"},
+                {cmd:"list-headings",arg:"",en:"Number selected headings",ar:"ترقيم العناوين المحددة"},
+                {cmd:"list-bullet",arg:"•",en:"•   Round bullet",ar:"•   نقطة"},
+                {cmd:"list-bullet",arg:"▪",en:"▪   Square bullet",ar:"▪   مربع"},
+                {cmd:"list-bullet",arg:"◦",en:"◦   Hollow bullet",ar:"◦   دائرة"},
+                {cmd:"list-continue",arg:"",en:"Continue previous list",ar:"متابعة القائمة السابقة"}
+            ]: Action {
+                p: root.p; kind: "ghost"; width: 226px; height: 28px;
+                x: gallery.column(Math.mod(i,2)); y: 40px + floor(i / 2) * 32px;
+                label: root.ar ? item.ar : item.en;
+                clicked => { gallery.apply(item.cmd,item.arg); }
+            }
+            for caption[i] in [root.ar ? "إعادة الترقيم من" : "Restart at", root.ar ? "رمز مخصص" : "Custom bullet"]: Action {
+                p: root.p; kind: "ghost"; width: 146px; height: 30px;
+                x: gallery.column(i) + (root.ar ? 80px : 0px); y: 300px;
+                label: caption;
+                clicked => { gallery.apply(i == 0 ? "list-restart" : "list-bullet",i == 0 ? restart-field.text : bullet-field.text); }
+            }
+            for focused[i] in [restart-field.has-focus, bullet-field.has-focus]: Rectangle {
+                x: gallery.column(i) + (root.ar ? 0px : 150px); y: 300px; width: 76px; height: 30px;
+                background: root.p.subtle; border-radius: Tokens.radius;
+                border-width: 1px; border-color: focused ? Tokens.focus : root.p.inner;
+            }
+            restart-field := Field {
+                x: gallery.column(0) + (root.ar ? 0px : 150px); y: 300px; width: 76px; height: 30px;
+                accessible-role: text-input; accessible-label: root.ar ? "إعادة الترقيم من" : "Restart at";
+                color: root.p.primary; single-line: true; text: "1"; horizontal-alignment: center;
+                accepted => { gallery.apply("list-restart",self.text); }
+            }
+            bullet-field := Field {
+                x: gallery.column(1) + (root.ar ? 0px : 150px); y: 300px; width: 76px; height: 30px;
+                accessible-role: text-input; accessible-label: root.ar ? "رمز مخصص" : "Custom bullet";
+                color: root.p.primary; single-line: true; text: "◆"; horizontal-alignment: center;
+                accepted => { gallery.apply("list-bullet",self.text); }
+            }
+            Action {
+                x: 170px; y: 342px; width: 140px; height: 30px; p: root.p;
+                label: root.ar ? "إلغاء" : "Cancel";
+                clicked => { root.dispatch("cancel",""); }
+            }
+        }
+    }
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

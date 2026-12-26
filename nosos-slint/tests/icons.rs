@@ -546,6 +546,7 @@ fn ribbon_preserves_quick_commands() {
                 "Table: select the row",
                 "Table: select the column",
                 "Table: select all of it",
+                "List levels and numbering…",
             ]
         );
     }

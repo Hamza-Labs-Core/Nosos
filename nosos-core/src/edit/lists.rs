@@ -48,45 +48,202 @@ pub fn list_kind(doc: &Document, para: &Paragraph) -> &'static str {
     }
 }
 
+/// One undoable operation on a paragraph range.
+#[derive(Clone, Copy)]
+pub enum ListEdit<'a> {
+    Toggle(&'a str),
+    Indent,
+    Outdent,
+    Style(&'a str),
+    Bullet(&'a str),
+    Restart(usize),
+    Continue,
+    Headings,
+}
+
+fn gallery(edit: ListEdit<'_>) -> Result<ListStyle> {
+    let mut definition = style(false);
+    for (i, level) in definition.levels.iter_mut().enumerate() {
+        match edit {
+            ListEdit::Headings | ListEdit::Style("outline") => {
+                level.text = (1..=i + 1)
+                    .map(|n| format!("%{n}."))
+                    .collect::<String>()
+                    .into();
+                if matches!(edit, ListEdit::Headings) && i < 6 {
+                    level.before_text = format!(r#"<w:pStyle w:val="Heading{}"/>"#, i + 1).into();
+                }
+            }
+            ListEdit::Style(
+                kind @ ("decimal" | "lowerLetter" | "upperLetter" | "lowerRoman" | "upperRoman"
+                | "arabicAlpha" | "arabicAbjad" | "hindiNumbers"),
+            ) => {
+                level.format = kind.into();
+                if kind == "lowerLetter" {
+                    level.text = format!("(%{})", i + 1).into();
+                }
+            }
+            ListEdit::Bullet(mark)
+                if !mark.trim().is_empty()
+                    && mark.chars().count() <= 8
+                    && !mark
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}')) =>
+            {
+                level.format = "bullet".into();
+                level.text = mark.into();
+            }
+            _ => return Err("invalid selection"),
+        }
+    }
+    Ok(definition)
+}
+
 impl EditSession {
     /// Make the paragraphs from `first` to `last` items of a `bullet` or
     /// `decimal` list, or of none. They go on with a list of that kind right
     /// before or after them. An item of a list keeps its level, and text
     /// without a list becomes one of the first level.
     pub fn set_list(&mut self, first: usize, last: usize, kind: &str) -> Result<()> {
+        self.edit_list(first, last, ListEdit::Toggle(kind))
+    }
+
+    // Never mutate an imported definition. A new sequence gets a new numId
+    // and abstract definition, while Continue reuses an existing numId.
+    fn new_list(&mut self, definition: ListStyle) -> Arc<str> {
+        let fresh = (1..)
+            .map(|n| Arc::<str>::from(format!("list{n}")))
+            .find(|name| !self.doc.lists.contains_key(name))
+            .unwrap_or_default();
+        self.doc_mut().lists.insert(fresh.clone(), definition);
+        fresh
+    }
+
+    /// Format a range as one undo step. Restart and Continue operate on
+    /// the contiguous sequence starting at the first selected item.
+    pub fn edit_list(&mut self, first: usize, mut last: usize, edit: ListEdit<'_>) -> Result<()> {
         self.ensure_editable()?;
         if first > last || last >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
-        // The numbers of headings are for headings.
-        let headings = self.doc.blocks[first..=last]
-            .iter()
-            .all(|b| matches!(b, Block::Paragraph(p) if p.format.heading > 0));
-        let beside = |block: Option<usize>| match self.doc.blocks.get(block?)? {
-            Block::Paragraph(p)
-                if (headings || p.format.heading == 0)
-                    && self.doc.lists.contains_key(&p.format.list)
-                    && list_kind(&self.doc, p) == kind =>
-            {
-                Some(p.format.list.clone())
+        let range = &self.doc.blocks[first..=last];
+        let list = match edit {
+            ListEdit::Toggle("") => Arc::default(),
+            ListEdit::Toggle(kind) => {
+                let headings = range
+                    .iter()
+                    .all(|b| matches!(b, Block::Paragraph(p) if p.format.heading > 0));
+                let beside = |block: Option<usize>| match self.doc.blocks.get(block?)? {
+                    Block::Paragraph(p)
+                        if (headings || p.format.heading == 0)
+                            && self.doc.lists.contains_key(&p.format.list)
+                            && list_kind(&self.doc, p) == kind =>
+                    {
+                        Some(p.format.list.clone())
+                    }
+                    _ => None,
+                };
+                beside(first.checked_sub(1))
+                    .or_else(|| beside(Some(last + 1)))
+                    .unwrap_or_else(|| self.new_list(style(kind == "bullet")))
             }
-            _ => None,
-        };
-        let joined = beside(first.checked_sub(1)).or_else(|| beside(Some(last + 1)));
-        let list = match (kind, joined) {
-            ("", _) => "".into(),
-            (_, Some(joined)) => joined,
+            ListEdit::Indent | ListEdit::Outdent => {
+                if !range.iter().any(|b| {
+                    matches!(b, Block::Paragraph(p)
+                    if !list_kind(&self.doc,p).is_empty() && match edit {
+                        ListEdit::Indent => p.format.level < 8,
+                        _ => p.format.level > 0,
+                    })
+                }) {
+                    return Ok(());
+                }
+                Arc::default()
+            }
+            ListEdit::Restart(_) | ListEdit::Continue => {
+                let Block::Paragraph(p) = &range[0] else {
+                    return Err("invalid selection");
+                };
+                let old = &p.format.list;
+                let depth = p.format.level.min(8);
+                let kind = list_kind(&self.doc, p);
+                if !kind.is_empty() {
+                    last = first + self.doc.blocks[first..].iter().take_while(|b|
+                        matches!(b, Block::Paragraph(q) if q.format.list == *old && q.format.level >= depth)
+                    ).count() - 1;
+                }
+                if let ListEdit::Restart(start) = edit {
+                    if kind != "decimal" || start > 1_000_000 {
+                        return Err("invalid selection");
+                    }
+                    let mut definition = self
+                        .doc
+                        .lists
+                        .get(old)
+                        .cloned()
+                        .unwrap_or_else(|| style(false));
+                    // A restarted child has a separate counter. Seed its
+                    // parent placeholders with the values visible here.
+                    if depth > 0 {
+                        let key = definition.count_key(old);
+                        let mut counts = [0; 9];
+                        let mut count = |p: &Paragraph| {
+                            if let Some(style) = self.doc.lists.get(&p.format.list) {
+                                if style.count_key(&p.format.list) == key {
+                                    style.next_label(&mut counts, p.format.level);
+                                }
+                            }
+                        };
+                        for block in &self.doc.blocks[..first] {
+                            match block {
+                                Block::Paragraph(p) => count(p),
+                                Block::Table(rows) => {
+                                    for cell in rows.iter().flatten() {
+                                        for p in &cell.paragraphs {
+                                            count(p);
+                                        }
+                                    }
+                                }
+                                Block::Break => {}
+                            }
+                        }
+                        for (level, value) in definition.levels.iter_mut().zip(counts).take(depth) {
+                            if value > 0 {
+                                level.start = value - 1;
+                            }
+                        }
+                    }
+                    definition.counter = Arc::default();
+                    definition.head = style(false).head;
+                    definition.levels[depth].start = start;
+                    self.new_list(definition)
+                } else {
+                    self.doc.blocks[..first]
+                        .iter()
+                        .rev()
+                        .find_map(|b| match b {
+                            Block::Paragraph(q)
+                                if q.format.list != *old
+                                    && list_kind(&self.doc, q) == "decimal"
+                                    && self.doc.lists.contains_key(&q.format.list) =>
+                            {
+                                Some(q.format.list.clone())
+                            }
+                            _ => None,
+                        })
+                        .ok_or("invalid selection")?
+                }
+            }
             _ => {
-                let mut names = (1..).map(|n| Arc::<str>::from(format!("list{n}")));
-                let fresh = names.find(|name| !self.doc.lists.contains_key(name));
-                let fresh = fresh.unwrap_or_default();
-                let style = style(kind == "bullet");
-                self.doc_mut().lists.insert(fresh.clone(), style);
-                fresh
+                if matches!(edit, ListEdit::Headings)
+                    && !range
+                        .iter()
+                        .any(|b| matches!(b, Block::Paragraph(p) if p.format.heading > 0))
+                {
+                    return Err("invalid selection");
+                }
+                self.new_list(gallery(edit)?)
             }
         };
-        let indents = self.doc.lists.get(&list);
-        let indents = indents.map(|s| std::array::from_fn::<_, 9, _>(|i| s.levels[i].indent));
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         let old_blocks = self.doc.blocks[first..=last].to_vec();
         self.break_typing_coalesce();
@@ -101,18 +258,45 @@ impl EditSession {
                 continue;
             };
             let listed = !matches!(&*para.format.list, "" | "0");
+            let list = match edit {
+                ListEdit::Indent | ListEdit::Outdent => {
+                    if !listed {
+                        continue;
+                    }
+                    para.format.level = if matches!(edit, ListEdit::Indent) {
+                        (para.format.level.min(8) + 1).min(8)
+                    } else {
+                        para.format.level.saturating_sub(1)
+                    };
+                    para.format.list.clone()
+                }
+                ListEdit::Headings if para.format.heading == 0 => continue,
+                _ => list.clone(),
+            };
             lists.push(para.format.list.clone());
             let marker = marker_len(para);
             cut_graphics(para, 0..marker, 0, false);
             para.runs.retain(|r| !r.format.generated_marker);
             para.format.list = list.clone();
-            if !listed || list.is_empty() {
+            if matches!(edit, ListEdit::Headings) {
+                para.format.level = usize::from(para.format.heading - 1).min(8);
+            } else if !listed || list.is_empty() {
                 para.format.level = 0
             }
-            let indent = indents.map(|all| all[para.format.level.min(8)]);
+            let indent = styles
+                .get(&list)
+                .map(|s| s.levels[para.format.level.min(8)].indent);
             if let Some([left, _, hanging]) = indent {
-                para.format.indent[0] = left.unwrap_or(0.);
-                para.format.indent[2] = hanging.unwrap_or(0.);
+                // A single-level imported definition can lack indents for
+                // its deeper levels. Write direct indents for those items.
+                let moved = matches!(edit, ListEdit::Indent | ListEdit::Outdent);
+                let fallback = if moved {
+                    STEP * (para.format.level.min(8) + 1) as f32
+                } else {
+                    0.
+                };
+                para.format.indent[0] = left.unwrap_or(fallback);
+                para.format.indent[2] = hanging.unwrap_or(if moved { -HANGING } else { 0. });
             } else if listed {
                 para.format.indent[0] = 0.;
                 para.format.indent[2] = 0.;
@@ -131,9 +315,14 @@ impl EditSession {
                 }
             }
         }
+        lists.sort_unstable();
+        lists.dedup();
         let markers = relabel_list_markers(self.doc_mut(), &lists, first..last + 1);
         for block in &mut self.doc_mut().blocks[first..=last] {
             if let Block::Paragraph(para) = block {
+                if matches!(edit, ListEdit::Headings) && para.format.heading == 0 {
+                    continue;
+                }
                 let marker = marker_len(para);
                 shift_graphics(para, 0, marker)
             }
@@ -250,6 +439,103 @@ mod tests {
             let at = session.merge_with_previous(1).unwrap();
             assert_eq!(session.paragraph_text(0).unwrap(), "1.  ab");
             assert_eq!(at, DocPos::new(0, "1.  a".len()), "{old:?}");
+        }
+    }
+
+    fn reopen(s: &EditSession) -> EditSession {
+        EditSession::open(&write_docx(s.document()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn nested_clauses_move_together_and_stop_at_word_limits() {
+        let mut s = three("decimal");
+        s.edit_list(0, 2, ListEdit::Style("outline")).unwrap();
+        s.edit_list(1, 2, ListEdit::Indent).unwrap();
+        assert_eq!(s.paragraph_text(2).unwrap(), "1.2.  c");
+        assert!(s.undo());
+        assert_eq!(s.paragraph_text(2).unwrap(), "3.  c");
+        assert!(s.redo());
+        for _ in 0..10 {
+            s.edit_list(2, 2, ListEdit::Indent).unwrap();
+        }
+        let mut s = reopen(&s);
+        assert_eq!(paragraphs(s.document())[2].format.level, 8);
+        s.edit_list(1, 2, ListEdit::Outdent).unwrap();
+        assert_eq!(paragraphs(s.document())[2].format.level, 7);
+        assert_eq!(paragraphs(s.document())[1].format.level, 0);
+    }
+
+    #[test]
+    fn restart_and_continue_split_and_rejoin_an_imported_sequence() {
+        let mut s = reopen(&three("decimal"));
+        s.edit_list(1, 1, ListEdit::Restart(7)).unwrap();
+        assert_eq!(s.paragraph_text(2).unwrap(), "8.  c");
+        assert!(s.undo());
+        assert_eq!(s.paragraph_text(2).unwrap(), "3.  c");
+        assert!(s.redo());
+        let mut s = reopen(&s);
+        assert_eq!(s.paragraph_text(1).unwrap(), "7.  b");
+        s.edit_list(1, 1, ListEdit::Continue).unwrap();
+        assert_eq!(reopen(&s).paragraph_text(2).unwrap(), "3.  c");
+    }
+
+    #[test]
+    fn child_restart_keeps_parent_number() {
+        let mut s = three("decimal");
+        s.edit_list(0, 2, ListEdit::Style("outline")).unwrap();
+        s.edit_list(2, 2, ListEdit::Indent).unwrap();
+        s.edit_list(2, 2, ListEdit::Restart(5)).unwrap();
+        assert_eq!(reopen(&s).paragraph_text(2).unwrap(), "2.5.  c");
+    }
+
+    #[test]
+    fn heading_levels_skip_body_text_and_keep_word_style_links() {
+        let mut doc = three("").document().clone();
+        change(&mut doc, 0, |f| f.heading = 1);
+        change(&mut doc, 2, |f| f.heading = 2);
+        let mut s = EditSession::from_document(doc);
+        s.edit_list(0, 2, ListEdit::Headings).unwrap();
+        let s = reopen(&s);
+        let items = paragraphs(s.document());
+        assert_eq!(s.paragraph_text(1).unwrap(), "b");
+        assert_eq!(s.paragraph_text(2).unwrap(), "1.1.  c");
+        let style = &s.document().lists[&items[2].format.list];
+        assert!(style.levels[1].before_text.contains("Heading2"));
+    }
+
+    #[test]
+    fn gallery_survives_two_saves_in_rtl_text() {
+        // DOCX stores paragraph direction in w:bidi. The w:rtl flag
+        // controls individual runs and can differ within a paragraph.
+        let assert_rtl = |s: &EditSession| {
+            let items = paragraphs(s.document());
+            assert_eq!(items.len(), 3);
+            for item in items {
+                assert_eq!(item.format.bidi, Some(true));
+            }
+        };
+        for (kind, label) in [
+            ("decimal", "3."),
+            ("lowerLetter", "(c)"),
+            ("upperLetter", "C."),
+            ("lowerRoman", "iii."),
+            ("upperRoman", "III."),
+            ("arabicAlpha", "ت."),
+            ("arabicAbjad", "ج."),
+            ("hindiNumbers", "٣."),
+        ] {
+            let mut s = EditSession::new_blank(true);
+            s.replace_selection(DocRange::collapsed(DocPos::new(0, 0)), "ا\nب\nج", None)
+                .unwrap();
+            s.edit_list(0, 2, ListEdit::Style(kind)).unwrap();
+            let mut s = reopen(&s);
+            assert_rtl(&s);
+            assert!(s.paragraph_text(2).unwrap().starts_with(label), "{kind}");
+            s.edit_list(1, 1, ListEdit::Bullet("&")).unwrap();
+            let s = reopen(&s);
+            assert_rtl(&s);
+            assert!(s.paragraph_text(1).unwrap().starts_with('&'));
+            assert!(s.paragraph_text(0).unwrap().ends_with('ا'));
         }
     }
 }
