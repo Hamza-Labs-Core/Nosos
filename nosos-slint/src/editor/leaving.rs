@@ -4,7 +4,6 @@
 use super::EditorController;
 use crate::EditorWindow;
 use maktab_kit::session::{self, Unsaved};
-use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc};
 
 impl EditorController {

@@ -47,10 +47,6 @@ fn folder(name: &str) -> PathBuf {
 
 /// A window on this file, with a change that is not saved.
 fn changed(path: &Path) -> (EditorWindow, Editor) {
-    thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
-    if !READY.replace(true) {
-        i_slint_backend_testing::init_no_event_loop();
-    }
     let mut edit = EditSession::new_blank(false);
     edit.insert_text(DocPos::new(0, 0), "text", None, false)
         .unwrap();
@@ -61,6 +57,12 @@ fn changed(path: &Path) -> (EditorWindow, Editor) {
 }
 
 fn show(editor: EditorController) -> (EditorWindow, Editor) {
+    // Before the first window of a test: without it, that one starts the event
+    // loop of the system.
+    thread_local!(static READY: Cell<bool> = const { Cell::new(false) });
+    if !READY.replace(true) {
+        i_slint_backend_testing::init_no_event_loop();
+    }
     let ui = EditorWindow::new().unwrap();
     ui.set_ui_rtl(false);
     let editor = editor.attach(&ui);
@@ -531,6 +533,17 @@ fn click_field(ui: &EditorWindow, label: &str) {
     click(ui, LogicalPosition::new(middle.x, middle.y));
 }
 
+/// Empty the field that has the keyboard, wherever the caret is in it. Without
+/// the settings the Kit does not move the caret here, and on a Mac the field
+/// itself does nothing with End.
+fn clear(ui: &EditorWindow) {
+    for key in [Key::Backspace, Key::Delete] {
+        for _ in 0..8 {
+            press(ui, key);
+        }
+    }
+}
+
 #[test]
 fn a_typed_color_is_asked_about() {
     let folder = folder("color");
@@ -542,14 +555,12 @@ fn a_typed_color_is_asked_about() {
         assert_eq!(ui.get_dialog(), "colors");
         click_field(&ui, "Color code, such as #2F5496");
         if types {
-            press(&ui, Key::End);
-            for _ in 0..7 {
-                press(&ui, Key::Backspace);
-            }
+            clear(&ui);
             for digit in "c00000".chars() {
                 press(&ui, digit);
             }
             assert_eq!(ui.get_unsent(), "ink");
+            assert_eq!(ui.get_unsent_value(), "c00000");
         }
         ask_to_close(&ui);
         assert_eq!(ui.get_unsaved_open(), types);
@@ -678,6 +689,81 @@ fn the_end_of_the_session_hears_what_is_unsaved() {
     ui.set_update_installing(true);
     assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false));
     ui.set_update_installing(false);
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The copy for a shutdown tries a value that cannot be used, and the request to
+/// close comes after it. The value and the reason stay, however often that happens.
+#[test]
+fn a_refused_field_stays_after_the_copy_for_a_shutdown() {
+    const CHANGES: Unsaved = Unsaved::of(true, false);
+    let folder = folder("refused-fields");
+    let image = folder.join("blue.png");
+    image::RgbImage::from_pixel(80, 40, image::Rgb([40, 120, 200]))
+        .save(&image)
+        .unwrap();
+    for (field, label, typed) in [
+        ("size", "Font size", "x"),
+        ("font-size", "Size in points", "x"),
+        ("picture-centimeters", "Picture width in centimeters", "x"),
+        ("ink", "Color code, such as #2F5496", "c0"),
+    ] {
+        let (ui, editor) = clean(&folder.join(format!("{field}.docx")));
+        match field {
+            "font-size" => ui.invoke_dispatch("fonts".into(), "".into()),
+            "ink" => ui.invoke_dispatch("colors".into(), "".into()),
+            "picture-centimeters" => {
+                ui.invoke_dispatch("drop".into(), image.to_string_lossy().as_ref().into());
+                ui.invoke_dispatch("save".into(), "".into());
+                assert!(ui.get_picture().shown, "{}", ui.get_notice());
+            }
+            _ => {}
+        }
+        wait(1);
+        assert!(!ui.get_state().dirty, "{field}");
+        click_field(&ui, label);
+        clear(&ui);
+        for letter in typed.chars() {
+            press(&ui, letter);
+        }
+        let waits = || (ui.get_unsent(), ui.get_unsent_value());
+        assert_eq!(waits(), (field.into(), typed.into()));
+        for _ in 0..3 {
+            assert_eq!(heard(&ui, &editor), (CHANGES, false), "{field}");
+            ask_to_close(&ui);
+            assert!(ui.window().is_visible(), "{field} closed the window");
+            assert!(!ui.get_unsaved_open() && !ui.get_state().dirty, "{field}");
+            assert!(!ui.get_notice().is_empty(), "{field} has no reason");
+            assert_eq!(waits(), (field.into(), typed.into()));
+        }
+        // The user gives the value up, and there is nothing left to ask about.
+        press(&ui, Key::Escape);
+        assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false), "{field}");
+        ask_to_close(&ui);
+        assert!(!ui.window().is_visible(), "{field}");
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// What the copy for a shutdown brought in was saved. The next question is about
+/// something else.
+#[test]
+fn what_was_brought_in_and_saved_is_no_news() {
+    let folder = folder("brought");
+    let (ui, editor) = clean(&folder.join("plan.docx"));
+    ui.invoke_dispatch("page-setup".into(), "".into());
+    let mut form = ui.get_page_form();
+    form.top = "3".into();
+    ui.set_page_form(form);
+    assert_eq!(heard(&ui, &editor), (Unsaved::of(true, false), false));
+    ui.invoke_dispatch("save".into(), "".into());
+    wait(1);
+    assert!(!ui.get_state().dirty, "{}", ui.get_notice());
+    ui.invoke_focus_editor();
+    press(&ui, "B");
+    close(&ui);
+    assert!(!question_says(&ui, APPLIED));
     ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }

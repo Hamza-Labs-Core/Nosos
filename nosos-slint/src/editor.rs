@@ -3665,6 +3665,8 @@ impl EditorController {
     /// The document is in its file as it is now.
     fn settled(&mut self) {
         self.edit.mark_saved();
+        // What was brought in is in the file too, and no news any more.
+        self.brought = false;
         if let Some(recovery) = &mut self.recovery {
             recovery.clear();
         }
