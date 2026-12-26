@@ -611,8 +611,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "The place this link leads to is no longer in the document.",
         ),
         nosos_core::edit::NO_PICTURE_HERE => (
-            "لا يمكن وضع صورة هنا. ضع المؤشر في نص المستند، خارج الجداول والحقول.",
-            "A picture can't go here. Put the cursor in the text of the document, outside tables and form fields.",
+            "لا يمكن وضع صورة هنا. ضع المؤشر داخل فقرة واحدة خارج حقول النماذج.",
+            "A picture can't go here. Place the cursor in one paragraph outside form fields.",
         ),
         nosos_core::edit::NOT_A_PICTURE => (
             "تعذّرت قراءة هذه الصورة. اختر صورة PNG أو JPEG أو GIF أو BMP سليمة.",
@@ -3273,6 +3273,13 @@ impl EditorController {
 
     /// Change the selected text, or the text typed next, and its paragraphs.
     fn restyle(&mut self, run: RunFormatPatch, para: ParaFormatPatch) -> Result<()> {
+        tracing::debug!(
+            in_table = self.cursor.cell.is_some(),
+            whole_cells = self.has_cells(),
+            character = !run.is_empty(),
+            paragraph = !para.is_empty(),
+            "format selection"
+        );
         if self.has_cells() {
             return self.in_chosen_cells(|cell, all| {
                 if !para.is_empty() {
@@ -3895,7 +3902,7 @@ impl EditorController {
             return Ok(());
         }
         // These are about one place.
-        if matches!(cmd, "paragraph-text" | "symbol-code" | "link-save") {
+        if matches!(cmd, "paragraph-text" | "symbol-code") {
             self.cursor.cells = None;
         }
         match cmd {

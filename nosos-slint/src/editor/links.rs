@@ -61,6 +61,29 @@ impl EditorController {
     /// The text a link would go on: the selection, or all of the link that the
     /// caret or the selection is in.
     fn link_pieces(&self) -> (Vec<TextMatch>, Option<String>) {
+        if let Some((block, cells)) = self.chosen_cells() {
+            let mut pieces = Vec::new();
+            let mut old = None;
+            if let Some(rows) = self.edit.table(block) {
+                for (r, c) in cells {
+                    for (i, p) in rows[r][c].paragraphs.iter().enumerate() {
+                        let at = (block, Some((r, c, i)));
+                        let start = self.marker_at(block, at.1);
+                        let end = p.runs.iter().map(|run| run.text.len()).sum::<usize>();
+                        if start < end {
+                            pieces.push(TextMatch { at, start, end });
+                            if old.is_none() {
+                                old = p
+                                    .runs
+                                    .iter()
+                                    .find_map(|run| run.format.link.as_deref().map(str::to_owned));
+                            }
+                        }
+                    }
+                }
+            }
+            return (pieces, old);
+        }
         let (start, end) = self.cursor.range.ordered();
         let cell = self.cursor.cell;
         let at = (start.block, cell);
@@ -194,6 +217,9 @@ impl EditorController {
             self.edit
                 .set_link(&linking.pieces, text.as_deref(), address.as_deref(), place)?;
         self.close_link(ui);
+        if self.has_cells() {
+            return Ok(());
+        }
         if let [.., last] = &done[..] {
             self.cursor.cell = last.at.1;
             self.caret_at(DocPos::new(last.at.0, last.end));

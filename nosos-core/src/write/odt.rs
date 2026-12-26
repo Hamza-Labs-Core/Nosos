@@ -387,7 +387,20 @@ impl Writer {
 
     fn table(&mut self, doc: &Document, rows: &[Vec<Cell>], out: &mut String) -> Result<()> {
         self.tables += 1;
-        write!(out, r#"<table:table table:name="Table{}">"#, self.tables).unwrap();
+        let mirrored = rows.iter().flatten().next().is_some_and(|c| c.mirrored);
+        let style = self.style(
+            "table",
+            format!(
+                r#"<style:table-properties style:writing-mode="{}"/>"#,
+                mode(mirrored)
+            ),
+        );
+        write!(
+            out,
+            r#"<table:table table:name="Table{}" table:style-name="{style}">"#,
+            self.tables
+        )
+        .unwrap();
         let columns = rows
             .iter()
             .flatten()
@@ -692,7 +705,8 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
                         return None;
                     }
                     for (x, y) in r.iter().zip(s) {
-                        if x.span != y.span
+                        if x.mirrored != y.mirrored
+                            || x.span != y.span
                             || x.rows != y.rows
                             || x.width != y.width
                             || x.fill != y.fill

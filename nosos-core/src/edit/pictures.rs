@@ -4,7 +4,7 @@ use super::replace::{paragraph_at, paragraph_at_mut};
 use super::*;
 use crate::Picture;
 
-/// A form field or a table cell holds text only.
+/// The insertion point does not accept this picture.
 pub const NO_PICTURE_HERE: &str = "a picture cannot stand here";
 /// The file is none of the kinds of picture a document can hold.
 pub const NOT_A_PICTURE: &str = "the picture cannot be read";
@@ -86,16 +86,28 @@ impl EditSession {
     }
 
     /// Put a picture in the text. Gives the place of its mark.
-    pub fn insert_picture(&mut self, pos: DocPos, mut picture: Picture) -> Result<DocPos> {
+    pub fn insert_picture(&mut self, pos: DocPos, picture: Picture) -> Result<DocPos> {
+        self.insert_picture_at((pos.block, None), pos.offset, picture)
+    }
+
+    /// Insert inline in a body or cell paragraph. Object IDs and byte limits
+    /// are shared by all cells and the surrounding document.
+    pub fn insert_picture_at(
+        &mut self,
+        at: ParagraphAt,
+        offset: usize,
+        mut picture: Picture,
+    ) -> Result<DocPos> {
         self.ensure_editable()?;
         self.check_picture(&picture, None)?;
         picture.locked = false;
-        let at = (pos.block, None);
-        if paragraph_at(&self.doc, at).is_none() {
+        if at.1.is_some() && (picture.side.is_some() || picture.anchor.is_some()) {
             return Err(NO_PICTURE_HERE);
         }
-        let pos = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let para = paragraph_at(&self.doc, at).ok_or(NO_PICTURE_HERE)?;
+        let flat: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+        let offset = nosos_text::clamp_grapheme_boundary(&flat, offset).max(marker_len(para));
+        let pos = DocPos::new(at.0, cells::clear_of_objects(para, offset, true));
         let (left, right) = split_runs_at(para, pos.offset);
         let control = |r: Option<&Run>| r.map_or(0, |r| r.format.control);
         let inside = control(left.last());
@@ -123,6 +135,9 @@ impl EditSession {
             return Err("paragraph text exceeds 128 KiB layout limit");
         }
         let text_bytes = self.text_bytes + MARK.len();
+        if text_bytes > MAX_DOC_BYTES {
+            return Err("document text exceeds size limit");
+        }
         let word_count = (self.word_count + paragraph_word_count(&next))
             .saturating_sub(paragraph_word_count(para));
         self.put_paragraphs(vec![(at, next)], text_bytes, word_count);

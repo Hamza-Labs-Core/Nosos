@@ -12,7 +12,7 @@
 - <kbd>Enter</kbd> starts a new paragraph.
 - <kbd>Backspace</kbd> and <kbd>Delete</kbd> remove one character. The last character of a field, such as a cross-reference, is selected first, because the field goes with it. The next press deletes both. If you type over the selected character, your text replaces the field. At the start of a list item, <kbd>Backspace</kbd> removes the list from the paragraph and keeps its text.
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
-- <kbd>Enter</kbd> inside a table adds a paragraph after the table.
+- <kbd>Enter</kbd> starts a paragraph in the same cell. At the start of the new paragraph, <kbd>Backspace</kbd> joins it to the previous one.
 - <kbd>Ctrl+X</kbd>, <kbd>Ctrl+C</kbd> and <kbd>Ctrl+V</kbd> cut, copy and paste text. Copy puts plain text on the clipboard.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
@@ -150,7 +150,8 @@ While the caret is in a table, its tools are at the bottom of the window. They a
 - **Select with the keyboard.** Press <kbd>Alt+Shift+Home</kbd> for the row and <kbd>Alt+Shift+Page Up</kbd> for the column. Press <kbd>Ctrl+A</kbd> twice for the table. While cells are selected, <kbd>Shift</kbd> with an arrow key selects more. <kbd>Esc</kbd> goes back to the text.
 - **Move.** Drag the selected rows or columns. A line shows where they will go. With the keyboard, press <kbd>Alt+Shift</kbd> with an arrow key. On a Mac, press <kbd>Command+Option</kbd> with the same keys.
 - **Add several.** Select as many rows or columns as you want to add, then add.
-- **Format.** A font, a color, an alignment, a list or a style reaches all the selected cells that have text.
+- **Format.** Select words for bold or color, or press <kbd>Ctrl+K</kbd> to edit a link. Choose **Select cell** to format every paragraph in a cell. A list, direction, alignment or style applies across the selected cells. The paragraph dialog leaves mixed values blank. Press <kbd>Ctrl+Z</kbd> to undo the change across all cells.
+- In a right-to-left table, <kbd>Tab</kbd> moves left along the row. Changing a paragraph’s direction leaves the table order alone. Screen readers announce the row, column and, in a cell with several paragraphs, the paragraph number.
 - **Delete.** <kbd>Delete</kbd> takes the text out of the selected cells. <kbd>Backspace</kbd> takes the selected rows or columns away with it. So does <kbd>Ctrl+X</kbd>, which copies their text first. Cells with a picture, a chart, a note, a comment or another object are not cut.
 - **Merged cells** stay together. A row or column that is part of one moves with all of it.
 
@@ -202,7 +203,7 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 A line under the ribbon tells you when an edit is not made:
 
-- A new picture goes in the text of the document, not in a table cell.
+- Pictures in cells stay in line with the text. Click in one paragraph before inserting a picture. You can resize, describe, replace or delete it.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
 - Page numbers go in a header or a footer, not in one of its tables.
