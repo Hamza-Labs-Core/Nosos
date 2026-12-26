@@ -9,7 +9,7 @@ Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and 
 - For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields or objects.
 - Nothing is written when there is nothing to save.
 
-This works for Word (`.docx` and `.docm`) and OpenDocument Text (`.odt`).
+This works for Rich Text Format (.rtf), Word (`.docx` and `.docm`) and OpenDocument Text (`.odt`).
 
 ## When Save asks for a new name
 
@@ -84,3 +84,10 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 
 - You cannot save inside the Nosos program folder. Updates replace that folder. Choose your Documents folder or another one.
 - See [Export](07-export.md) to write the text in another format.
+
+## Save rich text or a reusable template
+
+Press Ctrl+Shift+S or F12. Tab to the file type list, use the arrow keys to choose **Rich Text Format**, **Word template** or **Word macro-enabled template**, then enter a name and press Enter. You can also type the extension in the file name field.
+
+- Use .rtf for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. Keep a Word copy for macros, headers, fields and complex layouts. Saving as RTF rewrites the body and can discard unsupported content.
+- Use .dotx for a template without macros or .dotm to keep a VBA project. To update a template, open it, edit the new document and use Save As to select the original template and confirm replacement. Choose a different name to keep both.

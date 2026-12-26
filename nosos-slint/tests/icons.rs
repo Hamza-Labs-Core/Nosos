@@ -551,3 +551,30 @@ fn ribbon_preserves_quick_commands() {
         );
     }
 }
+
+#[test]
+fn rich_text_and_template_choices_have_localized_names_and_keyboard_focus() {
+    let ui = editor();
+    for ar in [false, true] {
+        ui.set_ui_rtl(ar);
+        ui.invoke_dispatch("save-as".into(), "".into());
+        for (ext, en, arabic) in [
+            ("rtf", "Rich Text Format RTF", "نص منسق RTF"),
+            ("dotx", "Word template DOTX", "قالب Word DOTX"),
+            (
+                "dotm",
+                "Word macro-enabled template DOTM",
+                "قالب Word يدعم وحدات الماكرو DOTM",
+            ),
+        ] {
+            focus(ui.window(), if ar { arabic } else { en });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressed { text: " ".into() });
+            ui.window()
+                .dispatch_event(WindowEvent::KeyReleased { text: " ".into() });
+            assert!(ui.get_destination().ends_with(ext));
+        }
+        ui.invoke_dispatch("cancel".into(), "".into());
+    }
+    ui.hide().unwrap();
+}

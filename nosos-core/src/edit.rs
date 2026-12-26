@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 mod cells;
 mod links;
-mod lists;
+pub(crate) mod lists;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;

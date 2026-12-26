@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 mod markdown;
+/// Save a Word template while keeping any embedded VBA project intact.
+pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<u8>> {
+    if doc.has_macros() && !macros {
+        return Err("the document uses markup that cannot be edited safely");
+    }
+    crate::patch::template(&write_docx(doc)?, macros)
+}
 mod odt;
 pub use odt::write_odt;
 mod styled;

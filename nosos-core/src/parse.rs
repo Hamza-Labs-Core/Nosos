@@ -2700,6 +2700,9 @@ pub(crate) fn main_part(parts: &Parts) -> Result<Option<String>> {
     Ok(target)
 }
 pub fn parse(bytes: &[u8]) -> Result<Document> {
+    if bytes.starts_with(b"{\\rtf") {
+        return crate::rtf::read(bytes);
+    }
     let (mut doc, _) = parse_inner(bytes, false)?;
     if doc.directed_runs {
         doc.origin = Some(Origin(bytes.into()))

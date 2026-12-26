@@ -3487,14 +3487,22 @@ fn with_id(open: &str, id: u64) -> String {
 /// made from a template is not one.
 fn no_template(parts: &Parts) -> Option<String> {
     let types = std::str::from_utf8(parts.get(TYPES)?).ok()?;
+    let macro_document = if parts
+        .keys()
+        .any(|name| name.to_ascii_lowercase().ends_with("vbaproject.bin"))
+    {
+        "application/vnd.ms-word.document.macroEnabled.main+xml"
+    } else {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+    };
     let out = types
         .replace(
             "wordprocessingml.template.main+xml",
             "wordprocessingml.document.main+xml",
         )
         .replace(
-            "ms-word.template.macroEnabledTemplate.main+xml",
-            "ms-word.document.macroEnabled.main+xml",
+            "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
+            macro_document,
         );
     (out != types).then_some(out)
 }
@@ -4076,6 +4084,41 @@ impl<'a> Saver<'a> {
             Piece::Paragraph(p) => self.new_paragraph(p, out),
         }
     }
+}
+
+/// Change the main content type after serializing all document edits.
+pub(crate) fn template(bytes: &[u8], macros: bool) -> Result<Vec<u8>> {
+    let parts = crate::package::unpack(bytes)?;
+    let mut changed = BTreeMap::new();
+    let unsigned = has_signature(bytes);
+    if unsigned {
+        unsign(&parts, &mut changed)?;
+    }
+    let raw = changed
+        .get(TYPES)
+        .map(Vec::as_slice)
+        .or_else(|| parts.get(TYPES).map(AsRef::as_ref))
+        .ok_or("invalid XML")?;
+    let types = std::str::from_utf8(raw).map_err(|_| "invalid XML")?;
+    let target = if macros {
+        "application/vnd.ms-word.template.macroEnabledTemplate.main+xml"
+    } else {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"
+    };
+    let out = types
+        .replace(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+            target,
+        )
+        .replace(
+            "application/vnd.ms-word.document.macroEnabled.main+xml",
+            target,
+        );
+    if !out.contains(target) {
+        return Err("invalid XML");
+    }
+    changed.insert(TYPES.into(), out.into_bytes());
+    repack(bytes, changed, unsigned)
 }
 
 /// The package with some parts replaced or added. The others keep their
