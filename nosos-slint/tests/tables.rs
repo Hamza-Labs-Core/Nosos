@@ -8,7 +8,7 @@ use i_slint_core::{
 use nosos_slint::{
     nosos_core::{
         edit::EditSession,
-        write::{export_text, write_docx, ExportFormat},
+        write::{export_text, write_docx, write_odt, ExportFormat},
         Block, Cell, Document, Paragraph,
     },
     EditorController, EditorWindow,
@@ -378,6 +378,83 @@ fn the_keys_move_rows_and_columns() {
     press(&ui, &[], Key::Escape);
     press(&ui, &[], "x");
     assert!(texts(&editor)[0].contains('x'));
+}
+
+#[test]
+fn a_link_reaches_each_paragraph_in_selected_cells_in_one_step() {
+    let (ui, editor) = with_table(false, &["one two", "three four"]);
+    ui.invoke_select_offsets(1, 1);
+    send(&ui, "enter", "");
+    assert!(ui.get_table().place.contains("paragraph 2 of 2"));
+    ui.set_ui_rtl(true);
+    send(&ui, "refresh", "");
+    assert!(ui.get_table().place.contains("الفقرة 2 من 2"));
+    ui.set_ui_rtl(false);
+    press(&ui, &[Key::Control], "a");
+    assert_eq!(ui.get_table().place, "Selected cells: 1 by 1");
+    send(&ui, "table-select-row", "");
+    send(&ui, "link-edit", "");
+    assert!(ui.get_link_text_fixed());
+    ui.set_link_address("https://example.com/".into());
+    send(&ui, "link-save", "");
+    let linked = || {
+        let rows = editor_table(&editor).1;
+        assert_eq!(rows[0][0].paragraphs.len(), 2);
+        let count = |row: &[Cell]| {
+            row.iter()
+                .flat_map(|c| &c.paragraphs)
+                .filter(|p| {
+                    p.runs
+                        .iter()
+                        .any(|r| r.format.link.as_deref() == Some("https://example.com/"))
+                })
+                .count()
+        };
+        (count(&rows[0]), count(&rows[1]))
+    };
+    assert_eq!(linked(), (3, 0));
+    send(&ui, "undo", "");
+    assert_eq!(linked(), (0, 0));
+    send(&ui, "redo", "");
+    assert_eq!(linked(), (3, 0));
+    send(&ui, "table-select-row", "");
+    send(&ui, "link-remove", "");
+    assert_eq!(linked(), (0, 0));
+}
+
+#[test]
+fn mixed_direction_cells_keep_their_formatting_after_two_saves() {
+    let (ui, editor) = with_table(true, &["نص word"]);
+    send(&ui, "rtl", "");
+    send(&ui, "next", "");
+    send(&ui, "ltr", "");
+    send(&ui, "table-select-row", "");
+    send(&ui, "to-right", "");
+    send(&ui, "bold", "");
+    let rows = editor_table(&editor).1;
+    assert_eq!(rows[0][0].paragraphs[0].format.align.as_ref(), "start");
+    assert_eq!(rows[0][1].paragraphs[0].format.align.as_ref(), "end");
+    let doc = editor.borrow().session().document().clone();
+    for odt in [true, false] {
+        let mut current = doc.clone();
+        for _ in 0..2 {
+            let bytes = if odt {
+                write_odt(&current)
+            } else {
+                write_docx(&current)
+            }
+            .unwrap();
+            current = EditSession::open(&bytes).unwrap().document().clone();
+            let (_, rows) = table(&current).unwrap();
+            for (c, rtl) in [true, false].into_iter().enumerate() {
+                let cell = &rows[0][c];
+                assert!(cell.mirrored);
+                let p = &cell.paragraphs[0];
+                assert_eq!(p.format.bidi, Some(rtl));
+                assert!(p.runs.iter().any(|r| r.format.bold));
+            }
+        }
+    }
 }
 
 #[test]
