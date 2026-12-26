@@ -48,6 +48,7 @@ mod flow;
 mod fonts;
 mod forms;
 mod inks;
+mod leaving;
 mod links;
 mod pages;
 mod paragraphs;
@@ -238,6 +239,13 @@ pub struct EditorController {
     form: Option<(slint::SharedString, String)>,
     /// The window closes once the document is saved.
     closing: bool,
+    /// The system's window that asks where to save or export is open.
+    naming: bool,
+    /// Something typed could not be used when the window was asked to close.
+    stuck: bool,
+    /// The copy for the end of the session brought something typed into the
+    /// document. The question that comes next says so.
+    brought: bool,
     /// Something to know about the document, until the first command.
     hint: Option<&'static str>,
     recovery: Option<Recovery>,
@@ -837,6 +845,9 @@ impl EditorController {
             stamp: None,
             protection: None,
             closing: false,
+            naming: false,
+            stuck: false,
+            brought: false,
             hint: None,
             recovery: None,
             warned: false,
@@ -1202,6 +1213,10 @@ impl EditorController {
         let Ok(mut held) = editor.try_borrow_mut() else {
             return false;
         };
+        held.stuck = !composed;
+        if !ui.get_unsaved_open() {
+            held.brought = ui.get_brought_in();
+        }
         let rest = || left.saturating_sub(start.elapsed());
         // What the user let go is not kept, as at the end of the window. After an
         // update that was called off, the window is still there and so is the work.
@@ -3419,10 +3434,15 @@ impl EditorController {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
         };
+        // With another window of the system open, this one does not come up.
+        if !files::asking() {
+            shared.borrow_mut().naming = true;
+        }
         let (shared, weak) = (shared.clone(), ui.as_weak());
         files::save(ui.window(), ask, move |answer| {
             let Some(ui) = weak.upgrade() else { return };
             let mut editor = shared.borrow_mut();
+            editor.naming = false;
             if editor.is_update_installing(&ui) {
                 return;
             }
@@ -3645,6 +3665,8 @@ impl EditorController {
     /// The document is in its file as it is now.
     fn settled(&mut self) {
         self.edit.mark_saved();
+        // What was brought in is in the file too, and no news any more.
+        self.brought = false;
         if let Some(recovery) = &mut self.recovery {
             recovery.clear();
         }

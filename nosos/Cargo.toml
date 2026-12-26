@@ -2,7 +2,7 @@
 [package]
 license = "MPL-2.0"
 name="nosos"
-version="0.1.65"
+version="0.1.66"
 edition="2021"
 rust-version="1.95"
 
@@ -15,4 +15,16 @@ nosos-slint.workspace=true
 slint={workspace=true,features=["backend-winit","renderer-software","accessibility","unstable-winit-030"]}
 
 [dev-dependencies]
+maktab-kit={workspace=true,features=["settings"]}
 i-slint-backend-testing="=1.19.1"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys={version="0.61",features=["Win32_Foundation","Win32_System_Shutdown","Win32_UI_WindowsAndMessaging"]}
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2="0.6"
+
+# Starts copies of itself, which the end of the session then reaches.
+[[test]]
+name="session_end"
+harness=false
