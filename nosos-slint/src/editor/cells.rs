@@ -74,15 +74,20 @@ impl EditorController {
     /// Make the selected paragraphs items of a `bullet` or `decimal` list, or
     /// of none.
     pub(super) fn make_list(&mut self, kind: &str) -> Result<()> {
+        self.change_list(nosos_core::edit::ListEdit::Toggle(kind))
+    }
+
+    pub(super) fn change_list(&mut self, edit: nosos_core::edit::ListEdit<'_>) -> Result<()> {
+        tracing::debug!(in_table = self.cursor.cell.is_some(), "list edit");
         if self.has_cells() {
-            return self.in_chosen_cells(|cell, all| cell.set_list(0, all.focus.block, kind));
+            return self.in_chosen_cells(|cell, all| cell.edit_list(0, all.focus.block, edit));
         }
         let (start, end) = self.cursor.range.ordered();
         self.keep_place(|e| match e.cursor.cell {
             Some((r, c, p)) => e
                 .edit
-                .edit_cell(end.block, (r, c), |cell| cell.set_list(p, p, kind)),
-            None => e.edit.set_list(start.block, end.block, kind),
+                .edit_cell(end.block, (r, c), |cell| cell.edit_list(p, p, edit)),
+            None => e.edit.edit_list(start.block, end.block, edit),
         })
     }
 

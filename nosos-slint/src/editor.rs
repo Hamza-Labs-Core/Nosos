@@ -541,6 +541,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا المستند أطول من أن يُعرض كاملًا، لذلك فُتح للقراءة فقط. لم يتغيّر ملفك.",
             "This document is too long to show in full, so it is open read-only. Your file hasn't been changed.",
         ),
+        "list needs number" => (
+            "أدخل عددًا من ٠ إلى ١٠٠٠٠٠٠.",
+            "Enter a number from 0 to 1,000,000.",
+        ),
+        "list cannot change" => (
+            "تحقق من تحديد العناوين أو القائمة المناسبة ومن وجود قائمة مرقمة سابقة عند المتابعة.",
+            "Check the selected headings or list. To continue, you need an earlier numbered list.",
+        ),
+        "list needs bullet" => (
+            "أدخل رمزًا من حرف واحد إلى ثمانية أحرف.",
+            "Enter a bullet of one to eight characters.",
+        ),
         NO_TEXT => (
             "لا يوجد في هذا المستند نص يمكن تعديله هنا، لذلك فُتح للقراءة فقط.",
             "This document has no text that can be edited here, so it is open read-only.",
@@ -3170,7 +3182,41 @@ impl EditorController {
     }
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
+        use nosos_core::edit::ListEdit;
         let f = self.run()?;
+        if cmd.starts_with("list-") {
+            let edit = match cmd {
+                "list-indent" => ListEdit::Indent,
+                "list-outdent" => ListEdit::Outdent,
+                "list-style" => ListEdit::Style(arg),
+                "list-headings" => ListEdit::Headings,
+                "list-bullet" => ListEdit::Bullet(arg),
+                "list-continue" => ListEdit::Continue,
+                "list-restart" => {
+                    let digits: String = arg
+                        .trim()
+                        .chars()
+                        .map(|c| match c {
+                            '٠'..='٩' => (b'0' + (c as u32 - '٠' as u32) as u8) as char,
+                            _ => c,
+                        })
+                        .collect();
+                    ListEdit::Restart(
+                        digits
+                            .parse()
+                            .ok()
+                            .filter(|n| *n <= 1_000_000)
+                            .ok_or("list needs number")?,
+                    )
+                }
+                _ => return Err("unknown command"),
+            };
+            return self.change_list(edit).map_err(|error| match error {
+                "invalid selection" if cmd == "list-bullet" => "list needs bullet",
+                "invalid selection" => "list cannot change",
+                _ => error,
+            });
+        }
         if matches!(cmd, "bullet" | "decimal") {
             let kind = list_kind(self.edit.document(), self.paragraph()?);
             return self.make_list(if kind == cmd { "" } else { cmd });
@@ -4329,6 +4375,7 @@ impl EditorController {
         }
         .into();
         state.list = list_kind(self.edit.document(), self.paragraph()?).into();
+        state.list_level = para.level.min(8) as i32 + 1;
         state.heading = para.heading.into();
         state.style_name = self.style_shown(ui.get_ui_rtl()).into();
         let arabic = self.in_arabic(&run);

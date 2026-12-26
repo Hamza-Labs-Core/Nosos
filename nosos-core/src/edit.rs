@@ -10,7 +10,7 @@ use std::sync::Arc;
 mod cells;
 mod links;
 mod lists;
-pub use lists::list_kind;
+pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
 mod pages;

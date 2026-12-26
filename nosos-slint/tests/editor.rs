@@ -807,3 +807,31 @@ fn thousand_page_document_edits_first_and_last_page_smoothly() {
         .starts_with("ختام "));
     ui.hide().unwrap();
 }
+
+#[test]
+fn list_keys_and_arabic_restart_are_undoable() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(true), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let send = |cmd: &str, arg: &str| ui.invoke_dispatch(cmd.into(), arg.into());
+    send("text", "بند");
+    send("list-style", "hindiNumbers");
+    key(&ui, Key::Tab);
+    assert_eq!(ui.get_state().list_level, 2);
+    key(&ui, Key::Backtab);
+    assert_eq!(ui.get_state().list_level, 1);
+    key(&ui, Key::F8);
+    assert_eq!(ui.get_dialog(), "lists");
+    accessible(&ui, "إعادة الترقيم من", AccessibleRole::TextInput);
+    send("cancel", "");
+    send("list-restart", "١٢");
+    assert_eq!(editor.borrow().session().full_text(), "١٢.  بند");
+    send("undo", "");
+    assert_eq!(editor.borrow().session().full_text(), "١.  بند");
+    send("redo", "");
+    assert_eq!(editor.borrow().session().full_text(), "١٢.  بند");
+}

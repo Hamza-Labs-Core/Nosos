@@ -63,6 +63,15 @@ Click in a paragraph. A setting of the ribbon then applies to the whole paragrap
 - **Line spacing** is in the format panel: 1, 1.15, 1.5, 1.9, 2 or 2.5.
 - <kbd>Ctrl+L</kbd>, <kbd>Ctrl+E</kbd> and <kbd>Ctrl+R</kbd> align the text to the left, the center and the right of the page, whichever way it runs. <kbd>Ctrl+J</kbd> justifies it.
 
+### List levels and numbering
+
+Press **F8** or choose **List levels and numbering** in the command palette (**Alt+Q**). Select the items to format first. Choose a number style, a bullet, or type a custom bullet of up to eight characters and press **Enter**. Arabic alphabet order, abjad and Arabic-Indic digits are separate choices.
+
+- **Tab** moves list items one level deeper. **Shift+Tab** moves them back. There are nine levels. In tables, Tab moves between cells, so use **Increase level** or **Decrease level** in the menu.
+- For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
+- In the first item of a new sequence, enter a number in **Restart at** and press **Enter**. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
+- Use **Tab** to move between controls, **Enter** to choose and **Esc** to close. Undo reverses the whole change.
+
 ## Use the styles of the document
 
 1. Click in a paragraph, or select several.
