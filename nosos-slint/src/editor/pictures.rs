@@ -273,9 +273,27 @@ impl EditorController {
         let [top, right, bottom, left] = section.margins;
         // A line is a little taller than the picture in it.
         let tall = (section.height - top - bottom) * 0.96;
-        let scale = ((section.width - left - right) / width)
-            .min(tall / height)
-            .clamp(0., 1.);
+        let available = self
+            .cursor
+            .cell
+            .and_then(|cell| {
+                let at = self.layout.find_line_for_cursor(
+                    block,
+                    Some(cell),
+                    self.cursor.range.focus.offset,
+                )?;
+                let area = self.body_line(at)?.cell?.3;
+                let margins = self
+                    .edit
+                    .table(block)?
+                    .get(cell.0)?
+                    .get(cell.1)?
+                    .cell_margins
+                    .unwrap_or([3., 5., 3., 5.]);
+                Some((area.w - margins[1] - margins[3]).max(1.))
+            })
+            .unwrap_or(section.width - left - right);
+        let scale = (available / width).min(tall / height).clamp(0., 1.);
         ((width * scale).max(1.), (height * scale).max(1.))
     }
 
@@ -352,19 +370,21 @@ impl EditorController {
 
     /// Put a picture at the caret, or after what is selected, and choose it.
     fn put_picture(&mut self, picture: Picture) -> Result<()> {
-        if self.cursor.cell.is_some() {
+        if self.has_cells() {
             return Err(NO_PICTURE_HERE);
         }
         let (_, end) = self.cursor.range.ordered();
-        let pos = self.edit.insert_picture(end, picture)?;
-        self.choose((pos.block, None), pos.offset);
+        let at = (end.block, self.cursor.cell);
+        let pos = self.edit.insert_picture_at(at, end.offset, picture)?;
+        tracing::debug!(in_table = at.1.is_some(), "insert picture");
+        self.choose(at, pos.offset);
         Ok(())
     }
 
     /// Whether `command` asks for a picture with the system's own window.
     pub(super) fn asks_picture(&self, command: &str) -> bool {
         let wanted = match command {
-            "picture" => self.cursor.cell.is_none(),
+            "picture" => !self.has_cells(),
             "picture-replace" => {
                 let chosen = self.chosen_at();
                 chosen
@@ -571,7 +591,7 @@ impl EditorController {
                 if cmd == "picture-replace" {
                     // Refused now and not once a path is typed.
                     self.change(|_, _| ())?;
-                } else if self.cursor.cell.is_some() {
+                } else if self.has_cells() {
                     return Err(NO_PICTURE_HERE);
                 }
                 ui.set_destination("".into());

@@ -2710,18 +2710,7 @@ impl EditSession {
         let Some(Block::Paragraph(para)) = self.doc.blocks.get(pos.block) else {
             return pos;
         };
-        let mut at = 0;
-        for group in para
-            .runs
-            .chunk_by(|a, b| a.format.object != 0 && a.format.object == b.format.object)
-        {
-            let next = at + group.iter().map(|r| r.text.len()).sum::<usize>();
-            if group[0].format.object != 0 && at < pos.offset && pos.offset < next {
-                return DocPos::new(pos.block, if end { next } else { at });
-            }
-            at = next;
-        }
-        pos
+        DocPos::new(pos.block, cells::clear_of_objects(para, pos.offset, end))
     }
 
     /// The text between two positions that a tracked change deleted.

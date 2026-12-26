@@ -2092,9 +2092,16 @@ impl<'a> Reader<'a> {
     fn table(&mut self, n: Node<'_>) -> Result<Block> {
         let mut rows: Vec<Vec<Cell>> = vec![];
         let props = child(n, "tblPr");
-        let mirrored = props
-            .and_then(|v| child(v, "bidiVisual"))
-            .is_some_and(|v| on(attr(v, "val")));
+        let mirrored = if tag(n) == "table" {
+            self.styles
+                .get(attr(n, "style-name"))
+                .and_then(|s| child(*s, "table-properties"))
+                .is_some_and(|pr| attr(pr, "writing-mode").starts_with("rl"))
+        } else {
+            props
+                .and_then(|v| child(v, "bidiVisual"))
+                .is_some_and(|v| on(attr(v, "val")))
+        };
         let (table_width, table_fraction) = props
             .and_then(|v| child(v, "tblW"))
             .map_or((None, None), dimension);

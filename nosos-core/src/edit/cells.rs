@@ -5,7 +5,7 @@ use super::*;
 use std::ops::Range;
 
 /// The same place, or the start or end of the object it is inside of.
-fn clear_of_objects(para: &Paragraph, offset: usize, end: bool) -> usize {
+pub(super) fn clear_of_objects(para: &Paragraph, offset: usize, end: bool) -> usize {
     let mut at = 0;
     let same = |a: &Run, b: &Run| a.format.object != 0 && a.format.object == b.format.object;
     for group in para.runs.chunk_by(same) {
