@@ -102,6 +102,8 @@ export component EditorWindow inherits Window {
     public function scroll-canvas(y: float) { view.scroll-canvas(y); }
     in property <[OutlineItem]> outline <=> view.outline;
     in property <string> notice <=> view.notice;
+    in property <bool> can-comment <=> view.can-comment;
+    in property <string> security-status <=> view.security-status;
     in-out property <bool> ui-rtl <=> view.ui-rtl;
     in-out property <bool> dark <=> view.dark;
     in-out property <bool> nav-open <=> view.nav-open;

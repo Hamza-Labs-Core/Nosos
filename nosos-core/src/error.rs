@@ -24,6 +24,9 @@ pub enum ErrorKind {
 
 /// Every error phrase of the engine with its class.
 pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
+    ("unsupported editing restriction", ErrorKind::Unsupported),
+    ("protected settings require Word", ErrorKind::Unsupported),
+    ("invalid document comment", ErrorKind::Other),
     // Limit
     ("XML limit", ErrorKind::Limit),
     ("cell text exceeds 128 KiB layout limit", ErrorKind::Limit),

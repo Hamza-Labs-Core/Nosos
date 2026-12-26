@@ -350,8 +350,7 @@ fn open(
 ) -> Result<Opened, Box<dyn std::error::Error>> {
     let file = |path: PathBuf, copy| -> Result<_, Box<dyn std::error::Error>> {
         let bytes = desktop::read(&path)?;
-        Ok(EditSession::open(&bytes)
-            .and_then(|edit| EditorController::for_file(edit, path.clone(), &bytes, copy))
+        Ok(EditorController::from_file(&path, &bytes, copy, rtl)
             .or_else(|error| EditorController::refused(rtl, &path, error))?)
     };
     let mut controller = match start {

@@ -28,6 +28,7 @@ pub use parse::{
     styles::{Style, StyleKind, Styles, NO_STYLE},
 };
 pub use patch::pages::Story;
+pub use patch::pages::{add_document_comment, set_restriction};
 use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -745,6 +746,9 @@ impl Document {
         self.origin
             .as_ref()
             .is_some_and(|origin| patch::editing_restricted(&origin.0))
+    }
+    pub fn restriction(&self) -> Option<&'static str> {
+        patch::restriction(&self.origin.as_ref()?.0)
     }
 
     /// Part of the text is missing because the file was not read in full,
