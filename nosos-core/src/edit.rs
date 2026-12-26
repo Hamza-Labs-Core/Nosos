@@ -3071,7 +3071,6 @@ fn approx_section_bytes(s: &Section) -> usize {
     total
 }
 
-#[cfg(test)]
 pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
     let mut total =
         std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));

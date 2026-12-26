@@ -102,6 +102,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Unsupported,
     ),
     ("unsupported directory", ErrorKind::Unsupported),
+    ("unsupported document design", ErrorKind::Unsupported),
     ("wrong root", ErrorKind::Unsupported),
     (
         "an object cannot be saved into this file yet",
