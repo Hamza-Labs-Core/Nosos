@@ -51,6 +51,7 @@ mod forms;
 mod inks;
 mod leaving;
 mod links;
+mod merge;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -310,6 +311,7 @@ pub struct EditorController {
     flow: flow::Flow,
     spelling: spelling::Spelling,
     symbols: symbols::Symbols,
+    merge: merge::Session,
     tables: tables::Tables,
     /// The window an update closed: the place in its document.
     resume: Option<View>,
@@ -935,6 +937,7 @@ impl EditorController {
             flow: Default::default(),
             spelling: Default::default(),
             symbols: Default::default(),
+            merge: Default::default(),
             tables: Default::default(),
             resume: None,
             look: (false, false),
@@ -4267,6 +4270,7 @@ impl EditorController {
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
             }
+            "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
             "design-save" | "design-load" | "design-apply" | "styles" | "style" | "heading"

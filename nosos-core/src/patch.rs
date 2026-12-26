@@ -4128,7 +4128,7 @@ pub(crate) fn template(bytes: &[u8], macros: bool) -> Result<Vec<u8>> {
 
 /// The package with some parts replaced or added. The others keep their
 /// compressed bytes, names, order and dates.
-fn repack(
+pub(crate) fn repack(
     source: &[u8],
     mut changed: BTreeMap<String, Vec<u8>>,
     unsigned: bool,
