@@ -24,6 +24,11 @@ pub enum ErrorKind {
 
 /// Every error phrase of the engine with its class.
 pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
+    ("invalid legacy Word document", ErrorKind::Corrupt),
+    ("legacy Word document limit", ErrorKind::Limit),
+    ("unsupported compound document", ErrorKind::Unsupported),
+    ("unsupported legacy Word version", ErrorKind::Unsupported),
+    ("encrypted legacy Word document", ErrorKind::Unsupported),
     // Limit
     ("XML limit", ErrorKind::Limit),
     ("cell text exceeds 128 KiB layout limit", ErrorKind::Limit),

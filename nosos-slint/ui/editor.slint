@@ -1857,7 +1857,9 @@ export component DocumentEditor inherits Rectangle {
             if root.state.protection != "": IconButton {
                 x: root.at(326px,self.width); y: 2px;
                 icon: AppIcons.lock;
-                text: root.state.protection == "read-only" ?
+                text: root.state.protection == "legacy" ?
+                        (root.ar ? "مستند Word قديم. احفظ نسخة بصيغة ‎.docx أو ‎.odt. قد يختلف التنسيق" : "Older Word file. Save a .docx or .odt copy. Formatting may differ") :
+                    root.state.protection == "read-only" ?
                         (root.ar ? "الملف للقراءة فقط. يُحفظ عملك في ملف جديد" : "The file is read-only. Your work is saved to a new file") :
                     root.state.protection == "copy" ?
                         (root.ar ? "نسخة مؤقتة، مثل مرفق بريد. يُحفظ عملك في ملف جديد" : "A temporary copy, such as a mail attachment. Your work is saved to a new file") :

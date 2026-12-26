@@ -27,7 +27,8 @@ use std::{
 };
 /// The name of the app, for the title of a message box.
 const APP: &str = "Nosos · نصوص";
-const USAGE: &str = "usage: nosos [--lang=ar|en] [--attachment] [document.docx|document.odt]
+const USAGE: &str =
+    "usage: nosos [--lang=ar|en] [--attachment] [document.doc|document.docx|document.odt]
        nosos new [--rtl|--ltr] [--force] <out.docx>
        nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]
 

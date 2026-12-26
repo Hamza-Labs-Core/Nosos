@@ -628,7 +628,7 @@ impl EditorController {
             "page-setup-save" => self.set_up_pages(ui),
             "break" if self.in_margin() => Err(NO_BREAK_HERE),
             _ => {
-                let document = || has_extension(Path::new(arg), &["docx", "docm", "odt"]);
+                let document = || has_extension(Path::new(arg), &["doc", "docx", "docm", "odt"]);
                 let leaves = match cmd {
                     "save" | "save-close" | "save-as" | "export" | "open" | "find-next"
                     | "find-previous" | "replace" | "replace-all" | "page" | "block"

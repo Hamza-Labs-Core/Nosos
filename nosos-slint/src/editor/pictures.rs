@@ -480,7 +480,7 @@ impl EditorController {
         if !ui.get_dialog().is_empty() || ui.global::<crate::PrintState>().get_open() {
             return Ok(());
         }
-        if has_extension(path, &["docx", "docm", "odt"]) {
+        if has_extension(path, &["doc", "docx", "docm", "odt"]) {
             return self.open(ui, path);
         }
         self.leave_picture();

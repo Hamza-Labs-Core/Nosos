@@ -72,6 +72,7 @@ const NOTICES: &str = include_str!("../../THIRD-PARTY-NOTICES.txt");
 /// Why the file a document was opened from is not saved over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Protection {
+    Legacy,
     /// Its extension does not match the document format.
     Format,
     /// The system lets nobody write it.
@@ -94,6 +95,7 @@ impl Protection {
     }
     fn name(self) -> &'static str {
         match self {
+            Self::Legacy => "legacy",
             Self::Format => "format",
             Self::ReadOnly => "read-only",
             Self::Copy => "copy",
@@ -212,6 +214,7 @@ impl Cursor {
 pub struct EditorController {
     edit: EditSession,
     source: Option<PathBuf>,
+    legacy_source: bool,
     saved: Option<PathBuf>,
     layout: DocumentLayout,
     outline_dirty: bool,
@@ -863,6 +866,7 @@ impl EditorController {
         let mut editor = Self {
             edit,
             source,
+            legacy_source: false,
             mark,
             restored: false,
             in_file: false,
@@ -941,8 +945,13 @@ impl EditorController {
     /// says that it is one, such as a mail attachment.
     pub fn for_file(edit: EditSession, path: PathBuf, bytes: &[u8], copy: bool) -> Result<Self> {
         let mut editor = Self::new(edit, Some(path.clone()))?;
-        editor.protection =
-            Protection::of(&path, copy, editor.edit.document().odt_origin.is_some());
+        editor.protection = if nosos_core::is_compound_file(bytes) {
+            editor.legacy_source = true;
+            tracing::info!("Imported legacy Word document as a copy");
+            Some(Protection::Legacy)
+        } else {
+            Protection::of(&path, copy, editor.edit.document().odt_origin.is_some())
+        };
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
         if editor.protection.is_none() {
             // Saves of this file that ended with their program left these.
@@ -969,6 +978,7 @@ impl EditorController {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        tracing::warn!(kind = ?nosos_core::error_kind(error), "Document open refused");
         self.refused = Some((name, error));
         self.hint = Some(REFUSED);
     }
@@ -1120,13 +1130,20 @@ impl EditorController {
     fn refused_text(&self, arabic: bool) -> String {
         use nosos_core::ErrorKind;
         let (name, error) = self.refused.as_ref().map_or(("", ""), |(n, e)| (n, e));
+        match (error, arabic) {
+            ("encrypted legacy Word document", true) => return "هذا المستند مشفّر. احفظ نسخة غير مشفّرة في Word ثم افتحها. لم يتغيّر الأصل.".into(),
+            ("encrypted legacy Word document", false) => return "This Word file is encrypted. Save an unencrypted copy in Word and open that copy. The original is unchanged.".into(),
+            ("unsupported legacy Word version" | "unsupported compound document", true) => return "يفتح نصوص ملفات ‎.doc من Word 97 إلى 2003. احفظ نسخة بصيغة ‎.docx ثم افتحها.".into(),
+            ("unsupported legacy Word version" | "unsupported compound document", false) => return "Nosos reads Word 97–2003 .doc files. Save a .docx copy and open that copy.".into(),
+            _ => (),
+        }
         match (nosos_core::error_kind(error), arabic) {
             (ErrorKind::Limit, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}» لأنه أكبر أو أعقد مما يمكن عرضه. لم يتغيّر الملف."),
             (ErrorKind::Limit, false) => format!("“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."),
             (ErrorKind::Corrupt, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."),
             (ErrorKind::Corrupt, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."),
-            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(‎.docx) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
-            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.docx) and OpenDocument (.odt) files. The file hasn't been changed."),
+            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(‎.doc، ‎.docx، ‎.docm) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
+            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm) and OpenDocument (.odt) files. The file hasn't been changed."),
         }
     }
 
@@ -1343,6 +1360,7 @@ impl EditorController {
         // that a save does not undo that.
         self.stamp = found.stamp;
         self.source = found.path.clone();
+        self.legacy_source = false;
         self.mark = found.mark();
         self.restored = true;
         self.in_file = false;
@@ -2214,7 +2232,11 @@ impl EditorController {
             kinds: vec![
                 (
                     say("المستندات", "Documents"),
-                    ["docx", "docm", "odt"].map(str::to_owned).to_vec(),
+                    ["doc", "docx", "docm", "odt"].map(str::to_owned).to_vec(),
+                ),
+                (
+                    say("مستند Word 97–2003 ‏(.doc)", "Word 97–2003 document (.doc)"),
+                    vec!["doc".to_owned()],
                 ),
                 (say("كل الملفات", "All files"), vec!["*".to_owned()]),
             ],
@@ -3584,6 +3606,14 @@ impl EditorController {
     /// Save to the place the user chose in the system's window. It has asked
     /// before a file that is there is replaced.
     fn save_chosen(&mut self, ui: &EditorWindow, path: &Path) -> Result<()> {
+        if self.legacy_source
+            && self
+                .source
+                .as_deref()
+                .is_some_and(|source| same_file_identity(source, path))
+        {
+            return Err("refusing to overwrite protected input document");
+        }
         if !has_extension(path, &["docx", "docm", "odt"]) {
             let seen = saving::seen(path)?;
             return self.write_to(path, Some((seen, ui.get_ui_rtl())));
