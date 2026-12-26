@@ -894,6 +894,190 @@ mod tests {
     use super::*;
     use crate::edit::{DocPos, EditSession};
 
+    fn fixture(body: &str, styles: &str) -> Vec<u8> {
+        let mut parts = Parts::new();
+        let content = format!(
+            r#"{XML}<office:document-content {NS}><office:body><office:text>{body}</office:text></office:body></office:document-content>"#
+        );
+        let styles =
+            format!(r#"{XML}<office:document-styles {NS}>{styles}</office:document-styles>"#);
+        parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
+        parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
+        pack(parts).unwrap()
+    }
+
+    #[test]
+    fn indexes_keep_every_block_after_edit_and_word_save() {
+        for kind in [
+            "table-of-content",
+            "alphabetical-index",
+            "illustration-index",
+            "table-index",
+            "object-index",
+            "user-index",
+            "bibliography",
+        ] {
+            let bytes = fixture(
+                &format!(
+                    r##"<text:p>Before</text:p><text:{kind}><text:{kind}-source><text:index-title-template>Template</text:index-title-template></text:{kind}-source><text:index-body><text:index-title><text:p>الفهرس</text:p></text:index-title><text:p text:style-name="Entry"><text:a xlink:href="#dest">الباب<text:tab/>١٢</text:a></text:p></text:index-body></text:{kind}><text:h text:outline-level="2"><text:bookmark-start text:name="dest"/>After</text:h>"##
+                ),
+                r#"<office:styles><style:style style:name="Entry" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb"><style:tab-stops><style:tab-stop style:position="180pt" style:type="right" style:leader-text="."/></style:tab-stops></style:paragraph-properties></style:style></office:styles>"#,
+            );
+            let mut edit = EditSession::open(&bytes).unwrap();
+            edit.insert_text(DocPos::new(0, 6), "!", None, false)
+                .unwrap();
+            let saved = crate::write::write_docx(edit.document()).unwrap();
+            let reopened = crate::parse(&saved).unwrap();
+            for doc in [edit.document(), &reopened] {
+                let paragraphs: Vec<_> = doc
+                    .blocks
+                    .iter()
+                    .map(|b| match b {
+                        Block::Paragraph(p) => p,
+                        _ => panic!(),
+                    })
+                    .collect();
+                let words: Vec<String> = paragraphs
+                    .iter()
+                    .map(|p| p.runs.iter().map(|r| r.text.as_str()).collect())
+                    .collect();
+                assert_eq!(words, ["Before!", "الفهرس", "الباب\t١٢", "After"], "{kind}");
+                let entry = paragraphs[2];
+                assert_eq!(entry.format.bidi, Some(true));
+                let stop = entry.format.tab_stops.as_ref().unwrap()[0];
+                assert_eq!(stop.position, 180.);
+                assert_eq!(stop.alignment, nosos_text::TabAlignment::Right);
+                assert_eq!(stop.leader, Some(nosos_text::TabLeader::Dot));
+                assert_eq!(entry.runs[0].format.link.as_deref(), Some("#dest"));
+                assert_eq!(paragraphs[3].format.heading, 2);
+            }
+            assert!(reopened.bookmarks.iter().any(|(name, _)| &**name == "dest"));
+        }
+    }
+
+    #[test]
+    fn word_conversion_keeps_named_styles_and_page_layout() {
+        let bytes = fixture(
+            r#"<text:p text:style-name="Quote"><text:span text:style-name="Accent">word</text:span></text:p>"#,
+            r##"<office:styles>
+        <style:style style:name="Quote" style:family="paragraph"><style:paragraph-properties fo:text-align="center" fo:margin-top="6pt" fo:line-height="150%" fo:border="1pt solid #112233" fo:background-color="#abcdef"/></style:style>
+        <style:style style:name="Accent" style:family="text"><style:text-properties fo:letter-spacing="1.5pt" style:text-underline-style="solid" style:text-underline-type="double" fo:background-color="#123456"/></style:style>
+        </office:styles><office:automatic-styles><style:page-layout style:name="page"><style:page-layout-properties><style:columns fo:column-count="2" fo:column-gap="18pt"/></style:page-layout-properties></style:page-layout></office:automatic-styles>"##,
+        );
+        let doc = crate::parse(&bytes).unwrap();
+        let saved = crate::write::write_docx(&doc).unwrap();
+        let parts = package::unpack(&saved).unwrap();
+        let styles = std::str::from_utf8(&parts["word/styles.xml"]).unwrap();
+        for name in ["Quote", "Accent"] {
+            assert!(styles.contains(name))
+        }
+        let doc = crate::parse(&saved).unwrap();
+        assert_eq!(doc.section.columns, Some(2));
+        assert_eq!(doc.section.column_gap, Some(18.));
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(&*p.format.align, "center");
+        assert_eq!(p.format.spacing[0], Some(6.));
+        assert_eq!(p.format.spacing[2], Some(-1.5));
+        let frame = p.format.frame.as_ref().unwrap();
+        assert_eq!(frame.fill, Some([171, 205, 239]));
+        assert_eq!(frame.borders[0].unwrap().color, [17, 34, 51]);
+        let f = &p.runs[0].format;
+        assert!(!p.format.style_id.is_empty() && !f.char_style.is_empty());
+        assert_eq!(f.letter_spacing, 1.5);
+        assert_eq!(f.underline_kind.as_deref(), Some("double"));
+        assert_eq!(f.shade, Some([18, 52, 86]));
+    }
+
+    #[test]
+    fn word_lists_restart_and_keep_arabic_digits() {
+        let bytes = fixture(
+            r#"<text:list text:style-name="Numbers"><text:list-item text:start-value="3"><text:p>A</text:p></text:list-item><text:list-item><text:p>B</text:p></text:list-item></text:list><text:list text:style-name="Numbers"><text:list-item><text:p>C</text:p></text:list-item></text:list>"#,
+            r#"<office:styles><text:list-style style:name="Numbers"><text:list-level-style-number text:level="1" style:num-format="١" style:num-suffix=")"/></text:list-style></office:styles>"#,
+        );
+        let doc = crate::parse(&bytes).unwrap();
+        let word = crate::parse(&crate::write::write_docx(&doc).unwrap()).unwrap();
+        for d in [&doc, &word] {
+            let labels: Vec<_> = d
+                .blocks
+                .iter()
+                .map(|b| match b {
+                    Block::Paragraph(p) => p.runs[0].text.trim(),
+                    _ => panic!(),
+                })
+                .collect();
+            assert_eq!(labels, ["٣)", "٤)", "١)"]);
+        }
+    }
+
+    #[test]
+    fn section_columns_do_not_change_surrounding_paragraphs() {
+        let bytes = fixture(
+            r#"<text:p>one</text:p><text:section text:style-name="Pair"><text:p>two</text:p></text:section><text:p>three</text:p>"#,
+            r#"<office:styles><style:style style:name="Pair" style:family="section"><style:section-properties><style:columns fo:column-count="2" fo:column-gap="12pt"/></style:section-properties></style:style></office:styles>"#,
+        );
+        let doc = crate::parse(&bytes).unwrap();
+        let word = crate::parse(&crate::write::write_docx(&doc).unwrap()).unwrap();
+        for d in [&doc, &word] {
+            assert_eq!(d.blocks.len(), 3);
+            assert_eq!(d.sections.len(), 2);
+            assert_eq!(d.sections[0].1.columns, None);
+            assert_eq!(d.sections[1].1.columns, Some(2));
+            assert!(d.sections[1].1.continuous);
+            assert_eq!(d.section.columns, None);
+        }
+    }
+
+    #[test]
+    fn unseen_blocks_do_not_silently_disappear() {
+        for body in [
+            "<text:table-of-content/>",
+            "<text:unknown><text:p>unread</text:p></text:unknown>",
+        ] {
+            let doc = crate::parse(&fixture(body, "")).unwrap();
+            assert!(doc.incomplete());
+            assert!(crate::write::write_docx(&doc).is_err());
+        }
+    }
+
+    #[test]
+    fn word_conversion_keeps_list_picture_and_footer_field() {
+        let mut doc = Document::default();
+        let mut item = paragraph("item");
+        item.format.list = "bullet".into();
+        let data: Arc<[u8]> = Arc::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        item.runs.push(Run {
+            text: String::new(),
+            format: Format::default(),
+            picture: Some(Picture {
+                data: Some(data.clone()),
+                alt: "A & B".into(),
+                width: 32.,
+                height: 21.,
+                ..Default::default()
+            }),
+        });
+        doc.blocks.push(Block::Paragraph(Box::new(item)));
+        let mut page = paragraph("1");
+        page.runs[0].format.field = Some(crate::PageField::Page);
+        doc.footer.push(page);
+        let doc = crate::parse(&write_odt(&doc).unwrap()).unwrap();
+        let reopened = crate::parse(&crate::write::write_docx(&doc).unwrap()).unwrap();
+        let Block::Paragraph(p) = &reopened.blocks[0] else {
+            panic!()
+        };
+        assert!(p.runs[0].format.generated_marker);
+        assert_eq!(p.runs[1].text, "item");
+        let picture = p.runs.last().unwrap().picture.as_ref().unwrap();
+        assert_eq!(picture.data.as_ref(), Some(&data));
+        assert_eq!(&*picture.alt, "A & B");
+        assert_eq!(
+            reopened.running["word/footer1.xml"][0].runs[0].format.field,
+            Some(crate::PageField::Page)
+        );
+    }
+
     fn paragraph(text: &str) -> Paragraph {
         Paragraph {
             runs: vec![Run {
@@ -1026,6 +1210,15 @@ mod tests {
         assert_eq!(rows[0][0].paragraphs[0].runs[0].text, "خلية");
         assert_eq!(d.header[0].runs[0].text, "رأس");
         assert_eq!(d.footer[0].runs[0].text, "ذيل");
+        let word = crate::parse(&crate::write::write_docx(&d).unwrap()).unwrap();
+        assert_eq!(word.running["word/header1.xml"][0].runs[0].text, "رأس");
+        assert_eq!(word.running["word/footer1.xml"][0].runs[0].text, "ذيل");
+        let Block::Table(rows) = &word.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(rows[0][0].span, 2);
+        assert_eq!(rows[0][0].fill, Some([10, 20, 30]));
+        assert_eq!(rows[0][0].paragraphs[0].runs[0].text, "خلية");
     }
 
     #[test]

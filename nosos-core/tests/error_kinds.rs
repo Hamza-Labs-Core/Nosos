@@ -84,6 +84,10 @@ fn classes_follow_what_went_wrong() {
     assert_eq!(error_kind("DTD disabled"), ErrorKind::Unsupported);
     assert_eq!(error_kind("wrong root"), ErrorKind::Unsupported);
     assert_eq!(
+        error_kind("unsupported document design"),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
         error_kind("position is not inside a paragraph"),
         ErrorKind::Other
     );

@@ -149,8 +149,8 @@ fn name(sign: char, arabic: bool) -> String {
 
 /// The signs of a text, and where they are in it.
 type Signs = Vec<(usize, Arc<Sign>)>;
-/// The text copied last in this window, and its signs. The clipboard has only
-/// the text, and other windows are programs of their own.
+/// The text copied last in this window, and its signs. The plain fallback and HTML
+/// may show only a placeholder for a legacy symbol font.
 static COPIED: Mutex<(String, Signs)> = Mutex::new((String::new(), vec![]));
 
 pub(super) fn keep_copied(text: String, signs: Signs) {

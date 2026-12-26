@@ -259,7 +259,11 @@ impl EditSession {
     }
 
     /// Change the cells of a table, and what goes with their place in it.
-    fn change_table(&mut self, block: usize, change: impl FnOnce(&mut Rows)) -> Result<()> {
+    pub(super) fn change_table(
+        &mut self,
+        block: usize,
+        change: impl FnOnce(&mut Rows),
+    ) -> Result<()> {
         let mut rows = self.rows_at(block)?.to_vec();
         let mut lists = lists_of(&rows);
         change(&mut rows);

@@ -110,7 +110,7 @@ impl EditSession {
 
     // Never mutate an imported definition. A new sequence gets a new numId
     // and abstract definition, while Continue reuses an existing numId.
-    fn new_list(&mut self, definition: ListStyle) -> Arc<str> {
+    pub(super) fn new_list(&mut self, definition: ListStyle) -> Arc<str> {
         let fresh = (1..)
             .map(|n| Arc::<str>::from(format!("list{n}")))
             .find(|name| !self.doc.lists.contains_key(name))

@@ -143,6 +143,10 @@ export component EditorWindow inherits Window {
     in property <string> font-current <=> view.font-current;
     in property <string> font-size <=> view.font-size;
     in property <string> font-missing <=> view.font-missing;
+    in-out property <int> design-style <=> view.design-style;
+    in-out property <int> design-colors <=> view.design-colors;
+    in-out property <int> design-fonts <=> view.design-fonts;
+    in property <bool> design-saved <=> view.design-saved;
     in-out property <string> style-query <=> view.style-query;
     in property <[StyleRow]> style-rows <=> view.style-rows;
     in-out property <int> style-chosen <=> view.style-chosen;

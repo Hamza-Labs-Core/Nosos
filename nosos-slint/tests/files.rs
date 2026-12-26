@@ -841,6 +841,17 @@ fn keyboard_save_as_odt_then_save_in_place() {
     assert!(!ui.get_state().dirty);
     assert_eq!(text(&fs::read(&odt).unwrap()), "Aletter");
     assert_eq!(text(&fs::read(&word).unwrap()), "letter");
+    let converted = folder.join("converted.docx");
+    held(&ui, &[Key::Control, Key::Shift], "S");
+    assert_eq!(ui.get_dialog(), "save");
+    act(&ui, "extension", "docx");
+    assert!(ui.get_destination().ends_with(".docx"));
+    act(&ui, "write", converted.to_str().unwrap());
+    assert_eq!(ui.get_dialog(), "");
+    let bytes = fs::read(&converted).unwrap();
+    assert!(nosos_core::parse(&bytes).unwrap().origin.is_some());
+    assert_eq!(text(&bytes), "Aletter");
+    assert_eq!(text(&fs::read(&odt).unwrap()), "Aletter");
     ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }

@@ -44,6 +44,7 @@ use super::{
 
 mod caret;
 mod cells;
+mod clipboard;
 mod flow;
 mod fonts;
 mod forms;
@@ -228,6 +229,7 @@ pub struct EditorController {
     frame: Option<Frame>,
     partial: bool,
     clipboard: Option<arboard::Clipboard>,
+    last_paste: Option<clipboard::Last>,
     /// What the file being edited held when it was read or written last. A
     /// document without one is saved under a new name.
     stamp: Option<FileStamp>,
@@ -447,6 +449,22 @@ fn untitled(arabic: bool) -> &'static str {
 /// What to tell the user about a save, and about what an edit may not do.
 fn explained(message: &str, arabic: bool) -> Option<&'static str> {
     let (ar, en) = match message {
+        "paste options" => (
+            "خيارات اللصق في قائمة الأوامر: احتفظ بالتنسيق أو طابقه أو اختر النص فقط.",
+            "Paste options in Commands: keep formatting, match destination, or text only.",
+        ),
+        "paste outside table" => (
+            "اختر خلايا غير مدمجة تتسع للبيانات.",
+            "Choose unmerged cells with enough room for the pasted data.",
+        ),
+        "paste as text here" => (
+            "الصق النص فقط هنا باستخدام Ctrl+Shift+V.",
+            "Use Ctrl+Shift+V to paste text only here.",
+        ),
+        "no recent paste" => (
+            "الصق أولًا ثم اختر طريقة اللصق.",
+            "Paste first, then choose a paste option.",
+        ),
         nosos_core::write::REVISION_SAVE_ERROR => (
             "لا يمكن حفظ تغييرات المراجعة في ملف DOCX. اقبل التغييرات أو ارفضها في المستند الأصلي أولًا.",
             "Nosos cannot save tracked changes to DOCX. Accept or reject them in the original document first.",
@@ -592,6 +610,12 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا يصلح هذا اسمًا لخط.",
             "This can't be the name of a font.",
         ),
+        "unsupported document design" => (
+            "تعذر تطبيق التصميم على هذا المستند. استخدم ملف DOCX.",
+            "Could not apply the design to this document. Use a DOCX file.",
+        ),
+        "cannot save design" => ("تعذر حفظ المجموعة.", "Could not save the set."),
+        "no saved design" => ("لا توجد مجموعة محفوظة.", "No saved set is available."),
         nosos_core::NO_STYLE => (
             "هذا النمط ليس في المستند.",
             "This style is not in the document.",
@@ -861,6 +885,7 @@ impl EditorController {
             frame: None,
             partial: false,
             clipboard: None,
+            last_paste: None,
             stamp: None,
             protection: None,
             closing: false,
@@ -2153,6 +2178,7 @@ impl EditorController {
         *self = Self {
             zoom: self.zoom,
             clipboard: self.clipboard.take(),
+            last_paste: None,
             recovery: self.recovery.take(),
             warned: self.warned,
             copy_failure: self.copy_failure,
@@ -3367,20 +3393,26 @@ impl EditorController {
             return self.copy_picture();
         }
         if let Some(text) = self.cells_text() {
-            let clipboard = self.clipboard()?;
-            return clipboard
-                .set_text(text)
-                .map_err(|_| "clipboard write failed");
+            let html = self.cells_html().ok_or("invalid selection")?;
+            return self.write_clip(&html, &text);
         }
         let (a, b) = self.cursor.range.ordered();
         if a == b {
             return Ok(());
         }
         let mut out = String::new();
+        let mut html = String::new();
         let mut signs = vec![];
         for block in a.block..=b.block {
             if block != a.block {
                 out.push('\n');
+            }
+            if self.cursor.cell.is_none() {
+                if let Some(Block::Table(rows)) = self.edit.document().blocks.get(block) {
+                    html.push_str(&clipboard::table_html(self.edit.document(), rows));
+                    out.push_str(&clipboard::grid_text(rows));
+                    continue;
+                }
             }
             let s = if self.cursor.cell.is_some() {
                 self.text()?
@@ -3393,12 +3425,18 @@ impl EditorController {
             let hi = if block == b.block { b.offset } else { s.len() };
             let from = out.len();
             out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
+            let p = if self.cursor.cell.is_some() {
+                self.paragraph()?
+            } else if let Block::Paragraph(p) = &self.edit.document().blocks[block] {
+                p
+            } else {
+                return Err("invalid selection");
+            };
+            clipboard::paragraph_html(&mut html, self.edit.document(), p, lo..hi);
             let here = self.signs(block, lo..hi).into_iter();
             signs.extend(here.map(|(at, sign)| (from + at, sign)));
         }
-        self.clipboard()?
-            .set_text(out.as_str())
-            .map_err(|_| "clipboard write failed")?;
+        self.write_clip(&html, &out)?;
         symbols::keep_copied(out, signs);
         Ok(())
     }
@@ -3657,7 +3695,15 @@ impl EditorController {
                     "save as .docx"
                 });
             }
-            write_docx(doc)
+            let result = write_docx(doc);
+            if doc.odt_origin.is_some() {
+                tracing::info!(
+                    success = result.is_ok(),
+                    blocks = doc.blocks.len(),
+                    "OpenDocument to Word conversion completed"
+                );
+            }
+            result
         }
         .inspect_err(|reason| self.unwritten = Some(reason))
     }
@@ -3938,7 +3984,15 @@ impl EditorController {
     fn command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         if matches!(
             cmd,
-            "commit" | "text" | "enter" | "paste" | "symbol-insert" | "symbol-code"
+            "commit"
+                | "text"
+                | "enter"
+                | "paste"
+                | "paste-plain"
+                | "paste-match"
+                | "paste-option"
+                | "symbol-insert"
+                | "symbol-code"
         ) {
             self.leave_picture();
         }
@@ -4106,16 +4160,8 @@ impl EditorController {
                     self.replace(range, "")?;
                 }
             }
-            "paste" => {
-                let text = self.clipboard()?.get_text().unwrap_or_default();
-                if text.is_empty() {
-                    self.paste_picture(ui)?;
-                } else {
-                    let (start, before) = self.typed_at();
-                    self.replace(range, &text)?;
-                    let end = self.cursor.range.focus;
-                    self.put_signs(start, before, end, &text, &symbols::copied(&text));
-                }
+            "paste" | "paste-match" | "paste-plain" | "paste-option" => {
+                self.paste_clip(ui, cmd, arg)?
             }
             "open" => {
                 ui.set_destination("".into());
@@ -4142,7 +4188,8 @@ impl EditorController {
             }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
-            "styles" | "style" | "heading" | "clear-format" => self.style_command(ui, cmd, arg)?,
+            "design-save" | "design-load" | "design-apply" | "styles" | "style" | "heading"
+            | "clear-format" => self.style_command(ui, cmd, arg)?,
             "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,
