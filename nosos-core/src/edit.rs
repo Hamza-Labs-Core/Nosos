@@ -3305,6 +3305,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         bold: f.bold,
         italic: f.italic,
         underline: f.underline,
+        underline_kind: f.underline_kind,
         strike: f.strike,
         double_strike: f.double_strike,
         script: f.script,
@@ -3432,6 +3433,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.italic == b.italic
         && a.cs_italic == b.cs_italic
         && a.underline == b.underline
+        && a.underline_kind == b.underline_kind
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script
@@ -3464,7 +3466,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
         && a.restyled == b.restyled
         && a.cleared == b.cleared
-        && (!a.restyled || a.char_style == b.char_style)
+        && a.char_style == b.char_style
 }
 
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

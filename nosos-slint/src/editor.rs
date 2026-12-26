@@ -3607,7 +3607,15 @@ impl EditorController {
                     "save as .docx"
                 });
             }
-            write_docx(doc)
+            let result = write_docx(doc);
+            if doc.odt_origin.is_some() {
+                tracing::info!(
+                    success = result.is_ok(),
+                    blocks = doc.blocks.len(),
+                    "OpenDocument to Word conversion completed"
+                );
+            }
+            result
         }
         .inspect_err(|reason| self.unwritten = Some(reason))
     }

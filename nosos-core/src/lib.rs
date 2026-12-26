@@ -89,6 +89,7 @@ pub struct Format {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub underline_kind: Option<Arc<str>>,
     pub strike: bool,
     /// Struck through with two lines (`w:dstrike`), in place of one.
     pub double_strike: bool,
@@ -459,6 +460,8 @@ pub struct Section {
     pub rtl: Option<bool>,
     /// Continuous section break (`w:sectPr/w:type w:val="continuous"`): does not start a new page.
     pub continuous: bool,
+    pub columns: Option<u16>,
+    pub column_gap: Option<f32>,
     /// Header distance from top edge (`pgMar/@header`), in points.
     pub header_distance: f32,
     /// Footer distance from bottom edge (`pgMar/@footer`), in points.
@@ -478,6 +481,8 @@ impl Default for Section {
             margins: [54.; 4],
             rtl: None,
             continuous: false,
+            columns: None,
+            column_gap: None,
             header_distance: 36.,
             footer_distance: 36.,
             added: false,
@@ -541,6 +546,8 @@ pub struct Document {
     pub origin: Option<Origin>,
     /// Original OpenDocument package, kept separate from the Word patcher.
     pub odt_origin: Option<Origin>,
+    /// Resolved ODF style definitions, separate from direct edits to their text.
+    pub odt_styles: std::collections::BTreeMap<Arc<str>, Arc<Format>>,
 }
 
 /// The bytes of the package a [`Document`] was read from, shared by its copies.
