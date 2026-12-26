@@ -274,7 +274,7 @@ fn keys_treat_a_picture_as_one_letter_that_is_not_typed_over() {
 
 #[test]
 fn what_cannot_go_in_is_refused_and_says_why() {
-    let (ui, editor) = show(EditSession::from_document(document(vec![text("ab")])));
+    let (ui, _editor) = show(EditSession::from_document(document(vec![text("ab")])));
     let words = File::new("words.png", b"these are words");
     send(&ui, "drop", words.path());
     assert!(ui.get_notice().contains("couldn't be read"));
