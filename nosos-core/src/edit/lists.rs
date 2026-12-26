@@ -10,7 +10,7 @@ const STEP: f32 = 36.;
 const HANGING: f32 = 18.;
 
 /// A list of bullets, or else of numbers.
-pub(super) fn style(bullets: bool) -> ListStyle {
+pub(crate) fn style(bullets: bool) -> ListStyle {
     let level = |i: usize| {
         let left = STEP * (i + 1) as f32;
         ListLevel {
