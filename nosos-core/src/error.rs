@@ -101,6 +101,14 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable",
         ErrorKind::Unsupported,
     ),
+    (
+        "refusing lossy docx save: unsupported OpenDocument hyperlink target",
+        ErrorKind::Unsupported,
+    ),
+    (
+        "refusing lossy docx save: unsupported OpenDocument objects or hidden text",
+        ErrorKind::Unsupported,
+    ),
     ("unsupported directory", ErrorKind::Unsupported),
     ("wrong root", ErrorKind::Unsupported),
     (
