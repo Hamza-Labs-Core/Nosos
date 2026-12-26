@@ -84,3 +84,9 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 
 - You cannot save inside the Nosos program folder. Updates replace that folder. Choose your Documents folder or another one.
 - See [Export](07-export.md) to write the text in another format.
+
+## Save an OpenDocument file as Word
+
+Press **Ctrl+Shift+S** or **F12**, choose Word (.docx), enter a new name and press **Enter**. Reopen the copy and use the arrow keys to read the contents list with a screen reader.
+
+Contents lists and indexes keep their saved entries, links and page numbers as ordinary text. The numbers do not update when pages move. Check them after editing. Arabic entries keep their direction, digits and tab stops. Named styles, headings, lists, tables, embedded pictures and the default header and footer carry over. If Nosos reports missing content or an unsupported object, keep the original ODT.
