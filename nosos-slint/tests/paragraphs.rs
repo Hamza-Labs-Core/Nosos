@@ -506,6 +506,12 @@ fn a_cell_has_spacing_but_no_page_choices() {
     let spacing = |i: usize| cells[i].paragraphs[0].format.spacing;
     assert_eq!((spacing(0)[0], spacing(0)[2]), (Some(4.), Some(20.)));
     assert_ne!(spacing(1)[2], Some(20.));
+    send(&ui, "table-select-row", "");
+    send(&ui, "paragraph", "");
+    let mixed = ui.get_paragraph_form();
+    assert_eq!(mixed.before, "");
+    assert_eq!(mixed.rule, -1);
+    assert!(!mixed.paged);
 }
 
 /// Left is left, whichever way the text runs, on a Latin and an Arabic

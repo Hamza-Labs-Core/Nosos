@@ -237,7 +237,7 @@ impl EditorController {
     }
 
     /// The selected cells that have text of their own, by row and place.
-    fn chosen_cells(&self) -> Option<(usize, Vec<(usize, usize)>)> {
+    pub(super) fn chosen_cells(&self) -> Option<(usize, Vec<(usize, usize)>)> {
         let area = self.chosen_area()?;
         let rows = self.edit.table(area.block)?;
         let mut cells = vec![];
@@ -600,6 +600,19 @@ impl EditorController {
         };
         let block = self.cursor.range.focus.block;
         let (start, end) = self.cursor.range.ordered();
+        // A text range holds offsets in one paragraph. Select the whole
+        // cell when it takes more than one range to cover its contents.
+        if !self.has_cells()
+            && self
+                .edit
+                .table(block)
+                .and_then(|rows| rows.get(cell.0)?.get(cell.1))
+                .is_some_and(|c| c.paragraphs.len() > 1)
+        {
+            let area = self.table_area()?;
+            self.choose_area(&area, Kind::Cells)?;
+            return Ok(true);
+        }
         let first = self.marker_at(block, Some(cell));
         let whole = start.offset <= first && end.offset == self.text()?.len();
         if !self.has_cells() && !whole {
@@ -1026,6 +1039,17 @@ impl EditorController {
             (Some(Kind::Cells), true) => format!("الخلايا المحددة: {rows} في {wide}"),
         }
         .into();
+        if let Some((r, c, p)) = self.cursor.cell.filter(|_| kind.is_none()) {
+            let count = table[r][c].paragraphs.len();
+            if count > 1 {
+                state.place = if arabic {
+                    format!("{}، الفقرة {} من {count}", state.place, p + 1)
+                } else {
+                    format!("{}, paragraph {} of {count}", state.place, p + 1)
+                }
+                .into();
+            }
+        }
         let line = self.tables.moving.as_ref().and_then(|m| m.line);
         let line = line.and_then(|(page, line)| {
             let page = if self.in_margin() {

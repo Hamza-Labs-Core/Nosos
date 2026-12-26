@@ -129,6 +129,17 @@ fn read_form(form: &ParagraphForm, old: &ParagraphForm) -> Result<ParaFormatPatc
 impl EditorController {
     /// The formats of the paragraphs a command changes.
     fn chosen_formats(&self) -> Result<Vec<&Format>> {
+        if let Some((block, cells)) = self.chosen_cells() {
+            let rows = self.edit.table(block).ok_or("invalid selection")?;
+            let formats: Vec<_> = cells
+                .into_iter()
+                .flat_map(|(r, c)| &rows[r][c].paragraphs)
+                .map(|p| &p.format)
+                .collect();
+            if !formats.is_empty() {
+                return Ok(formats);
+            }
+        }
         if self.cursor.cell.is_some() {
             return Ok(vec![&self.paragraph()?.format]);
         }
@@ -182,15 +193,40 @@ impl EditorController {
             let starts = self.runs_rtl(f, block) == right;
             if starts { "start" } else { "end" }.into()
         };
-        if self.has_cells() {
-            return self.in_chosen_cells(|cell, _| {
-                let aligns = cell.document().blocks.iter().map(|b| match b {
-                    Block::Paragraph(p) => {
-                        let starts = p.format.bidi.unwrap_or(p.format.rtl) == right;
-                        if starts { "start" } else { "end" }.into()
+        if let Some((block, cells)) = self.chosen_cells() {
+            // Read the direction once per laid-out paragraph, including those
+            // whose direction is inferred from their first strong character.
+            let mut directions = std::collections::HashMap::new();
+            for page in 0..self.layout.pages().len() {
+                for line in self.layout.page_lines(page) {
+                    if line.block == block {
+                        if let Some((r, c, p, _)) = line.cell {
+                            directions
+                                .entry((r, c, p))
+                                .or_insert_with(|| self.line(line).line.rtl);
+                        }
                     }
-                    _ => "".into(),
-                });
+                }
+            }
+            let mut positions = cells.iter();
+            return self.edit.edit_cells(block, &cells, |cell| {
+                let &(r, c) = positions.next().ok_or("invalid selection")?;
+                let aligns = cell
+                    .document()
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| match b {
+                        Block::Paragraph(p) => {
+                            let rtl = p
+                                .format
+                                .bidi
+                                .or_else(|| directions.get(&(r, c, i)).copied())
+                                .unwrap_or(p.format.rtl);
+                            if rtl == right { "start" } else { "end" }.into()
+                        }
+                        _ => "".into(),
+                    });
                 let aligns: Vec<Arc<str>> = aligns.collect();
                 cell.align_paragraphs(0, &aligns)
             });

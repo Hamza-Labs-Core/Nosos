@@ -3,7 +3,11 @@
 //! and deleted, and in the file that is saved.
 use maktab_kit::files::{self, Answer};
 use nosos_slint::{
-    nosos_core::{edit::EditSession, write::write_docx, Block, Document, Picture, Run, Side},
+    nosos_core::{
+        edit::EditSession,
+        write::{write_docx, write_odt},
+        Block, Document, Picture, Run, Side,
+    },
     Desktop, EditorController, EditorWindow,
 };
 use slint::{
@@ -270,7 +274,7 @@ fn keys_treat_a_picture_as_one_letter_that_is_not_typed_over() {
 
 #[test]
 fn what_cannot_go_in_is_refused_and_says_why() {
-    let (ui, editor) = show(EditSession::from_document(document(vec![text("ab")])));
+    let (ui, _editor) = show(EditSession::from_document(document(vec![text("ab")])));
     let words = File::new("words.png", b"these are words");
     send(&ui, "drop", words.path());
     assert!(ui.get_notice().contains("couldn't be read"));
@@ -287,11 +291,66 @@ fn what_cannot_go_in_is_refused_and_says_why() {
     assert!(!ui.get_state().dirty);
     send(&ui, "table", "");
     send(&ui, "picture", "");
-    assert_eq!(ui.get_dialog(), "");
-    assert!(ui.get_notice().contains("outside tables"));
+    assert_eq!(ui.get_dialog(), "picture");
+    send(&ui, "write", file.path());
+    assert!(ui.get_picture().shown && !ui.get_picture().body);
+    send(&ui, "undo", "");
+    assert!(!ui.get_picture().shown);
     send(&ui, "drop", file.path());
-    assert!(ui.get_notice().contains("outside tables"));
-    assert!(pictures(editor.borrow().session().document()).is_empty());
+    assert!(ui.get_picture().shown && !ui.get_picture().body);
+}
+
+#[test]
+fn inline_picture_in_a_second_cell_paragraph_survives_both_formats() {
+    let mut source = EditSession::new_blank(true);
+    let block = source.insert_table(0, 1, 2).unwrap();
+    source.set_cell_text(block, 0, 0, "أول").unwrap();
+    let bytes = write_docx(source.document()).unwrap();
+    let (ui, editor) = show(EditSession::open(&bytes).unwrap());
+    send(&ui, "block", &block.to_string());
+    ui.invoke_select_offsets(6, 6);
+    send(&ui, "enter", "");
+    assert!(ui.get_table().place.contains("paragraph 2 of 2"));
+    let file = File::picture("cell.png", 1000, 120);
+    send(&ui, "drop", file.path());
+    let picture = ui.get_picture();
+    assert!(picture.shown && !picture.body && picture.w < 750.);
+    send(&ui, "picture-describe", "");
+    send(&ui, "write", "صورة");
+    send(&ui, "undo", "");
+    send(&ui, "redo", "");
+    let controller = editor.borrow();
+    let doc = controller.session().document();
+    for bytes in [write_docx(doc).unwrap(), write_odt(doc).unwrap()] {
+        let reopened = EditSession::open(&bytes).unwrap();
+        let rows = reopened
+            .document()
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                Block::Table(rows) => Some(rows),
+                _ => None,
+            })
+            .unwrap();
+        let cell = &rows[0][0];
+        assert!(cell.mirrored);
+        assert_eq!(cell.paragraphs.len(), 2);
+        assert_eq!(
+            cell.paragraphs[0]
+                .runs
+                .iter()
+                .map(|r| r.text.as_str())
+                .collect::<String>(),
+            "أول"
+        );
+        let image = cell.paragraphs[1]
+            .runs
+            .iter()
+            .find_map(|r| r.picture.as_ref())
+            .unwrap();
+        assert_eq!(image.alt.as_ref(), "صورة");
+        assert!(image.data.is_some() && image.side.is_none());
+    }
 }
 
 #[test]
@@ -362,9 +421,11 @@ fn a_picture_is_chosen_in_the_system_window() {
     assert_eq!(ui.get_dialog(), "picture");
     send(&ui, "write", small.path());
     assert_eq!((count(), ui.get_dialog().as_str()), (2, ""));
-    // In a table there is no question to ask.
+    // The same picker inserts an inline picture in the cell.
     send(&ui, "table", "");
+    answer(Answer::Files(vec![small.0.clone()]));
     send(&ui, "picture", "");
-    assert_eq!(count(), 2);
-    assert!(!ui.get_notice().is_empty());
+    assert!(ui.get_picture().shown && !ui.get_picture().body);
+    assert_eq!(count(), 2); // Body pictures are untouched.
+    assert_eq!(ui.get_notice(), "");
 }
