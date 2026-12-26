@@ -1077,13 +1077,32 @@ fn keyboard_save_of_an_old_word_file_always_asks_for_a_copy() {
             .unwrap()
             .full_text()
             .contains("Edited "));
-        let original = path.clone();
-        files::stand_in_save(move |_| Answer::Files(vec![original.clone()]));
-        send(&ui, "save-as", "");
-        assert!(
-            ui.get_notice().contains("keep the original safe"),
-            "{}",
-            ui.get_notice()
+        if ext == "doc" {
+            // The system picker adds a supported suffix to an unknown one.
+            // Type the exact .doc path instead to test the format refusal.
+            files::stand_in_save(|_| Answer::Unavailable);
+            send(&ui, "save-as", "");
+            assert_eq!(ui.get_dialog(), "save");
+            send(&ui, "write", &path.to_string_lossy());
+            assert_eq!(ui.get_dialog(), "save");
+            assert!(ui.get_notice().contains(".docx"), "{}", ui.get_notice());
+            send(&ui, "cancel", "");
+        } else {
+            // These suffixes are writable, so the picker passes the original
+            // path through and the editor must refuse it by file identity.
+            let original = path.clone();
+            files::stand_in_save(move |_| Answer::Files(vec![original.clone()]));
+            send(&ui, "save-as", "");
+            assert!(
+                ui.get_notice().contains("keep the original safe"),
+                "{ext}: expected overwrite refusal, got {:?} for {}",
+                ui.get_notice(),
+                ui.get_state().name
+            );
+        }
+        assert_eq!(
+            ui.get_state().name.as_str(),
+            dest.file_name().unwrap().to_str().unwrap()
         );
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         ui.hide().unwrap();
