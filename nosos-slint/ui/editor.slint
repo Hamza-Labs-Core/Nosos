@@ -2087,8 +2087,11 @@ export component DocumentEditor inherits Rectangle {
             }
             if root.dialog == "export" || root.dialog == "save": Rectangle {
                 x: 18px; y: 113px; height: 28px; width: parent.width - 36px;
-                for ext[i] in (root.dialog == "save" ? ["docx","odt"] : ["docx","odt","md","html","txt"]): Action {
-                    p: root.p; x: i * 64px; width: 60px; height: 26px; kind: "ghost";
+                for ext[i] in (root.dialog == "save" ? ["docx","odt","rtf","dotx","dotm"] : ["docx","odt","rtf","dotx","dotm","md","html","txt"]): Action {
+                    p: root.p; x: i * (parent.width / (root.dialog == "save" ? 5 : 8)); width: parent.width / (root.dialog == "save" ? 5 : 8) - 2px; height: 26px; kind: "ghost";
+                    accessible-label: ext == "rtf" ? (root.ar ? "نص منسق RTF" : "Rich Text Format RTF") :
+                        ext == "dotx" ? (root.ar ? "قالب Word DOTX" : "Word template DOTX") :
+                        ext == "dotm" ? (root.ar ? "قالب Word يدعم وحدات الماكرو DOTM" : "Word macro-enabled template DOTM") : "." + ext;
                     label: "." + ext; clicked => { root.dispatch("extension",ext); }
                 }
             }

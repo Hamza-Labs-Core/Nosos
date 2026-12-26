@@ -76,6 +76,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("empty image", ErrorKind::Corrupt),
     ("image dimensions", ErrorKind::Corrupt),
     ("image format", ErrorKind::Corrupt),
+    ("invalid RTF", ErrorKind::Corrupt),
     ("invalid XML", ErrorKind::Corrupt),
     ("invalid entry", ErrorKind::Corrupt),
     ("invalid entry name", ErrorKind::Corrupt),

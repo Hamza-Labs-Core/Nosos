@@ -1,6 +1,8 @@
 # Open a document
 
-Nosos opens Word files (`.docx`, `.docm`) and OpenDocument text files (`.odt`). A file that is not one of these does not open, and the window tells you.
+Nosos opens Word documents (`.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
+
+Opening a template makes an untitled document. Press Ctrl+S to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
 
 ## Open a file
 

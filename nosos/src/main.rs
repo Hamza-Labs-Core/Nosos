@@ -27,7 +27,7 @@ use std::{
 };
 /// The name of the app, for the title of a message box.
 const APP: &str = "Nosos · نصوص";
-const USAGE: &str = "usage: nosos [--lang=ar|en] [--attachment] [document.docx|document.odt]
+const USAGE: &str = "usage: nosos [--lang=ar|en] [--attachment] [document.docx|document.docm|document.odt|document.rtf|template.dotx|template.dotm]
        nosos new [--rtl|--ltr] [--force] <out.docx>
        nosos export [--format=md|html|txt|pdf] [--force] [--allow-partial] <in> [-o <out>]
 
@@ -653,7 +653,10 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
     let (folder, answer) = (documents.clone(), plan.clone());
     stand_in(move |ask| {
         assert_eq!(ask.folder.as_deref(), Some(folder.as_path()));
-        assert_eq!(ask.kinds[0].1, ["docx", "docm", "odt"]);
+        assert_eq!(
+            ask.kinds[0].1,
+            ["docx", "docm", "odt", "rtf", "dotx", "dotm"]
+        );
         assert!(ask.many && ask.title == "Open a document");
         Answer::Files(vec![answer.clone()])
     });
