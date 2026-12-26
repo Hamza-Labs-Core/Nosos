@@ -290,3 +290,39 @@ fn hidden_styles_are_found_and_headings_are_always_there() {
     }
     ui.hide().unwrap();
 }
+
+#[test]
+fn document_design_is_keyboard_accessible_and_undoable() {
+    for (rtl, label) in [(false, "Style set"), (true, "مجموعة الأنماط")] {
+        let mut edit = EditSession::new_blank(rtl);
+        edit.insert_text(DocPos::new(0, 0), "Hello مرحبا", None, false)
+            .unwrap();
+        let (ui, editor) = show(edit, rtl);
+        send(&ui, "styles", "");
+        key(&ui, Key::Tab);
+        let mut heard = false;
+        let inner = WindowInner::from_pub(ui.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|value| value.as_str() == label)
+            {
+                heard = true;
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(heard);
+        ui.set_design_style(2);
+        ui.set_design_colors(3);
+        ui.set_design_fonts(2);
+        assert!(editor.borrow().session().document().theme_colors.is_empty());
+        send(&ui, "design-apply", "");
+        assert_eq!(ui.get_dialog(), "");
+        assert!(!editor.borrow().session().document().theme_colors.is_empty());
+        send(&ui, "undo", "");
+        assert!(editor.borrow().session().document().theme_colors.is_empty());
+        send(&ui, "redo", "");
+        assert!(!editor.borrow().session().document().theme_colors.is_empty());
+    }
+}

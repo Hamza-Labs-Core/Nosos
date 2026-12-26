@@ -10,6 +10,7 @@ use std::sync::Arc;
 mod cells;
 mod links;
 mod lists;
+mod paste;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
@@ -389,6 +390,7 @@ type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 
 #[derive(Clone, Debug)]
 enum UndoPayload {
+    Design(Box<Document>),
     Blocks {
         start: usize,
         old_blocks: Vec<Block>,
@@ -414,7 +416,10 @@ impl UndoPayload {
     fn markers(&self) -> Option<&[MarkerDelta]> {
         match self {
             UndoPayload::Blocks { markers, .. } => Some(markers),
-            UndoPayload::Paragraphs { .. } | UndoPayload::Pages(_) | UndoPayload::Group(_) => None,
+            UndoPayload::Design(_)
+            | UndoPayload::Paragraphs { .. }
+            | UndoPayload::Pages(_)
+            | UndoPayload::Group(_) => None,
         }
     }
 
@@ -446,6 +451,9 @@ impl UndoPayload {
                 .iter()
                 .map(|(_, p)| approx_para_bytes(p))
                 .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
+                .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Design(doc) => approx_document_bytes(doc)
+                .saturating_add(doc.origin.as_ref().map_or(0, |origin| origin.bytes().len()))
                 .min(MAX_HISTORY_BYTES / 2),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
             UndoPayload::Group(group) => group
@@ -556,6 +564,32 @@ impl EditSession {
             ..Document::default()
         };
         Self::from_document(doc)
+    }
+
+    /// Apply a gallery combination as one undo step. Zero keeps that category.
+    pub fn apply_design(&mut self, style: u8, palette: u8, fonts: u8) -> Result<()> {
+        self.ensure_editable()?;
+        if [style, palette, fonts] == [0; 3] {
+            return Ok(());
+        }
+        if self.doc.odt_origin.is_some() || [style, palette, fonts].into_iter().any(|v| v > 3) {
+            return Err("unsupported document design");
+        }
+        // Reuse the importer for inheritance, conditional table formatting and
+        // colour transforms. Commit only once the complete package reads back.
+        let next = Self::from_document(crate::patch::design::apply(
+            &self.doc, style, palette, fonts,
+        )?);
+        next.ensure_editable()?;
+        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+            return Err("unsupported document design");
+        }
+        self.break_typing_coalesce();
+        self.word_count = next.word_count;
+        self.text_bytes = next.text_bytes;
+        let previous = std::mem::replace(&mut self.doc, next.doc);
+        self.record_change(UndoPayload::Design(Box::new(previous)), true);
+        Ok(())
     }
 
     /// Open an existing `.docx`/`.odt` byte buffer for editing.
@@ -1175,7 +1209,7 @@ impl EditSession {
         }
 
         let mut listed = None;
-        let (replacement_blocks, mut pos) = if breaks == 0 {
+        let (replacement_blocks, pos) = if breaks == 0 {
             if start
                 .offset
                 .saturating_add(text.len())
@@ -1533,9 +1567,22 @@ impl EditSession {
             (new_blocks, DocPos::new(start.block + breaks, last.len()))
         };
 
-        let mut lists = Vec::new();
-        if removed_blocks > 0 {
-            lists = lists_of(&self.doc.blocks[start.block..=end.block])
+        self.splice_selection(start, end, replacement_blocks, pos, listed, Vec::new())
+    }
+
+    fn splice_selection(
+        &mut self,
+        start: DocPos,
+        end: DocPos,
+        replacement_blocks: Vec<Block>,
+        mut pos: DocPos,
+        listed: Option<Arc<str>>,
+        mut lists: Vec<Arc<str>>,
+    ) -> Result<DocPos> {
+        let removed_blocks = end.block - start.block;
+        let breaks = replacement_blocks.len() - 1;
+        if removed_blocks > 0 || !lists.is_empty() || self.mark_at(start.block) != 0 {
+            lists.extend(lists_of(&self.doc.blocks[start.block..=end.block]));
         }
         let new_len = replacement_blocks.len();
         let old_text_bytes = self.text_bytes;
@@ -2843,7 +2890,7 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
+        UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
@@ -2882,6 +2929,12 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Design(mut previous) => {
+            std::mem::swap(doc, &mut *previous);
+            *text_bytes = document_text_bytes(doc);
+            *word_count = document_word_count(doc);
+            (UndoPayload::Design(previous), None)
+        }
         UndoPayload::Pages(mut pages) => {
             pages.swap(doc);
             (UndoPayload::Pages(pages), None)
@@ -3021,7 +3074,6 @@ fn approx_section_bytes(s: &Section) -> usize {
     total
 }
 
-#[cfg(test)]
 pub(crate) fn approx_document_bytes(doc: &Document) -> usize {
     let mut total =
         std::mem::size_of::<Document>().saturating_add(approx_section_bytes(&doc.section));
@@ -3305,6 +3357,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         bold: f.bold,
         italic: f.italic,
         underline: f.underline,
+        underline_kind: f.underline_kind,
         strike: f.strike,
         double_strike: f.double_strike,
         script: f.script,
@@ -3432,6 +3485,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.italic == b.italic
         && a.cs_italic == b.cs_italic
         && a.underline == b.underline
+        && a.underline_kind == b.underline_kind
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script
@@ -3464,7 +3518,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
         && a.restyled == b.restyled
         && a.cleared == b.cleared
-        && (!a.restyled || a.char_style == b.char_style)
+        && a.char_style == b.char_style
 }
 
 pub(crate) fn coalesce_runs(runs: Vec<Run>) -> Vec<Run> {

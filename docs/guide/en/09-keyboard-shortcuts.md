@@ -23,6 +23,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
+| <kbd>Ctrl+Shift+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |

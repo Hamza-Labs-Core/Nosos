@@ -7,6 +7,9 @@ const OD: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relation
 const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:dk2><a:srgbClr val="1F3864"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fontScheme name="x"><a:majorFont><a:latin typeface="Cambria"/><a:cs typeface="Tahoma"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:cs typeface="Arial"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
 const STYLES: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:hAnsiTheme="minorHAnsi" w:cstheme="minorBidi"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Q"><w:name w:val="Q"/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="111111" w:themeFill="accent1" w:themeFillTint="33"/></w:pPr><w:rPr><w:color w:val="2F5496" w:themeColor="accent1" w:themeShade="BF"/><w:shd w:val="clear" w:color="auto" w:fill="FF0000" w:themeFill="accent2"/></w:rPr></w:style><w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr><w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF" w:themeColor="background1"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="000001" w:themeFill="accent1"/></w:tcPr></w:tblStylePr></w:style>"#;
 fn docx(body: &str) -> Vec<u8> {
+    package_with_styles(body, STYLES, THEME)
+}
+fn package_with_styles(body: &str, styles: &str, theme: &str) -> Vec<u8> {
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
     let mut add = |n: &str, d: &str| {
         zip.start_file(n, zip::write::SimpleFileOptions::default())
@@ -31,9 +34,9 @@ fn docx(body: &str) -> Vec<u8> {
     );
     add(
         "word/styles.xml",
-        &format!("<w:styles {W}>{STYLES}</w:styles>"),
+        &format!("<w:styles {W}>{styles}</w:styles>"),
     );
-    add("word/theme/theme1.xml", THEME);
+    add("word/theme/theme1.xml", theme);
     add(
         "word/document.xml",
         &format!("<w:document {W}><w:body>{body}</w:body></w:document>"),
@@ -282,4 +285,163 @@ fn a_large_table_style_part_is_not_read_for_every_cell() {
     let start = std::time::Instant::now();
     parse(&bytes.into_inner()).unwrap();
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
+fn design_refreshes_tables_and_runs_and_reopens_as_one_undo_step() {
+    let mut s = open();
+    let original = s.full_text();
+    let before = xml(&s);
+    let old_revision = s.revision();
+    s.apply_design(2, 2, 2).unwrap();
+    assert_eq!(s.full_text(), original);
+    assert!(s.last_change().is_none());
+    let check = |session: &EditSession| {
+        let blocks = &session.document().blocks;
+        let Block::Paragraph(plain) = &blocks[1] else {
+            panic!()
+        };
+        let body = &plain.runs[0].format;
+        assert_eq!(
+            (&*body.font, &*body.cs_font),
+            ("Georgia", "Traditional Arabic")
+        );
+        let Block::Paragraph(first) = &blocks[0] else {
+            panic!()
+        };
+        assert_eq!(&*first.runs[0].format.font, "Cambria");
+        let Block::Table(rows) = &blocks[3] else {
+            panic!()
+        };
+        for cell in &rows[0] {
+            assert_eq!(cell.fill, Some([0x14, 0x66, 0x57]));
+        }
+    };
+    check(&s);
+    let bytes = write_docx(s.document()).unwrap();
+    check(&EditSession::open(&bytes).unwrap());
+    assert_eq!(part(&bytes, "word/document.xml"), before);
+    has(
+        &part(&bytes, "word/theme/theme1.xml"),
+        &["146657", "Traditional Arabic", "Georgia"],
+    );
+    has(
+        &part(&bytes, "word/styles.xml"),
+        &["minorBidi", "tblStylePr", "themeFillTint"],
+    );
+    assert!(s.undo());
+    assert_eq!(s.revision(), old_revision);
+    assert_eq!(
+        part(&write_docx(s.document()).unwrap(), "word/theme/theme1.xml"),
+        THEME
+    );
+    assert!(s.redo());
+    check(&s);
+}
+
+#[test]
+fn independent_choices_keep_other_schemes_and_explicit_formatting() {
+    let mut s = open();
+    s.apply_run_format(
+        r((1, 0), (1, 5)),
+        &RunFormatPatch {
+            font: Some("Verdana".into()),
+            color: Some(Some([1, 2, 3])),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    s.apply_design(1, 0, 0).unwrap();
+    let theme = |s: &EditSession| part(&write_docx(s.document()).unwrap(), "word/theme/theme1.xml");
+    assert_eq!(theme(&s), THEME);
+    s.apply_design(0, 3, 0).unwrap();
+    let palette = theme(&s);
+    assert!(palette.ends_with(&THEME[THEME.find("<a:fontScheme").unwrap()..]));
+    s.apply_design(0, 0, 3).unwrap();
+    assert!(theme(&s).starts_with(&palette[..palette.find("<a:fontScheme").unwrap()]));
+    let Block::Paragraph(p) = &s.document().blocks[1] else {
+        panic!()
+    };
+    assert_eq!(&*p.runs[0].format.font, "Verdana");
+    assert_eq!(p.runs[0].format.color, Some([1, 2, 3]));
+}
+
+#[test]
+fn blank_design_creates_word_parts_once_and_rolls_back() {
+    for rtl in [true, false] {
+        let mut s = EditSession::new_blank(rtl);
+        s.insert_text(DocPos::new(0, 0), "مرحبا Hello", None, false)
+            .unwrap();
+        let revision = s.revision();
+        assert!(s.apply_design(4, 1, 1).is_err());
+        s.apply_design(0, 0, 0).unwrap();
+        assert_eq!(s.revision(), revision);
+        s.begin_transaction();
+        s.apply_design(3, 1, 1).unwrap();
+        assert!(!s.document().theme_colors.is_empty());
+        s.rollback_transaction();
+        assert_eq!(s.revision(), revision);
+        assert!(s.document().theme_colors.is_empty());
+        s.apply_design(1, 1, 1).unwrap();
+        s.apply_design(3, 2, 3).unwrap();
+        let bytes = write_docx(s.document()).unwrap();
+        for path in ["[Content_Types].xml", "word/_rels/document.xml.rels"] {
+            assert_eq!(part(&bytes, path).matches("theme/theme1.xml").count(), 1);
+        }
+        has(
+            &part(&bytes, "word/styles.xml"),
+            &["majorHAnsi", "minorBidi", "accent1"],
+        );
+        assert_eq!(
+            EditSession::open(&bytes).unwrap().full_text(),
+            "مرحبا Hello"
+        );
+    }
+}
+
+#[test]
+fn localized_heading_and_foreign_theme_extensions_survive_repeated_edits() {
+    let styles = format!(
+        r#"{STYLES}<w:style w:type="paragraph" w:styleId="Titre1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr><w:rPr><w:i/><w:rFonts w:eastAsia="Yu Mincho"/></w:rPr></w:style>"#
+    );
+    let theme = THEME
+        .replace(
+            "</a:majorFont>",
+            r#"<a:font script="Jpan" typeface="Yu Mincho"/></a:majorFont>"#,
+        )
+        .replace(
+            "</a:themeElements>",
+            r#"<a:fmtScheme name="keep"/></a:themeElements><a:extLst/>"#,
+        );
+    let bytes = package_with_styles(
+        r#"<w:p><w:pPr><w:pStyle w:val="Titre1"/></w:pPr><w:r><w:t>عنوان</w:t></w:r></w:p>"#,
+        &styles,
+        &theme,
+    );
+    let mut s = EditSession::open(&bytes).unwrap();
+    for (style, palette, size, rgb) in [(2, 2, 16., [20, 102, 87]), (3, 3, 26., [133, 56, 85])] {
+        s.apply_design(style, palette, 1).unwrap();
+        let Block::Paragraph(p) = &s.document().blocks[0] else {
+            panic!()
+        };
+        let f = &p.runs[0].format;
+        assert_eq!(f.color, Some(rgb));
+        assert_eq!(f.size, Some(size));
+        assert_eq!(&*f.cs_font, "Tahoma");
+        let bytes = write_docx(s.document()).unwrap();
+        has(
+            &part(&bytes, "word/styles.xml"),
+            &["Titre1", "keepNext", "Yu Mincho", "majorBidi", "<w:i/>"],
+        );
+        has(
+            &part(&bytes, "word/theme/theme1.xml"),
+            &[
+                "Jpan",
+                "Yu Mincho",
+                r#"<a:fmtScheme name="keep"/>"#,
+                "<a:extLst/>",
+            ],
+        );
+        s = EditSession::open(&bytes).unwrap();
+    }
 }

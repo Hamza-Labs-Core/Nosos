@@ -10,7 +10,7 @@ const STEP: f32 = 36.;
 const HANGING: f32 = 18.;
 
 /// A list of bullets, or else of numbers.
-fn style(bullets: bool) -> ListStyle {
+pub(super) fn style(bullets: bool) -> ListStyle {
     let level = |i: usize| {
         let left = STEP * (i + 1) as f32;
         ListLevel {
@@ -110,7 +110,7 @@ impl EditSession {
 
     // Never mutate an imported definition. A new sequence gets a new numId
     // and abstract definition, while Continue reuses an existing numId.
-    fn new_list(&mut self, definition: ListStyle) -> Arc<str> {
+    pub(super) fn new_list(&mut self, definition: ListStyle) -> Arc<str> {
         let fresh = (1..)
             .map(|n| Arc::<str>::from(format!("list{n}")))
             .find(|name| !self.doc.lists.contains_key(name))

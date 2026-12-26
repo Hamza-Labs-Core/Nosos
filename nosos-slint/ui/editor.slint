@@ -290,6 +290,10 @@ export component DocumentEditor inherits Rectangle {
     in property <string> font-current;
     in property <string> font-size;
     in property <string> font-missing;
+    in-out property <int> design-style <=> style-panel.design-style;
+    in-out property <int> design-colors <=> style-panel.design-colors;
+    in-out property <int> design-fonts <=> style-panel.design-fonts;
+    in property <bool> design-saved;
     // The styles of the document.
     in-out property <string> style-query <=> style-panel.query;
     in property <[StyleRow]> style-rows;
@@ -604,6 +608,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
         if name == "font-size" && root.dialog == "fonts" { return; }
+        if root.dialog == "styles" && (name == "design-load" || name == "design-save" || name == "design-apply") { return; }
         if (root.dialog != "page-setup" && root.dialog != "paragraph") || name == root.dialog { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
@@ -763,7 +768,12 @@ export component DocumentEditor inherits Rectangle {
         { id: 108, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
         { id: 109, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
         { id: 110, ar: "مستويات القائمة والترقيم…", en: "List levels and numbering…", keys: "F8" },
-        { id: 111, ar: "دمج المراسلات…", en: "Mail merge…" },
+        { id: 111, ar: "لصق كنص فقط", en: "Paste as plain text", keys: "Ctrl+Shift+V" },
+        { id: 112, ar: "لصق ومطابقة التنسيق", en: "Paste and match destination" },
+        { id: 113, ar: "خيارات اللصق: الاحتفاظ بالتنسيق", en: "Paste options: keep source formatting" },
+        { id: 114, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
+        { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
+        { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -878,6 +888,11 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-select-column", value: "" },
         { id: "table-select", value: "" },
         { id: "lists", value: "" },
+        { id: "paste-plain", value: "" },
+        { id: "paste-match", value: "" },
+        { id: "paste-option", value: "keep" },
+        { id: "paste-option", value: "match" },
+        { id: "paste-option", value: "plain" },
         { id: "mail-merge", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
@@ -1341,7 +1356,7 @@ export component DocumentEditor inherits Rectangle {
                             else if key == "=" { root.dispatch("subscript",""); }
                             else if key == "c" { root.dispatch("copy",""); }
                             else if key == "x" { root.dispatch("cut",""); }
-                            else if key == "v" { root.dispatch("paste",""); }
+                            else if key == "v" { root.dispatch(shift ? "paste-plain" : "paste",""); }
                             else if key == "o" { root.dispatch("open",""); }
                             else if key == "n" { root.dispatch("new",""); }
                             else if key == "f" && !shift { root.dispatch("find",""); }
@@ -2236,6 +2251,8 @@ export component DocumentEditor inherits Rectangle {
         }
         style-panel := StylePanel {
             styles: root.style-rows;
+            saved: root.design-saved;
+            design(action) => { root.dispatch(action,""); }
             visible: root.dialog == "styles";
             x: root.at(max(4px, min(86px, root.width - self.width - 4px)), self.width);
             y: max(0px, min(update-banner.height + (root.more-open ? 86px : 42px), parent.height - self.height - 4px));

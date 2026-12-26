@@ -186,8 +186,11 @@ pub(crate) fn half_points(points: f32) -> String {
     ((points.clamp(-200., 200.) * 2.).round() as i32).to_string()
 }
 
-fn write_run_props(f: &Format, out: &mut String) {
+fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     let mut inner = String::new();
+    if let Some(id) = style {
+        inner.push_str(&format!(r#"<w:rStyle w:val="Odt{id}"/>"#))
+    }
     let has_fonts = !f.font.is_empty() || !f.western_font.is_empty() || !f.cs_font.is_empty();
     if has_fonts {
         inner.push_str("<w:rFonts");
@@ -252,6 +255,12 @@ fn write_run_props(f: &Format, out: &mut String) {
     if let Some(col) = f.color {
         inner.push_str(&format!("<w:color w:val=\"{}\"/>", hex_color(col)));
     }
+    if f.letter_spacing != 0. && f.letter_spacing.is_finite() {
+        inner.push_str(&format!(
+            r#"<w:spacing w:val="{}"/>"#,
+            (f.letter_spacing * 20.).round() as i64
+        ));
+    }
     if f.raised != 0. {
         inner.push_str(&format!(
             "<w:position w:val=\"{}\"/>",
@@ -272,9 +281,14 @@ fn write_run_props(f: &Format, out: &mut String) {
         }
     }
     if f.underline {
-        inner.push_str("<w:u w:val=\"single\"/>");
+        inner.push_str("<w:u w:val=\"");
+        escape_xml_attr(f.underline_kind.as_deref().unwrap_or("single"), &mut inner);
+        inner.push_str("\"/>");
     }
-    if let Some(shade) = f.shade {
+    if let Some(shade) = f
+        .shade
+        .or_else(|| f.highlight.filter(|c| highlight_name(*c).is_none()))
+    {
         inner.push_str(&shading_xml(shade));
     }
     if f.script != Script::None {
@@ -345,8 +359,9 @@ fn markdown_words(r: &Run, out: &mut String) {
 pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
-fn serializable(picture: &Picture) -> bool {
-    !picture.locked
+fn serializable(picture: &Picture, odt: bool) -> bool {
+    // ODF frames are locked for editing, including ordinary inline images.
+    (!picture.locked || (odt && !picture.cropped && picture.anchor.is_none()))
         && (picture.anchor.is_none() || picture.side.is_some())
         && picture
             .data
@@ -365,8 +380,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
         return Err(REVISION_SAVE_ERROR);
     }
     let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
-    if !doc.header.is_empty()
-        || !doc.footer.is_empty()
+    if (doc.odt_origin.is_none() && (!doc.header.is_empty() || !doc.footer.is_empty()))
         || !doc.running.is_empty()
         || !doc.footnotes.is_empty()
         || !doc.endnotes.is_empty()
@@ -378,13 +392,28 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     {
         return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
     }
+    if doc.odt_origin.is_some()
+        && doc.any_paragraph(|p| {
+            p.runs.iter().any(|r| {
+                r.format
+                    .link
+                    .as_deref()
+                    .is_some_and(|url| !is_safe_link(url))
+            })
+        })
+    {
+        return Err("refusing lossy docx save: unsupported OpenDocument hyperlink target");
+    }
+    if doc.odt_origin.is_some() && doc.any_paragraph(|p| p.format.undrawn) {
+        return Err("refusing lossy docx save: unsupported OpenDocument objects or hidden text");
+    }
     if doc.undrawn
         || doc.any_paragraph(|p| {
             p.format.graphics.is_some()
                 || p.runs
                     .iter()
                     .filter_map(|r| r.picture.as_ref())
-                    .any(|i| !serializable(i))
+                    .any(|i| !serializable(i, doc.odt_origin.is_some()))
         })
     {
         return Err("refusing lossy docx save: embedded pictures are not yet serializable");
@@ -468,6 +497,7 @@ pub(crate) fn infer_list_abstract_kind(p: &Paragraph, lists: &Lists) -> u8 {
 
 pub(crate) type Lists = std::collections::BTreeMap<std::sync::Arc<str>, crate::ListStyle>;
 
+type StyleIds = std::collections::BTreeMap<(&'static str, std::sync::Arc<str>), usize>;
 /// The numbering instances a save writes, as it goes through the paragraphs.
 struct Numbering<'d> {
     lists: &'d Lists,
@@ -485,8 +515,18 @@ struct Numbering<'d> {
     drawings: u32,
     /// The styles that paragraphs and text can have.
     sheet: styled::Sheet<'d>,
+    references: String,
+    odt_styles: Option<StyleIds>,
 }
 impl Numbering<'_> {
+    fn odt_style(&mut self, kind: &'static str, name: &std::sync::Arc<str>) -> Option<usize> {
+        let styles = self.odt_styles.as_mut()?;
+        if name.is_empty() {
+            return None;
+        }
+        let next = styles.len() + 1;
+        Some(*styles.entry((kind, name.clone())).or_insert(next))
+    }
     fn unused_id(&self, preferred: &str) -> String {
         if !self.defs.iter().any(|(id, _)| id == preferred) {
             return preferred.to_string();
@@ -661,17 +701,39 @@ pub(crate) fn heading_style_xml(id: &str, level: usize) -> String {
     )
 }
 
-fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
+fn link_relationships(links: &[(String, String)], out: &mut String) {
+    for (rid, target) in links {
+        out.push_str(&format!(
+            "<Relationship Id=\"{rid}\" Type=\"{HYPERLINK_REL_TYPE}\" Target=\""
+        ));
+        escape_xml_attr(target, out);
+        out.push_str("\" TargetMode=\"External\"/>");
+    }
+}
+
+fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     let pg_w = (s.width.clamp(72.0, 2000.0) * 20.0).round() as u32;
     let pg_h = (s.height.clamp(72.0, 2000.0) * 20.0).round() as u32;
     let mt = (s.margins[0].clamp(0.0, 500.0) * 20.0).round() as u32;
     let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
     let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
     let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
+    let start = if s.continuous {
+        r#"<w:type w:val="continuous"/>"#
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "<w:sectPr><w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
+    if let Some(count) = s.columns {
+        out.push_str(&format!(r#"<w:cols w:num="{count}""#));
+        if let Some(gap) = s.column_gap {
+            out.push_str(&format!(r#" w:space="{}""#, (gap * 20.).round() as u32))
+        }
+        out.push_str("/>");
+    }
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -682,11 +744,12 @@ fn write_sect_pr_xml(s: &crate::Section, out: &mut String) {
     out.push_str("</w:sectPr>");
 }
 
-/// What a paragraph says of itself, but for its mark, in a file that knows
-/// none of its styles but those of headings.
+/// Direct paragraph properties and the imported style or heading they refine.
 fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     let f = &p.format;
-    if f.heading > 0 && f.heading <= 6 {
+    if let Some(id) = num.odt_style("paragraph", &f.style_id) {
+        ppr.push_str(&format!(r#"<w:pStyle w:val="Odt{id}"/>"#));
+    } else if f.heading > 0 && f.heading <= 6 {
         ppr.push_str(&format!("<w:pStyle w:val=\"Heading{}\"/>", f.heading));
     }
     if f.keep {
@@ -717,6 +780,32 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     }
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
+    }
+    if let Some(stops) = &f.tab_stops {
+        use nosos_text::{TabAlignment, TabLeader};
+        ppr.push_str("<w:tabs>");
+        for stop in stops.iter() {
+            let kind = match stop.alignment {
+                TabAlignment::Left => "left",
+                TabAlignment::Right => "right",
+                TabAlignment::Center => "center",
+                TabAlignment::Decimal => "decimal",
+                TabAlignment::Bar => "bar",
+            };
+            let leader = match stop.leader {
+                Some(TabLeader::Dot) => "dot",
+                Some(TabLeader::Hyphen) => "hyphen",
+                None => "none",
+            };
+            ppr.push_str(&format!(
+                r#"<w:tab w:val="{kind}" w:leader="{leader}" w:pos="{}"/>"#,
+                (stop.position * 20.).round() as i64
+            ));
+        }
+        ppr.push_str("</w:tabs>");
+    }
+    if f.hyphenate {
+        ppr.push_str(r#"<w:suppressAutoHyphens w:val="0"/>"#)
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
@@ -797,8 +886,13 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         }
         ppr.push_str("/>");
     }
+    if f.contextual_spacing {
+        ppr.push_str("<w:contextualSpacing/>")
+    }
     if !f.align.is_empty() {
         let jc = match f.align.as_ref() {
+            "physical-left" if f.bidi == Some(true) => "right",
+            "physical-right" if f.bidi == Some(true) => "left",
             "physical-left" | "left" | "start" => "left",
             "physical-right" | "right" | "end" => "right",
             "center" => "center",
@@ -808,7 +902,7 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         };
         ppr.push_str(&format!("<w:jc w:val=\"{jc}\"/>"));
     }
-    if f.heading > 0 && f.heading <= 6 {
+    if f.heading > 0 && f.heading <= 9 {
         ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", f.heading - 1));
     }
 }
@@ -834,7 +928,7 @@ fn write_para_xml(
         ppr.push_str(&mark.xml());
     }
     if let Some(sec) = trailing_section {
-        write_sect_pr_xml(sec, &mut ppr);
+        write_sect_pr_xml(sec, &num.references, &mut ppr);
     }
     if !ppr.is_empty() {
         out.push_str("<w:pPr>");
@@ -866,11 +960,23 @@ fn write_para_xml(
             }
             None => {}
         }
+        let field = run.format.field.filter(|_| run.picture.is_none());
+        if let Some(kind) = field {
+            let instr = match kind {
+                crate::PageField::Page => "PAGE",
+                crate::PageField::NumPages => "NUMPAGES",
+            };
+            out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));
+        }
         out.push_str("<w:r>");
         if f.restyled || run.format.restyled {
             out.push_str(&num.sheet.text(f, &run.format))
         } else {
-            write_run_props(&run.format, out)
+            write_run_props(
+                &run.format,
+                num.odt_style("character", &run.format.char_style),
+                out,
+            )
         }
         if let Some(picture) = &run.picture {
             // Only pictures that can be written come this far.
@@ -933,9 +1039,15 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
+        if field.is_some() {
+            out.push_str("</w:fldSimple>")
+        }
         if safe_link.is_some() {
             out.push_str("</w:hyperlink>");
         }
+    }
+    if f.break_after {
+        out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }
     out.push_str("</w:p>");
 }
@@ -1205,11 +1317,13 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     let sheet_tree = sheet.tree()?;
     let mut num = Numbering {
         sheet: styled::Sheet::new(&sheet, &sheet_tree),
+        references: String::new(),
         lists: &doc.lists,
         defs: Vec::new(),
         authored: [None, None, None],
         named: Vec::new(),
         bookmarks: Default::default(),
+        odt_styles: doc.odt_origin.as_ref().map(|_| Default::default()),
         pictures: vec![],
         drawings: 0,
     };
@@ -1236,6 +1350,34 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         "<w:document xmlns:w=\"{W_NS}\" xmlns:r=\"{R_NS}\"><w:body>"
     ));
 
+    // Running text has its own relationship scope, but shares the body's
+    // media, numbering and styles.
+    let mut stories = Vec::new();
+
+    let mut story_types = String::new();
+    let mut story_rels = String::new();
+    for (kind, tag, paragraphs) in [
+        ("header", "hdr", &doc.header),
+        ("footer", "ftr", &doc.footer),
+    ] {
+        if paragraphs.is_empty() {
+            continue;
+        }
+        let mut xml = format!(r#"<w:{tag} xmlns:w="{W_NS}" xmlns:r="{R_NS}">"#);
+        let mut links = vec![];
+        for p in paragraphs {
+            write_para_xml(p, &mut links, &mut num, None, &mut xml)
+        }
+        xml.push_str(&format!("</w:{tag}>"));
+        num.references.push_str(&format!(
+            r#"<w:{kind}Reference w:type="default" r:id="rId{kind}"/>"#
+        ));
+        story_types.push_str(&format!(r#"<Override PartName="/word/{kind}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#));
+        story_rels.push_str(&format!(
+            r#"<Relationship Id="rId{kind}" Type="{R_NS}/{kind}" Target="{kind}1.xml"/>"#
+        ));
+        stories.push((kind, xml, links));
+    }
     for (block_idx, block) in doc.blocks.iter().enumerate() {
         if body.len() > MAX_XML_ENTRY_BYTES {
             return Err("serialized document.xml exceeds reader 24 MiB part limit");
@@ -1252,7 +1394,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
                 write_para_xml(p, &mut hyperlinks, &mut num, first_sec, &mut body);
                 for sec in sec_at_end.iter().skip(1) {
                     body.push_str("<w:p><w:pPr>");
-                    write_sect_pr_xml(sec, &mut body);
+                    write_sect_pr_xml(sec, &num.references, &mut body);
                     body.push_str("</w:pPr></w:p>");
                 }
             }
@@ -1260,7 +1402,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
                 body.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>");
                 for sec in &sec_at_end {
                     body.push_str("<w:p><w:pPr>");
-                    write_sect_pr_xml(sec, &mut body);
+                    write_sect_pr_xml(sec, &num.references, &mut body);
                     body.push_str("</w:pPr></w:p>");
                 }
             }
@@ -1270,15 +1412,14 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
                 });
                 for sec in &sec_at_end {
                     body.push_str("<w:p><w:pPr>");
-                    write_sect_pr_xml(sec, &mut body);
+                    write_sect_pr_xml(sec, &num.references, &mut body);
                     body.push_str("</w:pPr></w:p>");
                 }
             }
         }
     }
 
-    // Final section properties (`w:pgSz`, `w:pgMar`, `w:bidi`).
-    write_sect_pr_xml(&doc.section, &mut body);
+    write_sect_pr_xml(&doc.section, &num.references, &mut body);
     body.push_str("</w:body></w:document>");
 
     let root_rels = root_relationships(APP_REL);
@@ -1288,13 +1429,32 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
          <Relationship Id=\"rId1\" Type=\"{STYLES_REL_TYPE}\" Target=\"styles.xml\"/>\
          <Relationship Id=\"rId2\" Type=\"{NUMBERING_REL_TYPE}\" Target=\"numbering.xml\"/>"
     );
-    for (rid, target) in &hyperlinks {
-        doc_rels.push_str(&format!(
-            "<Relationship Id=\"{rid}\" Type=\"{HYPERLINK_REL_TYPE}\" Target=\""
+    doc_rels.push_str(&story_rels);
+    link_relationships(&hyperlinks, &mut doc_rels);
+    let mut added = num.sheet.added();
+    for ((kind, name), id) in num.odt_styles.take().into_iter().flatten() {
+        added.push_str(&format!(
+            r#"<w:style w:type="{kind}" w:customStyle="1" w:styleId="Odt{id}"><w:name w:val=""#
         ));
-        escape_xml_attr(target, &mut doc_rels);
-        doc_rels.push_str("\" TargetMode=\"External\"/>");
+        escape_xml_attr(&name, &mut added);
+        added.push_str(r#""/>"#);
+        if let Some(base) = doc.odt_styles.get(&name) {
+            if kind == "paragraph" {
+                let p = Paragraph {
+                    format: (**base).clone(),
+                    ..Default::default()
+                };
+                added.push_str("<w:pPr>");
+                write_look(&p, &mut num, &mut added);
+                added.push_str("</w:pPr>");
+            }
+            write_run_props(base, None, &mut added);
+        }
+        added.push_str("</w:style>");
     }
+    added.push_str("</w:styles>");
+    let styles = new_styles_xml().replace("</w:styles>", &added);
+
     let body_images: Vec<(String, &'static str, &'static str, &[u8])> = num
         .pictures
         .iter()
@@ -1316,6 +1476,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             Some((path, extension, kind, &**data))
         })
         .collect();
+    let image_start = doc_rels.len();
     for (i, (path, ..)) in body_images.iter().enumerate() {
         doc_rels.push_str(&format!(
             "<Relationship Id=\"rIdPicture{}\" Type=\"{IMAGE_REL_TYPE}\" Target=\"{}\"/>",
@@ -1323,10 +1484,18 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             path.trim_start_matches("word/")
         ));
     }
+    let mut story_parts = Vec::new();
+    for (kind, xml, links) in stories {
+        let mut rels = format!(r#"<Relationships xmlns="{REL_NS}">"#);
+        link_relationships(&links, &mut rels);
+        if xml.contains("rIdPicture") {
+            rels.push_str(&doc_rels[image_start..]);
+        }
+        rels.push_str("</Relationships>");
+        story_parts.push((format!("word/{kind}1.xml"), xml));
+        story_parts.push((format!("word/_rels/{kind}1.xml.rels"), rels));
+    }
     doc_rels.push_str("</Relationships>");
-
-    let added = num.sheet.added() + "</w:styles>";
-    let styles = new_styles_xml().replace("</w:styles>", &added);
 
     // Picture bullets keep their pictures, with the namespaces their XML uses
     // declared on the numbering part's root. One that no longer fits what the
@@ -1455,7 +1624,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
 
     // The pictures picture bullets show, named by the numbering part's own
     // relationships and typed by their file extensions.
-    let mut media_types = String::new();
+    let mut media_types = story_types;
     let mut extensions: Vec<String> = vec![];
     for (_, extension, kind, _) in &body_images {
         if !extensions.iter().any(|e| e == extension) {
@@ -1498,6 +1667,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         ("word/numbering.xml", numbering.as_bytes()),
         ("word/document.xml", body.as_bytes()),
     ];
+    for (path, xml) in &story_parts {
+        entries.push((path, xml.as_bytes()))
+    }
     if !images.is_empty() {
         entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
     }

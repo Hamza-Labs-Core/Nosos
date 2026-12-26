@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use nosos_text::{TabAlignment, TabLeader, TabStop};
 use package::{unpack, xml, Parts};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -366,7 +367,10 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 f.cs_italic =
                     Some(on(v) && !toggle.is_some_and(|base| base.cs_italic.unwrap_or(false)))
             }
-            "u" => f.underline = on(v),
+            "u" => {
+                f.underline = on(v);
+                f.underline_kind = (f.underline && !matches!(v, "" | "single")).then(|| v.into());
+            }
             "strike" => f.strike = on(v) && !toggle.is_some_and(|base| base.strike),
             "dstrike" => f.double_strike = on(v) && !toggle.is_some_and(|base| base.double_strike),
             "caps" => f.caps = on(v) && !toggle.is_some_and(|base| base.caps),
@@ -454,9 +458,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "widowControl" => f.widow_control = Some(on(v)),
+            "suppressAutoHyphens" => f.hyphenate = !on(v),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
-                use nosos_text::{TabAlignment, TabLeader, TabStop};
                 let mut stops = f.tab_stops.as_deref().unwrap_or_default().to_vec();
                 for tab in prop.children().filter(|c| tag(*c) == "tab") {
                     let Some(position) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
@@ -539,6 +543,48 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "outlineLvl" => f.heading = v.parse::<u8>().unwrap_or(9).min(9) + 1,
             "text-properties" | "paragraph-properties" => {
+                if tag(prop) == "paragraph-properties" {
+                    if let Some(tabs) = child(prop, "tab-stops") {
+                        let mut stops: Vec<_> = tabs
+                            .children()
+                            .filter(|t| tag(*t) == "tab-stop")
+                            .filter_map(|t| {
+                                let position = length(attr(t, "position"))?.clamp(0., 2000.);
+                                let alignment = match attr(t, "type") {
+                                    "right" => TabAlignment::Right,
+                                    "center" => TabAlignment::Center,
+                                    "char" => TabAlignment::Decimal,
+                                    _ => TabAlignment::Left,
+                                };
+                                let leader = match (attr(t, "leader-text"), attr(t, "leader-style"))
+                                {
+                                    (".", _) | (_, "dotted") => Some(TabLeader::Dot),
+                                    ("-", _) | (_, "dash") => Some(TabLeader::Hyphen),
+                                    _ => None,
+                                };
+                                Some(TabStop {
+                                    position,
+                                    alignment,
+                                    leader,
+                                })
+                            })
+                            .collect();
+                        stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+                        f.tab_stops = (!stops.is_empty()).then(|| stops.into());
+                    }
+                    for (i, side) in ["border-top", "border-right", "border-bottom", "border-left"]
+                        .iter()
+                        .enumerate()
+                    {
+                        let b = match attr(prop, side) {
+                            "" => attr(prop, "border"),
+                            b => b,
+                        };
+                        if !b.is_empty() {
+                            frame(f).borders[i] = open_border(b)
+                        }
+                    }
+                }
                 let named = |name, country| match (attr(prop, name), attr(prop, country)) {
                     (name, "" | "none") => tag_of(name),
                     ("", _) => None,
@@ -579,7 +625,31 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         }
                         "font-weight" => f.bold = v == "bold",
                         "font-style" => f.italic = v == "italic",
-                        "text-underline-style" => f.underline = on(v),
+                        "letter-spacing" => {
+                            f.letter_spacing = length(v).unwrap_or(0.).clamp(-100., 100.)
+                        }
+                        "line-height" => {
+                            f.spacing[2] = v
+                                .strip_suffix('%')
+                                .and_then(num)
+                                .map(|x| -x / 100.)
+                                .or_else(|| length(v))
+                        }
+                        "text-underline-style" => {
+                            f.underline = on(v);
+                            let kind = match (v, attr(prop, "text-underline-type")) {
+                                ("wave", "double") => "wavyDouble",
+                                (_, "double") => "double",
+                                ("wave", _) => "wave",
+                                ("dotted", _) => "dotted",
+                                ("dash", _) => "dash",
+                                ("long-dash", _) => "dashLong",
+                                ("dot-dash", _) => "dotDash",
+                                ("dot-dot-dash", _) => "dotDotDash",
+                                _ => "single",
+                            };
+                            f.underline_kind = (kind != "single").then(|| kind.into());
+                        }
                         "text-line-through-style" => {
                             let twice = attr(prop, "text-line-through-type") == "double";
                             f.strike = on(v) && !twice;
@@ -600,6 +670,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             }
                         }
                         "color" => f.color = color(v),
+                        "background-color" if tag(prop) == "paragraph-properties" => {
+                            frame(f).fill = color(v)
+                        }
                         "background-color" => f.highlight = color(v),
                         "writing-mode" if v != "page" => f.bidi = Some(v.starts_with("rl")),
                         "text-align" => {
@@ -759,7 +832,7 @@ struct Reader<'a> {
     cell: Option<CellStyle<'a>>,
     styles: HashMap<&'a str, Node<'a>>,
     rels: HashMap<String, (Arc<str>, bool)>,
-    bullets: HashMap<&'a str, bool>,
+    odt_lists: HashMap<&'a str, Node<'a>>,
 
     revisions: HashMap<&'a str, Node<'a>>,
     insertions: std::collections::HashSet<String>,
@@ -770,7 +843,7 @@ struct Reader<'a> {
     numbering: HashMap<&'a str, Node<'a>>,
     abstracts: HashMap<&'a str, Node<'a>>,
     counters: HashMap<String, [usize; 9]>,
-    counts: HashMap<String, usize>,
+    odt_instances: HashMap<usize, Arc<str>>,
     parts: Parts,
     word: bool,
     directory: String,
@@ -882,6 +955,10 @@ impl<'a> Reader<'a> {
     }
     fn style(&mut self, id: &str, f: &mut Format, toggle_layer: bool) -> Result<()> {
         let theme = self.theme.clone();
+        let mut definition =
+            (!self.word && !id.is_empty() && !self.doc.odt_styles.contains_key(id))
+                .then(Format::default);
+        let original = id;
         let mut id = id;
         let mut stack = vec![];
         // A toggle switched on by the document defaults is not a style layer
@@ -921,7 +998,13 @@ impl<'a> Reader<'a> {
             for d in n.descendants() {
                 self.charge(1 + d.attributes().len())?
             }
+            if let Some(base) = &mut definition {
+                apply(n, base, None, &theme)
+            }
             apply(n, f, inherited.as_ref(), &theme)
+        }
+        if let Some(base) = definition.filter(|_| self.styles.contains_key(original)) {
+            self.doc.odt_styles.insert(original.into(), Arc::new(base));
         }
         Ok(())
     }
@@ -1009,15 +1092,23 @@ impl<'a> Reader<'a> {
                 self.numbering.insert(attr(n, "numId"), n);
             }
             "list-style" => {
-                self.bullets.insert(
-                    attr(n, "name"),
-                    !n.children().any(|c| tag(c) == "list-level-style-number"),
-                );
+                self.odt_lists.insert(attr(n, "name"), n);
             }
             "sectPr" => {
                 if let Some(b) = child(n, "bidi") {
                     section.rtl = Some(on(attr(b, "val")))
                 }
+            }
+            "columns"
+                if !self.word
+                    && n.parent_element()
+                        .is_some_and(|p| tag(p) == "page-layout-properties") =>
+            {
+                section.columns = attr(n, "column-count")
+                    .parse::<u16>()
+                    .ok()
+                    .map(|x| x.clamp(1, 45));
+                section.column_gap = length(attr(n, "column-gap"));
             }
             "pgSz" | "page-layout-properties" | "pgMar" => {
                 if matches!(attr(n, "writing-mode"), "rl-tb" | "lr-tb" | "rl" | "lr") {
@@ -1254,7 +1345,13 @@ impl<'a> Reader<'a> {
                         f.color = Some([180, 40, 40])
                     }
                 }
-                "span" => self.style(attr(n, "style-name"), &mut f, true)?,
+                "span" => {
+                    let id = attr(n, "style-name");
+                    self.style(id, &mut f, true)?;
+                    if !self.word && !id.is_empty() {
+                        f.char_style = id.into()
+                    }
+                }
                 "t" | "delText" => {
                     text = n.text().unwrap_or_default().into();
                     if let ("t", Some((instr, true, emitted, _))) = (tag(n), self.fields.last_mut())
@@ -1317,8 +1414,16 @@ impl<'a> Reader<'a> {
                 {
                     return Ok(())
                 }
-                "page-number" if !self.word => f.field = Some(PageField::Page),
-                "page-count" if !self.word => f.field = Some(PageField::NumPages),
+                "page-number" | "page-count" if !self.word => {
+                    f.field = Some(if tag(n) == "page-number" {
+                        PageField::Page
+                    } else {
+                        PageField::NumPages
+                    });
+                    if !n.has_children() {
+                        text.push('1')
+                    }
+                }
                 "annotation" | "note" => {
                     let comment = tag(n) == "annotation";
                     let mut paragraphs = Vec::new();
@@ -1448,7 +1553,7 @@ impl<'a> Reader<'a> {
                     f.link = href.or(f.link);
                     // A link inside the document looks as the file says: most
                     // are the lines of a table of contents.
-                    if f.link.is_some() && !(self.word && inside) {
+                    if f.link.is_some() && !inside {
                         f.underline = true;
                         f.color = Some([23, 95, 174]);
                     }
@@ -1648,24 +1753,77 @@ impl<'a> Reader<'a> {
         }
         Ok(())
     }
-    fn marker(&mut self, f: &Format, n: Node<'_>) -> Result<String> {
-        if !self.word {
-            let list = n.ancestors().find(|a| tag(*a) == "list");
-            let key = list.map_or_else(|| f.list.to_string(), |a| a.range().start.to_string());
-            let v = self.counts.entry(key).or_default();
-            if let Some(start) = n
-                .parent_element()
-                .and_then(|a| attr(a, "start-value").parse::<usize>().ok())
-            {
-                *v = start.saturating_sub(1)
-            }
-            *v = v.saturating_add(1);
-            return Ok(if self.bullets.get(&*f.list).copied().unwrap_or(true) {
-                "•  ".into()
-            } else {
-                format!("{v}.  ")
-            });
+    // Give each ODF list its own Word numbering instance. A start value
+    // on an item restarts the sequence even when the style is unchanged.
+    fn odt_list(&mut self, n: Node<'_>, list: Node<'_>, f: &mut Format) -> Result<()> {
+        let key = list.range().start;
+        let start = n
+            .parent_element()
+            .and_then(|item| attr(item, "start-value").parse::<usize>().ok());
+        if let Some(id) = self.odt_instances.get(&key).filter(|_| start.is_none()) {
+            f.list = id.clone();
+            return Ok(());
         }
+        let name = n
+            .ancestors()
+            .filter(|a| tag(*a) == "list")
+            .map(|a| attr(a, "style-name"))
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let mut style = ListStyle::default();
+        self.charge(2048)?;
+        for level in &mut style.levels {
+            level.start = 1;
+            level.format = "bullet".into();
+            level.text = "•".into();
+        }
+        if let Some(&source) = self.odt_lists.get(name) {
+            for level in source.children().filter(|c| c.is_element()) {
+                self.charge(1 + level.attributes().len())?;
+                let Some(i) = attr(level, "level")
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=9).contains(n))
+                else {
+                    continue;
+                };
+                let slot = &mut style.levels[i - 1];
+                match tag(level) {
+                    "list-level-style-number" => {
+                        slot.start = attr(level, "start-value")
+                            .parse::<usize>()
+                            .unwrap_or(1)
+                            .min(1_000_000);
+                        slot.format = match attr(level, "num-format") {
+                            "a" => "lowerLetter",
+                            "A" => "upperLetter",
+                            "i" => "lowerRoman",
+                            "I" => "upperRoman",
+                            "١" => "hindiNumbers",
+                            _ => "decimal",
+                        }
+                        .into();
+                        slot.text = format!(
+                            "{}%{i}{}",
+                            attr(level, "num-prefix"),
+                            attr(level, "num-suffix")
+                        )
+                        .into();
+                    }
+                    "list-level-style-bullet" => slot.text = attr(level, "bullet-char").into(),
+                    _ => (),
+                }
+            }
+        }
+        if let Some(start) = start {
+            style.levels[f.level].start = start.min(1_000_000)
+        }
+        f.list = format!("odt{}", n.range().start).into();
+        self.odt_instances.insert(key, f.list.clone());
+        self.doc.lists.insert(f.list.clone(), style);
+        Ok(())
+    }
+    fn marker(&mut self, f: &Format) -> Result<String> {
         let i = f.level.min(8);
         if !self.doc.lists.contains_key(&*f.list) {
             let style = self.list_style(&f.list)?;
@@ -1914,6 +2072,10 @@ impl<'a> Reader<'a> {
         }
     }
     fn metadata_section(&mut self, n: Node<'_>) {
+        if let Some(cols) = child(n, "cols") {
+            self.doc.section.columns = attr(cols, "num").parse().ok();
+            self.doc.section.column_gap = num(attr(cols, "space")).map(|x| x / 20.);
+        }
         self.doc.section.rtl = child(n, "bidi").map(|v| on(attr(v, "val")));
         for c in n.children().filter(|x| matches!(tag(*x), "pgSz" | "pgMar")) {
             let s = &mut self.doc.section;
@@ -2020,15 +2182,19 @@ impl<'a> Reader<'a> {
                 .count()
                 .saturating_sub(1)
                 .min(8);
-            f.list = attr(list, "style-name").into();
-            if f.list.is_empty() {
-                f.list = "bullet".into()
+            if !self.word
+                && n.parent_element().is_some_and(|item| {
+                    tag(item) == "list-item"
+                        && item.children().find(|p| matches!(tag(*p), "p" | "h")) == Some(n)
+                })
+            {
+                self.odt_list(n, list, &mut f)?;
             }
         }
         let mut marker_text = None;
         let mut marker_level: Option<ListLevel> = None;
         if !f.list.is_empty() && &*f.list != "0" {
-            marker_text = Some(self.marker(&f, n)?);
+            marker_text = Some(self.marker(&f)?);
             if self.word {
                 if let Some(lvl) = self
                     .doc
@@ -2073,6 +2239,23 @@ impl<'a> Reader<'a> {
                 format: crate::mark::mark_format(&f, marker_level.as_ref()),
                 picture: None,
             })
+        }
+        if !self.word {
+            let names: Vec<Arc<str>> = n
+                .descendants()
+                .filter(|m| {
+                    matches!(
+                        tag(*m),
+                        "bookmark" | "bookmark-start" | "reference-mark" | "reference-mark-start"
+                    )
+                })
+                .map(|m| attr(m, "name"))
+                .filter(|s| !s.is_empty())
+                .map(Into::into)
+                .collect();
+            if !names.is_empty() {
+                p.format.bookmarks = Some(names.into())
+            }
         }
         self.fields.clear();
         for c in n.children() {
@@ -2463,12 +2646,63 @@ impl<'a> Reader<'a> {
                         })
                     }
                 }
+                "table-of-content" | "alphabetical-index" | "illustration-index"
+                | "table-index" | "object-index" | "user-index" | "bibliography"
+                    if !self.word =>
+                {
+                    if let Some(entries) = child(x, "index-body") {
+                        self.body(entries)?
+                    } else {
+                        self.doc.truncated = true
+                    }
+                }
+                "index-title" | "index-body" | "list-header" if !self.word => self.body(x)?,
+                "section" if !self.word => {
+                    let cols = self
+                        .styles
+                        .get(attr(x, "style-name"))
+                        .and_then(|s| child(*s, "section-properties"))
+                        .and_then(|p| child(p, "columns"));
+                    if let Some(cols) = cols {
+                        let before = self.doc.blocks.len();
+                        let outer = self.doc.section.clone();
+                        let previous = self.doc.sections.len();
+                        if before > self.doc.sections.last().map_or(0, |(end, _)| *end) {
+                            self.doc.sections.push((before, outer.clone()));
+                        }
+                        self.doc.section.columns = attr(cols, "column-count")
+                            .parse::<u16>()
+                            .ok()
+                            .map(|n| n.clamp(1, 45));
+                        self.doc.section.column_gap = length(attr(cols, "column-gap"));
+                        self.doc.section.continuous = true;
+                        self.body(x)?;
+                        let inner = std::mem::replace(&mut self.doc.section, outer);
+                        let end = self.doc.blocks.len();
+                        if end == before {
+                            self.doc.sections.truncate(previous)
+                        } else {
+                            if end > self.doc.sections.last().map_or(0, |(end, _)| *end) {
+                                self.doc.sections.push((end, inner))
+                            }
+                            self.doc.section.continuous = true;
+                        }
+                    } else {
+                        self.body(x)?
+                    }
+                }
                 "text" | "list" | "list-item" | "section" | "sdt" | "sdtContent" | "customXml"
                 | "ins" | "del" | "moveFrom" | "moveTo" => self.body(x)?,
                 "AlternateContent" => {
                     if let Some(branch) = self.branch(x) {
                         self.body(branch)?
                     }
+                }
+                _ if !self.word
+                    && x.descendants()
+                        .any(|d| matches!(tag(d), "p" | "h" | "table")) =>
+                {
+                    self.doc.truncated = true
                 }
                 _ => (),
             }

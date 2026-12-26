@@ -547,6 +547,11 @@ fn ribbon_preserves_quick_commands() {
                 "Table: select the column",
                 "Table: select all of it",
                 "List levels and numbering…",
+                "Paste as plain text",
+                "Paste and match destination",
+                "Paste options: keep source formatting",
+                "Paste options: match destination",
+                "Paste options: text only",
                 "Mail merge…",
             ]
         );
