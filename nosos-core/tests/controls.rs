@@ -888,3 +888,52 @@ fn restricted_editing_is_found() {
     let session = EditSession::open(&package(&body, None, false)).unwrap();
     assert!(!session.document().editing_restricted());
 }
+
+#[test]
+fn change_limits_without_touching_body_or_replacing_a_verifier() {
+    let body = body(&run("Contract"));
+    for settings in [None, Some(r#"<w:zoom w:percent="100"/>"#)] {
+        let mut data = package(&body, settings, true);
+        assert!(nosos_core::is_signed(&data));
+        for mode in ["readOnly", "comments", "forms", "trackedChanges", ""] {
+            data = nosos_core::set_restriction(&data, mode).unwrap();
+            let edit = EditSession::open(&data).unwrap();
+            assert_eq!(edit.document().restriction().unwrap_or_default(), mode);
+            assert!(edit.full_text().contains("Contract"));
+            assert!(!edit.document().is_signed());
+        }
+    }
+    let locked = package(
+        &body,
+        Some(r#"<w:documentProtection w:edit="forms" w:enforcement="1" w:hash="abc"/>"#),
+        false,
+    );
+    for mode in ["", "readOnly"] {
+        assert_eq!(
+            nosos_core::set_restriction(&locked, mode),
+            Err("protected settings require Word")
+        );
+    }
+    assert!(nosos_core::set_restriction(&locked, "invalid").is_err());
+}
+
+#[test]
+fn comments_keep_restrictions_and_previous_comments() {
+    let data = package(&body(&run("Contract")), None, false);
+    let mut data = nosos_core::set_restriction(&data, "comments").unwrap();
+    for message in ["أوافق", "A & B < C {}"] {
+        data = nosos_core::add_document_comment(&data, message, "A & B").unwrap();
+        let edit = EditSession::open(&data).unwrap();
+        assert_eq!(edit.document().restriction(), Some("comments"));
+        assert!(edit
+            .document()
+            .comments
+            .iter()
+            .flat_map(|p| &p.runs)
+            .any(|r| r.text == message));
+    }
+    assert_eq!(
+        EditSession::open(&data).unwrap().document().comments.len(),
+        2
+    );
+}

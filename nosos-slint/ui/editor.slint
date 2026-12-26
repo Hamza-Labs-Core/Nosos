@@ -211,6 +211,10 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> inspector-open: false;
     in-out property <bool> more-open;
     in-out property <string> dialog;
+    in property <string> security-status;
+    in property <bool> can-comment;
+    private property <bool> protecting: root.dialog == "protect" || root.dialog == "password-open";
+    changed dialog => { secret.text = ""; }
     in-out property <string> destination;
     // The unsaved work on offer after a crash: its name and how old it is.
     in property <string> recovered;
@@ -472,6 +476,7 @@ export component DocumentEditor inherits Rectangle {
         // The keys belong to the print window while it is open, and to the
         // question about unsaved changes.
         if root.update-installing || PrintState.open || root.dialog == "close" { return; }
+        if root.protecting { secret.focus(); return; }
         if root.dialog == "" { root.typing-in = ""; }
         keys.focus();
         root.blink = true;
@@ -612,7 +617,8 @@ export component DocumentEditor inherits Rectangle {
             root.back = "";
         }
         else if root.dialog == "" { if root.spelling.shown { spell-card.start(); } else { root.focus-editor(); } }
-        else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "open" || root.asks-picture { filename.focus(); }
+        else if root.protecting { secret.focus(); }
+        else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "comment" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
@@ -1134,6 +1140,13 @@ export component DocumentEditor inherits Rectangle {
                     text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
+                if root.width >= 922px: IconButton {
+                    x: root.at(878px,self.width); y: 8px;
+                    enabled: !root.update-installing;
+                    icon: AppIcons.info;
+                    text: root.ar ? "حماية المستند (F9)" : "Protect document (F9)";
+                    clicked => { root.dispatch("protect",""); }
+                }
                 // Save as and Export sit at the end of the ribbon.
                 IconButton {
                     x: root.at(664px,self.width); y: 8px;
@@ -1313,6 +1326,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
+                        else if e.text == Key.F9 { root.dispatch("protect",""); }
                         else if e.text == Key.F8 { root.dispatch("lists",""); }
                         else if (e.text == Key.Tab || e.text == Key.Backtab) && root.state.list != "" && !root.table.shown {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
@@ -1981,7 +1995,7 @@ export component DocumentEditor inherits Rectangle {
         private property <bool> recover: root.dialog == "recover";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         box := Rectangle {
-            width: 520px; height: root.dialog == "link" ? 238px : parent.asks ? 168px + self.where : root.dialog == "save-copy" ? 330px : 252px;
+            width: 520px; height: root.dialog == "protect" ? 332px : root.dialog == "link" ? 238px : parent.asks ? 168px + self.where : root.dialog == "save-copy" ? 330px : 252px;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
             border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
             private property <bool> asks: parent.asks;
@@ -1992,7 +2006,10 @@ export component DocumentEditor inherits Rectangle {
             Text {
                 x: 18px; y: 14px; width: parent.width - 36px; height: 30px; color: root.p.primary;
                 font-weight: 600; font-size: 13.5px; horizontal-alignment: root.ar ? right : left;
-                text: box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
+                text: root.dialog == "protect" ? (root.ar ? "حماية المستند" : "Protect document") :
+                    root.dialog == "password-open" ? (root.ar ? "فتح مستند مشفّر" : "Open encrypted document") :
+                    box.recover ? (root.ar ? "عُثر على عمل لم يُحفظ" : "Unsaved work was found") :
+                    root.dialog == "comment" ? (root.ar ? "تعليق على المستند" : "Document comment") :
                     root.dialog == "author" ? (root.ar ? "اسم المؤلف" : "Author name") :
                     root.dialog == "link" ? (root.ar ? "هل تريد فتح هذا الرابط؟" : "Open this link?") :
                     root.dialog == "open" ? (root.ar ? "فتح مستند" : "Open a document") :
@@ -2005,11 +2022,14 @@ export component DocumentEditor inherits Rectangle {
             Text {
                 x: 18px; y: 46px; width: parent.width - 36px; height: 26px; color: root.p.muted;
                 font-size: 12px; horizontal-alignment: root.ar ? right : left; overflow: elide;
-                text: box.recover ? root.recovered :
+                text: root.dialog == "protect" ? root.security-status :
+                    root.dialog == "password-open" ? (root.ar ? "أدخل كلمة المرور. النسخ التلقائي متوقف." : "Enter password. Automatic recovery is off.") :
+                    box.recover ? root.recovered :
                     root.dialog == "link" ? "" :
                     root.dialog == "open" ? (root.ar ? "اكتب مسار مستند Word أو OpenDocument." : "Type the path of a Word or OpenDocument file.") :
                     root.dialog == "picture-describe" ? (root.ar ? "يقرؤه قارئ الشاشة لمن لا يرى الصورة." : "Screen readers read this to people who can't see the picture.") :
                     root.asks-picture ? (root.ar ? "اكتب مسار صورة PNG أو JPEG أو GIF أو BMP." : "Type the path of a PNG, JPEG, GIF or BMP picture.") :
+                    root.dialog == "comment" ? (root.ar ? "اكتب تعليقًا على الفقرة الأولى." : "Enter a comment for the first paragraph.") :
                     root.dialog == "author" ? (root.ar ? "يظهر مع التغييرات المتعقّبة التي تجريها. اتركه فارغًا ليظهر «Author» كما في Word." : "Shown with the tracked changes you make. Leave it blank to show “Author”, as Word does.") :
                     root.ar ? "اختر مسارًا جديدًا. لن تُستبدل الملفات الموجودة." : "Enter a new file path. Existing files are protected.";
             }
@@ -2033,7 +2053,32 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Rectangle {
-                visible: !box.asks; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
+                visible: root.protecting; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
+                background: root.p.subtle; border-color: secret.has-focus ? Tokens.accent : root.p.inner;
+                border-width: 1px; border-radius: 6px;
+                secret := Field {
+                    x: 8px; width: parent.width - 16px; height: parent.height;
+                    input-type: InputType.password; single-line: true; color: root.p.primary;
+                    horizontal-alignment: root.ar ? right : left;
+                    vertical-alignment: center;
+                    accessible-role: text-input;
+                    accessible-label: root.ar ? "كلمة المرور" : "Password";
+                    accepted => { root.dispatch("password",self.text); self.text = ""; }
+                }
+            }
+            if root.dialog == "protect": Rectangle {
+                x: 18px; y: 116px; width: parent.width - 36px; height: 84px;
+                for mode[i] in ["readOnly","comments","forms","trackedChanges","","remove"]: Action {
+                    p: root.p; kind: "ghost"; width: 158px; height: 34px;
+                    x: (root.ar ? 2 - Math.mod(i,3) : Math.mod(i,3)) * 162px;
+                    y: i < 3 ? 0px : 40px;
+                    label: root.ar ? ["للقراءة فقط","التعليقات فقط","النماذج فقط","تعقّب التغييرات","إلغاء القيود","إزالة كلمة المرور"][i] :
+                        ["Read only","Comments only","Forms only","Tracked changes","Allow editing","Remove password"][i];
+                    clicked => { root.dispatch(mode == "remove" ? "remove-password" : "limit",mode); }
+                }
+            }
+            Rectangle {
+                visible: !box.asks && !root.protecting; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
                 background: root.p.subtle; border-color: filename.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
                 filename := Field {
@@ -2053,21 +2098,27 @@ export component DocumentEditor inherits Rectangle {
                 }
             }
             Text {
-                x: 18px; y: root.dialog == "link" ? 144px : box.asks ? 72px + box.where : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
+                x: 18px; y: root.dialog == "protect" ? 207px : root.dialog == "link" ? 144px : box.asks ? 72px + box.where : 143px; width: parent.width - 36px; height: box.asks ? 40px : root.dialog == "save-copy" ? 130px : 52px;
                 wrap: word-wrap; overflow: elide; horizontal-alignment: root.ar ? right : left;
                 text: root.notice; color: root.p.blue; font-size: 12px;
+            }
+            if root.dialog == "protect" && root.can-comment: Action {
+                x: 18px; y: parent.height - 49px; width: 144px; height: 32px; p: root.p; kind: "ghost";
+                label: root.ar ? "إضافة تعليق" : "Add comment";
+                clicked => { root.dispatch("comment",""); }
             }
             // The buttons of a dialog keep their words.
             confirm := IconLabelButton {
                 primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-                private property <bool> opens: root.dialog == "link" || root.dialog == "open";
+                private property <bool> opens: root.dialog == "password-open" || root.dialog == "link" || root.dialog == "open";
                 private property <bool> inserts: root.dialog == "picture" || root.dialog == "picture-replace";
                 icon: box.recover ? EditIcons.undo : self.inserts ? InsertIcons.image : self.opens ? NososIcons.open : root.dialog == "export" ? AppIcons.export : AppIcons.save;
-                label: box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
+                label: root.dialog == "protect" ? (root.ar ? "تعيين كلمة المرور" : "Set password") : box.recover ? (root.ar ? "استعادة" : "Restore") : self.opens ? (root.ar ? "فتح" : "Open") :
                     self.inserts ? (root.dialog == "picture" ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "استبدال" : "Replace")) :
                     root.dialog == "export" ? (root.ar ? "تصدير" : "Export") :
                     root.dialog == "save-copy" ? (root.ar ? "حفظ نسخة" : "Save a copy") : (root.ar ? "حفظ" : "Save");
                 clicked => {
+                    if root.protecting { root.dispatch("password",secret.text); secret.text = ""; return; }
                     root.dispatch(box.recover ? "restore" : root.dialog == "link" ? "open-link" : "write",root.destination);
                 }
             }

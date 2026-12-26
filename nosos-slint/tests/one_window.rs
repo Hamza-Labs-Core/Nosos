@@ -1051,10 +1051,10 @@ fn keyboard_save_of_an_old_word_file_always_asks_for_a_copy() {
         hold_control(&ui, "o");
         assert_eq!(ui.get_state().protection, "legacy", "{}", ui.get_notice());
         let dest = dir.join(format!("copy-{ext}.docx"));
-        let original = path.clone();
-        files::stand_in_save(move |_| Answer::Files(vec![original.clone()]));
-        send(&ui, "save-as", "");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // Exercise the keyboard save in a freshly opened window, before
+        // testing the separate refusal to overwrite the source.
+        send(&ui, "text", "Edited ");
+        assert!(ui.get_state().dirty, "{}", ui.get_notice());
         let chosen = dest.clone();
         files::stand_in_save(move |ask| {
             assert!(ask.name.ends_with(".docx"));
@@ -1065,7 +1065,27 @@ fn keyboard_save_of_an_old_word_file_always_asks_for_a_copy() {
         ui.invoke_focus_editor();
         hold_control(&ui, "s");
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(EditSession::open(&std::fs::read(&dest).unwrap()).is_ok());
+        assert_eq!(
+            ui.get_state().protection,
+            "",
+            "{ext}: {} ({})",
+            ui.get_notice(),
+            ui.get_dialog()
+        );
+        let saved = std::fs::read(&dest).unwrap();
+        assert!(EditSession::open(&saved)
+            .unwrap()
+            .full_text()
+            .contains("Edited "));
+        let original = path.clone();
+        files::stand_in_save(move |_| Answer::Files(vec![original.clone()]));
+        send(&ui, "save-as", "");
+        assert!(
+            ui.get_notice().contains("keep the original safe"),
+            "{}",
+            ui.get_notice()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
         ui.hide().unwrap();
         std::fs::remove_file(dest).unwrap();
         std::fs::remove_file(path).unwrap();

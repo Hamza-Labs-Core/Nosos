@@ -325,6 +325,26 @@ fn word_from(text: &str, at: usize, back: bool, rtl: bool) -> usize {
 }
 
 impl EditorController {
+    /// Only text inside one content control. At a shared boundary a
+    /// collapsed caret can inherit the neighbouring unprotected run.
+    pub(super) fn in_form_field(&self, range: DocRange, value: &str) -> Result<bool> {
+        let (start, end) = range.ordered();
+        if self.has_cells()
+            || start.block != end.block
+            || start.block != self.cursor.range.focus.block
+            || value.contains(['\r', '\n'])
+        {
+            return Ok(false);
+        }
+        Ok(parts(self.paragraph()?).iter().any(|(span, kind)| {
+            matches!(kind,Part::Text(id) if *id!=0)
+                && span.start <= start.offset
+                && end.offset <= span.end
+                && (!range.is_collapsed() || (span.start < start.offset && start.offset < span.end))
+                && (!value.is_empty() || start.offset > span.start || end.offset < span.end)
+        }))
+    }
+
     /// What Ctrl with Backspace, or with Delete when it is not `back`, takes
     /// beside the caret. It stops at what is not text and at the edges of a
     /// form field. None at the start and the end of the paragraph.

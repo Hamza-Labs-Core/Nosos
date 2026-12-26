@@ -184,7 +184,7 @@ impl EditorController {
     }
     /// Something is not in the file yet.
     pub(super) fn dirty(&self) -> bool {
-        self.body().is_dirty() || self.in_margin() && self.edit.is_dirty()
+        self.security.changed || self.body().is_dirty() || self.in_margin() && self.edit.is_dirty()
     }
     /// The number of pages, and a page as it is now.
     pub(super) fn page_count(&self) -> usize {

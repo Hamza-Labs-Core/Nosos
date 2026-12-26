@@ -857,6 +857,83 @@ fn keyboard_save_as_odt_then_save_in_place() {
 }
 
 #[test]
+fn encrypted_contract_retries_saves_and_removes_password() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = folder("password");
+    let path = dir.join("contract.docx");
+    let password = "عقد 123";
+    let original = msoffice_crypto::encrypt_ooxml(&document("contract"), password).unwrap();
+    fs::write(&path, &original).unwrap();
+    let (ui, editor) = show(EditorController::from_file(&path, &original, false, false).unwrap());
+    assert_eq!(ui.get_dialog(), "password-open");
+    act(&ui, "password", "wrong");
+    assert_eq!(ui.get_dialog(), "password-open");
+    assert!(ui.get_notice().contains("Incorrect password"));
+    assert_eq!(fs::read(&path).unwrap(), original);
+    act(&ui, "password", password);
+    assert_eq!(editor.borrow().session().full_text(), "contract");
+    assert!(ui.get_security_status().contains("Encrypted"));
+    act(&ui, "text", "X");
+    save(&ui);
+    let saved = fs::read(&path).unwrap();
+    assert_eq!(
+        text(&msoffice_crypto::decrypt_ooxml(&saved, password).unwrap()),
+        "Xcontract"
+    );
+    key(&ui, Key::F9);
+    assert_eq!(ui.get_dialog(), "protect");
+    act(&ui, "remove-password", "");
+    assert!(ui.get_state().dirty);
+    save(&ui);
+    assert_eq!(text(&fs::read(&path).unwrap()), "Xcontract");
+    ui.set_ui_rtl(true);
+    act(&ui, "protect", "");
+    act(&ui, "password", "");
+    assert!(ui.get_notice().contains("كلمة مرور"));
+    act(&ui, "password", "جديد");
+    assert!(ui.get_security_status().contains("مشفّر"));
+    save(&ui);
+    assert_eq!(
+        text(&msoffice_crypto::decrypt_ooxml(&fs::read(&path).unwrap(), "جديد").unwrap()),
+        "Xcontract"
+    );
+    ui.hide().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn setting_a_limit_is_a_saveable_change_and_unlock_restores_editing() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = folder("limit");
+    let path = dir.join("contract.docx");
+    fs::write(&path, document("text")).unwrap();
+    let (ui, editor) = open(&path, false);
+    for mode in ["readOnly", "comments", "trackedChanges", "forms", ""] {
+        act(&ui, "protect", "");
+        act(&ui, "limit", mode);
+        assert_eq!(ui.get_can_comment(), mode == "comments");
+        assert!(ui.get_state().dirty);
+        save(&ui);
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(
+            EditSession::open(&saved)
+                .unwrap()
+                .document()
+                .restriction()
+                .unwrap_or_default(),
+            mode
+        );
+        act(&ui, "text", "A");
+        assert_eq!(
+            editor.borrow().session().full_text(),
+            if mode.is_empty() { "Atext" } else { "text" }
+        );
+    }
+    ui.hide().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn keyboard_save_as_rtf_then_save_in_place() {
     i_slint_backend_testing::init_no_event_loop();
     let folder = folder("rtf");

@@ -55,6 +55,7 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod security;
 mod spelling;
 mod styles;
 mod symbols;
@@ -283,6 +284,7 @@ pub struct EditorController {
     signature_removed: bool,
     /// Word's "Restrict editing" is on: the document is read only.
     restricted: bool,
+    security: security::Security,
     offers: Vec<Recovered>,
     timer: Option<slint::Timer>,
     updater: Option<Rc<UpdateHandle>>,
@@ -751,9 +753,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
             "This form field is inside a link, which the file writes around the whole field. Select all of the field to change its link.",
         ),
+        "comment added"=>("أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.","Document comment added. Save and reopen to read it."),
+        "invalid document comment"=>("أدخل تعليقًا قصيرًا.","Enter a short comment."),
+        "wrong password" => ("كلمة المرور غير صحيحة. حاول مجددًا.","Incorrect password. Try again."),
+        "password required" => ("أدخل كلمة مرور من ١ إلى ٢٥٥ وحدة UTF-16.","Enter a password of 1–255 UTF-16 units."),
+        "cannot decrypt" => ("الملف تالف أو تشفيره غير مدعوم.","The file is damaged or uses unsupported encryption."),
+        "cannot encrypt" => ("تعذّر تشفير المستند. لم يُحفظ.","Encryption failed. The document was not saved."),
+        "protected settings require Word" => ("غيّر قيود التحرير المحمية في Word.","Change password-protected or advanced editing restrictions in Word."),
+        "protected Word only" => ("احفظ بصيغة Word للحفاظ على الحماية.","Save as a Word document to retain protection."),
+        "security changed" => ("احفظ لتطبيق الحماية. الاسترداد متوقف مع التشفير وحتى إعادة الفتح بعد تغيير القيود.","Save to apply protection. Recovery is off for encrypted files and until you reopen after changing limits."),
         SIGNED => (
-            "المستند موقّع رقميًا. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
-            "This document is digitally signed. If you edit it, the signature is removed when you save, as Word does.",
+            "المستند موقّع رقميًا. اضغط F9 لعرض الحالة. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
+            "This document is digitally signed. Press F9 for status. If you edit it, the signature is removed when you save, as Word does.",
         ),
         SIGN_FIRST => (
             "المستند موقّع رقميًا، وأي تعديل يزيل التوقيع عند الحفظ. لم يُطبَّق هذا التعديل: كرّره للمتابعة.",
@@ -908,6 +919,7 @@ impl EditorController {
             signature_told: false,
             signature_removed: false,
             restricted: false,
+            security: security::Security::default(),
             settings: crate::settings::settings_folder(),
             offers: vec![],
             timer: None,
@@ -950,7 +962,18 @@ impl EditorController {
     /// extension, or is a passing copy is saved under a new name instead; `copy`
     /// says that it is one, such as a mail attachment.
     pub fn for_file(edit: EditSession, path: PathBuf, bytes: &[u8], copy: bool) -> Result<Self> {
-        let legacy = nosos_core::is_compound_file(bytes);
+        Self::for_source(edit, path, bytes, copy, nosos_core::is_compound_file(bytes))
+    }
+
+    // The stamp always describes the bytes on disk, including for a decrypted
+    // OOXML document whose on-disk container has the same magic as a .doc.
+    fn for_source(
+        edit: EditSession,
+        path: PathBuf,
+        bytes: &[u8],
+        copy: bool,
+        legacy: bool,
+    ) -> Result<Self> {
         if !legacy && has_extension(&path, &["dotx", "dotm"]) && edit.document().origin.is_some() {
             let mut edit = edit;
             edit.mark_unsaved();
@@ -1028,8 +1051,7 @@ impl EditorController {
             return Ok(editor);
         };
         let copy = view.is_some_and(|view| view.copy);
-        let mut editor = EditSession::open(&bytes)
-            .and_then(|edit| Self::for_file(edit, path.to_owned(), &bytes, copy))
+        let mut editor = Self::from_file(path, &bytes, copy, rtl)
             .or_else(|error| Self::refused(rtl, path, error))?;
         if let (Some(view), Some(_)) = (view, &editor.source) {
             editor.go_back(view);
@@ -1137,7 +1159,16 @@ impl EditorController {
 
     fn introduce(&mut self) {
         let doc = self.edit.document();
-        self.restricted = doc.editing_restricted();
+        self.security.signed = doc.is_signed();
+        #[cfg(windows)]
+        if self.security.signed {
+            self.security.valid = doc
+                .origin
+                .as_ref()
+                .and_then(|origin| security::verify(origin.bytes()));
+        }
+        self.security.mode = doc.restriction().unwrap_or_default();
+        self.restricted = !self.security.mode.is_empty();
         self.signature_told = false;
         self.signature_removed = false;
         if self.restricted {
@@ -1234,6 +1265,13 @@ impl EditorController {
 
     /// Copy unsaved work for recovery, or remove a copy that has no use.
     fn keep_copy(&mut self) -> bool {
+        if self.security.password.is_some()
+            || self.security.changed
+            || self.security.override_mode
+            || !self.security.comments.is_empty()
+        {
+            return false;
+        }
         let place = self.place().map(Path::to_owned);
         if self.recovery.is_none() {
             return false;
@@ -1319,6 +1357,13 @@ impl EditorController {
 
     /// Write a copy of the document as it is now. Whether all of it is there.
     fn copy_now(&mut self, left: Duration) -> bool {
+        if self.security.password.is_some()
+            || self.security.changed
+            || self.security.override_mode
+            || !self.security.comments.is_empty()
+        {
+            return false;
+        }
         let place = self.place().map(Path::to_owned);
         let mark = self.mark_of_work();
         let (whole, part) = self.whole();
@@ -1334,6 +1379,11 @@ impl EditorController {
     }
 
     fn offer(&self, ui: &EditorWindow) {
+        if self.security.pending.is_some() {
+            ui.set_dialog("password-open".into());
+            ui.invoke_focus_dialog();
+            return;
+        }
         match self.offers.first() {
             Some(found) => {
                 let name = found.path.as_deref().and_then(Path::file_name).map_or_else(
@@ -1366,6 +1416,7 @@ impl EditorController {
         let (p0, l0) = layout.first_line().ok_or(ERROR)?;
         edit.mark_unsaved();
         let found = self.offers.remove(0);
+        self.security = security::Security::default();
         self.edit = edit;
         self.layout = layout;
         self.found = None;
@@ -2035,6 +2086,7 @@ impl EditorController {
         if self.update_installing.load(Ordering::SeqCst) {
             return Err("update installation in progress");
         }
+        self.security.field_edit = false;
         let prev_rev = self.edit.revision();
         let before = self.cursor;
         let typing = self.typing.clone();
@@ -2048,7 +2100,7 @@ impl EditorController {
             if let Some(reason) = self.view_only {
                 return Err(reason);
             }
-            if self.restricted {
+            if self.restricted && !self.security.field_edit {
                 return Err(RESTRICTED);
             }
             // Another page is shown: never replace a selection out of sight,
@@ -2171,8 +2223,7 @@ impl EditorController {
         }
         let bytes = super::desktop::read(&path).map_err(|_| FILE_UNREADABLE)?;
         ui.set_dialog("".into());
-        let opened = EditSession::open(&bytes)
-            .and_then(|edit| Self::for_file(edit, path.clone(), &bytes, false));
+        let opened = Self::from_file(&path, &bytes, false, ui.get_ui_rtl());
         let next = match opened {
             Ok(next) => next,
             Err(error) => {
@@ -2183,6 +2234,10 @@ impl EditorController {
         // This one goes before a file that still waits.
         self.late.clear();
         self.go_on_with(next);
+        if self.security.pending.is_some() {
+            self.offer(ui);
+            return Ok(());
+        }
         self.offers = self.copy_folder.as_deref().map_or_else(Vec::new, recovered);
         self.only_own_offers();
         self.opened(&path);
@@ -3102,6 +3157,12 @@ impl EditorController {
     }
 
     fn replace_input(&mut self, range: DocRange, value: &str, coalesce: bool) -> Result<()> {
+        if self.security.mode == "forms" {
+            if !self.in_form_field(range, value)? {
+                return Err(RESTRICTED);
+            }
+            self.security.field_edit = true;
+        }
         if self.has_cells() {
             return self.type_over_cells(value, coalesce);
         }
@@ -3487,6 +3548,7 @@ impl EditorController {
             );
             return Err(INSTALL_DIR_SAVE_ERROR);
         }
+        self.security.destination(path)?;
         let source = self.source.clone();
         let source = source.as_deref();
         let kind = match path
@@ -3696,6 +3758,7 @@ impl EditorController {
     /// The document as its file is to be.
     fn written(&mut self, path: &Path) -> Result<Vec<u8>> {
         self.unwritten = None;
+        self.security.destination(path)?;
         let doc = self.edit.document();
         if has_extension(path, &["rtf"]) {
             let result = nosos_core::rtf::write(doc);
@@ -3727,7 +3790,7 @@ impl EditorController {
                     "save as .docx"
                 });
             }
-            let result = write_docx(doc);
+            let result = write_docx(doc).and_then(|bytes| self.security.encode(bytes));
             if doc.odt_origin.is_some() {
                 tracing::info!(
                     success = result.is_ok(),
@@ -3738,13 +3801,26 @@ impl EditorController {
             result
         }
         .inspect_err(|reason| self.unwritten = Some(reason))
+        .and_then(|bytes| {
+            if self.security.signed && !self.signature_told && !self.signature_preserved(&bytes) {
+                self.signature_told = true;
+                return Err(SIGN_FIRST);
+            }
+            Ok(bytes)
+        })
     }
 
     /// A save was refused. When that is because the file cannot take the
     /// changes, offer to save what is on screen as a new file.
     fn offer_copy(&mut self, ui: &EditorWindow, error: &'static str) -> &'static str {
         // An update waits for the answer to its own question.
-        if self.unwritten.is_none() || ui.get_asking_update() {
+        if self.security.password.is_some()
+            || self.security.override_mode
+            || !self.security.mode.is_empty()
+            || !self.security.comments.is_empty()
+            || self.unwritten.is_none()
+            || ui.get_asking_update()
+        {
             return error;
         }
         let Ok(copy) = plain_copy(self.edit.document()) else {
@@ -3893,6 +3969,7 @@ impl EditorController {
 
     /// The document is in its file as it is now.
     fn settled(&mut self) {
+        self.security.changed = false;
         self.edit.mark_saved();
         // What was brought in is in the file too, and no news any more.
         self.brought = false;
@@ -3914,7 +3991,7 @@ impl EditorController {
         let (Some(stamp), true) = (self.stamp, self.place().is_some()) else {
             return self.ask_for_name(ui, "save");
         };
-        if !self.edit.is_dirty() {
+        if !self.dirty() {
             return Ok(());
         }
         let destination = self.place().ok_or("no destination")?.to_owned();
@@ -3972,12 +4049,17 @@ impl EditorController {
         }
     }
 
+    fn signature_preserved(&self, bytes: &[u8]) -> bool {
+        if self.security.password.is_some() {
+            self.security.saved_signed
+        } else {
+            nosos_core::is_signed(bytes)
+        }
+    }
+
     /// Tell, once, that a save took the signature of the document away.
     fn unsigned(&mut self, bytes: &[u8]) {
-        if self.edit.document().is_signed()
-            && !nosos_core::is_signed(bytes)
-            && !self.signature_removed
-        {
+        if self.security.signed && !self.signature_removed && !self.signature_preserved(bytes) {
             self.signature_removed = true;
             self.hint = Some(SIGNATURE_REMOVED);
         }
@@ -4044,7 +4126,14 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
-            "refresh" => {}
+            "refresh" => {
+                if ui.get_dialog().is_empty() {
+                    self.security.pending = None;
+                }
+            }
+            "comment" | "protect" | "password" | "limit" | "remove-password" => {
+                self.protect(ui, cmd, arg)?
+            }
             "language" => self.follow_language(ui.get_ui_rtl())?,
             // In a window of its own: nothing happens to what is open here.
             "new" => {
@@ -4077,7 +4166,7 @@ impl EditorController {
                     ui.set_dialog("".into());
                 }
                 saved?;
-                if self.edit.is_dirty() {
+                if self.dirty() {
                     // It asks for a name now.
                 } else if ui.get_asking_update() {
                     ui.set_dialog("".into());
@@ -4096,6 +4185,9 @@ impl EditorController {
                 self.offer(ui);
             }
             "undo" | "redo" => {
+                if self.restricted {
+                    return Err(RESTRICTED);
+                }
                 let changed = if cmd == "undo" {
                     self.edit.undo()
                 } else {
@@ -4297,6 +4389,7 @@ impl EditorController {
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
             }
+            "write" if ui.get_dialog() == "comment" => self.protect(ui, "comment-save", arg)?,
             "write" if ui.get_dialog() == "author" => {
                 let folder = self.settings.as_deref();
                 let folder = folder.ok_or(crate::settings::AUTHOR_NOT_KEPT)?;
@@ -4315,7 +4408,7 @@ impl EditorController {
                 self.unwritten = None;
                 self.save(path).map_err(|e| self.offer_copy(ui, e))?;
                 ui.set_dialog("".into());
-                if self.closing && !self.edit.is_dirty() {
+                if self.closing && !self.dirty() {
                     ui.hide().map_err(|_| "could not close editor")?;
                 } else {
                     ui.invoke_focus_editor();
@@ -4327,6 +4420,17 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        ui.set_can_comment(
+            self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
+        );
+        ui.set_security_status(
+            self.security
+                .status(
+                    self.security.signed && !self.signature_removed,
+                    ui.get_ui_rtl(),
+                )
+                .into(),
+        );
         self.said = error.map(str::to_owned);
         // Undone back to what is saved: the copy has no use, even if the
         // window closes before the next round of copies.

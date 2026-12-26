@@ -350,8 +350,7 @@ fn open(
 ) -> Result<Opened, Box<dyn std::error::Error>> {
     let file = |path: PathBuf, copy| -> Result<_, Box<dyn std::error::Error>> {
         let bytes = desktop::read(&path)?;
-        Ok(EditSession::open(&bytes)
-            .and_then(|edit| EditorController::for_file(edit, path.clone(), &bytes, copy))
+        Ok(EditorController::from_file(&path, &bytes, copy, rtl)
             .or_else(|error| EditorController::refused(rtl, &path, error))?)
     };
     let mut controller = match start {
@@ -656,7 +655,7 @@ fn recent_files_are_the_ones_opened_and_saved_in_any_window() {
         assert_eq!(ask.folder.as_deref(), Some(folder.as_path()));
         assert_eq!(
             ask.kinds[0].1,
-            ["docx", "docm", "odt", "rtf", "dotx", "dotm"]
+            ["doc", "docx", "docm", "odt", "rtf", "dotx", "dotm"]
         );
         assert!(ask.many && ask.title == "Open a document");
         Answer::Files(vec![answer.clone()])
