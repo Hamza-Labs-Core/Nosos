@@ -88,6 +88,7 @@ fn classes_follow_what_went_wrong() {
         ErrorKind::Limit
     );
     assert_eq!(error_kind("invalid zip"), ErrorKind::Corrupt);
+    assert_eq!(error_kind("invalid RTF"), ErrorKind::Corrupt);
     assert_eq!(error_kind("invalid XML"), ErrorKind::Corrupt);
     assert_eq!(error_kind("DTD disabled"), ErrorKind::Unsupported);
     assert_eq!(error_kind("wrong root"), ErrorKind::Unsupported);

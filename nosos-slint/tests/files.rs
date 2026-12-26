@@ -855,3 +855,50 @@ fn keyboard_save_as_odt_then_save_in_place() {
     ui.hide().unwrap();
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn keyboard_save_as_rtf_then_save_in_place() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("rtf");
+    let word = folder.join("letter.docx");
+    let rtf = folder.join("letter.rtf");
+    fs::write(&word, document("letter")).unwrap();
+    let (ui, _editor) = open(&word, false);
+    act(&ui, "save-as", "");
+    act(&ui, "extension", "rtf");
+    assert!(ui.get_destination().ends_with(".rtf"));
+    act(&ui, "write", rtf.to_str().unwrap());
+    assert!(fs::read(&rtf).unwrap().starts_with(b"{\\rtf1"));
+    ui.hide().unwrap();
+    let (ui, _editor) = open(&rtf, false);
+    key(&ui, "A");
+    save(&ui);
+    assert!(!ui.get_state().dirty);
+    assert_eq!(text(&fs::read(&rtf).unwrap()), "Aletter");
+    assert_eq!(text(&fs::read(&word).unwrap()), "letter");
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn templates_start_without_a_destination_and_ctrl_s_keeps_the_original() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("templates");
+    for ext in ["dotx", "dotm"] {
+        let path = folder.join(format!("form.{ext}"));
+        let doc = nosos_core::parse(&document("form")).unwrap();
+        let bytes = nosos_core::write::write_template(&doc, ext == "dotm").unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let (ui, _editor) = open(&path, false);
+        assert!(!ui.get_state().stored);
+        key(&ui, "A");
+        save(&ui);
+        assert_eq!(ui.get_dialog(), "save");
+        let copy = folder.join(format!("copy-{ext}.docx"));
+        act(&ui, "write", copy.to_str().unwrap());
+        assert_eq!(text(&fs::read(copy).unwrap()), "Aform");
+        assert_eq!(fs::read(path).unwrap(), bytes);
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}

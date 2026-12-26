@@ -81,8 +81,14 @@ enum Protection {
     Copy,
 }
 impl Protection {
-    fn of(path: &Path, copy: bool, odt: bool) -> Option<Self> {
-        let extensions: &[&str] = if odt { &["odt"] } else { &["docx", "docm"] };
+    fn of(path: &Path, copy: bool, odt: bool, rtf: bool) -> Option<Self> {
+        let extensions: &[&str] = if rtf {
+            &["rtf"]
+        } else if odt {
+            &["odt"]
+        } else {
+            &["docx", "docm"]
+        };
         if !has_extension(path, extensions) {
             Some(Self::Format)
         } else if copy || passing(path) {
@@ -944,13 +950,30 @@ impl EditorController {
     /// extension, or is a passing copy is saved under a new name instead; `copy`
     /// says that it is one, such as a mail attachment.
     pub fn for_file(edit: EditSession, path: PathBuf, bytes: &[u8], copy: bool) -> Result<Self> {
+        let legacy = nosos_core::is_compound_file(bytes);
+        if !legacy && has_extension(&path, &["dotx", "dotm"]) && edit.document().origin.is_some() {
+            let mut edit = edit;
+            edit.mark_unsaved();
+            let mut editor = Self::new(edit, None)?;
+            editor.mark = Mark::of(&path);
+            tracing::info!("New document created from Word template");
+            return Ok(editor);
+        }
+        if bytes.starts_with(b"{\\rtf") {
+            tracing::info!("RTF document imported");
+        }
         let mut editor = Self::new(edit, Some(path.clone()))?;
-        editor.protection = if nosos_core::is_compound_file(bytes) {
+        editor.protection = if legacy {
             editor.legacy_source = true;
             tracing::info!("Imported legacy Word document as a copy");
             Some(Protection::Legacy)
         } else {
-            Protection::of(&path, copy, editor.edit.document().odt_origin.is_some())
+            Protection::of(
+                &path,
+                copy,
+                editor.edit.document().odt_origin.is_some(),
+                bytes.starts_with(b"{\\rtf"),
+            )
         };
         editor.stamp = editor.protection.is_none().then(|| FileStamp::of(bytes));
         if editor.protection.is_none() {
@@ -1142,8 +1165,8 @@ impl EditorController {
             (ErrorKind::Limit, false) => format!("“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."),
             (ErrorKind::Corrupt, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."),
             (ErrorKind::Corrupt, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."),
-            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(‎.doc، ‎.docx، ‎.docm) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
-            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm) and OpenDocument (.odt) files. The file hasn't been changed."),
+            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(.doc، .docx، .docm، .dotx، .dotm) والنص المنسق (.rtf) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
+            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm, .dotx, .dotm), Rich Text (.rtf) and OpenDocument (.odt) files. The file hasn't been changed."),
         }
     }
 
@@ -1369,6 +1392,7 @@ impl EditorController {
                 path,
                 found.stamp.is_none(),
                 self.edit.document().odt_origin.is_some(),
+                has_extension(path, &["rtf"]),
             )
         });
         let lost = found.lost.clone();
@@ -2232,7 +2256,9 @@ impl EditorController {
             kinds: vec![
                 (
                     say("المستندات", "Documents"),
-                    ["doc", "docx", "docm", "odt"].map(str::to_owned).to_vec(),
+                    ["doc", "docx", "docm", "odt", "rtf", "dotx", "dotm"]
+                        .map(str::to_owned)
+                        .to_vec(),
                 ),
                 (
                     say("مستند Word 97–2003 ‏(.doc)", "Word 97–2003 document (.doc)"),
@@ -3470,7 +3496,7 @@ impl EditorController {
             .to_ascii_lowercase()
             .as_str()
         {
-            "docx" | "docm" | "odt" => {
+            "docx" | "docm" | "odt" | "rtf" | "dotx" | "dotm" => {
                 let bytes = self.written(path)?;
                 write_bytes_atomic(&bytes, path, source, false)?;
                 self.mark.settle(path, &bytes);
@@ -3480,7 +3506,7 @@ impl EditorController {
             "txt" => ExportFormat::PlainText,
             "md" => ExportFormat::Markdown,
             "html" => ExportFormat::Html,
-            _ => return Err("choose .docx, .odt, .md, .html or .txt"),
+            _ => return Err("choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt"),
         };
         let text = export_text(self.edit.document(), kind)?;
         let (stamp, arabic) = match chosen {
@@ -3536,8 +3562,19 @@ impl EditorController {
                 "odt",
             ),
         ];
-        if extension == "odt" {
-            kinds.reverse()
+        kinds.push((say("نص منسق (.rtf)", "Rich Text Format (.rtf)"), "rtf"));
+        if word == "docx" {
+            kinds.push((say("قالب Word (.dotx)", "Word template (.dotx)"), "dotx"));
+        }
+        kinds.push((
+            say(
+                "قالب Word يدعم وحدات الماكرو (.dotm)",
+                "Word macro-enabled template (.dotm)",
+            ),
+            "dotm",
+        ));
+        if let Some(index) = kinds.iter().position(|(_, ext)| *ext == extension) {
+            kinds.swap(0, index)
         }
         let title = if dialog == "export" {
             kinds.extend([
@@ -3614,7 +3651,7 @@ impl EditorController {
         {
             return Err("refusing to overwrite protected input document");
         }
-        if !has_extension(path, &["docx", "docm", "odt"]) {
+        if !has_extension(path, &["docx", "docm", "odt", "rtf", "dotx", "dotm"]) {
             let seen = saving::seen(path)?;
             return self.write_to(path, Some((seen, ui.get_ui_rtl())));
         }
@@ -3660,7 +3697,22 @@ impl EditorController {
     fn written(&mut self, path: &Path) -> Result<Vec<u8>> {
         self.unwritten = None;
         let doc = self.edit.document();
-        if has_extension(path, &["odt"]) {
+        if has_extension(path, &["rtf"]) {
+            let result = nosos_core::rtf::write(doc);
+            tracing::info!(success = result.is_ok(), "RTF serialization completed");
+            result
+        } else if has_extension(path, &["dotx", "dotm"]) {
+            let macros = has_extension(path, &["dotm"]);
+            if doc.has_macros() && !macros {
+                return Err("save as .docm");
+            }
+            let result = nosos_core::write::write_template(doc, macros);
+            tracing::info!(
+                success = result.is_ok(),
+                "Word template serialization completed"
+            );
+            result
+        } else if has_extension(path, &["odt"]) {
             let result = write_odt(doc);
             tracing::info!(
                 success = result.is_ok(),
@@ -3796,6 +3848,16 @@ impl EditorController {
 
     /// The kind of file this document can be saved as.
     fn extension(&self) -> &'static str {
+        if self.protection == Some(Protection::Legacy) {
+            return "docx";
+        }
+        if let Some(path) = self.place() {
+            for ext in ["rtf", "dotx", "dotm"] {
+                if has_extension(path, &[ext]) {
+                    return ext;
+                }
+            }
+        }
         if self.saved.as_deref().map_or_else(
             || self.edit.document().odt_origin.is_some(),
             |p| has_extension(p, &["odt"]),
@@ -4224,8 +4286,13 @@ impl EditorController {
                 self.note_form(ui);
             }
             "extension" => {
-                if !matches!(arg, "docx" | "docm" | "odt" | "html" | "md" | "txt") {
-                    return Err("choose .docx, .odt, .md, .html or .txt");
+                if !matches!(
+                    arg,
+                    "docx" | "docm" | "odt" | "rtf" | "dotx" | "dotm" | "html" | "md" | "txt"
+                ) {
+                    return Err(
+                        "choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt",
+                    );
                 }
                 let path = PathBuf::from(ui.get_destination().as_str()).with_extension(arg);
                 ui.set_destination(path.to_string_lossy().as_ref().into());
@@ -4240,8 +4307,10 @@ impl EditorController {
             "write" if ui.get_dialog() == "save-copy" => self.save_copy(ui, Path::new(arg))?,
             "write" => {
                 let path = Path::new(arg);
-                if ui.get_dialog() == "save" && !has_extension(path, &["docx", "docm", "odt"]) {
-                    return Err("save as .docx, .docm or .odt");
+                if ui.get_dialog() == "save"
+                    && !has_extension(path, &["docx", "docm", "odt", "rtf", "dotx", "dotm"])
+                {
+                    return Err("save as .docx, .docm, .dotx, .dotm, .rtf or .odt");
                 }
                 self.unwritten = None;
                 self.save(path).map_err(|e| self.offer_copy(ui, e))?;
@@ -4377,10 +4446,12 @@ impl EditorController {
             m if ar && m.contains("lossy docx") => {
                 "يتضمن المستند عناصر لا يمكن حفظها دون فقدانها. اختر تصدير النص."
             }
-            "choose .docx, .odt, .md, .html or .txt" if ar => {
-                "اختر صيغة .docx أو .odt أو .md أو .html أو .txt"
+            "choose .docx, .docm, .dotx, .dotm, .rtf, .odt, .md, .html or .txt" if ar => {
+                "اختر صيغة .docx أو .docm أو .dotx أو .dotm أو .rtf أو .odt أو .md أو .html أو .txt"
             }
-            "save as .docx, .docm or .odt" if ar => "اختر اسم ملف ينتهي بـ .docx أو .docm أو .odt",
+            "save as .docx, .docm, .dotx, .dotm, .rtf or .odt" if ar => {
+                "اختر اسم ملف ينتهي بـ .docx أو .docm أو .dotx أو .dotm أو .rtf أو .odt"
+            }
             "save as .docx" if ar => "اختر اسم ملف ينتهي بـ .docx",
             "inline pictures cannot be replaced as plain text" if ar => {
                 "لا يمكن استبدال الصور المضمّنة بنص عادي."
