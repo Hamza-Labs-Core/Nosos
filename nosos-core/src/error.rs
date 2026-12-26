@@ -104,11 +104,23 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("unsupported directory", ErrorKind::Unsupported),
     ("wrong root", ErrorKind::Unsupported),
     (
+        "an object cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
         "header, footer, note or comment changes cannot be saved into this file yet",
         ErrorKind::Unsupported,
     ),
     (
+        "linked picture cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
         "list definition changes cannot be saved into this file yet",
+        ErrorKind::Unsupported,
+    ),
+    (
+        "tracked changes cannot be saved into this file yet",
         ErrorKind::Unsupported,
     ),
     (
