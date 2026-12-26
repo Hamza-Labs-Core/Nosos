@@ -389,6 +389,7 @@ type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 
 #[derive(Clone, Debug)]
 enum UndoPayload {
+    Design(Box<Document>),
     Blocks {
         start: usize,
         old_blocks: Vec<Block>,
@@ -414,7 +415,10 @@ impl UndoPayload {
     fn markers(&self) -> Option<&[MarkerDelta]> {
         match self {
             UndoPayload::Blocks { markers, .. } => Some(markers),
-            UndoPayload::Paragraphs { .. } | UndoPayload::Pages(_) | UndoPayload::Group(_) => None,
+            UndoPayload::Design(_)
+            | UndoPayload::Paragraphs { .. }
+            | UndoPayload::Pages(_)
+            | UndoPayload::Group(_) => None,
         }
     }
 
@@ -446,6 +450,9 @@ impl UndoPayload {
                 .iter()
                 .map(|(_, p)| approx_para_bytes(p))
                 .fold(std::mem::size_of::<UndoPayload>(), usize::saturating_add)
+                .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Design(doc) => approx_document_bytes(doc)
+                .saturating_add(doc.origin.as_ref().map_or(0, |origin| origin.bytes().len()))
                 .min(MAX_HISTORY_BYTES / 2),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
             UndoPayload::Group(group) => group
@@ -556,6 +563,32 @@ impl EditSession {
             ..Document::default()
         };
         Self::from_document(doc)
+    }
+
+    /// Apply a gallery combination as one undo step. Zero keeps that category.
+    pub fn apply_design(&mut self, style: u8, palette: u8, fonts: u8) -> Result<()> {
+        self.ensure_editable()?;
+        if [style, palette, fonts] == [0; 3] {
+            return Ok(());
+        }
+        if self.doc.odt_origin.is_some() || [style, palette, fonts].into_iter().any(|v| v > 3) {
+            return Err("unsupported document design");
+        }
+        // Reuse the importer for inheritance, conditional table formatting and
+        // colour transforms. Commit only once the complete package reads back.
+        let next = Self::from_document(crate::patch::design::apply(
+            &self.doc, style, palette, fonts,
+        )?);
+        next.ensure_editable()?;
+        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+            return Err("unsupported document design");
+        }
+        self.break_typing_coalesce();
+        self.word_count = next.word_count;
+        self.text_bytes = next.text_bytes;
+        let previous = std::mem::replace(&mut self.doc, next.doc);
+        self.record_change(UndoPayload::Design(Box::new(previous)), true);
+        Ok(())
     }
 
     /// Open an existing `.docx`/`.odt` byte buffer for editing.
@@ -2854,7 +2887,7 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
+        UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Blocks {
             start,
@@ -2893,6 +2926,12 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Design(mut previous) => {
+            std::mem::swap(doc, &mut *previous);
+            *text_bytes = document_text_bytes(doc);
+            *word_count = document_word_count(doc);
+            (UndoPayload::Design(previous), None)
+        }
         UndoPayload::Pages(mut pages) => {
             pages.swap(doc);
             (UndoPayload::Pages(pages), None)

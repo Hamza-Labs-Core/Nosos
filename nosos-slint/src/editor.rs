@@ -586,6 +586,12 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا يصلح هذا اسمًا لخط.",
             "This can't be the name of a font.",
         ),
+        "unsupported document design" => (
+            "تعذر تطبيق التصميم على هذا المستند. استخدم ملف DOCX.",
+            "Could not apply the design to this document. Use a DOCX file.",
+        ),
+        "cannot save design" => ("تعذر حفظ المجموعة.", "Could not save the set."),
+        "no saved design" => ("لا توجد مجموعة محفوظة.", "No saved set is available."),
         nosos_core::NO_STYLE => (
             "هذا النمط ليس في المستند.",
             "This style is not in the document.",
@@ -4078,7 +4084,8 @@ impl EditorController {
             }
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
-            "styles" | "style" | "heading" | "clear-format" => self.style_command(ui, cmd, arg)?,
+            "design-save" | "design-load" | "design-apply" | "styles" | "style" | "heading"
+            | "clear-format" => self.style_command(ui, cmd, arg)?,
             "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,

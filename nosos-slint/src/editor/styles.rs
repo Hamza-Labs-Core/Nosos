@@ -237,15 +237,70 @@ fn sample(name: &str, look: &Format, for_text: bool, arabic: bool) -> Option<Pag
     None
 }
 
+// Store three gallery indices only. Never persist document text or paths.
+fn read_design(path: &std::path::Path) -> Option<[u8; 3]> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut bytes = [0; 3];
+    file.read_exact(&mut bytes).ok()?;
+    (file.metadata().ok()?.len() == 3 && bytes.iter().all(|v| *v <= 3)).then_some(bytes)
+}
+
+fn saved_design() -> Option<[u8; 3]> {
+    read_design(&crate::settings_folder()?.join("document-design"))
+}
+
 impl EditorController {
     pub(super) fn style_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         match cmd {
             "styles" => {
                 self.edit.ensure_editable()?;
+                ui.set_design_saved(saved_design().is_some());
                 ui.set_style_query("".into());
                 self.show_styles(ui)?;
                 ui.set_dialog("styles".into());
                 return Ok(());
+            }
+            "design-load" => {
+                let [style, colors, fonts] = saved_design().ok_or("no saved design")?;
+                ui.set_design_style(style.into());
+                ui.set_design_colors(colors.into());
+                ui.set_design_fonts(fonts.into());
+                return Ok(());
+            }
+            "design-save" | "design-apply" => {
+                let choice = [
+                    ui.get_design_style(),
+                    ui.get_design_colors(),
+                    ui.get_design_fonts(),
+                ];
+                if choice.iter().any(|v| !(0..=3).contains(v)) {
+                    return Err("unsupported document design");
+                }
+                let [style, colors, fonts] = choice.map(|v| v as u8);
+                if cmd == "design-save" {
+                    const ERROR: &str = "cannot save design";
+                    let folder = crate::settings_folder().ok_or(ERROR)?;
+                    std::fs::create_dir_all(&folder).map_err(|_| ERROR)?;
+                    nosos_core::write::write_bytes_atomic(
+                        &[style, colors, fonts],
+                        &folder.join("document-design"),
+                        None,
+                        true,
+                    )
+                    .map_err(|_| ERROR)?;
+                    ui.set_design_saved(true);
+                    tracing::debug!("saved document design");
+                    return Ok(());
+                }
+                // Repackaging removes a signature before the general post-edit check.
+                if !self.signature_told && self.edit.document().is_signed() {
+                    self.signature_told = true;
+                    return Err(SIGN_FIRST);
+                }
+                self.keep_place(|e| e.edit.apply_design(style, colors, fonts))?;
+                self.typing = None;
+                tracing::debug!(style, colors, fonts, "applied document design");
             }
             "style" => self.take_style(arg)?,
             "heading" => {
@@ -459,6 +514,18 @@ fn within(range: DocRange, p: usize) -> DocRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_design_is_bounded_and_validated() {
+        let path = std::env::temp_dir().join(format!("nosos-design-{}", std::process::id()));
+        for bytes in [&[1, 2][..], &[0, 1, 2, 3], &[0, 1, 4]] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read_design(&path), None);
+        }
+        std::fs::write(&path, [0, 3, 1]).unwrap();
+        assert_eq!(read_design(&path), Some([0, 3, 1]));
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn styles_have_the_names_of_the_language() {
