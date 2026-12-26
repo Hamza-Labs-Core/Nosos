@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic OOXML `.docx` serializer and PlainText / Markdown / HTML exporters.
 mod markdown;
+mod odt;
+pub use odt::write_odt;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::store::{FileStamp, CHANGED_MEANWHILE};

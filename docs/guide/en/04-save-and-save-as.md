@@ -6,17 +6,17 @@ Press <kbd>Ctrl+S</kbd>, click **Save** in the title bar, or click **File** and 
 
 - The new file is written in full beside the old one and checked, then it takes the place of the old one. If saving fails, the old file stays as it was.
 - If another program changes the file at the very moment of the save, its version is kept beside the file. A notice gives its name.
-- Only the paragraphs you changed are written. Pictures, headers, footers, notes, comments, tracked changes, styles and everything else in the file stay as they were.
+- For Word files, only changed paragraphs are rewritten. For OpenDocument, Nosos keeps other package files and updates the original XML for compatible text edits. Changing structure or formatting may rebuild the content and lose unsupported fields or objects.
 - Nothing is written when there is nothing to save.
 
-This works for Word files: `.docx` and `.docm`.
+This works for Word (`.docx` and `.docm`) and OpenDocument Text (`.odt`).
 
 ## When Save asks for a new name
 
 <kbd>Ctrl+S</kbd> opens **Save as** instead when:
 
 - the document is new and has no file;
-- the file is an `.odt` file. The lock button in the status bar is named **Not a Word file. Your work is saved to a new file**;
+- the file extension does not match its contents,
 - the file is read-only for you, or it is a temporary copy, such as a mail attachment;
 - the file changed on disk since you opened it. Nosos tells you, so that neither version is lost;
 - the file is open in another program. Close it there and try again, or save under a new name;
@@ -26,7 +26,9 @@ This works for Word files: `.docx` and `.docm`.
 
 1. Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, click **File** and then **Save as…**, or click **Save as** in the **More** row.
 2. Your system's own window opens and suggests a name. For a new document it is `Untitled.docx` in your Documents folder. For an open file it is the same name with `-edited` added, beside the file. For a temporary copy, such as a mail attachment, it is in your Documents folder.
-3. Choose the folder and the name, then click **Save**. If you leave out the ending, Nosos adds `.docx`, or `.docm` when the document holds macros.
+3. Choose **OpenDocument Text** in the file type list or type a name ending in `.odt`. Press <kbd>Enter</kbd> to save. The original format is selected first.
+
+When converting from Word, keep the original if you need macros, floating drawings, custom numbering, or different page layouts and headers across sections. Nosos writes a single page layout and puts pictures in line with the text. Save a copy and check it in LibreOffice before replacing an important document. A conversion that would lose tracked changes is refused.
 
 If there is already a file with that name, the system asks before it is replaced. **Cancel** changes nothing.
 

@@ -539,6 +539,8 @@ pub struct Document {
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,
+    /// Original OpenDocument package, kept separate from the Word patcher.
+    pub odt_origin: Option<Origin>,
 }
 
 /// The bytes of the package a [`Document`] was read from, shared by its copies.

@@ -1,0 +1,1065 @@
+// SPDX-License-Identifier: MPL-2.0
+//! OpenDocument Text serialization.
+use super::*;
+use crate::package::{self, Parts};
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+const MIME: &str = "application/vnd.oasis.opendocument.text";
+const MANIFEST: &str = "META-INF/manifest.xml";
+const XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>"#;
+const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" office:version="1.3""#;
+const LIMIT: &str = "expanded size limit";
+
+fn attr(s: &str) -> String {
+    let mut escaped = String::new();
+    escape_xml_attr(s, &mut escaped);
+    escaped
+}
+
+fn words(text: &str, out: &mut String) {
+    let mut rest = text;
+    while let Some(i) = rest.find([' ', '\t', '\n', '\r', '\u{c}']) {
+        escape_xml_text(&rest[..i], out);
+        rest = &rest[i..];
+        match rest.as_bytes()[0] {
+            b' ' => {
+                let count = rest.bytes().take(256).take_while(|b| *b == b' ').count();
+                write!(out, r#"<text:s text:c="{count}"/>"#).unwrap();
+                rest = &rest[count..];
+                continue;
+            }
+            b'\t' => out.push_str("<text:tab/>"),
+            _ => out.push_str("<text:line-break/>"),
+        }
+        rest = &rest[1..];
+    }
+    escape_xml_text(rest, out);
+}
+
+fn mode(rtl: bool) -> &'static str {
+    if rtl {
+        "rl-tb"
+    } else {
+        "lr-tb"
+    }
+}
+
+fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>) -> String {
+    let mut s = String::from("<style:text-properties");
+    let font = if f.font.is_empty() {
+        &f.western_font
+    } else {
+        &f.font
+    };
+    let cs = if f.cs_font.is_empty() {
+        font
+    } else {
+        &f.cs_font
+    };
+    for (key, value) in [("style:font-name", font), ("style:font-name-complex", cs)] {
+        if !value.is_empty() {
+            fonts.insert(value.clone());
+            write!(s, " {key}=\"{}\"", attr(value)).unwrap()
+        }
+    }
+    for (key, value) in [
+        ("fo:font-size", f.size),
+        ("style:font-size-complex", f.cs_size.or(f.size)),
+    ] {
+        if let Some(size) = value {
+            write!(s, " {key}=\"{size}pt\"").unwrap()
+        }
+    }
+    for (key, on, value) in [
+        ("fo:font-weight", f.bold, "bold"),
+        (
+            "style:font-weight-complex",
+            f.cs_bold.unwrap_or(f.bold),
+            "bold",
+        ),
+        ("fo:font-style", f.italic, "italic"),
+        (
+            "style:font-style-complex",
+            f.cs_italic.unwrap_or(f.italic),
+            "italic",
+        ),
+        ("style:text-underline-style", f.underline, "solid"),
+        (
+            "style:text-line-through-style",
+            f.strike || f.double_strike,
+            "solid",
+        ),
+        ("style:text-line-through-type", f.double_strike, "double"),
+        ("fo:text-transform", f.caps, "uppercase"),
+        ("fo:font-variant", f.small_caps, "small-caps"),
+        (
+            "style:text-position",
+            f.script == Script::Above,
+            "super 58%",
+        ),
+        ("style:text-position", f.script == Script::Below, "sub 58%"),
+        ("style:language-complex", f.rtl, "ar"),
+    ] {
+        if on {
+            write!(s, " {key}=\"{value}\"").unwrap()
+        }
+    }
+    for (key, color) in [
+        ("color", f.color),
+        ("background-color", f.highlight.or(f.shade)),
+    ] {
+        if let Some(c) = color {
+            write!(s, " fo:{key}=\"#{}\"", hex_color(c)).unwrap()
+        }
+    }
+    s.push_str("/>");
+    s
+}
+
+fn paragraph_properties(f: &Format, rtl: bool) -> String {
+    let mut s = format!(
+        r#"<style:paragraph-properties style:writing-mode="{}""#,
+        mode(f.bidi.unwrap_or(rtl))
+    );
+    let align = match &*f.align {
+        "physical-left" => "left",
+        "physical-right" => "right",
+        "left" | "start" => "start",
+        "right" | "end" => "end",
+        "center" => "center",
+        "both" | "justify" => "justify",
+        _ => "",
+    };
+    if !align.is_empty() {
+        write!(s, " fo:text-align=\"{align}\"").unwrap()
+    }
+    for (name, value) in [
+        ("margin-top", f.spacing[0]),
+        ("margin-bottom", f.spacing[1]),
+        ("margin-left", Some(f.indent[0])),
+        ("margin-right", Some(f.indent[1])),
+        ("text-indent", Some(f.indent[2])),
+    ] {
+        if let Some(v) = value.filter(|x| *x != 0.) {
+            write!(s, " fo:{name}=\"{v}pt\"").unwrap()
+        }
+    }
+    for (key, on, value) in [
+        ("keep-with-next", f.keep, "always"),
+        ("keep-together", f.keep_lines, "always"),
+        ("break-before", f.page_break, "page"),
+        ("break-after", f.break_after, "page"),
+    ] {
+        if on {
+            write!(s, " fo:{key}=\"{value}\"").unwrap()
+        }
+    }
+    s.push_str("/>");
+    s
+}
+
+#[derive(Default)]
+struct Writer {
+    styles: String,
+    fonts: std::collections::BTreeSet<Arc<str>>,
+    names: std::collections::HashMap<(&'static str, String), String>,
+    pictures: Parts,
+    comments: usize,
+    tables: usize,
+    page: bool,
+}
+
+impl Writer {
+    fn font_faces(&self) -> String {
+        let mut faces = String::from("<office:font-face-decls>");
+        for name in &self.fonts {
+            let family = attr(name);
+            write!(
+                faces,
+                r#"<style:font-face style:name="{family}" svg:font-family="{family}"/>"#
+            )
+            .unwrap();
+        }
+        faces.push_str("</office:font-face-decls>");
+        faces
+    }
+
+    fn style(&mut self, family: &'static str, props: String) -> String {
+        let key = (family, props);
+        if let Some(name) = self.names.get(&key) {
+            return name.clone();
+        }
+        let name = format!(
+            "Nosos{}{}",
+            if self.page { "Page" } else { "" },
+            self.names.len() + 1
+        );
+        write!(
+            self.styles,
+            r#"<style:style style:name="{name}" style:family="{family}">{}</style:style>"#,
+            key.1
+        )
+        .unwrap();
+        self.names.insert(key, name.clone());
+        name
+    }
+
+    fn image(&mut self, p: &Picture, out: &mut String) -> Result<()> {
+        let data = p
+            .data
+            .as_ref()
+            .ok_or("linked picture cannot be saved into this file yet")?;
+        let ext = crate::drawing::kind(data).map_or("bin", |k| k.0);
+        let path = if self.pictures.get(&*p.source) == Some(data) {
+            p.source.to_string()
+        } else {
+            let mut index = self.pictures.len() + 1;
+            let path = loop {
+                let name = format!("Pictures/Nosos{index}.{ext}");
+                if !self.pictures.contains_key(&name) {
+                    break name;
+                }
+                index += 1;
+            };
+            self.pictures.insert(path.clone(), data.clone());
+            path
+        };
+        write!(out,r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:desc>{}</svg:desc></draw:frame>"#,p.width,p.height,attr(&path),attr(&p.alt)).unwrap();
+        Ok(())
+    }
+
+    fn paragraph(
+        &mut self,
+        doc: &Document,
+        p: &Paragraph,
+        out: &mut String,
+        body: bool,
+    ) -> Result<()> {
+        let f = &p.format;
+        let props = paragraph_properties(f, doc.section.rtl == Some(true));
+        let name = self.style("paragraph", props);
+        let tag = if f.heading > 0 { "h" } else { "p" };
+        write!(out, "<text:{tag} text:style-name=\"{name}\"").unwrap();
+        if f.heading > 0 {
+            write!(out, " text:outline-level=\"{}\"", f.heading.min(10)).unwrap()
+        }
+        out.push('>');
+        for bookmark in f.bookmarks.iter().flat_map(|b| b.iter()) {
+            write!(out, r#"<text:bookmark text:name="{}"/>"#, attr(bookmark)).unwrap();
+        }
+        for (i, r) in p.runs.iter().enumerate() {
+            let rf = &r.format;
+            if rf.generated_marker || rf.field_continuation {
+                continue;
+            }
+            if !body
+                && i == 0
+                && doc.origin.is_some()
+                && (f.note.is_some() || rf.change == Some(Change::Comment))
+                && r.text.starts_with('[')
+                && r.text.ends_with("] ")
+            {
+                continue;
+            }
+            if let Some(pic) = &r.picture {
+                self.image(pic, out)?;
+                continue;
+            }
+            if body {
+                if let Some(id) = rf.note.as_deref() {
+                    let (class, notes, number) = match id.strip_prefix("end:") {
+                        Some(n) => ("endnote", &doc.endnotes, n),
+                        None => ("footnote", &doc.footnotes, id),
+                    };
+                    write!(out,r#"<text:note text:note-class="{class}"><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
+                    for note in notes
+                        .iter()
+                        .filter(|n| n.format.note.as_deref() == Some(id))
+                    {
+                        self.paragraph(doc, note, out, false)?;
+                    }
+                    out.push_str("</text:note-body></text:note>");
+                    continue;
+                }
+                if let Some(comment) = doc
+                    .comments
+                    .get(self.comments)
+                    .filter(|_| rf.object != 0 && r.text.starts_with('['))
+                {
+                    self.comments += 1;
+                    out.push_str("<office:annotation>");
+                    self.paragraph(doc, comment, out, false)?;
+                    out.push_str("</office:annotation>");
+                    continue;
+                }
+            }
+            let link = rf.link.as_deref().filter(|s| is_safe_link(s));
+            if let Some(url) = link {
+                write!(
+                    out,
+                    r#"<text:a xlink:type="simple" xlink:href="{}">"#,
+                    attr(url)
+                )
+                .unwrap()
+            }
+            let props = text_properties(rf, &mut self.fonts);
+            let name = self.style("text", props);
+            write!(out, "<text:span text:style-name=\"{name}\">").unwrap();
+            let field = rf.field.map(|k| match k {
+                crate::PageField::Page => "page-number",
+                crate::PageField::NumPages => "page-count",
+            });
+            if let Some(tag) = field {
+                write!(out, "<text:{tag}>").unwrap()
+            }
+            words(&r.text, out);
+            if let Some(tag) = field {
+                write!(out, "</text:{tag}>").unwrap()
+            }
+            out.push_str("</text:span>");
+            if link.is_some() {
+                out.push_str("</text:a>")
+            }
+            if out.len() + self.styles.len() > MAX_XML_ENTRY_BYTES {
+                return Err(LIMIT);
+            }
+        }
+        write!(out, "</text:{tag}>").unwrap();
+        Ok(())
+    }
+
+    fn paragraphs<'a>(
+        &mut self,
+        doc: &Document,
+        ps: impl IntoIterator<Item = &'a Paragraph>,
+        out: &mut String,
+    ) -> Result<()> {
+        let mut current = None;
+        let mut depth = 0;
+        for p in ps {
+            let f = &p.format;
+            let listed = !f.list.is_empty() && &*f.list != "0";
+            let level = if listed { f.level.min(8) + 1 } else { 0 };
+            let number = p
+                .runs
+                .first()
+                .filter(|r| r.format.generated_marker)
+                .and_then(|r| r.text.trim().trim_end_matches('.').parse::<usize>().ok());
+            let kind = if number.is_some()
+                || doc
+                    .lists
+                    .get(&f.list)
+                    .is_some_and(|l| &*l.levels[f.level.min(8)].format != "bullet")
+            {
+                "NososNumber"
+            } else {
+                "NososBullet"
+            };
+            let key = (&f.list, kind);
+            while depth > level || (depth > 0 && current != Some(key)) {
+                out.push_str("</text:list-item></text:list>");
+                depth -= 1;
+            }
+            if level != 0 && level == depth {
+                out.push_str("</text:list-item><text:list-item>")
+            }
+            while depth < level {
+                write!(
+                    out,
+                    r#"<text:list text:style-name="{kind}"><text:list-item"#
+                )
+                .unwrap();
+                if let Some(n) = number.filter(|n| *n > 1 && depth + 1 == level) {
+                    write!(out, " text:start-value=\"{n}\"").unwrap()
+                }
+                out.push('>');
+                depth += 1;
+            }
+            current = Some(key);
+            self.paragraph(doc, p, out, true)?;
+        }
+        for _ in 0..depth {
+            out.push_str("</text:list-item></text:list>")
+        }
+        Ok(())
+    }
+
+    fn table(&mut self, doc: &Document, rows: &[Vec<Cell>], out: &mut String) -> Result<()> {
+        self.tables += 1;
+        write!(out, r#"<table:table table:name="Table{}">"#, self.tables).unwrap();
+        let columns = rows
+            .iter()
+            .flatten()
+            .map(|c| c.column + c.span.max(1))
+            .max()
+            .unwrap_or(1)
+            .min(64);
+        for col in 0..columns {
+            if let Some(w) = rows
+                .iter()
+                .flatten()
+                .find(|c| c.column == col && c.span <= 1)
+                .and_then(|c| c.width)
+            {
+                let style = self.style(
+                    "table-column",
+                    format!(r#"<style:table-column-properties style:column-width="{w}pt"/>"#),
+                );
+                write!(out, r#"<table:table-column table:style-name="{style}"/>"#).unwrap()
+            } else {
+                out.push_str("<table:table-column/>")
+            }
+        }
+        for row in rows {
+            out.push_str("<table:table-row>");
+            for c in row {
+                let span = c.span.clamp(1, 64);
+                if !c.continuation {
+                    let mut props = String::from("<style:table-cell-properties");
+                    if let Some(fill) = c.fill {
+                        write!(props, " fo:background-color=\"#{}\"", hex_color(fill)).unwrap()
+                    }
+                    if let Some(line) = c.border {
+                        write!(props, " fo:border=\"0.5pt solid #{}\"", hex_color(line)).unwrap()
+                    }
+                    for (side, b) in ["top", "right", "bottom", "left"].into_iter().zip(c.sides) {
+                        if let Some(b) = b {
+                            write!(
+                                props,
+                                " fo:border-{side}=\"{}pt {} #{}\"",
+                                b.width,
+                                if border_kind(&b) == "single" {
+                                    "solid"
+                                } else {
+                                    border_kind(&b)
+                                },
+                                hex_color(b.color)
+                            )
+                            .unwrap()
+                        }
+                    }
+                    props.push_str("/>");
+                    let style = self.style("table-cell", props);
+                    write!(out,r#"<table:table-cell table:style-name="{style}" table:number-columns-spanned="{span}" table:number-rows-spanned="{}">"#,c.rows.max(1)).unwrap();
+                    self.paragraphs(doc, &c.paragraphs, out)?;
+                    out.push_str("</table:table-cell>");
+                }
+                for _ in usize::from(!c.continuation)..span {
+                    out.push_str("<table:covered-table-cell/>")
+                }
+            }
+            out.push_str("</table:table-row>");
+        }
+        out.push_str("</table:table>");
+        Ok(())
+    }
+
+    fn body(&mut self, doc: &Document) -> Result<String> {
+        let mut out = String::new();
+        for chunk in doc
+            .blocks
+            .chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
+        {
+            match &chunk[0] {
+                Block::Paragraph(_) => self.paragraphs(
+                    doc,
+                    chunk.iter().filter_map(|b| match b {
+                        Block::Paragraph(p) => Some(&**p),
+                        _ => None,
+                    }),
+                    &mut out,
+                )?,
+                Block::Table(rows) => self.table(doc, rows, &mut out)?,
+                Block::Break => self.paragraph(
+                    doc,
+                    &Paragraph {
+                        format: Format {
+                            page_break: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    &mut out,
+                    true,
+                )?,
+            }
+            if out.len() + self.styles.len() > MAX_XML_ENTRY_BYTES {
+                return Err(LIMIT);
+            }
+        }
+        Ok(out)
+    }
+
+    fn page_styles(&mut self, doc: &Document) -> Result<String> {
+        self.page = true;
+        let s = &doc.section;
+        let mut master = String::new();
+        for (tag, refs, fallback) in [
+            ("header", &s.headers, &doc.header),
+            ("footer", &s.footers, &doc.footer),
+        ] {
+            let ps = refs[0]
+                .as_ref()
+                .and_then(|k| doc.running.get(k))
+                .unwrap_or(fallback);
+            if !ps.is_empty() {
+                write!(master, "<style:{tag}>").unwrap();
+                for p in ps {
+                    self.paragraph(doc, p, &mut master, false)?
+                }
+                write!(master, "</style:{tag}>").unwrap();
+            }
+        }
+        let [top, right, bottom, left] = s.margins;
+        let mode = mode(s.rtl == Some(true));
+        Ok(format!(
+            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
+            self.font_faces(),
+            self.styles,
+            s.width,
+            s.height
+        ))
+    }
+}
+
+fn list_styles() -> String {
+    let mut s = String::new();
+    for kind in ["NososNumber", "NososBullet"] {
+        write!(s, r#"<text:list-style style:name="{kind}">"#).unwrap();
+        for i in 1..=9 {
+            if kind == "NososNumber" {
+                write!(s,r#"<text:list-level-style-number text:level="{i}" style:num-format="1" style:num-suffix="."/>"#).unwrap()
+            } else {
+                write!(
+                    s,
+                    r#"<text:list-level-style-bullet text:level="{i}" text:bullet-char="•"/>"#
+                )
+                .unwrap()
+            }
+        }
+        s.push_str("</text:list-style>")
+    }
+    s
+}
+
+// Keep the source XML (including extensions, fields and style definitions)
+// when only text changed. Match the reader's paragraph and run boundaries,
+// never search/replace strings elsewhere in the package.
+fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
+    if old.blocks.len() != doc.blocks.len() {
+        return None;
+    }
+    let tree = package::xml(source).ok()?;
+    let mut nodes = tree.descendants().filter(|n| {
+        matches!(n.tag_name().name(), "p" | "h")
+            && !n.ancestors().skip(1).any(|a| {
+                matches!(
+                    a.tag_name().name(),
+                    "annotation" | "note" | "tracked-changes" | "p" | "h"
+                )
+            })
+    });
+    let mut result = String::new();
+    let xml = tree.input_text();
+    // New space and line-break elements must use a bound prefix.
+    tree.root_element().lookup_namespace_uri(Some("text"))?;
+    let mut at = 0;
+    let mut paragraph = |a: &Paragraph, b: &Paragraph| -> Option<()> {
+        let node = nodes.next()?;
+        if a.format.list != b.format.list
+            || a.format.level != b.format.level
+            || a.format.heading != b.format.heading
+            || a.format.bidi != b.format.bidi
+            || paragraph_properties(&a.format, false) != paragraph_properties(&b.format, false)
+            || a.format.bookmarks != b.format.bookmarks
+        {
+            return None;
+        }
+        let normalized = |p: &Paragraph| {
+            // Authorship of untracked typing is editor state, not formatting.
+            let mut runs = p.runs.clone();
+            for r in &mut runs {
+                if r.format.change.is_none() {
+                    r.format.change_author = None
+                }
+            }
+            crate::edit::coalesce_runs(runs)
+        };
+        let before = normalized(a);
+        let after = normalized(b);
+        if before.len() != after.len() {
+            return None;
+        }
+        let mut leaves = node
+            .descendants()
+            .filter(|n| {
+                n.is_text()
+                    || matches!(
+                        n.tag_name().name(),
+                        "s" | "tab" | "line-break" | "note" | "image" | "annotation"
+                    )
+            })
+            .filter(|n| {
+                !n.ancestors().skip(1).take_while(|a| *a != node).any(|a| {
+                    matches!(
+                        a.tag_name().name(),
+                        "note" | "annotation" | "desc" | "title"
+                    )
+                })
+            });
+        for (one, two) in before.iter().zip(&after) {
+            if !crate::edit::formats_match(&one.format, &two.format) || one.picture != two.picture {
+                return None;
+            }
+            if one.format.generated_marker {
+                continue;
+            }
+            let mut len = 0;
+            // Leave unchanged text in its original span, even where the editor
+            // coalesced neighbouring spans into one run.
+            let prefix = one
+                .text
+                .chars()
+                .zip(two.text.chars())
+                .take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.len_utf8())
+                .sum::<usize>();
+            let suffix = one.text[prefix..]
+                .chars()
+                .rev()
+                .zip(two.text[prefix..].chars().rev())
+                .take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.len_utf8())
+                .sum::<usize>();
+            let end = one.text.len() - suffix;
+            let mut inserted = false;
+            while len < one.text.len() {
+                let leaf = leaves.next()?;
+                if one.format.object != 0 {
+                    if one.text != two.text
+                        || !matches!(leaf.tag_name().name(), "note" | "image" | "annotation")
+                    {
+                        return None;
+                    }
+                    break;
+                }
+                let value = match leaf.tag_name().name() {
+                    "s" => " ".repeat(
+                        leaf.attributes()
+                            .find(|a| a.name() == "c")
+                            .and_then(|a| a.value().parse::<usize>().ok())
+                            .unwrap_or(1)
+                            .min(256),
+                    ),
+                    "tab" => "\t".into(),
+                    "line-break" => "\n".into(),
+                    _ => leaf.text()?.to_owned(),
+                };
+                if !one.text.get(len..)?.starts_with(&value) {
+                    return None;
+                }
+                let start = len;
+                len += value.len();
+                if one.text != two.text
+                    && (len > prefix || len == one.text.len())
+                    && (start < end || !inserted)
+                {
+                    let range = leaf.range();
+                    result.push_str(xml.get(at..range.start)?);
+                    if !inserted {
+                        words(two.text.get(start..two.text.len() - suffix)?, &mut result);
+                        inserted = true;
+                    }
+                    if len > end {
+                        words(one.text.get(end..len)?, &mut result)
+                    }
+                    at = range.end;
+                }
+            }
+        }
+        if leaves.next().is_some() {
+            return None;
+        }
+        Some(())
+    };
+    for (a, b) in old.blocks.iter().zip(&doc.blocks) {
+        match (a, b) {
+            (Block::Paragraph(p), Block::Paragraph(q)) => paragraph(p, q)?,
+            (Block::Table(rows), Block::Table(other)) if rows.len() == other.len() => {
+                for (r, s) in rows.iter().zip(other) {
+                    if r.len() != s.len() {
+                        return None;
+                    }
+                    for (x, y) in r.iter().zip(s) {
+                        if x.span != y.span
+                            || x.rows != y.rows
+                            || x.width != y.width
+                            || x.fill != y.fill
+                            || x.border != y.border
+                            || x.sides != y.sides
+                            || x.continuation != y.continuation
+                            || x.paragraphs.len() != y.paragraphs.len()
+                        {
+                            return None;
+                        }
+                        for (p, q) in x.paragraphs.iter().zip(&y.paragraphs) {
+                            paragraph(p, q)?
+                        }
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    if nodes.next().is_some() {
+        return None;
+    }
+    result.push_str(xml.get(at..)?);
+    Some(result)
+}
+
+fn manifest(parts: &Parts) -> Result<String> {
+    let mut s = format!(
+        r#"{XML}<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.3">"#
+    );
+    let mut known = std::collections::HashSet::new();
+    if let Some(data) = parts.get(MANIFEST) {
+        let tree = package::xml(data)?;
+        let root = tree.root_element();
+        // Retain extension namespaces and attributes on existing entries.
+        if let Some(end) = tree.input_text()[root.range()].find('>') {
+            let start = root.range().start;
+            let tag = &tree.input_text()[start..=start + end];
+            if tag.starts_with("<manifest:manifest") && !tag.ends_with("/>") {
+                s = tag.to_owned()
+            }
+        }
+        for n in root.children().filter(|n| n.is_element()) {
+            if let Some(path) = n.attributes().find(|a| a.name() == "full-path") {
+                known.insert(path.value().to_owned());
+            }
+            s.push_str(&tree.input_text()[n.range()]);
+        }
+    }
+    if !known.contains("/") {
+        write!(s,r#"<manifest:file-entry manifest:full-path="/" manifest:version="1.3" manifest:media-type="{MIME}"/>"#).unwrap()
+    }
+    for (name, data) in parts {
+        if known.contains(name)
+            || name == "mimetype"
+            || name.starts_with("META-INF/")
+            || name.ends_with('/')
+        {
+            continue;
+        }
+        let mime = if name.ends_with(".xml") {
+            "text/xml"
+        } else {
+            crate::drawing::kind(data).map_or("application/octet-stream", |k| k.1)
+        };
+        write!(
+            s,
+            r#"<manifest:file-entry manifest:full-path="{}" manifest:media-type="{mime}"/>"#,
+            attr(name)
+        )
+        .unwrap();
+    }
+    s.push_str("</manifest:manifest>");
+    package::xml(s.as_bytes())?;
+    Ok(s)
+}
+
+fn pack(mut parts: Parts) -> Result<Vec<u8>> {
+    parts.remove("mimetype");
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    zip.start_file("mimetype", opts)
+        .map_err(|_| "failed to start zip entry")?;
+    zip.write_all(MIME.as_bytes())
+        .map_err(|_| "failed to write zip entry")?;
+    if parts.len() >= 1024 {
+        return Err("directory limit");
+    }
+    let mut total = 0;
+    for (name, data) in parts {
+        total += data.len();
+        if data.len() > MAX_XML_ENTRY_BYTES || total > 64 * 1024 * 1024 {
+            return Err(LIMIT);
+        }
+        zip.start_file(name, opts)
+            .map_err(|_| "failed to start zip entry")?;
+        zip.write_all(&data)
+            .map_err(|_| "failed to write zip entry")?;
+    }
+    Ok(zip
+        .finish()
+        .map_err(|_| "failed to finish zip archive")?
+        .into_inner())
+}
+
+/// Serialize an editable OpenDocument Text package. The destination is only
+/// replaced by the caller after the complete package passes the reader's limits.
+pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
+    if doc.incomplete() {
+        return Err("refusing to serialize truncated document");
+    }
+    let mut parts = Parts::new();
+    let mut old = None;
+    if let Some(origin) = &doc.odt_origin {
+        parts = package::unpack(origin.bytes())?;
+        old = Some(crate::parse(origin.bytes())?);
+    }
+    let mut writer = Writer::default();
+    writer.pictures.extend(
+        parts
+            .iter()
+            .filter(|(k, _)| k.starts_with("Pictures/"))
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
+    let mut original = Writer {
+        pictures: writer.pictures.clone(),
+        ..Default::default()
+    };
+    let styles = writer.page_styles(doc)?;
+    let same_pages = old
+        .as_ref()
+        .is_some_and(|d| original.page_styles(d).as_ref() == Ok(&styles));
+    if !same_pages || !parts.contains_key("styles.xml") {
+        parts.insert("styles.xml".into(), Arc::from(styles.into_bytes()));
+    }
+    writer.page = false;
+    writer.names.clear();
+    writer.fonts.clear();
+    writer.styles.clear();
+    let patched = old
+        .as_ref()
+        .filter(|_| same_pages)
+        .and_then(|d| patch_text(parts.get("content.xml")?, d, doc));
+    let content = if let Some(xml) = patched {
+        xml
+    } else {
+        if doc.has_revisions
+            || doc.any_paragraph(|p| {
+                p.runs
+                    .iter()
+                    .any(|r| matches!(r.format.change, Some(Change::Insertion | Change::Deletion)))
+            })
+        {
+            return Err("tracked changes cannot be saved into this file yet");
+        }
+        if old.is_some() && (doc.undrawn || doc.any_paragraph(|p| p.format.undrawn)) {
+            return Err("an object cannot be saved into this file yet");
+        }
+        let body = writer.body(doc)?;
+        format!(
+            r#"{XML}<office:document-content {NS}>{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#,
+            writer.font_faces(),
+            writer.styles,
+            list_styles()
+        )
+    };
+    parts.extend(writer.pictures);
+    parts.insert("content.xml".into(), Arc::from(content.into_bytes()));
+    parts.entry("meta.xml".into()).or_insert_with(|| {
+        Arc::from(
+            format!(r#"{XML}<office:document-meta {NS}><office:meta/></office:document-meta>"#)
+                .into_bytes(),
+        )
+    });
+    parts.insert(MANIFEST.into(), Arc::from(manifest(&parts)?.into_bytes()));
+    let bytes = pack(parts)?;
+    if crate::parse(&bytes)?.incomplete() {
+        return Err(LIMIT);
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{DocPos, EditSession};
+
+    fn paragraph(text: &str) -> Paragraph {
+        Paragraph {
+            runs: vec![Run {
+                text: text.into(),
+                format: Format::default(),
+                picture: None,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn text_edit_keeps_unknown_elements_and_original_style_definitions() {
+        let mut parts = Parts::new();
+        let content = format!(
+            r#"{XML}<office:document-content {NS} xmlns:custom="urn:custom"><office:body><office:text><text:p text:style-name="Original">abc<custom:anchor custom:id="42"/>def</text:p></office:text></office:body></office:document-content>"#
+        );
+        let styles = format!(
+            r#"{XML}<office:document-styles {NS}><office:styles><style:style style:name="Original" style:family="paragraph"><style:text-properties fo:font-weight="bold"/></style:style></office:styles></office:document-styles>"#
+        );
+        parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
+        parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
+        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        edit.insert_text(DocPos::new(0, 1), "&", None, false)
+            .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let parts = package::unpack(&saved).unwrap();
+        assert_eq!(&*parts["styles.xml"], styles.as_bytes());
+        assert_eq!(
+            &*parts["content.xml"],
+            content.replace("abc", "a&amp;bc").as_bytes()
+        );
+        assert_eq!(EditSession::open(&saved).unwrap().full_text(), "a&bcdef");
+    }
+
+    #[test]
+    fn formatting_edits_rebuild_the_automatic_styles() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "first", None, false)
+            .unwrap();
+        let mut edit = EditSession::open(&write_odt(edit.document()).unwrap()).unwrap();
+        let look = Format {
+            italic: true,
+            underline: true,
+            cs_font: "Amiri".into(),
+            ..Default::default()
+        };
+        edit.insert_text(DocPos::new(0, 5), "ثان", Some(&look), false)
+            .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let doc = crate::parse(&saved).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.runs[1].text, "ثان");
+        assert!(p.runs[1].format.italic && p.runs[1].format.underline);
+        assert!(!p.runs[0].format.italic);
+        assert_eq!(&*p.runs[1].format.cs_font, "Amiri");
+    }
+
+    #[test]
+    fn arabic_edit_preserves_package_and_stories() {
+        let mut doc = EditSession::new_blank(true).document().clone();
+        let mut p = paragraph("أهلا  & <عالم>\t!");
+        p.format.bidi = Some(true);
+        p.format.heading = 2;
+        let f = &mut p.runs[0].format;
+        f.bold = true;
+        f.cs_font = "Amiri".into();
+        f.cs_size = Some(17.);
+        f.italic = true;
+        f.color = Some([11, 22, 33]);
+        doc.blocks[0] = Block::Paragraph(Box::new(p));
+        doc.blocks.push(Block::Table(vec![vec![Cell {
+            span: 2,
+            rows: 1,
+            fill: Some([10, 20, 30]),
+            paragraphs: vec![paragraph("خلية")],
+            ..Default::default()
+        }]]));
+        doc.header.push(paragraph("رأس"));
+        doc.footer.push(paragraph("ذيل"));
+        let mut parts = package::unpack(&write_odt(&doc).unwrap()).unwrap();
+        parts.insert("Private/data.bin".into(), Arc::from(&b"opaque"[..]));
+        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        edit.insert_text(DocPos::new(0, 0), "مرحبا ", None, false)
+            .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        assert_eq!(&saved[8..10], &[0, 0]);
+        assert_eq!(&saved[28..30], &[0, 0]);
+        assert!(saved[30..].starts_with(format!("mimetype{MIME}").as_bytes()));
+        let parts = package::unpack(&saved).unwrap();
+        assert_eq!(&*parts["Private/data.bin"], b"opaque");
+        let xml = std::str::from_utf8(&parts["content.xml"]).unwrap();
+        assert!(xml.contains(r#"style:writing-mode="rl-tb""#));
+        assert!(xml.contains(r#"style:font-name-complex="Amiri""#));
+        for part in [
+            "content.xml",
+            "styles.xml",
+            "meta.xml",
+            "META-INF/manifest.xml",
+        ] {
+            package::xml(&parts[part]).unwrap();
+        }
+        let d = crate::parse(&saved).unwrap();
+        let Block::Paragraph(p) = &d.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.format.bidi, Some(true));
+        assert_eq!(p.format.heading, 2);
+        assert_eq!(
+            p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            "مرحبا أهلا  & <عالم>\t!"
+        );
+        let f = &p
+            .runs
+            .iter()
+            .find(|r| r.text.contains("أهلا"))
+            .unwrap()
+            .format;
+        assert!(f.bold && f.italic);
+        assert_eq!(&*f.cs_font, "Amiri");
+        assert_eq!(f.cs_size, Some(17.));
+        assert_eq!(f.color, Some([11, 22, 33]));
+        let Block::Table(rows) = &d.blocks[1] else {
+            panic!()
+        };
+        assert_eq!(rows[0][0].span, 2);
+        assert_eq!(rows[0][0].fill, Some([10, 20, 30]));
+        assert_eq!(rows[0][0].paragraphs[0].runs[0].text, "خلية");
+        assert_eq!(d.header[0].runs[0].text, "رأس");
+        assert_eq!(d.footer[0].runs[0].text, "ذيل");
+    }
+
+    #[test]
+    fn list_picture_and_both_note_classes_survive_two_saves() {
+        let mut doc = Document::default();
+        let mut p = paragraph("item");
+        p.format.list = "bullet".into();
+        for (id, body) in [("1", "foot"), ("end:1", "end")] {
+            let mut n = paragraph(body);
+            n.format.note = Some(id.into());
+            p.runs.push(Run {
+                text: "[1]".into(),
+                format: n.format.clone(),
+                picture: None,
+            });
+            if id == "1" {
+                doc.footnotes.push(n)
+            } else {
+                doc.endnotes.push(n)
+            }
+        }
+        let data: Arc<[u8]> = Arc::from(&b"\x89PNG\r\n\x1a\n"[..]);
+        p.runs.push(Run {
+            text: "".into(),
+            format: Format::default(),
+            picture: Some(Picture {
+                data: Some(data.clone()),
+                width: 32.,
+                height: 21.,
+                alt: "A & B".into(),
+                ..Default::default()
+            }),
+        });
+        doc.blocks.push(Block::Paragraph(Box::new(p)));
+        for _ in 0..2 {
+            let bytes = write_odt(&doc).unwrap();
+            let parts = package::unpack(&bytes).unwrap();
+            assert!(parts.keys().any(|s| s.starts_with("Pictures/")));
+            doc = crate::parse(&bytes).unwrap();
+            let Block::Paragraph(p) = &doc.blocks[0] else {
+                panic!()
+            };
+            assert!(p.runs[0].format.generated_marker);
+            assert_eq!(doc.footnotes[0].runs[0].text, "foot");
+            assert_eq!(doc.endnotes[0].runs[0].text, "end");
+            let image = p.runs.last().unwrap().picture.as_ref().unwrap();
+            assert_eq!(image.data.as_ref(), Some(&data));
+            assert_eq!(&*image.alt, "A & B");
+        }
+    }
+}
