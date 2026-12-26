@@ -1,6 +1,6 @@
 # Open a document
 
-Nosos opens Word documents (`.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
+Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
 
 Opening a template makes an untitled document. Press Ctrl+S to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
 
@@ -10,6 +10,12 @@ Opening a template makes an untitled document. Press Ctrl+S to choose a new name
 2. Your system's own window opens, in the folder you opened a file from last. It lists the files Nosos reads. Choose one or several, then click **Open**.
 
 On a Linux desktop that has no such window, Nosos asks for the path instead. Type it and press <kbd>Enter</kbd>, or click **Open**. A path that is wrapped in quotes, as a file manager's copy-as-path command gives, is accepted too.
+
+## Open a Word 97–2003 file
+
+Press <kbd>Ctrl+O</kbd>, choose the `.doc` file and press <kbd>Enter</kbd>. Nosos opens an editable copy. The older Word file notice offers **Save as**. Press <kbd>Ctrl+S</kbd> and choose a new `.docx` or `.odt` file. Your original stays unchanged.
+
+Check the copy before sharing it. Basic text formatting, lists, right-to-left tables, inline PNG and JPEG pictures, notes and the first section’s headers and footers can carry over. Custom styles, list numbering, complex tables and page layout can change. Floating objects and macros are skipped. For an encrypted file or an earlier Word version, save an unencrypted `.docx` copy in Word first.
 
 ## Start a new document
 

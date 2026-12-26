@@ -72,6 +72,15 @@ fn every_error_phrase_has_exactly_one_class() {
 
 #[test]
 fn classes_follow_what_went_wrong() {
+    assert_eq!(
+        error_kind("invalid legacy Word document"),
+        ErrorKind::Corrupt
+    );
+    assert_eq!(error_kind("legacy Word document limit"), ErrorKind::Limit);
+    assert_eq!(
+        error_kind("encrypted legacy Word document"),
+        ErrorKind::Unsupported
+    );
     assert_eq!(error_kind("XML limit"), ErrorKind::Limit);
     assert_eq!(error_kind("expanded size limit"), ErrorKind::Limit);
     assert_eq!(

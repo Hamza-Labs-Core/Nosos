@@ -631,7 +631,7 @@ impl EditorController {
                 let document = || {
                     has_extension(
                         Path::new(arg),
-                        &["docx", "docm", "odt", "rtf", "dotx", "dotm"],
+                        &["doc", "docx", "docm", "odt", "rtf", "dotx", "dotm"],
                     )
                 };
                 let leaves = match cmd {

@@ -4,6 +4,7 @@ mod drawing;
 pub mod edit;
 mod error;
 mod layout;
+mod legacy;
 mod mark;
 pub mod merge;
 #[cfg(not(target_arch = "wasm32"))]
@@ -34,6 +35,11 @@ use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+/// Whether the input has an OLE compound file signature. After a successful
+/// parse this identifies an imported binary Word file, even if renamed.
+pub fn is_compound_file(bytes: &[u8]) -> bool {
+    legacy::matches(bytes)
+}
 /// The smallest and the largest size of text, in points, as in Word.
 pub const SIZES: [f32; 2] = [1., 1638.];
 /// What a file says about checking the spelling of some text.

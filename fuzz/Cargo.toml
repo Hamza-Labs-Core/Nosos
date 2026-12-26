@@ -20,3 +20,10 @@ path="fuzz_targets/attachment.rs"
 test=false
 doc=false
 bench=false
+
+[[bin]]
+name="legacy"
+path="fuzz_targets/legacy.rs"
+test=false
+doc=false
+bench=false

@@ -1027,3 +1027,103 @@ fn save_as_offers_document_formats_in_both_languages() {
         ui.hide().unwrap();
     }
 }
+
+#[path = "../../nosos-core/tests/support/legacy.rs"]
+mod legacy_fixture;
+
+#[test]
+fn keyboard_save_of_an_old_word_file_always_asks_for_a_copy() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = std::env::temp_dir().join(format!("nosos-legacy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bytes = legacy_fixture::sample();
+    for ext in ["doc", "docx", "dotx", "rtf"] {
+        let path = dir.join(format!("original.{ext}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let (ui, _editor) =
+            show(EditorController::new(EditSession::new_blank(false), None).unwrap());
+        files::stand_in(|ask| {
+            assert!(ask.kinds[0].1.iter().any(|ext| ext == "doc"));
+            Answer::Files(PICK.take())
+        });
+        PICK.set(vec![path.clone()]);
+        ui.invoke_focus_editor();
+        hold_control(&ui, "o");
+        assert_eq!(ui.get_state().protection, "legacy", "{}", ui.get_notice());
+        let dest = dir.join(format!("copy-{ext}.docx"));
+        // Exercise the keyboard save in a freshly opened window, before
+        // testing the separate refusal to overwrite the source.
+        send(&ui, "text", "Edited ");
+        assert!(ui.get_state().dirty, "{}", ui.get_notice());
+        let chosen = dest.clone();
+        files::stand_in_save(move |ask| {
+            assert!(ask.name.ends_with(".docx"));
+            assert_eq!(ask.kinds[0].1, ["docx"]);
+            assert_eq!(ask.kinds[1].1, ["odt"]);
+            Answer::Files(vec![chosen.clone()])
+        });
+        ui.invoke_focus_editor();
+        hold_control(&ui, "s");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(
+            ui.get_state().protection,
+            "",
+            "{ext}: {} ({})",
+            ui.get_notice(),
+            ui.get_dialog()
+        );
+        let saved = std::fs::read(&dest).unwrap();
+        assert!(EditSession::open(&saved)
+            .unwrap()
+            .full_text()
+            .contains("Edited "));
+        if ext == "doc" {
+            // The system picker adds a supported suffix to an unknown one.
+            // Type the exact .doc path instead to test the format refusal.
+            files::stand_in_save(|_| Answer::Unavailable);
+            send(&ui, "save-as", "");
+            assert_eq!(ui.get_dialog(), "save");
+            send(&ui, "write", &path.to_string_lossy());
+            assert_eq!(ui.get_dialog(), "save");
+            assert!(ui.get_notice().contains(".docx"), "{}", ui.get_notice());
+            send(&ui, "cancel", "");
+        } else {
+            // These suffixes are writable, so the picker passes the original
+            // path through and the editor must refuse it by file identity.
+            let original = path.clone();
+            files::stand_in_save(move |_| Answer::Files(vec![original.clone()]));
+            send(&ui, "save-as", "");
+            assert!(
+                ui.get_notice().contains("keep the original safe"),
+                "{ext}: expected overwrite refusal, got {:?} for {}",
+                ui.get_notice(),
+                ui.get_state().name
+            );
+        }
+        assert_eq!(
+            ui.get_state().name.as_str(),
+            dest.file_name().unwrap().to_str().unwrap()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        ui.hide().unwrap();
+        std::fs::remove_file(dest).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn encrypted_word_notice_is_localized() {
+    i_slint_backend_testing::init_no_event_loop();
+    let (ui, _editor) = show(
+        EditorController::refused(
+            false,
+            Path::new("old.doc"),
+            "encrypted legacy Word document",
+        )
+        .unwrap(),
+    );
+    assert!(ui.get_notice().contains("encrypted"));
+    ui.set_ui_rtl(true);
+    send(&ui, "refresh", "");
+    assert!(ui.get_notice().contains("مشفّر"));
+}

@@ -2934,6 +2934,9 @@ pub(crate) fn main_part(parts: &Parts) -> Result<Option<String>> {
     Ok(target)
 }
 pub fn parse(bytes: &[u8]) -> Result<Document> {
+    if crate::is_compound_file(bytes) {
+        return crate::legacy::parse(bytes);
+    }
     if bytes.starts_with(b"{\\rtf") {
         return crate::rtf::read(bytes);
     }

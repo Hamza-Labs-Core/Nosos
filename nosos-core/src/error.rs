@@ -24,6 +24,11 @@ pub enum ErrorKind {
 
 /// Every error phrase of the engine with its class.
 pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
+    ("invalid legacy Word document", ErrorKind::Corrupt),
+    ("legacy Word document limit", ErrorKind::Limit),
+    ("unsupported compound document", ErrorKind::Unsupported),
+    ("unsupported legacy Word version", ErrorKind::Unsupported),
+    ("encrypted legacy Word document", ErrorKind::Unsupported),
     ("invalid recipient list", ErrorKind::Corrupt),
     ("mail merge limit", ErrorKind::Limit),
     ("unknown merge field", ErrorKind::Other),

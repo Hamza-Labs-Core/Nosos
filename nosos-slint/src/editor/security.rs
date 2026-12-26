@@ -79,12 +79,16 @@ impl Security {
 
 impl EditorController {
     pub fn from_file(path: &Path, bytes: &[u8], copy: bool, rtl: bool) -> Result<Self> {
-        if msoffice_crypto::is_cfb_office(bytes) {
-            let mut editor = Self::new(EditSession::new_blank(rtl), None)?;
-            editor.security.pending = Some((path.to_owned(), copy));
-            return Ok(editor);
+        // Binary Word and password-protected OOXML share the CFB signature.
+        // Only prompt for a password when there is no WordDocument stream.
+        match EditSession::open(bytes) {
+            Err("unsupported compound document") if msoffice_crypto::is_cfb_office(bytes) => {
+                let mut editor = Self::new(EditSession::new_blank(rtl), None)?;
+                editor.security.pending = Some((path.to_owned(), copy));
+                Ok(editor)
+            }
+            result => Self::for_file(result?, path.to_owned(), bytes, copy),
         }
-        Self::for_file(EditSession::open(bytes)?, path.to_owned(), bytes, copy)
     }
 
     fn mode_for_comment(&self) -> bool {
@@ -147,8 +151,13 @@ impl EditorController {
                     msoffice_crypto::Error::WrongPassword => "wrong password",
                     _ => "cannot decrypt",
                 })?);
-                let mut next =
-                    Self::for_file(EditSession::open(&plain)?, path.clone(), &bytes, copy)?;
+                let mut next = Self::for_source(
+                    EditSession::open(&plain)?,
+                    path.clone(),
+                    &bytes,
+                    copy,
+                    false,
+                )?;
                 next.security.password = Some(password);
                 self.go_on_with(next);
                 self.opened(&path);
