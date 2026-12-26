@@ -3,6 +3,8 @@ use super::*;
 use nosos_core::merge::{letters, marker, Recipients};
 use std::collections::HashSet;
 
+const PDF_FAILED: &str = "could not render merged PDF";
+
 #[derive(Default)]
 pub(super) struct Session {
     list: Option<Recipients>,
@@ -85,6 +87,10 @@ impl EditorController {
                 LINK_REFUSED => msg(
                     "Check the Email column and subject.",
                     "راجع عمود البريد والموضوع.",
+                ),
+                PDF_FAILED | "partial merge" => msg(
+                    "Nosos could not render the complete PDF. Try exporting as DOCX.",
+                    "تعذّر إنشاء ملف PDF كاملاً. جرّب التصدير بصيغة DOCX.",
                 ),
                 "invalid merge template" => msg(
                     "Insert a field and include at least one row.",
@@ -222,7 +228,8 @@ impl EditorController {
                 let bytes = letters(&template, list, &included, arabic)?;
                 let path = base.with_extension(action);
                 if action == "pdf" {
-                    let job = crate::print::to_pdf(nosos_core::parse(&bytes)?, "")?;
+                    let job = crate::print::to_pdf(nosos_core::parse(&bytes)?, "")
+                        .map_err(|_| PDF_FAILED)?;
                     if job.partial {
                         return Err("partial merge");
                     }
