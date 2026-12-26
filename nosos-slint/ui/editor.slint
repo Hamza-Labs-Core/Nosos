@@ -2054,9 +2054,9 @@ export component DocumentEditor inherits Rectangle {
                 visible: root.protecting; x: 18px; y: 74px; width: parent.width - 36px; height: 34px;
                 background: root.p.subtle; border-color: secret.has-focus ? Tokens.accent : root.p.inner;
                 border-width: 1px; border-radius: 6px;
-                secret := TextInput {
+                secret := Field {
                     x: 8px; width: parent.width - 16px; height: parent.height;
-                    input-type: password; single-line: true; color: root.p.primary;
+                    input-type: InputType.password; single-line: true; color: root.p.primary;
                     horizontal-alignment: root.ar ? right : left;
                     vertical-alignment: center;
                     accessible-role: text-input;
