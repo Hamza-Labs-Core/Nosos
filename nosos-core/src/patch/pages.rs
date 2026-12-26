@@ -1202,3 +1202,181 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
     }
     Ok(package)
 }
+
+/// Apply an advisory Word editing limit. Never replace a password verifier.
+pub fn set_restriction(package: &[u8], mode: &str) -> Result<Vec<u8>> {
+    if !matches!(
+        mode,
+        "" | "comments" | "forms" | "readOnly" | "trackedChanges"
+    ) {
+        return Err("unsupported editing restriction");
+    }
+    let parts = unpack(package)?;
+    let path = main_path(&parts)?;
+    let tree = xml(parts.get(&path).ok_or("missing document")?)?;
+    let ns = tree.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let mut changed = BTreeMap::new();
+    let wanted = if mode.is_empty() {
+        String::new()
+    } else {
+        format!(r#"<w:documentProtection xmlns:w="{ns}" w:edit="{mode}" w:enforcement="1"/>"#)
+    };
+    if let Some((part, data)) = settings_part(&parts) {
+        let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+        let tree = xml(data)?;
+        let root = tree.root_element();
+        let mut nodes = root.children().filter(|n| name(*n) == "documentProtection");
+        let text = if let Some(n) = nodes.next() {
+            if nodes.next().is_some()
+                || n.attributes()
+                    .any(|a| !matches!(a.name(), "edit" | "enforcement"))
+            {
+                return Err("protected settings require Word");
+            }
+            splice(raw, vec![(n.range(), wanted)])
+        } else if let Some(n) = root.children().find(|n| {
+            n.is_element()
+                && !BEFORE_EVEN
+                    .iter()
+                    .take_while(|tag| **tag != "documentProtection")
+                    .any(|tag| *tag == name(*n))
+        }) {
+            let at = n.range().start;
+            splice(raw, vec![(at..at, wanted)])
+        } else {
+            append(data, &wanted)?
+        };
+        changed.insert(part.clone(), text.into_bytes());
+    } else {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let data = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(data)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososSettings" || attribute(n, "Type").ends_with("/settings")
+        }) {
+            return Err(UNSAFE);
+        }
+        changed.insert(rel,append(data,&format!(r#"<{{}}Relationship Id="rIdNososSettings" Type="{kinds}/settings" Target="/word/settings.xml"/>"#))?.into_bytes());
+        changed.insert(TYPES.into(),append(parts.get(TYPES).ok_or("missing document")?,r#"<{}Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#)?.into_bytes());
+        changed.insert(
+            "word/settings.xml".into(),
+            format!(r#"<w:settings xmlns:w="{ns}">{wanted}</w:settings>"#).into_bytes(),
+        );
+    }
+    let unsigned = has_signature(package);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let output = repack(package, changed, unsigned)?;
+    if restriction(&output).unwrap_or_default() != mode {
+        return Err(UNSAFE);
+    }
+    Ok(output)
+}
+
+/// Add a document comment at the first body paragraph. Leave existing
+/// comments, references and their identifiers intact.
+pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Result<Vec<u8>> {
+    if message.trim().is_empty() || message.len() > 65536 {
+        return Err("invalid document comment");
+    }
+    let parts = unpack(package)?;
+    let path = main_path(&parts)?;
+    let data = parts.get(&path).ok_or("missing document")?;
+    let tree = xml(data)?;
+    let root = tree.root_element();
+    let ns = root.tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let para = find(find(root, "body").ok_or(UNSAFE)?, "p").ok_or(UNSAFE)?;
+    let mut changed = BTreeMap::new();
+    let rel = part_rels(&path);
+    let blank = no_relationships();
+    let rels = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+    let relationships = xml(rels)?;
+    let existing = relationships
+        .descendants()
+        .find(|n| attribute(*n, "Type").ends_with("/comments"));
+    let part = "word/comments.xml";
+    let empty = format!(r#"<w:comments xmlns:w="{ns}"/>"#);
+    let comments = match (existing, parts.get(part)) {
+        (Some(n), Some(data))
+            if attribute(n, "TargetMode") != "External"
+                && (attribute(n, "Target") == "/word/comments.xml"
+                    || (directory(&path) == "word/"
+                        && attribute(n, "Target") == "comments.xml")) =>
+        {
+            &data[..]
+        }
+        (None, None) => {
+            if relationships
+                .descendants()
+                .any(|n| attribute(n, "Id") == "rIdNososComments")
+            {
+                return Err(UNSAFE);
+            }
+            let relationship = format!(
+                r#"<{{}}Relationship Id="rIdNososComments" Type="{kinds}/comments" Target="/word/comments.xml"/>"#
+            );
+            changed.insert(rel, append(rels, &relationship)?.into_bytes());
+            let content_type = r#"<{}Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>"#;
+            changed.insert(
+                TYPES.into(),
+                append(parts.get(TYPES).ok_or(UNSAFE)?, content_type)?.into_bytes(),
+            );
+            empty.as_bytes()
+        }
+        _ => return Err(UNSAFE),
+    };
+    let old = xml(comments)?;
+    let id = old
+        .descendants()
+        .filter(|n| name(*n) == "comment")
+        .map(|n| attribute(n, "id").parse::<i32>().map_err(|_| UNSAFE))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .max()
+        .unwrap_or(-1)
+        .checked_add(1)
+        .ok_or(UNSAFE)?;
+    let mut who = String::new();
+    escape_xml_attr(author, &mut who);
+    let mut words = String::new();
+    escape_xml_text(message, &mut words);
+    let note = format!(
+        r#"<w:comment xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
+    );
+    changed.insert(
+        part.into(),
+        append(comments, &note.replace("{}", "&#123;&#125;"))?.into_bytes(),
+    );
+    let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+    let own = &raw[para.range()];
+    let reference = format!(r#"<w:r xmlns:w="{ns}"><w:commentReference w:id="{id}"/></w:r>"#);
+    let updated = if let Some(at) = own.rfind("</") {
+        format!("{}{}{}", &own[..at], reference, &own[at..])
+    } else {
+        format!("{}{}{}", start_tag(own), reference, end_tag(own))
+    };
+    changed.insert(
+        path,
+        splice(raw, vec![(para.range(), updated)]).into_bytes(),
+    );
+    let unsigned = has_signature(package);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let result = repack(package, changed, unsigned)?;
+    if crate::parse(&result)?.incomplete() {
+        return Err(UNSAFE);
+    }
+    Ok(result)
+}
