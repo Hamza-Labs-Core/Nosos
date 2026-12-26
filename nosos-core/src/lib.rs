@@ -13,6 +13,7 @@ mod package;
 mod parse;
 mod patch;
 pub mod plain;
+pub mod rtf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 pub mod table;
