@@ -547,7 +547,55 @@ fn ribbon_preserves_quick_commands() {
                 "Table: select the column",
                 "Table: select all of it",
                 "List levels and numbering…",
+                "Mail merge…",
             ]
         );
     }
+}
+
+#[test]
+fn mail_merge_previews_and_exports_only_included_rows() {
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    let dir = std::env::temp_dir().join(format!(
+        "nosos-merge-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("people.csv");
+    std::fs::write(&source, "Name,Email\nAna,a@example.org\nZaid,z@example.org").unwrap();
+    let command = |action: &str| ui.invoke_command("mail-merge".into(), action.into());
+    command("");
+    ui.set_merge_source(source.to_str().unwrap().into());
+    command("load");
+    assert!(ui.get_merge_preview().contains("Ana"));
+    ui.set_merge_field("Name".into());
+    command("insert");
+    command("");
+    assert!(ui.get_merge_preview().ends_with("Ana"));
+    command("toggle");
+    command("next");
+    assert!(ui.get_merge_preview().ends_with("Zaid"));
+    let path = dir.join("letter.docx");
+    ui.set_merge_output(path.to_str().unwrap().into());
+    command("docx");
+    let text = EditSession::open(&std::fs::read(&path).unwrap())
+        .unwrap()
+        .full_text();
+    assert_eq!(text, "Zaid");
+    command("each");
+    assert!(!dir.join("letter-0001.docx").exists());
+    assert!(dir.join("letter-0002.docx").exists());
+    command("pdf");
+    assert!(std::fs::read(dir.join("letter.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF"));
+    command("email");
+    assert_eq!(ui.get_dialog(), "link");
+    assert!(ui.get_destination().starts_with("mailto:z@example.org?"));
+    std::fs::remove_dir_all(dir).unwrap();
 }

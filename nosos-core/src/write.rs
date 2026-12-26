@@ -1139,11 +1139,28 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 /// stays as it was. Any other document gets a package of its own, and one that
 /// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
+    let bytes = serialize(doc)?;
+    let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
+    if doc.blocks.iter().any(|b| match b {
+        crate::Block::Paragraph(p) => marked(p),
+        crate::Block::Table(rows) => rows
+            .iter()
+            .flatten()
+            .any(|cell| cell.paragraphs.iter().any(marked)),
+        _ => false,
+    }) {
+        crate::merge::fields(bytes)
+    } else {
+        Ok(bytes)
+    }
+}
+
+fn serialize(doc: &Document) -> Result<Vec<u8>> {
     if doc.incomplete() {
         return Err("refusing to serialize truncated document");
     }
     if let Some(settled) = crate::patch::pages::without_empty(doc) {
-        return write_docx(&settled);
+        return serialize(&settled);
     }
     if let Some(origin) = &doc.origin {
         return crate::patch::save(doc, origin);
@@ -1180,7 +1197,7 @@ pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
             (s.headers, s.footers) = Default::default();
             (s.header_distance, s.footer_distance) = (36., 36.)
         }
-        return crate::patch::pages::finish(write_docx(&text)?, doc);
+        return crate::patch::pages::finish(serialize(&text)?, doc);
     }
     validate_lossless_docx_support(doc)?;
     let mut hyperlinks: Vec<(String, String)> = Vec::new();

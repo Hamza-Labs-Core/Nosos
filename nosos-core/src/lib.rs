@@ -5,6 +5,7 @@ pub mod edit;
 mod error;
 mod layout;
 mod mark;
+pub mod merge;
 #[cfg(not(target_arch = "wasm32"))]
 mod new_name;
 mod numbering;

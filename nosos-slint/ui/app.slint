@@ -131,6 +131,16 @@ export component EditorWindow inherits Window {
     in property <[LinkRow]> link-places <=> view.link-places;
     in-out property <int> link-place <=> view.link-place;
     in property <bool> link-exists <=> view.link-exists;
+    in-out property <string> merge-source <=> view.merge-source;
+    in-out property <string> merge-filter <=> view.merge-filter;
+    in-out property <string> merge-field <=> view.merge-field;
+    in-out property <string> merge-output <=> view.merge-output;
+    in-out property <string> merge-subject <=> view.merge-subject;
+    in-out property <bool> merge-arabic <=> view.merge-arabic;
+    in-out property <[string]> merge-headers <=> view.merge-headers;
+    in-out property <string> merge-status <=> view.merge-status;
+    in-out property <string> merge-preview <=> view.merge-preview;
+    in-out property <bool> merge-included <=> view.merge-included;
     in-out property <string> symbol-query <=> view.symbol-query;
     in property <[string]> symbol-groups <=> view.symbol-groups;
     in-out property <int> symbol-group <=> view.symbol-group;
