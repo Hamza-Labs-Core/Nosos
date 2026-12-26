@@ -911,6 +911,7 @@ fn setting_a_limit_is_a_saveable_change_and_unlock_restores_editing() {
     for mode in ["readOnly", "comments", "trackedChanges", "forms", ""] {
         act(&ui, "protect", "");
         act(&ui, "limit", mode);
+        assert_eq!(ui.get_can_comment(), mode == "comments");
         assert!(ui.get_state().dirty);
         save(&ui);
         let saved = fs::read(&path).unwrap();

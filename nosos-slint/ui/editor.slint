@@ -211,8 +211,8 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> inspector-open: false;
     in-out property <bool> more-open;
     in-out property <string> dialog;
-    in-out property <string> security-status;
-    in-out property <bool> can-comment;
+    in property <string> security-status;
+    in property <bool> can-comment;
     private property <bool> protecting: root.dialog == "protect" || root.dialog == "password-open";
     changed dialog => { secret.text = ""; }
     in-out property <string> destination;
