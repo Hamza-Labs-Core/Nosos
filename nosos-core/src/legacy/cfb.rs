@@ -39,8 +39,10 @@ impl<'a> Sectors<'a> {
     }
 }
 fn entries(data: &[u8]) -> impl Iterator<Item = usize> + '_ {
-    data.chunks_exact(4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    data.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b) as usize)
 }
 pub(super) struct Compound<'a> {
     disk: Sectors<'a>,
@@ -133,8 +135,10 @@ impl<'a> Compound<'a> {
             }
             let name = String::from_utf16_lossy(
                 &entry[..len - 2]
-                    .chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|p| u16::from_le_bytes(*p))
                     .collect::<Vec<_>>(),
             )
             .to_ascii_lowercase();

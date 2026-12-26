@@ -8,7 +8,7 @@ fuzz_target!(|bytes: &[u8]| {
     // Mutate a valid container to reach the FIB, pieces, FKPs and miniFAT
     // even when the fuzzer has no .doc corpus.
     let mut doc = fixture::sample();
-    for change in bytes.chunks_exact(3).take(1024) {
+    for change in bytes.as_chunks::<3>().0.iter().take(1024) {
         let index = u16::from_le_bytes([change[0], change[1]]) as usize % doc.len();
         doc[index] ^= change[2];
     }
