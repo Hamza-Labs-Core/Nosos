@@ -48,15 +48,22 @@ What you changed in an open box, such as **Page setup**, or typed in a field wit
 
 While a document has unsaved changes, Nosos keeps a copy of it in its own folder, every 10 seconds. The next time Nosos opens that document, or starts with no document, a box says **Unsaved work was found**, with the name of the file, its folder and how long ago the copy was made.
 
-Nosos also makes the copy at once when the computer shuts down or restarts, or when you sign out. Shutting down does not wait for a question. On a Mac, **Quit** from the Dock asks about unsaved changes, as **Close** does.
-
-On Linux this depends on the desktop. Some close apps at sign-out without telling them first. Then the changes of the last 10 seconds can be missing.
-
 - **Restore** brings the work back. It is not saved until you save it.
 - **Delete the copy** throws the work away.
 - **Later** closes the box. The work is offered again next time.
 
 Saving or discarding removes the copy.
+
+## When the computer shuts down
+
+When the computer shuts down or restarts, or when you sign out, Nosos asks about unsaved changes as **Close** does, on Windows and on a Mac. An installer that closes open apps on Windows waits for the same question. Without unsaved changes nothing is asked.
+
+- On Windows, the shutdown screen says that Nosos has unsaved changes. Choose Cancel there to get to the question.
+- A Mac stops the shutdown. Answer the question, then shut down again.
+
+**Quit** from the Dock asks too.
+
+Nosos also makes its copy at once, in case you shut down anyway. On Linux there is only the copy, without a question, and it depends on the desktop. Some close apps at sign-out without telling them first. Then the changes of the last 10 seconds can be missing.
 
 ## If a save was cut short
 

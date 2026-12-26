@@ -6,12 +6,16 @@ use i_slint_core::{
     items::{AccessibleRole, ItemRc},
     window::WindowInner,
 };
+use maktab_kit::{
+    files::{self, Answer},
+    session::Unsaved,
+};
 use nosos_core::{
     edit::{DocPos, EditSession},
     write::write_docx,
     Block,
 };
-use nosos_slint::{EditorController, EditorWindow};
+use nosos_slint::{Desktop, EditorController, EditorWindow, PrintState};
 use slint::{
     platform::{Key, PointerEventButton, WindowEvent},
     ComponentHandle, LogicalPosition, LogicalSize, SharedString,
@@ -517,6 +521,195 @@ fn a_dialog_that_cannot_be_used_keeps_the_window_and_says_why() {
     assert!(!ui.window().is_visible());
     drop(editor);
     fs::remove_dir_all(folder).unwrap();
+}
+
+/// Click the field with this name.
+fn click_field(ui: &EditorWindow, label: &str) {
+    let field = accessible(ui, label, AccessibleRole::TextInput)
+        .unwrap_or_else(|| panic!("no field {label:?}"));
+    let middle = field.map_to_window(field.geometry().center());
+    click(ui, LogicalPosition::new(middle.x, middle.y));
+}
+
+#[test]
+fn a_typed_color_is_asked_about() {
+    let folder = folder("color");
+    for types in [false, true] {
+        let (ui, editor) = clean(&folder.join("color.docx"));
+        ui.invoke_dispatch("all".into(), "".into());
+        ui.invoke_dispatch("colors".into(), "".into());
+        wait(1);
+        assert_eq!(ui.get_dialog(), "colors");
+        click_field(&ui, "Color code, such as #2F5496");
+        if types {
+            press(&ui, Key::End);
+            for _ in 0..7 {
+                press(&ui, Key::Backspace);
+            }
+            for digit in "c00000".chars() {
+                press(&ui, digit);
+            }
+            assert_eq!(ui.get_unsent(), "ink");
+        }
+        ask_to_close(&ui);
+        assert_eq!(ui.get_unsaved_open(), types);
+        assert_eq!(ui.window().is_visible(), types);
+        let colors: Vec<_> = first(&editor).runs.iter().map(|r| r.format.color).collect();
+        let red = colors.iter().all(|color| *color == Some([0xc0, 0, 0]));
+        assert_eq!(red, types, "{colors:?}");
+        if types {
+            assert!(question_says(&ui, APPLIED));
+        }
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The description of a picture, typed or still with the input method.
+#[test]
+fn a_description_is_asked_about_also_when_it_is_composed() {
+    use i_slint_core::input::{InternalKeyEvent, KeyEventType};
+    let folder = folder("describe");
+    let image = folder.join("blue.png");
+    image::RgbImage::from_pixel(80, 40, image::Rgb([40, 120, 200]))
+        .save(&image)
+        .unwrap();
+    for (composes, words) in [(false, "sky"), (true, "空")] {
+        let (ui, editor) = changed(&folder.join("picture.docx"));
+        ui.invoke_dispatch("drop".into(), image.to_string_lossy().as_ref().into());
+        ui.invoke_dispatch("save".into(), "".into());
+        wait(1);
+        assert!(!ui.get_state().dirty && ui.get_picture().shown);
+        ui.invoke_dispatch("picture-describe".into(), "".into());
+        wait(1);
+        assert_eq!(ui.get_dialog(), "picture-describe");
+        // What a new picture is called by itself goes.
+        for _ in 0..ui.get_destination().chars().count() {
+            press(&ui, Key::End);
+            press(&ui, Key::Backspace);
+        }
+        if composes {
+            let event = InternalKeyEvent {
+                event_type: KeyEventType::UpdateComposition,
+                preedit_text: words.into(),
+                ..Default::default()
+            };
+            ui.window().dispatch_event(WindowEvent::internal(event));
+            assert_eq!(ui.get_destination(), "", "it is not in the field yet");
+        } else {
+            for letter in words.chars() {
+                press(&ui, letter);
+            }
+        }
+        close(&ui);
+        assert!(question_says(&ui, APPLIED));
+        let document = editor.borrow().session().document().clone();
+        let pictures = document.blocks.iter().filter_map(|block| match block {
+            Block::Paragraph(p) => p.runs.iter().find_map(|r| r.picture.clone()),
+            _ => None,
+        });
+        let said: Vec<String> = pictures.map(|picture| picture.alt.to_string()).collect();
+        assert_eq!(said, [words]);
+        ui.hide().unwrap();
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// What the end of the session hears: whether something is unsaved, and whether the window
+/// is on its way to close. The copy comes first, as there.
+fn heard(ui: &EditorWindow, editor: &Editor) -> (Unsaved, bool) {
+    EditorController::keep_now(editor, ui, Duration::from_secs(3));
+    (
+        EditorController::unsaved(editor, ui),
+        EditorController::is_closing(editor, ui),
+    )
+}
+
+/// tests/session_end of the app has the messages of the system for some of these.
+#[test]
+fn the_end_of_the_session_hears_what_is_unsaved() {
+    const CHANGES: Unsaved = Unsaved::of(true, false);
+    const RUNS: Unsaved = Unsaved::of(false, true);
+    let folder = folder("heard");
+    let (ui, editor) = clean(&folder.join("plan.docx"));
+    assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false));
+    // A box that is only looked at has nothing, and one with a value that can
+    // not be used has something.
+    ui.invoke_dispatch("page-setup".into(), "".into());
+    assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false));
+    let mut form = ui.get_page_form();
+    form.top = "wide".into();
+    ui.set_page_form(form);
+    assert_eq!(heard(&ui, &editor), (CHANGES, false));
+    assert!(!ui.get_state().dirty && ui.get_dialog() == "page-setup");
+    ui.invoke_dispatch("cancel".into(), "".into());
+    assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false));
+    // A job on its way to the printer.
+    ui.global::<PrintState>().set_open(true);
+    ui.global::<PrintState>().set_printing(true);
+    assert_eq!(heard(&ui, &editor), (RUNS, true));
+    ui.global::<PrintState>().set_printing(false);
+    ui.global::<PrintState>().set_open(false);
+    // Changes, and then the question about them.
+    ui.invoke_focus_editor();
+    press(&ui, "B");
+    assert_eq!(heard(&ui, &editor), (CHANGES, false));
+    close(&ui);
+    assert_eq!(heard(&ui, &editor), (CHANGES, true));
+    press(&ui, Key::Escape);
+    assert_eq!(heard(&ui, &editor), (CHANGES, false));
+    // While a command runs, nobody can tell.
+    let command = editor.borrow_mut();
+    assert_eq!(heard(&ui, &editor), (CHANGES, false));
+    drop(command);
+    // What the copy brought into the document is news in the question after it.
+    ui.invoke_dispatch("page-setup".into(), "".into());
+    let mut form = ui.get_page_form();
+    form.top = "3".into();
+    ui.set_page_form(form);
+    assert_eq!(heard(&ui, &editor), (CHANGES, false));
+    close(&ui);
+    assert!(question_says(&ui, APPLIED));
+    press(&ui, Key::Escape);
+    close(&ui);
+    assert!(!question_says(&ui, APPLIED));
+    press(&ui, Key::Escape);
+    // The question is over once the window agreed to an update.
+    ui.set_update_installing(true);
+    assert_eq!(heard(&ui, &editor), (Unsaved::NOTHING, false));
+    ui.set_update_installing(false);
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The system's window asks where to save, for the answer Save or by itself.
+#[test]
+fn the_end_of_the_session_hears_of_an_open_save_as() {
+    let desktop = Desktop {
+        pick: true,
+        ..Desktop::default()
+    };
+    let (ui, editor) = show(
+        EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .with_desktop(desktop),
+    );
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (weak, held, list) = (ui.as_weak(), editor.clone(), seen.clone());
+    files::stand_in_save(move |_| {
+        list.borrow_mut().push(heard(&weak.unwrap(), &held));
+        Answer::Cancelled
+    });
+    ui.invoke_dispatch("save-as".into(), "".into());
+    close(&ui);
+    wait(600);
+    click(&ui, answer(&ui, "Save"));
+    let both = Unsaved::of(true, true);
+    assert_eq!(*seen.borrow(), [(both, false), (both, true)]);
+    // Cancelled, the window stays, with its changes.
+    assert!(ui.window().is_visible());
+    assert_eq!(heard(&ui, &editor), (Unsaved::of(true, false), false));
+    ui.hide().unwrap();
 }
 
 /// A field that waits for Enter.

@@ -38,8 +38,19 @@ impl EditorController {
     /// used: the dialog stays, and says why. What is as it was does nothing.
     /// The question then says that such values are in it.
     pub(crate) fn settle(editor: &RefCell<Self>, ui: &EditorWindow) -> bool {
+        let settled = Self::bring_in(editor, ui);
+        if let Ok(mut editor) = editor.try_borrow_mut() {
+            editor.refused = !settled;
+        }
+        settled
+    }
+
+    fn bring_in(editor: &RefCell<Self>, ui: &EditorWindow) -> bool {
         if !ui.get_unsaved_open() {
-            ui.set_brought_in(false);
+            let brought = editor
+                .try_borrow_mut()
+                .is_ok_and(|mut editor| std::mem::take(&mut editor.brought));
+            ui.set_brought_in(brought);
         }
         crate::composing::finish(ui.window());
         let run = |command: &str, value: SharedString| {
