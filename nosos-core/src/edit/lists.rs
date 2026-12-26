@@ -505,6 +505,15 @@ mod tests {
 
     #[test]
     fn gallery_survives_two_saves_in_rtl_text() {
+        // DOCX stores paragraph direction in w:bidi. The w:rtl flag
+        // controls individual runs and can differ within a paragraph.
+        let assert_rtl = |s: &EditSession| {
+            let items = paragraphs(s.document());
+            assert_eq!(items.len(), 3);
+            for item in items {
+                assert_eq!(item.format.bidi, Some(true));
+            }
+        };
         for (kind, label) in [
             ("decimal", "3."),
             ("lowerLetter", "(c)"),
@@ -520,10 +529,11 @@ mod tests {
                 .unwrap();
             s.edit_list(0, 2, ListEdit::Style(kind)).unwrap();
             let mut s = reopen(&s);
-            assert!(paragraphs(s.document())[2].format.rtl);
+            assert_rtl(&s);
             assert!(s.paragraph_text(2).unwrap().starts_with(label), "{kind}");
             s.edit_list(1, 1, ListEdit::Bullet("&")).unwrap();
             let s = reopen(&s);
+            assert_rtl(&s);
             assert!(s.paragraph_text(1).unwrap().starts_with('&'));
             assert!(s.paragraph_text(0).unwrap().ends_with('ا'));
         }
