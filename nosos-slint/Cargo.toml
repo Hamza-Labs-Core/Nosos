@@ -29,10 +29,15 @@ unicode-casefold="0.2"
 tl = "0.7.8"
 base64 = "0.22"
 html-escape = "0.2"
+msoffice-crypto = { version = "0.1.1", features = ["crypto-ops"] }
+zeroize = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Reads and sets the mark of a downloaded file. The update has it already.
 xattr="1"
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.62.2", features = ["Win32_Storage_Packaging_Opc", "Win32_Security_Cryptography", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [build-dependencies]
 slint-build="=1.19.1"

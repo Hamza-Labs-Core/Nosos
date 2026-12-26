@@ -28,6 +28,9 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("mail merge limit", ErrorKind::Limit),
     ("unknown merge field", ErrorKind::Other),
     ("invalid merge template", ErrorKind::Other),
+    ("unsupported editing restriction", ErrorKind::Unsupported),
+    ("protected settings require Word", ErrorKind::Unsupported),
+    ("invalid document comment", ErrorKind::Other),
     // Limit
     ("XML limit", ErrorKind::Limit),
     ("cell text exceeds 128 KiB layout limit", ErrorKind::Limit),

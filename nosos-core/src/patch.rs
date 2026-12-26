@@ -3294,27 +3294,32 @@ const SIGNATURES: &str = "_xmlsignatures/";
 /// Word's "Restrict editing" is on: the document may be read, or only filled
 /// in, commented or changed with tracking, which this editor cannot do.
 pub(crate) fn editing_restricted(bytes: &[u8]) -> bool {
-    let Ok(parts) = unpack(bytes) else {
-        return false;
-    };
-    let Some(data) = settings(&parts) else {
-        return false;
-    };
-    let Ok(settings) = xml(data) else {
-        return false;
-    };
-    settings
-        .descendants()
-        .filter(|n| name(*n) == "documentProtection")
-        .any(|n| {
-            let on = |v: &str| matches!(v, "1" | "true" | "on");
-            on(attribute(n, "enforcement")) && !matches!(attribute(n, "edit"), "" | "none")
-        })
+    restriction(bytes).is_some()
+}
+
+pub(crate) fn restriction(bytes: &[u8]) -> Option<&'static str> {
+    let parts = unpack(bytes).ok()?;
+    let tree = xml(settings(&parts)?).ok()?;
+    let n = tree.descendants().find(|n| {
+        name(*n) == "documentProtection"
+            && matches!(attribute(*n, "enforcement"), "1" | "true" | "on")
+            && !matches!(attribute(*n, "edit"), "" | "none")
+    })?;
+    Some(match attribute(n, "edit") {
+        "comments" => "comments",
+        "forms" => "forms",
+        "trackedChanges" => "trackedChanges",
+        _ => "readOnly",
+    })
 }
 
 /// The settings part of the package (resolved via the main document's
 /// relationships when present, falling back to `word/settings.xml`).
 fn settings(parts: &Parts) -> Option<&[u8]> {
+    settings_part(parts).map(|(_, data)| data.as_ref())
+}
+
+fn settings_part(parts: &Parts) -> Option<(&String, &Arc<[u8]>)> {
     let resolved = (|| {
         let doc = main_part(parts).ok()??;
         let rels_data = parts.get(&part_rels(&doc))?;
@@ -3345,14 +3350,13 @@ fn settings(parts: &Parts) -> Option<&[u8]> {
         Some(norm.join("/"))
     })();
     if let Some(path) = resolved {
-        if let Some((_, data)) = parts.iter().find(|(n, _)| n.eq_ignore_ascii_case(&path)) {
-            return Some(&data[..]);
+        if let Some(found) = parts.iter().find(|(n, _)| n.eq_ignore_ascii_case(&path)) {
+            return Some(found);
         }
     }
     parts
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("word/settings.xml"))
-        .map(|(_, data)| &data[..])
 }
 
 /// Whether the settings of the package turn on the setting `tag`.
