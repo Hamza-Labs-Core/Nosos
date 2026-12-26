@@ -163,6 +163,8 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("invalid selection", ErrorKind::Other),
     ("no fonts registered", ErrorKind::Other),
     ("no previous block to merge with", ErrorKind::Other),
+    ("paste as text here", ErrorKind::Other),
+    ("paste outside table", ErrorKind::Other),
     ("position is not inside a paragraph", ErrorKind::Other),
     ("previous block is not a paragraph", ErrorKind::Other),
     ("refusing to export truncated document", ErrorKind::Other),

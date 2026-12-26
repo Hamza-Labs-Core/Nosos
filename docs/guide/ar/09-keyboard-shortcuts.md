@@ -23,6 +23,7 @@
 | <kbd>Ctrl+X</kbd> | قص |
 | <kbd>Ctrl+C</kbd> | نسخ |
 | <kbd>Ctrl+V</kbd> | لصق |
+| <kbd>Ctrl+Shift+V</kbd> | لصق كنص فقط |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd>، <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Esc</kbd> | إغلاق مربع أو الترويسة، أو إلغاء نص لم تكتمل كتابته في لوحة الإدخال |

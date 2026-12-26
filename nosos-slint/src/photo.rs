@@ -86,7 +86,7 @@ fn failed(error: image::ImageError) -> &'static str {
     }
 }
 
-fn prepare(bytes: Vec<u8>) -> Result<Photo> {
+pub(crate) fn prepare(bytes: Vec<u8>) -> Result<Photo> {
     use image::metadata::Orientation;
     let reader = ImageReader::new(Cursor::new(&bytes))
         .with_guessed_format()
