@@ -280,6 +280,10 @@ export component DocumentEditor inherits Rectangle {
     in property <string> font-current;
     in property <string> font-size;
     in property <string> font-missing;
+    in-out property <int> design-style <=> style-panel.design-style;
+    in-out property <int> design-colors <=> style-panel.design-colors;
+    in-out property <int> design-fonts <=> style-panel.design-fonts;
+    in property <bool> design-saved;
     // The styles of the document.
     in-out property <string> style-query <=> style-panel.query;
     in property <[StyleRow]> style-rows;
@@ -594,6 +598,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
         if name == "font-size" && root.dialog == "fonts" { return; }
+        if root.dialog == "styles" && (name == "design-load" || name == "design-save" || name == "design-apply") { return; }
         if (root.dialog != "page-setup" && root.dialog != "paragraph") || name == root.dialog { root.focus-dialog(); }
     }
     // The keyboard goes to the field of the dialog that is open, or to the page.
@@ -2148,6 +2153,8 @@ export component DocumentEditor inherits Rectangle {
         }
         style-panel := StylePanel {
             styles: root.style-rows;
+            saved: root.design-saved;
+            design(action) => { root.dispatch(action,""); }
             visible: root.dialog == "styles";
             x: root.at(max(4px, min(86px, root.width - self.width - 4px)), self.width);
             y: max(0px, min(update-banner.height + (root.more-open ? 86px : 42px), parent.height - self.height - 4px));
