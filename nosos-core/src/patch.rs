@@ -709,7 +709,11 @@ fn outline(doc: &Document, holders: bool, known: &HashSet<Arc<str>>) -> String {
         let mut last = None;
         for r in p.runs.iter().filter(|r| !r.format.generated_marker) {
             let mut text = String::new();
-            clean_text(&r.text, &mut text);
+            if let Some(id) = &r.format.note {
+                text.push_str(&format!("[{id}]"));
+            } else {
+                clean_text(&r.text, &mut text);
+            }
             let link = r.format.link.as_ref().filter(|l| writes_link(l, known));
             if !text.is_empty() && r.format.object == 0 && link != last {
                 out.push('\u{5}');
@@ -1842,7 +1846,7 @@ impl<'a> Saver<'a> {
     }
 
     /// Which marks go with the text that was removed: a field whose whole
-    /// result is gone, a bookmark around nothing, the range of a comment whose
+    /// result is gone, the range of a comment whose
     /// mark was deleted. Marks with a partner elsewhere always stay.
     fn dropped(
         &self,
@@ -1893,6 +1897,8 @@ impl<'a> Saver<'a> {
                 Kind::Mark(Mark::Start("comment") | Mark::Stop("comment")) => {
                     out[i] = gone_comments.contains(id) || self.uncommented.contains(id)
                 }
+                // An empty bookmark is still a valid destination.
+                Kind::Mark(Mark::Start("bookmark") | Mark::Stop("bookmark")) => (),
                 Kind::Mark(Mark::Start(kind)) => {
                     open.insert((kind, id), i);
                 }
@@ -2445,6 +2451,11 @@ impl<'a> Saver<'a> {
                 )
             }
         }
+        let wrap_contents = format.is_some_and(|f| f.contents)
+            && !content.iter().any(|o| o.xml.contains("fldChar"));
+        if wrap_contents {
+            out.push_str(crate::edit::references::BEGIN);
+        }
         let mut stack: Vec<Around> = vec![];
         for group in content.chunk_by(|a, b| {
             !a.end_caption && a.around == b.around && a.run.is_some() && a.run == b.run
@@ -2474,12 +2485,16 @@ impl<'a> Saver<'a> {
                                     out.push_str(&with_id(wrapper.open, id))
                                 }
                                 tag if reopens(tag) => out.push_str(wrapper.open),
-                                "fldSimple" => return Err(
-                                    "this edit would split a field, such as a table of contents",
-                                ),
-                                _ => return Err(
-                                    "this edit would split a content control, such as a form field",
-                                ),
+                                "fldSimple" => {
+                                    return Err(
+                                        "this edit would split a field, such as a table of contents",
+                                    );
+                                }
+                                _ => {
+                                    return Err(
+                                        "this edit would split a content control, such as a form field",
+                                    );
+                                }
                             }
                         }
                     }
@@ -2575,6 +2590,9 @@ impl<'a> Saver<'a> {
         }
         out.push_str(&caption_end);
         out.push_str(&ends);
+        if wrap_contents {
+            out.push_str(crate::edit::references::END);
+        }
         out.push_str(&close);
         Ok(())
     }
@@ -3007,7 +3025,11 @@ impl<'a> Placing<'_, 'a> {
                 self.end();
                 return Ok(());
             }
-            Token::Object(_) if new.picture.is_some() || new.field.is_some() => '\u{fffc}',
+            Token::Object(_)
+                if new.picture.is_some() || new.field.is_some() || new.format.numbered_note =>
+            {
+                '\u{fffc}'
+            }
             Token::Object(_) => return Err("this edit would damage an object in the text"),
             Token::PageBreak => '\u{c}',
             Token::Char(c, _) => c,
@@ -3120,6 +3142,15 @@ impl<'a> Placing<'_, 'a> {
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
             '\u{b}' => (false, r#"<w:br w:type="column"/>"#.to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
+            _ if new.format.numbered_note => {
+                let id = new
+                    .format
+                    .note
+                    .as_deref()
+                    .and_then(|id| id.parse::<i32>().ok())
+                    .ok_or("invalid selection")?;
+                (false, format!(r#"<w:footnoteReference w:id="{id}"/>"#))
+            }
             _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
             _ if matches!(new.token, Token::Object(_)) => {
                 let picture = new.picture.ok_or("invalid selection")?;
@@ -3356,6 +3387,22 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
 /// Paragraph properties other than the style, list, frame and mark.
 /// Callers use `frame_ops` separately to preserve untouched border and shading XML.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
+    if want.contents {
+        if let Some(stop) = want.tab_stops.as_deref().and_then(|v| v.first()) {
+            let side = if want.bidi == Some(true) {
+                "left"
+            } else {
+                "right"
+            };
+            ops.push(Op::Put(
+                "tabs",
+                format!(
+                    r#"<w:tabs><w:tab w:val="{side}" w:leader="dot" w:pos="{}"/></w:tabs>"#,
+                    (stop.position * 20.).round() as i64
+                ),
+            ));
+        }
+    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }
@@ -3832,7 +3879,10 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         for (_, paragraphs) in names {
             out.extend(text_of(paragraphs))
         }
-        for paragraphs in [&d.footnotes, &d.endnotes, &d.comments, &d.header, &d.footer] {
+        for p in d.footnotes.iter().filter(|p| !p.format.numbered_note) {
+            out.extend(text_of(std::slice::from_ref(p)));
+        }
+        for paragraphs in [&d.endnotes, &d.comments, &d.header, &d.footer] {
             out.push('\u{1}');
             out.extend(text_of(paragraphs))
         }
@@ -4062,7 +4112,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         Ok(tree) if has_kept(&tree, kept) => (),
         Ok(_) => return Err("the saved file would not read back as the edited document"),
         Err(roxmltree::Error::NodesLimitReached) => {
-            return Err("serialized document.xml exceeds reader XML node limit")
+            return Err("serialized document.xml exceeds reader XML node limit");
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }

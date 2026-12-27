@@ -11,6 +11,7 @@ mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};
 mod captions;
+pub(crate) mod references;
 pub(crate) use captions::note_index;
 mod cells;
 mod links;
@@ -794,6 +795,7 @@ impl EditSession {
         self.last_typing_pos = txn.last_typing_pos;
         self.last_typing_explicit_fmt = txn.last_typing_explicit_fmt;
         self.last_change = txn.last_change;
+        self.refresh_note_numbers();
         self.history_bytes = txn.history_bytes;
     }
 
@@ -886,6 +888,7 @@ impl EditSession {
         self.revision = prev.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -927,6 +930,7 @@ impl EditSession {
         self.revision = next.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -991,6 +995,7 @@ impl EditSession {
     fn record_change(&mut self, payload: UndoPayload, checkpoint: bool) {
         let change = change_from_payload(&payload);
         self.last_change = change;
+        self.refresh_note_numbers();
         if checkpoint {
             self.clear_redo();
             let bytes = payload.approx_bytes();
@@ -1420,7 +1425,7 @@ impl EditSession {
                     });
                 left.push(Run {
                     text: text.clone(),
-                    format: fmt,
+                    format: inside_result(fmt, &left, &right),
                     picture: None,
                 });
             }
@@ -2246,6 +2251,7 @@ impl EditSession {
             }
             prev.format.graphics = Some(Arc::from(all));
         }
+        prev.format.fields_out = removed.format.fields_out.clone();
         prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
@@ -3318,6 +3324,25 @@ fn rebase_sections_remove(sections: &mut Vec<(usize, Section)>, remove_start: us
     sections.retain(|(end, _)| *end > 0);
 }
 
+/// Text typed strictly between two runs of the same field has a source
+/// for the package patcher even after every original character is deleted.
+fn inside_result(mut f: Format, left: &[Run], right: &[Run]) -> Format {
+    if let (Some(a), Some(b)) = (left.last(), right.first()) {
+        let (a, b) = (&a.format, &b.format);
+        if a.complex_field != 0 && a.complex_field == b.complex_field {
+            f.complex_field = a.complex_field;
+        }
+        if a.simple_field != 0 && a.simple_field == b.simple_field {
+            f.simple_field = a.simple_field;
+        }
+        if f.complex_field != 0 || f.simple_field != 0 {
+            f.run = a.run;
+            f.stands_in = true;
+        }
+    }
+    f
+}
+
 fn insert_into_paragraph(
     para: &mut Paragraph,
     offset: usize,
@@ -3334,7 +3359,7 @@ fn insert_into_paragraph(
     };
     left.push(Run {
         text: text.to_string(),
-        format: fmt,
+        format: inside_result(fmt, &left, &right),
         picture: None,
     });
     left.extend(right);
@@ -3466,6 +3491,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     }
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -3584,6 +3610,7 @@ fn inherited<const N: usize>(
     f.generated_marker = false;
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -3691,7 +3718,9 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control
+        && a.simple_field == b.simple_field
         && a.complex_field == b.complex_field
+        && a.stands_in == b.stands_in
         && a.generated_marker == b.generated_marker
         && a.field_code == b.field_code
         && a.reference == b.reference

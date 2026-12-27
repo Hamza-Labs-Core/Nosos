@@ -347,3 +347,13 @@ At the start of a paragraph, type a hyphen or an asterisk and a space for bullet
 Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.
 
 Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.
+
+## Table of contents and footnotes
+
+Apply **Heading 1**, **Heading 2** or **Heading 3** to the headings you want to include. Place the caret in the paragraph that should follow the table. Open **More** and choose **References** then **Insert Table of Contents**. On a narrow screen, press <kbd>Alt+Q</kbd> and search for the same command.
+
+Follow a linked entry to its heading. After changing a heading or moving text to another page, choose **Update Table of Contents**. The title and page numbers follow the direction of the paragraph where you insert the table.
+
+Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
+
+Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.

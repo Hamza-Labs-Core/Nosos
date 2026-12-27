@@ -291,6 +291,14 @@ impl Writer {
             Some(crate::Reference::Figures(label)) => Some(label),
             _ => None,
         });
+        if f.contents {
+            self.indexes += 1;
+            write!(out,r#"<text:table-of-content text:name="NososContents{}"><text:table-of-content-source text:outline-level="3" text:use-outline-level="true">"#,self.indexes).unwrap();
+            for level in 1..=3 {
+                write!(out,r#"<text:table-of-content-entry-template text:outline-level="{level}" text:style-name="Standard"><text:index-entry-link-start/><text:index-entry-text/><text:index-entry-tab-stop style:type="right" style:leader-char="."/><text:index-entry-page-number/><text:index-entry-link-end/></text:table-of-content-entry-template>"#).unwrap();
+            }
+            out.push_str("</text:table-of-content-source><text:index-body>");
+        }
         if let Some(label) = index {
             self.indexes += 1;
             write!(out,r#"<text:illustration-index text:name="NososFigures_{}"><text:illustration-index-source text:caption-sequence-name="{}" text:use-caption="true"><text:illustration-index-entry-template text:style-name="Standard"><text:index-entry-text/></text:illustration-index-entry-template></text:illustration-index-source><text:index-body>"#,self.indexes,attr(label)).unwrap();
@@ -327,6 +335,9 @@ impl Writer {
             if rf.generated_marker || rf.field_continuation {
                 continue;
             }
+            if !body && i == 0 && f.numbered_note {
+                continue;
+            }
             if !body
                 && i == 0
                 && doc.origin.is_some()
@@ -355,7 +366,7 @@ impl Writer {
                         None => ("footnote", &doc.footnotes, id),
                     };
                     marker += 1;
-                    let note_id = f
+                    let mut note_id = f
                         .bookmarks
                         .iter()
                         .flat_map(|b| b.iter())
@@ -363,6 +374,14 @@ impl Writer {
                         .find(|name| crate::edit::note_index(name) == Some(marker))
                         .map(|name| format!(r#" text:id="{}""#, attr(name)))
                         .unwrap_or_default();
+                    let number = if rf.numbered_note {
+                        if note_id.is_empty() {
+                            note_id = format!(r#" text:id="NososFootnote{}""#, attr(id));
+                        }
+                        r.text.as_str()
+                    } else {
+                        number
+                    };
                     write!(out,r#"<text:note text:note-class="{class}"{note_id}><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
                     for note in notes
                         .iter()
@@ -498,6 +517,9 @@ impl Writer {
             .unwrap();
         }
         write!(out, "</text:{tag}>").unwrap();
+        if f.contents {
+            out.push_str("</text:index-body></text:table-of-content>");
+        }
         if index.is_some() {
             out.push_str("</text:index-body></text:illustration-index>");
         }
@@ -864,7 +886,8 @@ fn list_styles() -> String {
 // when only text changed. Match the reader's paragraph and run boundaries,
 // never search/replace strings elsewhere in the package.
 fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
-    if old.sections.len() != doc.sections.len()
+    if doc.footnotes.iter().any(|p| p.format.numbered_note)
+        || old.sections.len() != doc.sections.len()
         || old
             .sections
             .iter()
@@ -1503,7 +1526,9 @@ mod tests {
         let mut parts = Parts::new();
         let math = r#"<math xmlns="http://www.w3.org/1998/Math/MathML" dir="rtl"><msqrt><mn>4</mn></msqrt></math>"#;
         let frame = r#"<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>"#;
-        let content=format!("{XML}<office:document-content {NS}><office:body><office:text><text:p>abc{frame}</text:p></office:text></office:body></office:document-content>");
+        let content = format!(
+            "{XML}<office:document-content {NS}><office:body><office:text><text:p>abc{frame}</text:p></office:text></office:body></office:document-content>"
+        );
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("Object 1/content.xml".into(), Arc::from(math.as_bytes()));
         let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();

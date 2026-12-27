@@ -738,3 +738,83 @@ fn a_table_and_its_cells_stay() {
     by_word(&ui, Key::Delete);
     assert_eq!(now(), [vec!["one "], vec!["four"]]);
 }
+
+#[test]
+fn last_complex_grapheme_requires_confirmation_in_both_directions() {
+    for (key, at) in [(Key::Delete, 0), (Key::Backspace, 1)] {
+        let (ui, editor) = file(&format!("<w:p>{}</w:p>", complex("AUTHOR", &r("A"))));
+        caret(&ui, at);
+        let before = xml(&editor);
+        plain(&ui, key);
+        assert_eq!(xml(&editor), before);
+        assert_eq!(text(&editor), "A");
+    }
+}
+
+#[test]
+fn empty_bookmark_is_still_a_destination() {
+    let (ui, editor) = file(&format!(
+        r#"<w:p><w:bookmarkStart w:id="7" w:name="Here"/>{}<w:bookmarkEnd w:id="7"/></w:p>"#,
+        r("x")
+    ));
+    caret(&ui, 1);
+    plain(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "");
+    let saved = xml(&editor);
+    assert!(
+        saved.contains("Here") && saved.contains("bookmarkStart") && saved.contains("bookmarkEnd")
+    );
+}
+
+#[test]
+fn joined_result_needs_confirmation() {
+    let content = format!("{}</w:p><w:p>{}", r("a"), r("b"));
+    let (ui, editor) = file(&format!("<w:p>{}</w:p>", complex("AUTHOR", &content)));
+    send(&ui, "block", "1");
+    caret(&ui, 0);
+    plain(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "ab");
+    caret(&ui, 2);
+    by_word(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "ab");
+    assert!(xml(&editor).contains("AUTHOR"));
+}
+
+#[test]
+fn typed_result_keeps_its_field() {
+    let (ui, editor) = file(&format!("<w:p>{}</w:p>", complex("AUTHOR", &r("ab"))));
+    caret(&ui, 1);
+    send(&ui, "text", "x");
+    caret(&ui, 3);
+    plain(&ui, Key::Backspace);
+    caret(&ui, 0);
+    plain(&ui, Key::Delete);
+    assert_eq!(text(&editor), "x");
+    plain(&ui, Key::Delete);
+    assert_eq!(text(&editor), "x");
+    assert!(xml(&editor).contains("AUTHOR"));
+}
+
+#[test]
+fn simple_result_is_independent_of_its_form() {
+    let (ui, editor) = file(&format!(
+        r#"<w:p><w:sdt><w:sdtPr/><w:sdtContent>{}<w:fldSimple w:instr="AUTHOR">{}</w:fldSimple></w:sdtContent></w:sdt></w:p>"#,
+        r("other "),
+        r("x")
+    ));
+    caret(&ui, 7);
+    plain(&ui, Key::Backspace);
+    assert_eq!(text(&editor), "other x");
+    assert!(xml(&editor).contains("fldSimple"));
+}
+
+#[test]
+fn note_alone_in_a_result_does_not_take_the_field() {
+    let mark = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+    let (ui, editor) = file(&format!("<w:p>{}</w:p>", complex("AUTHOR", mark)));
+    let before = xml(&editor);
+    caret(&ui, 0);
+    plain(&ui, Key::Delete);
+    assert_eq!(xml(&editor), before);
+    assert!(before.contains("footnoteReference") && before.contains("AUTHOR"));
+}

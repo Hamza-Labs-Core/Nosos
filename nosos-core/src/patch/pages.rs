@@ -1387,3 +1387,139 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     }
     Ok(result)
 }
+
+/// Only replace the single-paragraph notes authored here. Leave other notes,
+/// separator definitions, relationships and embedded objects in their parts.
+pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
+    if !doc.footnotes.iter().any(|p| p.format.numbered_note) {
+        return Ok(package);
+    }
+    let parts = unpack(&package)?;
+    let path = main_path(&parts)?;
+    let main = xml(parts.get(&path).ok_or(UNSAFE)?)?;
+    let ns = main.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let part = "word/footnotes.xml";
+    let mut changed = BTreeMap::new();
+    let rtl = doc
+        .footnotes
+        .iter()
+        .find(|p| p.format.numbered_note)
+        .is_some_and(|p| p.format.bidi == Some(true));
+    let side = if rtl {
+        r#"<w:bidi/><w:jc w:val="right"/>"#
+    } else {
+        ""
+    };
+    let empty = format!(
+        r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let raw = parts.get(part).map_or(Ok(empty.as_str()), |data| {
+        std::str::from_utf8(data).map_err(|_| "XML encoding")
+    })?;
+    let tree = xml(raw.as_bytes())?;
+    let mut edits = vec![];
+    let mut additions = String::new();
+    let mut existing = HashMap::new();
+    for n in tree
+        .root_element()
+        .children()
+        .filter(|n| name(*n) == "footnote")
+    {
+        existing.insert(attribute(n, "id"), n);
+    }
+    for note in doc.footnotes.iter().filter(|p| p.format.numbered_note) {
+        let id = note.format.note.as_deref().ok_or(UNSAFE)?;
+        let number = id.parse::<i32>().map_err(|_| UNSAFE)?;
+        let mut value = String::new();
+        if note.runs.first().is_some_and(|r| !r.text.is_empty()) {
+            let bidi = if note.format.bidi == Some(true) {
+                r#"<w:bidi/><w:jc w:val="right"/>"#
+            } else {
+                ""
+            };
+            let mut body = String::new();
+            for r in note.runs.iter().skip(1) {
+                escape_xml_text(&r.text, &mut body);
+            }
+            value = format!(
+                r#"<w:footnote xmlns:w="{ns}" w:id="{number}"><w:p><w:pPr><w:pStyle w:val="NososFootnote"/>{bidi}</w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{body}</w:t></w:r></w:p></w:footnote>"#
+            );
+        }
+        if let Some(old) = existing.get(id) {
+            if !old
+                .descendants()
+                .any(|n| name(n) == "pStyle" && attribute(n, "val") == "NososFootnote")
+            {
+                return Err(UNSAFE);
+            }
+            // Preserve Word's run formatting and other markup on an unrelated edit.
+            let previous: String = old
+                .descendants()
+                .filter(|n| name(*n) == "t")
+                .filter_map(|n| n.text())
+                .collect();
+            if !value.is_empty()
+                && note
+                    .runs
+                    .iter()
+                    .skip(1)
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == previous
+            {
+                continue;
+            }
+            if old.children().filter(|n| name(*n) == "p").count() != 1
+                || old.descendants().any(|n| {
+                    matches!(
+                        name(n),
+                        "drawing"
+                            | "pict"
+                            | "fldChar"
+                            | "fldSimple"
+                            | "bookmarkStart"
+                            | "hyperlink"
+                            | "ins"
+                            | "del"
+                    )
+                })
+            {
+                return Err(UNSAFE);
+            }
+            edits.push((old.range(), value));
+        } else {
+            additions.push_str(&value);
+        }
+    }
+    if edits.is_empty() && additions.is_empty() {
+        return Ok(package);
+    }
+    let updated = splice(raw, edits);
+    let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
+    changed.insert(part.into(), updated.into_bytes());
+    if !parts.contains_key(part) {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let rels = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(rels)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososNotes" || attribute(n, "Type").ends_with("/footnotes")
+        }) {
+            return Err(UNSAFE);
+        }
+        let relationship = format!(
+            r#"<{{}}Relationship Id="rIdNososNotes" Type="{kinds}/footnotes" Target="/word/footnotes.xml"/>"#
+        );
+        changed.insert(rel, append(rels, &relationship)?.into_bytes());
+        let content = r#"<{}Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#;
+        changed.insert(
+            TYPES.into(),
+            append(parts.get(TYPES).ok_or(UNSAFE)?, content)?.into_bytes(),
+        );
+    }
+    repack(&package, changed, false)
+}

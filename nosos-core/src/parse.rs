@@ -1435,6 +1435,9 @@ impl<'a> Reader<'a> {
                         let s = n.text().unwrap_or_default();
                         if instr.len() + s.len() <= 4096 {
                             instr.push_str(s);
+                            if instr.trim() == crate::edit::references::TOC {
+                                p.format.contents = true;
+                            }
                         } else {
                             instr.clear();
                             instr.push_str("UNSUPPORTED ");
@@ -1626,7 +1629,7 @@ impl<'a> Reader<'a> {
                 "desc" | "title"
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
-                    return Ok(())
+                    return Ok(());
                 }
                 "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
                     let seq = tag(n) == "sequence";
@@ -1709,6 +1712,17 @@ impl<'a> Reader<'a> {
                         f.note = Some(format!("{prefix}{number}").into());
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
+                            if attr(n, "id").starts_with("NososFootnote") {
+                                note.format.numbered_note = true;
+                                note.runs.insert(
+                                    0,
+                                    Run {
+                                        text: String::new(),
+                                        format: Format::default(),
+                                        picture: None,
+                                    },
+                                );
+                            }
                             notes.push(note);
                         }
                         text = format!("[{number}]")
@@ -1717,6 +1731,8 @@ impl<'a> Reader<'a> {
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
                     if tag(n) == "fldSimple" {
+                        self.control += 1;
+                        f.simple_field = self.control;
                         f.reference = crate::Reference::word(attr(n, "instr"));
                     }
                     let simple_field = (tag(n) == "fldSimple")
@@ -2589,6 +2605,9 @@ impl<'a> Reader<'a> {
             }
         }
         if !self.word {
+            p.format.contents = n.ancestors().any(|a| {
+                tag(a) == "table-of-content" && attr(a, "name").starts_with("NososContents")
+            });
             if let Some(index) = n.ancestors().find(|a| {
                 tag(*a) == "illustration-index" && attr(*a, "name").starts_with("NososFigures_")
             }) {
@@ -2600,21 +2619,35 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.fields.clear();
+        if !self.main
+            || !self.word
+            || n.prev_siblings()
+                .skip(1)
+                .find(|n| n.is_element())
+                .is_none_or(|x| tag(x) != "p")
+        {
+            self.fields.clear();
+        }
+        let crossing = |fields: &[(String, bool, bool, u32)]| {
+            (!fields.is_empty()).then(|| fields.iter().map(|f| f.3).collect::<Arc<[u32]>>())
+        };
+        p.format.fields_in = crossing(&self.fields);
         for c in n.children() {
             self.inline(c, &f, &mut p)?
         }
         // A field that goes on in the next paragraph stays, whatever goes in
         // this one.
-        for (.., number) in std::mem::take(&mut self.fields) {
+        p.format.fields_out = crossing(&self.fields);
+        for (instr, _, emitted, number) in &mut self.fields {
+            instr.clear();
+            *emitted = true;
+            let number = *number;
             for run in p.runs.iter_mut().filter(|_| number != 0) {
-                if run.format.complex_field == number {
-                    // A multi-paragraph Word index has nested fields and its
-                    // own paragraphs. Keep those intact on a local refresh.
-                    if matches!(run.format.reference, Some(crate::Reference::Figures(_))) {
-                        run.format.reference = None;
-                    }
-                    run.format.complex_field = 0
+                // Leave nested results in multi-paragraph Word indexes intact.
+                if run.format.complex_field == number
+                    && matches!(run.format.reference, Some(crate::Reference::Figures(_)))
+                {
+                    run.format.reference = None;
                 }
             }
         }
@@ -3789,6 +3822,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
                         .map_or("", |a| attr(a, "id"));
                     if !comments {
+                        p.format.numbered_note = name == "word/footnotes.xml"
+                            && n.descendants()
+                                .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
+                        if p.format.numbered_note && p.runs.first().is_some_and(|r| r.text == "\t")
+                        {
+                            p.runs.remove(0);
+                        }
                         p.format.note = Some(if name == "word/endnotes.xml" {
                             format!("end:{id}").into()
                         } else {
@@ -3881,6 +3921,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
     reader.doc.undrawn = reader.undrawn;
+    crate::edit::references::renumber(&mut reader.doc);
     Ok((reader.doc, reader.trace))
 }
 
