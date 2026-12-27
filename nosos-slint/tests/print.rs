@@ -628,7 +628,9 @@ fn page_background_and_arabic_watermark_are_painted_on_paper() {
         .pixmap;
     for rgba in [&printed.rgba[..], shown.data()] {
         let near = |rgb: [u8; 3]| {
-            rgba.chunks_exact(4)
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) < 5))
                 .count()
         };

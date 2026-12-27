@@ -816,7 +816,10 @@ fn lines_with(
                     font: Font::resolve(font, bold, italic),
                     size: size.unwrap_or(12.),
                     rtl: format.rtl,
-                    object_width: r.picture.as_ref().map_or(0., |i| i.width.min(width)),
+                    object_width: format.equation.as_ref().map_or_else(
+                        || r.picture.as_ref().map_or(0., |i| i.width.min(width)),
+                        |m| m.width.min(width).min(4096.),
+                    ),
                     letter_spacing: format.letter_spacing,
                     // Each run keeps its own language. The paragraph's is
                     // only the default for runs without one.
@@ -920,6 +923,15 @@ fn lines_with(
             for g in &line.glyphs {
                 let r = &p.runs[g.span.ok_or("missing span")?];
                 size = size.max(g.size);
+                if let Some(m) = &r.format.equation {
+                    let scale = g.advance / m.width;
+                    line.metrics.ascent = line.metrics.ascent.max(m.axis * scale + g.size * 0.25);
+                    line.metrics.descent = line
+                        .metrics
+                        .descent
+                        .max((m.height - m.axis) * scale - g.size * 0.25);
+                    h = h.max(line.metrics.ascent + line.metrics.descent + line.metrics.line_gap);
+                }
                 if let Some(i) = r.picture.as_ref().filter(|i| i.width > 0.) {
                     h = h.max(i.height * g.advance / i.width + 4.);
                 }
@@ -1563,6 +1575,16 @@ impl<'a> Pager<'a> {
         }
         let mut drawable = vec![];
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {
+            if let Some(m) = &para.runs[group[0].span.ok_or("missing span")?]
+                .format
+                .equation
+            {
+                self.budget += m.cost();
+                self.page_glyphs += m.cost();
+                if self.over_budget() {
+                    return Err("layout limit");
+                }
+            }
             let img = para.runs[group[0].span.ok_or("missing span")?]
                 .picture
                 .as_ref();
@@ -1593,6 +1615,16 @@ impl<'a> Pager<'a> {
                 h,
             };
             let drawn = drawable.next().unwrap_or(true);
+            if let Some(m) = &f.equation {
+                m.draw(
+                    &mut page.items,
+                    rect.x,
+                    baseline - group[0].size * 0.25,
+                    w / m.width,
+                    color,
+                );
+                continue;
+            }
             if let Some(img) = &run.picture {
                 if drawn {
                     page.items.push(Item::Image(
