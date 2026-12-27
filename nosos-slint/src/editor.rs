@@ -62,6 +62,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod review;
+mod ruler;
 mod research;
 mod security;
 mod selection;
@@ -1685,6 +1686,10 @@ impl EditorController {
                 }
                 if cmd == "math-preview" {
                     research::preview(&ui, arg == "gallery");
+                    return;
+                }
+                if cmd == "ruler-preview" {
+                    ui.set_ruler_preview(editor.ruler_preview(&ui, &arg).unwrap_or_default());
                     return;
                 }
                 if cmd == "review" {
@@ -4634,6 +4639,7 @@ impl EditorController {
             "bookmarks" | "bookmarks-name" | "bookmarks-location" | "bookmark-go"
             | "bookmark-delete" | "bookmark-add" | "bookmark-rename" => self.bookmarks(ui, cmd)?,
             "link-edit" => self.edit_link(ui)?,
+            "ruler-edit" => self.ruler_edit(arg)?,
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
             }
@@ -4936,6 +4942,7 @@ impl EditorController {
         ui.set_equation_description(description.into());
         ui.set_picture(self.picture_state());
         ui.set_margin(self.margin_state());
+        ui.set_ruler(self.ruler_state());
         ui.set_table(self.table_state(ui.get_ui_rtl()));
         ui.set_spelling(self.spelling_state());
         self.mark_spelling(ui);
