@@ -554,13 +554,11 @@ fn ribbon_preserves_quick_commands() {
             .collect();
         // Each command ID indexes the matching action in both ribbon states.
         for (index, (id, label)) in after.iter().enumerate() {
-            assert_eq!(*id as usize, index + 1, "{label}");
+            assert_eq!(*id as usize, index, "{label}");
         }
         for (id, label) in before {
             assert!(
-                after
-                    .iter()
-                    .any(|(key, text)| *key == id + 1 && text == label),
+                after.iter().any(|(key, text)| *key == id && text == label),
                 "{label}"
             );
         }
@@ -833,11 +831,12 @@ fn word_tools_open_by_keyboard_and_escape_restores_editor() {
     ui.set_more_open(true);
     for rtl in [false, true] {
         ui.set_ui_rtl(rtl);
-        let tools = if rtl {
-            &EDITOR_AR[25..35]
-        } else {
-            &EDITOR_EN[25..35]
-        };
+        let labels = if rtl { EDITOR_AR } else { EDITOR_EN };
+        let first = EDITOR_EN
+            .iter()
+            .position(|label| *label == "Save selection as building block…")
+            .unwrap();
+        let tools = &labels[first..first + 10];
         for label in tools {
             focus(ui.window(), label);
             for key in [slint::SharedString::from(" "), Key::Escape.into()] {

@@ -1,22 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Command IDs are one-based. The bilingual command model in editor.slint
-//! also supplies the names announced for the corresponding dialogs.
+//! The bilingual command model in editor.slint also supplies the names
+//! announced for the corresponding dialogs. Rows are found by name, so
+//! commands added before them do not matter.
 use crate::{EditorWindow, PaletteItem};
 use slint::Model;
 
 pub(crate) fn word_tool(ui: &EditorWindow, tool: &str) -> Option<PaletteItem> {
-    let id = match tool {
-        "save-block" => 201,
-        "insert-block" => 202,
-        "cover" => 203,
-        "sort" => 204,
-        "formula" => 205,
-        "to-table" => 206,
-        "to-text" => 207,
-        "frame" => 208,
-        "envelope" => 209,
-        "labels" => 210,
+    let name = match tool {
+        "save-block" => "Save selection as building block…",
+        "insert-block" => "Insert building block…",
+        "cover" => "Cover page…",
+        "sort" => "Sort paragraphs or rows…",
+        "formula" => "Table formula…",
+        "to-table" => "Text to table…",
+        "to-text" => "Table to text…",
+        "frame" => "Drop cap and text frame…",
+        "envelope" => "Envelopes…",
+        "labels" => "Label sheets…",
         _ => return None,
     };
-    ui.get_commands().row_data(id - 1)
+    ui.get_commands().iter().find(|item| item.en == name)
 }
