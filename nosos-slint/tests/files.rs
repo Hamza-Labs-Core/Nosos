@@ -880,7 +880,7 @@ fn encrypted_contract_retries_saves_and_removes_password() {
         text(&msoffice_crypto::decrypt_ooxml(&saved, password).unwrap()),
         "Xcontract"
     );
-    key(&ui, Key::F9);
+    held(&ui, &[Key::Alt], Key::F9);
     assert_eq!(ui.get_dialog(), "protect");
     act(&ui, "remove-password", "");
     assert!(ui.get_state().dirty);
@@ -978,4 +978,29 @@ fn templates_start_without_a_destination_and_ctrl_s_keeps_the_original() {
         ui.hide().unwrap();
     }
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn keyboard_field_code_and_update() {
+    i_slint_backend_testing::init_no_event_loop();
+    let dir = folder("keyboard-fields");
+    let path = dir.join("letter.docx");
+    fs::write(&path, document("body")).unwrap();
+    let (ui, editor) = open(&path, false);
+    act(&ui, "field", "");
+    assert_eq!(ui.get_dialog(), "field");
+    act(&ui, "field-insert", "FILENAME");
+    assert!(editor
+        .borrow()
+        .session()
+        .full_text()
+        .contains("letter.docx"));
+    held(&ui, &[Key::Shift], Key::F9);
+    assert_eq!(ui.get_dialog(), "field-code");
+    assert_eq!(ui.get_field_instruction(), "FILENAME");
+    key(&ui, Key::Escape);
+    key(&ui, Key::F9);
+    assert_eq!(ui.get_dialog(), "");
+    save(&ui);
+    assert!(text(&fs::read(&path).unwrap()).contains("letter.docx"));
 }

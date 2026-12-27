@@ -275,6 +275,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <int> access-index;
     in-out property <string> access-description;
     in-out property <[bool]> access-pictures;
+    in-out property <string> field-instruction;
     in-out property <string> merge-source;
     in-out property <string> merge-filter;
     in-out property <string> merge-field;
@@ -637,6 +638,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
+        else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
         else if root.dialog == "merge" { source-file.focus(); }
         else if root.dialog == "accessibility" {
             if root.access-items.length == 0 { access-close.focus(); }
@@ -789,6 +791,9 @@ export component DocumentEditor inherits Rectangle {
         { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
         { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
         { id: 117, ar: "فحص إمكانية الوصول", en: "Check accessibility", keys: "Shift+F7" },
+        { id: 118, ar: "إدراج حقل…", en: "Insert field…" },
+        { id: 119, ar: "تحديث الحقول المحددة", en: "Update selected fields", keys: "F9" },
+        { id: 120, ar: "عرض رمز الحقل", en: "Show field code", keys: "Shift+F9" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -910,6 +915,9 @@ export component DocumentEditor inherits Rectangle {
         { id: "paste-option", value: "plain" },
         { id: "mail-merge", value: "" },
         { id: "accessibility", value: "" },
+        { id: "field", value: "" },
+        { id: "field-update", value: "" },
+        { id: "field-code", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1167,7 +1175,7 @@ export component DocumentEditor inherits Rectangle {
                     x: root.at(878px,self.width); y: 8px;
                     enabled: !root.update-installing;
                     icon: AppIcons.info;
-                    text: root.ar ? "حماية المستند (F9)" : "Protect document (F9)";
+                    text: root.ar ? "حماية المستند (Alt+F9)" : "Protect document (Alt+F9)";
                     clicked => { root.dispatch("protect",""); }
                 }
                 // Save as and Export sit at the end of the ribbon.
@@ -1351,7 +1359,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
-                        else if e.text == Key.F9 { root.dispatch("protect",""); }
+                        else if e.text == Key.F9 { root.dispatch(e.modifiers.alt ? "protect" : shift ? "field-code" : "field-update",""); }
                         else if e.text == Key.F8 { root.dispatch("lists",""); }
                         else if (e.text == Key.Tab || e.text == Key.Backtab) && root.state.list != "" && !root.table.shown {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
@@ -2015,7 +2023,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2273,6 +2281,43 @@ export component DocumentEditor inherits Rectangle {
                         access-close := Button { text: root.ar ? "إغلاق" : "Close";
                             accessible-label: access-box.summary + " · " + self.text;
                             clicked => { root.dispatch("cancel",""); } }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: (root.dialog == "field" || root.dialog == "field-code"); background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        FocusScope {
+            enabled: (root.dialog == "field" || root.dialog == "field-code") && !root.update-installing;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+                return reject;
+            }
+            Rectangle {
+                background: root.p.page; border-radius: Tokens.radius;
+                width: min(parent.width, 680px); height: min(parent.height, 220px);
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 14px; spacing: 7px;
+                    Text { text: root.ar ? "رمز الحقل" : "Field code"; color: root.p.strong; font-size: 18px; }
+                    if root.dialog == "field": Text {
+                        text: root.ar ? "اكتب رمزًا مثل DATE أو TIME أو FILENAME أو AUTHOR أو TITLE أو DOCPROPERTY \"City\". للتاريخ الهجري اكتب DATE \\h." : "Enter DATE, TIME, FILENAME, AUTHOR, TITLE or DOCPROPERTY \"City\". For a Hijri date enter DATE \\h.";
+                        color: root.p.strong; wrap: word-wrap; horizontal-alignment: root.ar ? right : left;
+                    }
+                    instruction := LineEdit {
+                        text <=> root.field-instruction;
+                        read-only: root.dialog == "field-code";
+                        accessible-label: root.ar ? "رمز الحقل" : "Field code";
+                        accepted => { if root.dialog == "field" { root.dispatch("field-insert",self.text); } }
+                    }
+                    HorizontalLayout {
+                        if root.dialog == "field": Button { text: root.ar ? "إدراج" : "Insert"; clicked => { root.dispatch("field-insert",instruction.text); } }
+                        Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
                     }
                 }
             }

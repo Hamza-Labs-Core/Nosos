@@ -872,6 +872,7 @@ struct Reader<'a> {
     fields: Vec<(String, bool, bool, u32)>,
     /// The number of the last complex field with a result.
     complex_field: u32,
+    open_bookmarks: HashMap<String, (String, u32)>,
     trace: Trace,
 }
 /// Where the body text came from, for patching the source on save. Ranges are
@@ -1202,10 +1203,30 @@ impl<'a> Reader<'a> {
     fn inline(&mut self, n: Node<'_>, base: &Format, p: &mut Paragraph) -> Result<()> {
         self.charge(8)?;
         let mut f = base.clone();
+        if !self.word {
+            if let Some(code) = n
+                .attribute(("urn:nosos:fields:1", "instruction"))
+                .filter(|s| s.len() <= 4096)
+            {
+                f.field_code = Some(code.into());
+                self.control += 1;
+                f.control = self.control;
+            }
+        }
         let mut picture = None;
         let mut text = String::new();
         if self.word && self.main && tag(n) == "bookmarkStart" {
             self.bookmark(n);
+            self.open_bookmarks.insert(
+                attr(n, "id").into(),
+                (attr(n, "name").to_lowercase(), self.run),
+            );
+            return Ok(());
+        }
+        if self.word && self.main && tag(n) == "bookmarkEnd" {
+            if let Some((name, start)) = self.open_bookmarks.remove(attr(n, "id")) {
+                self.doc.bookmark_runs.insert(name, (start, self.run));
+            }
             return Ok(());
         }
         // What stands for something other than its text is one object.
@@ -1248,8 +1269,11 @@ impl<'a> Reader<'a> {
                 "instrText" => {
                     if let Some((instr, false, ..)) = self.fields.last_mut() {
                         let s = n.text().unwrap_or_default();
-                        if instr.len() + s.len() <= 256 {
+                        if instr.len() + s.len() <= 4096 {
                             instr.push_str(s);
+                        } else {
+                            instr.clear();
+                            instr.push_str("UNSUPPORTED ");
                         }
                     }
                     return Ok(());
@@ -1363,6 +1387,15 @@ impl<'a> Reader<'a> {
                             } else {
                                 f.field_continuation = true;
                             }
+                        } else if !instr.trim().is_empty() {
+                            f.field_code = Some(
+                                p.runs
+                                    .last()
+                                    .and_then(|r| r.format.field_code.as_ref())
+                                    .filter(|s| Arc::as_ref(s) == instr.trim())
+                                    .cloned()
+                                    .unwrap_or_else(|| instr.trim().into()),
+                            );
                         }
                     }
                 }
@@ -1413,6 +1446,18 @@ impl<'a> Reader<'a> {
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
                     return Ok(())
+                }
+                "date" | "time" | "file-name" | "author-name" | "title" | "user-defined"
+                    if !self.word && f.field_code.is_none() && attr(n, "fixed") != "true" =>
+                {
+                    self.control += 1;
+                    f.control = self.control;
+                    f.field_code = Some(match tag(n) {
+                        "file-name" => "FILENAME".into(),
+                        "author-name" => "AUTHOR".into(),
+                        "user-defined" => format!("DOCPROPERTY \"{}\"", attr(n, "name")).into(),
+                        name => name.to_ascii_uppercase().into(),
+                    });
                 }
                 "page-number" | "page-count" if !self.word => {
                     f.field = Some(if tag(n) == "page-number" {
@@ -1481,6 +1526,12 @@ impl<'a> Reader<'a> {
                         .flatten();
                     if let Some(kind) = simple_field {
                         f.field = Some(kind);
+                    }
+                    if tag(n) == "fldSimple"
+                        && simple_field.is_none()
+                        && attr(n, "instr").len() <= 4096
+                    {
+                        f.field_code = Some(attr(n, "instr").trim().into());
                     }
                     let lines = tag(n) == "fldSimple"
                         || child(n, "sdtPr").is_none_or(|pr| match child(pr, "text") {
@@ -2991,6 +3042,48 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     };
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
+    if matches!(path, "word/document.xml" | "content.xml") {
+        for name in [
+            "docProps/core.xml",
+            "docProps/app.xml",
+            "docProps/custom.xml",
+            "meta.xml",
+        ] {
+            let Some(data) = parts.get(name) else {
+                continue;
+            };
+            if data.len() > 1024 * 1024 {
+                continue;
+            }
+            let Ok(props) = xml(data) else { continue };
+            for node in props.descendants().filter(|n| n.is_element()) {
+                let key = match tag(node) {
+                    "property" | "user-defined" => attr(node, "name"),
+                    "creator" | "initial-creator" => "author",
+                    "description" => "comments",
+                    "lastModifiedBy" => "lastsavedby",
+                    other => other,
+                };
+                let value = if tag(node) == "property" {
+                    node.first_element_child().and_then(|v| v.text())
+                } else {
+                    node.text()
+                };
+                if let Some(value) = value.filter(|v| !v.trim().is_empty() && v.len() <= 4096) {
+                    reader
+                        .doc
+                        .field_properties
+                        .insert(key.to_lowercase(), value.to_owned());
+                    if key != tag(node) && !matches!(tag(node), "property" | "user-defined") {
+                        reader
+                            .doc
+                            .field_properties
+                            .insert(tag(node).to_lowercase(), value.to_owned());
+                    }
+                }
+            }
+        }
+    }
     if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
         reader.default.spacing = crate::edit::NEW_DOCUMENT_SPACING;
     }
