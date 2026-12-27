@@ -710,6 +710,8 @@ fn ribbon_preserves_quick_commands() {
                 "Table: AutoFit",
                 "Show or hide rulers",
                 "Tabs, indents and margins…",
+                "Insert the number of pages in this section",
+                "Section break and page numbering…",
                 "Insert chart…",
                 "Insert text box…",
                 "Insert shape…",

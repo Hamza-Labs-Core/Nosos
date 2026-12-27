@@ -269,6 +269,7 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
 
 #[derive(Default)]
 struct Writer {
+    master: Option<(usize, Option<u32>)>,
     styles: String,
     fonts: std::collections::BTreeSet<Arc<str>>,
     names: std::collections::HashMap<(&'static str, String), String>,
@@ -480,7 +481,22 @@ impl Writer {
             write!(out,r#"<text:illustration-index text:name="NososFigures_{}"><text:illustration-index-source text:caption-sequence-name="{}" text:use-caption="true"><text:illustration-index-entry-template text:style-name="Standard"><text:index-entry-text/></text:illustration-index-entry-template></text:illustration-index-source><text:index-body>"#,self.indexes,attr(label)).unwrap();
         }
         let props = paragraph_properties(f, doc.section.rtl == Some(true));
-        let name = self.style("paragraph", props);
+        let name = if let Some((index, start)) = self.master.take().filter(|_| body) {
+            let name = format!("NososStart{index}");
+            let props = if let Some(n) = start {
+                props.replacen(
+                    "<style:paragraph-properties",
+                    &format!(r#"<style:paragraph-properties style:page-number="{n}""#),
+                    1,
+                )
+            } else {
+                props
+            };
+            write!(self.styles,r#"<style:style style:name="{name}" style:family="paragraph" style:master-page-name="NososMaster{index}">{props}</style:style>"#).unwrap();
+            name
+        } else {
+            self.style("paragraph", props)
+        };
         let tag = if f.heading > 0 { "h" } else { "p" };
         write!(out, "<text:{tag} text:style-name=\"{name}\"").unwrap();
         if f.heading > 0 {
@@ -660,6 +676,9 @@ impl Writer {
             });
             if let Some(tag) = field {
                 write!(out, "<text:{tag}").unwrap();
+                if rf.field == Some(crate::PageField::SectionPages) {
+                    out.push_str(r#" xmlns:nosos="urn:nosos:fields:1" nosos:section-count="true""#)
+                }
                 if let Some(code) = code {
                     write!(
                         out,
@@ -947,13 +966,20 @@ impl Writer {
         {
             let blocks = doc.blocks.get(start..end).ok_or("invalid section")?;
             start = end;
-            let wrap = index < doc.sections.len()
-                && (s.columns.is_some()
-                    || doc.section.columns.is_some()
-                    || s.rtl != doc.section.rtl);
+            if !s.continuous
+                && (!doc.sections.is_empty()
+                    || s.page_format.is_some()
+                    || s.page_start.is_some()
+                    || s.vertical != "top")
+            {
+                self.master = Some((index, s.page_start));
+            }
+            let wrap = s.continuous;
             if wrap {
                 let direction = mode(s.rtl.or(doc.section.rtl) == Some(true));
-                write!(self.styles,r#"<style:style style:name="Columns{index}" style:family="section"><style:section-properties style:writing-mode="{direction}">{}</style:section-properties></style:style>"#,columns(s)).unwrap();
+                let final_section = index == doc.sections.len();
+                let start = s.page_start.map(|n| n.to_string()).unwrap_or_default();
+                write!(self.styles,r#"<style:style style:name="Columns{index}" style:family="section"><style:section-properties xmlns:nosos="urn:nosos:section:1" nosos:implicit-columns="{}" nosos:final="{final_section}" nosos:start="{start}" nosos:align="{}" nosos:format="{}" style:writing-mode="{direction}">{}</style:section-properties></style:style>"#,s.columns.is_none(),attr(s.vertical),attr(s.page_format.unwrap_or("")),columns(s)).unwrap();
                 write!(
                     out,
                     r#"<text:section text:name="Section{index}" text:style-name="Columns{index}">"#
@@ -997,6 +1023,50 @@ impl Writer {
         Ok(out)
     }
 
+    fn master_contents(
+        &mut self,
+        doc: &Document,
+        s: &crate::Section,
+        mark: &str,
+        master: &mut String,
+    ) -> Result<()> {
+        for (tag, refs, fallback) in [
+            ("header", &s.headers, &doc.header),
+            ("footer", &s.footers, &doc.footer),
+        ] {
+            for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                if i != 0 && refs[i].is_none() {
+                    continue;
+                }
+                let name = format!("{tag}{suffix}");
+                let default = format!("odt:{name}");
+                let key = refs[i].as_deref().unwrap_or(&default);
+                let ps = doc.running.get(key).unwrap_or(fallback);
+                let blocks = doc.story_blocks(key);
+                if blocks.is_some() || !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
+                    write!(master, "<style:{name}>").unwrap();
+                    if tag == "header" {
+                        master.push_str(mark)
+                    }
+                    if let Some(blocks) = blocks {
+                        for block in blocks {
+                            match block {
+                                Block::Table(rows) => self.table(doc, rows, &[], master)?,
+                                Block::Paragraph(p) => self.paragraph(doc, p, master, false)?,
+                                Block::Break => {}
+                            }
+                        }
+                    } else {
+                        for p in ps {
+                            self.paragraph(doc, p, master, false)?
+                        }
+                    }
+                    write!(master, "</style:{name}>").unwrap();
+                }
+            }
+        }
+        Ok(())
+    }
     fn page_styles(&mut self, doc: &Document) -> Result<String> {
         self.page = true;
         let s = &doc.section;
@@ -1052,44 +1122,45 @@ impl Writer {
                 r#"<text:p><draw:frame draw:name="Watermark" draw:style-name="NososMark" text:anchor-type="paragraph" svg:x="{x}pt" svg:y="{y}pt" svg:width="{side}pt" svg:height="{side}pt">{content}</draw:frame></text:p>"#
             );
         }
-        for (tag, refs, fallback) in [
-            ("header", &s.headers, &doc.header),
-            ("footer", &s.footers, &doc.footer),
-        ] {
-            for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
-                if i != 0 && refs[i].is_none() {
-                    continue;
-                }
-                let name = format!("{tag}{suffix}");
-                let default = format!("odt:{name}");
-                let key = refs[i].as_deref().unwrap_or(&default);
-                let ps = doc.running.get(key).unwrap_or(fallback);
-                let blocks = doc.story_blocks(key);
-                if blocks.is_some() || !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
-                    write!(master, "<style:{name}>").unwrap();
-                    if tag == "header" {
-                        master.push_str(&mark)
-                    }
-                    if let Some(blocks) = blocks {
-                        for block in blocks {
-                            match block {
-                                Block::Table(rows) => self.table(doc, rows, &[], &mut master)?,
-                                Block::Paragraph(p) => {
-                                    self.paragraph(doc, p, &mut master, false)?
-                                }
-                                Block::Break => {}
-                            }
-                        }
-                    } else {
-                        for p in ps {
-                            self.paragraph(doc, p, &mut master, false)?
-                        }
-                    }
-                    write!(master, "</style:{name}>").unwrap();
-                }
+        self.master_contents(doc, s, &mark, &mut master)?;
+        let [top, right, bottom, left] = s.margins;
+        let mut layouts = String::new();
+        let mut masters = String::new();
+        for (i, sec) in doc.sections.iter().map(|(_, s)| s).chain([s]).enumerate() {
+            if sec.continuous
+                || (doc.sections.is_empty()
+                    && sec.page_format.is_none()
+                    && sec.page_start.is_none()
+                    && sec.vertical == "top")
+            {
+                continue;
+            }
+            let [t, r, b, l] = sec.margins;
+            let num = match sec.page_format {
+                Some("lowerRoman") => "i",
+                Some("upperRoman") => "I",
+                Some("lowerLetter") => "a",
+                Some("upperLetter") => "A",
+                _ => "1",
+            };
+            let side = match sec.parity {
+                Some(odd) if odd != sec.rtl.unwrap_or(false) => "right",
+                Some(_) => "left",
+                None => "all",
+            };
+            let cols = if sec.columns.is_some() {
+                columns(sec)
+            } else {
+                String::new()
+            };
+            write!(layouts,r#"<style:page-layout style:name="NososLayout{i}" style:page-usage="{side}"><style:page-layout-properties xmlns:nosos="urn:nosos:section:1" nosos:format="{}" nosos:align="{}" style:num-format="{num}" fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{t}pt" fo:margin-right="{r}pt" fo:margin-bottom="{b}pt" fo:margin-left="{l}pt" style:writing-mode="{}">{cols}</style:page-layout-properties></style:page-layout>"#,attr(sec.page_format.unwrap_or("")),attr(sec.vertical),sec.width,sec.height,mode(sec.rtl==Some(true))).unwrap();
+            write!(masters,r#"<style:master-page style:name="NososMaster{i}" style:page-layout-name="NososLayout{i}">"#).unwrap();
+            self.master_contents(doc, sec, &mark, &mut masters)?;
+            masters.push_str("</style:master-page>");
+            if masters.len() + layouts.len() > MAX_XML_ENTRY_BYTES {
+                return Err(LIMIT);
             }
         }
-        let [top, right, bottom, left] = s.margins;
         let mode = mode(s.rtl == Some(true));
         let cols = if s.columns.is_some() {
             columns(s)
@@ -1097,7 +1168,7 @@ impl Writer {
             String::new()
         };
         Ok(format!(
-            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties{decor} fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}">{cols}</style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
+            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties{decor} fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}">{cols}</style:page-layout-properties></style:page-layout>{layouts}</office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page>{masters}</office:master-styles></office:document-styles>"#,
             self.font_faces(),
             self.styles,
             s.width,
@@ -1181,7 +1252,9 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
             .sections
             .iter()
             .zip(&doc.sections)
-            .any(|((i, a), (j, b))| i != j || !a.same_columns(b) || a.rtl != b.rtl)
+            .any(|((i, a), (j, b))| {
+                i != j || !a.same_columns(b) || !a.same_numbering(b) || a.rtl != b.rtl
+            })
         || old.blocks.len() != doc.blocks.len()
     {
         return None;
@@ -1893,6 +1966,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn section_master_pages_keep_geometry_and_numbering() {
+        let bytes = fixture("<text:p>one</text:p><text:p>two</text:p>", "");
+        let mut doc = crate::parse(&bytes).unwrap();
+        doc.sections.push((1, doc.section.clone()));
+        doc.section.width = 792.;
+        doc.section.height = 612.;
+        doc.section.parity = Some(false);
+        doc.section.page_start = Some(7);
+        doc.section.page_format = Some("upperRoman");
+        doc.section.vertical = "bottom";
+        let saved = write_odt(&doc).unwrap();
+        let read = crate::parse(&saved).unwrap();
+        assert_eq!(read.sections.len(), 1);
+        assert!(read.sections[0].1.height > read.sections[0].1.width);
+        assert!(read.section.height < read.section.width);
+        assert_eq!(read.section.page_start, Some(7));
+        assert_eq!(read.section.parity, Some(false));
+        assert_eq!(read.section.page_format, Some("upperRoman"));
+        assert_eq!(read.section.vertical, "bottom");
+    }
     #[test]
     fn unequal_section_columns_survive_odt_regeneration() {
         let bytes = fixture(

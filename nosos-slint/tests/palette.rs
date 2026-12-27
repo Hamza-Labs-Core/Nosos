@@ -10,7 +10,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 213);
+        assert!(commands.row_count() >= 215);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);
@@ -24,14 +24,24 @@ fn command_ids_index_their_actions_in_both_languages() {
             (195, "Table: Banded columns", "الجدول: أعمدة متناوبة"),
             (196, "Table: Fixed layout", "الجدول: تخطيط ثابت"),
             (197, "Table: AutoFit", "الجدول: احتواء تلقائي"),
-            (200, "Insert chart…", "إدراج مخطط…"),
-            (212, "Select next ink stroke", "تحديد ضربة الحبر التالية"),
             (198, "Show or hide rulers", "إظهار المساطر أو إخفاؤها"),
             (
                 199,
                 "Tabs, indents and margins…",
                 "علامات الجدولة والمسافات البادئة والهوامش…",
             ),
+            (
+                200,
+                "Insert the number of pages in this section",
+                "إدراج عدد صفحات المقطع",
+            ),
+            (
+                201,
+                "Section break and page numbering…",
+                "فاصل مقطعي وترقيم الصفحات…",
+            ),
+            (202, "Insert chart…", "إدراج مخطط…"),
+            (214, "Select next ink stroke", "تحديد ضربة الحبر التالية"),
         ] {
             let item = commands.row_data(index).unwrap();
             assert_eq!(item.en, en);
