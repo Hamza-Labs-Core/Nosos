@@ -12,6 +12,7 @@ export { DocumentViewer } from "viewer.slint";
 import { LinkRow } from "link-dialog.slint";
 import { PictureState } from "picture.slint";
 import { MarginState, PageForm } from "pages.slint";
+import { TypingForm, TypingPair } from "typing.slint";
 import { ParagraphForm } from "paragraph.slint";
 import { SpellMark, SpellingState } from "spelling.slint";
 import { SymbolTile } from "symbols.slint";
@@ -20,7 +21,7 @@ import { StyleForm } from "style-dialog.slint";
 import { StyleRow } from "styles.slint";
 import { TableState } from "tables.slint";
 import { InkTile, InkTools, TypedInk } from "colors.slint";
-export { FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, Fields, StyleForm, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
+export { FileNames, CaretKeys, MaktabSettings, SettingsWindow, MaktabHelp, HelpWindow, GuideBlock, GuideRow, GuideLink, GuideHit, SymbolTile, FontRow, Fields, StyleForm, StyleRow, TableState, InkTile, InkTools, TypedInk, SpellMark, SpellingState, LinkRow, PictureState, RecentFile, RecentFiles, MarginState, PageForm, ParagraphForm, TypingForm, TypingPair, PageView, PageSample, Tokens, Accents, KitText, TooltipState, PaletteItem, UpdatePhase, EditorState, PaperMark, FlowCanvas, PageTile, PageSpot, OutlineItem, PrintState, PrintRow, PrintRowKind }
 
 export component EditorWindow inherits Window {
     icon: @image-url("../../assets/logo.png");
@@ -209,6 +210,8 @@ export component EditorWindow inherits Window {
     in property <[SpellMark]> spelling-marks <=> view.spelling-marks;
     in property <SpellingState> spelling <=> view.spelling;
     in-out property <PageForm> page-form <=> view.page-form;
+    in-out property <TypingForm> typing-form <=> view.typing-form;
+    in-out property <[TypingPair]> typing-pairs <=> view.typing-pairs;
     in-out property <ParagraphForm> paragraph-form <=> view.paragraph-form;
     public function point-at(x: length, y: length) { view.point-at(x, y); }
     // The version of the app, for the About box.

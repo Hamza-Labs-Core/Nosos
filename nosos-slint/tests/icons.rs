@@ -627,6 +627,7 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Character Formatting",
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
+                "AutoCorrect and typing options…",
             ]
         );
     }

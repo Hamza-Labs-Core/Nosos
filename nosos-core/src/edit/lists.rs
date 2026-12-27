@@ -52,6 +52,8 @@ pub fn list_kind(doc: &Document, para: &Paragraph) -> &'static str {
 #[derive(Clone, Copy)]
 pub enum ListEdit<'a> {
     Toggle(&'a str),
+    /// Consume a literal prefix and install its numbering in one undo step.
+    Typed(&'a str),
     Indent,
     Outdent,
     Style(&'a str),
@@ -128,6 +130,39 @@ impl EditSession {
         }
         let range = &self.doc.blocks[first..=last];
         let list = match edit {
+            ListEdit::Typed(prefix) => {
+                let Block::Paragraph(p) = &range[0] else {
+                    return Err("invalid selection");
+                };
+                let rtl = p.format.bidi.unwrap_or(p.format.rtl);
+                let kind = match prefix {
+                    "- " | "* " => "bullet",
+                    "a. " => "lowerLetter",
+                    "i. " => "lowerRoman",
+                    "١. " | "١) " => "hindiNumbers",
+                    "1. " | "1) " if rtl => "hindiNumbers",
+                    "1. " | "1) " => "decimal",
+                    _ => return Err("invalid selection"),
+                };
+                if first != last
+                    || !list_kind(&self.doc, p).is_empty()
+                    || !self
+                        .paragraph_text(first)
+                        .is_some_and(|text| text.starts_with(prefix))
+                {
+                    return Err("invalid selection");
+                }
+                let mut definition = style(kind == "bullet");
+                if kind != "bullet" {
+                    for (i, level) in definition.levels.iter_mut().enumerate() {
+                        level.format = kind.into();
+                        if prefix.ends_with(") ") {
+                            level.text = format!("%{})", i + 1).into();
+                        }
+                    }
+                }
+                self.new_list(definition)
+            }
             ListEdit::Toggle("") => Arc::default(),
             ListEdit::Toggle(kind) => {
                 let headings = range
@@ -257,6 +292,14 @@ impl EditSession {
             let Block::Paragraph(para) = block else {
                 continue;
             };
+            if let ListEdit::Typed(prefix) = edit {
+                cut_graphics(para, 0..prefix.len(), 0, false);
+                delete_in_paragraph(para, 0, prefix.len(), Vec::new());
+                if prefix.starts_with('١') {
+                    para.format.bidi = Some(true);
+                    para.format.rtl = true;
+                }
+            }
             let listed = !matches!(&*para.format.list, "" | "0");
             let list = match edit {
                 ListEdit::Indent | ListEdit::Outdent => {
@@ -501,6 +544,41 @@ mod tests {
         assert_eq!(s.paragraph_text(2).unwrap(), "1.1.  c");
         let style = &s.document().lists[&items[2].format.list];
         assert!(style.levels[1].before_text.contains("Heading2"));
+    }
+
+    #[test]
+    fn typed_prefix_is_one_step_and_saves_as_numbering() {
+        for (prefix, label) in [
+            ("- ", "•"),
+            ("* ", "•"),
+            ("1. ", "1."),
+            ("1) ", "1)"),
+            ("a. ", "a."),
+            ("i. ", "i."),
+            ("١. ", "١."),
+            ("١) ", "١)"),
+        ] {
+            let mut s = EditSession::new_blank(false);
+            let literal = format!("{prefix}body");
+            s.insert_text(DocPos::default(), &literal, None, false)
+                .unwrap();
+            s.edit_list(0, 0, ListEdit::Typed(prefix)).unwrap();
+            let saved = reopen(&s);
+            let item = paragraphs(saved.document())[0];
+            assert!(!list_kind(saved.document(), item).is_empty());
+            if prefix.starts_with('١') {
+                assert_eq!(item.format.bidi, Some(true));
+            }
+            let text = saved.paragraph_text(0).unwrap();
+            assert!(
+                text.starts_with(label) && text.ends_with("body"),
+                "{text:?}"
+            );
+            assert!(s.undo());
+            assert_eq!(s.full_text(), literal);
+            assert!(s.undo());
+            assert_eq!(s.full_text(), "");
+        }
     }
 
     #[test]
