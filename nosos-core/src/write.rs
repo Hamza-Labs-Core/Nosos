@@ -798,6 +798,37 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     out.push_str("</w:sectPr>");
 }
 
+pub(crate) fn write_tabs(f: &Format, ppr: &mut String) {
+    if f.tab_stops.is_some() || !f.tab_clears.is_empty() {
+        let stops = f.tab_stops.as_deref().unwrap_or_default();
+        use nosos_text::{TabAlignment, TabLeader};
+        ppr.push_str("<w:tabs>");
+        for pos in &*f.tab_clears {
+            ppr.push_str(&format!(r#"<w:tab w:val="clear" w:pos="{pos}"/>"#));
+        }
+        for stop in stops {
+            let kind = match stop.alignment {
+                TabAlignment::Left => "left",
+                TabAlignment::Right => "right",
+                TabAlignment::Center => "center",
+                TabAlignment::Decimal => "decimal",
+                TabAlignment::Bar => "bar",
+            };
+            let leader = match stop.leader {
+                Some(TabLeader::Solid) => "underscore",
+                Some(TabLeader::Dot) => "dot",
+                Some(TabLeader::Hyphen) => "hyphen",
+                None => "none",
+            };
+            ppr.push_str(&format!(
+                r#"<w:tab w:val="{kind}" w:leader="{leader}" w:pos="{}"/>"#,
+                (stop.position * 20.).round() as i64
+            ));
+        }
+        ppr.push_str("</w:tabs>");
+    }
+}
+
 /// Direct paragraph properties and the imported style or heading they refine.
 fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     let f = &p.format;
@@ -841,29 +872,7 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
     }
-    if let Some(stops) = &f.tab_stops {
-        use nosos_text::{TabAlignment, TabLeader};
-        ppr.push_str("<w:tabs>");
-        for stop in stops.iter() {
-            let kind = match stop.alignment {
-                TabAlignment::Left => "left",
-                TabAlignment::Right => "right",
-                TabAlignment::Center => "center",
-                TabAlignment::Decimal => "decimal",
-                TabAlignment::Bar => "bar",
-            };
-            let leader = match stop.leader {
-                Some(TabLeader::Dot) => "dot",
-                Some(TabLeader::Hyphen) => "hyphen",
-                None => "none",
-            };
-            ppr.push_str(&format!(
-                r#"<w:tab w:val="{kind}" w:leader="{leader}" w:pos="{}"/>"#,
-                (stop.position * 20.).round() as i64
-            ));
-        }
-        ppr.push_str("</w:tabs>");
-    }
+    write_tabs(f, ppr);
     for (tag, value) in [
         (
             "suppressAutoHyphens",

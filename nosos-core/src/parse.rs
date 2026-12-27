@@ -578,16 +578,29 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             "autoSpaceDN" => f.auto_space_dn = Some(on(v)),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
-                let mut stops = f.tab_stops.as_deref().unwrap_or_default().to_vec();
+                let mut stops: std::collections::BTreeMap<_, _> = f
+                    .tab_stops
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| ((s.position * 20.).round() as i32, *s))
+                    .collect();
+                let mut clears: std::collections::BTreeSet<_> =
+                    f.tab_clears.iter().copied().collect();
                 for tab in prop.children().filter(|c| tag(*c) == "tab") {
                     let Some(position) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
                     else {
                         continue;
                     };
                     let kind = attr(tab, "val");
-                    stops.retain(|s| (s.position - position).abs() > 0.01);
+                    let pos = (position * 20.).round() as i32;
+                    if kind == "clear" {
+                        stops.remove(&pos);
+                        clears.insert(pos);
+                        continue;
+                    }
+                    clears.remove(&pos);
                     let alignment = match kind {
-                        "clear" => continue,
                         "right" | "end" => TabAlignment::Right,
                         "center" => TabAlignment::Center,
                         "decimal" => TabAlignment::Decimal,
@@ -597,16 +610,20 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     let leader = match attr(tab, "leader") {
                         "dot" => Some(TabLeader::Dot),
                         "hyphen" => Some(TabLeader::Hyphen),
+                        "underscore" => Some(TabLeader::Solid),
                         _ => None,
                     };
-                    stops.push(TabStop {
-                        position,
-                        alignment,
-                        leader,
-                    });
+                    stops.insert(
+                        pos,
+                        TabStop {
+                            position,
+                            alignment,
+                            leader,
+                        },
+                    );
                 }
-                stops.sort_by(|a, b| a.position.total_cmp(&b.position));
-                f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
+                f.tab_clears = clears.into_iter().collect();
+                f.tab_stops = (!stops.is_empty()).then(|| stops.into_values().collect());
             }
             "color" => {
                 f.color = theme.ink(prop);
@@ -670,16 +687,18 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             .filter(|t| tag(*t) == "tab-stop")
                             .filter_map(|t| {
                                 let position = length(attr(t, "position"))?.clamp(0., 2000.);
-                                let alignment = match attr(t, "type") {
-                                    "right" => TabAlignment::Right,
-                                    "center" => TabAlignment::Center,
-                                    "char" => TabAlignment::Decimal,
+                                let alignment = match (attr(t, "bar"), attr(t, "type")) {
+                                    ("true", _) => TabAlignment::Bar,
+                                    (_, "right") => TabAlignment::Right,
+                                    (_, "center") => TabAlignment::Center,
+                                    (_, "char") => TabAlignment::Decimal,
                                     _ => TabAlignment::Left,
                                 };
                                 let leader = match (attr(t, "leader-text"), attr(t, "leader-style"))
                                 {
                                     (".", _) | (_, "dotted") => Some(TabLeader::Dot),
                                     ("-", _) | (_, "dash") => Some(TabLeader::Hyphen),
+                                    ("_", _) | (_, "solid") => Some(TabLeader::Solid),
                                     _ => None,
                                 };
                                 Some(TabStop {

@@ -128,6 +128,7 @@ impl EditSession {
 }
 
 type Looks = (
+    Option<Arc<[nosos_text::TabStop]>>,
     Option<Arc<crate::Frame>>,
     (Option<bool>, bool, Arc<str>, u8, Arc<str>, usize),
     ([f32; 3], [Option<f32>; 3], [bool; 2], bool),
@@ -137,6 +138,7 @@ type Looks = (
 /// All that a [`ParaFormatPatch`](super::ParaFormatPatch) can change.
 pub(super) fn looks(f: &Format) -> Looks {
     (
+        f.tab_stops.clone(),
         f.frame.clone(),
         (
             f.bidi,

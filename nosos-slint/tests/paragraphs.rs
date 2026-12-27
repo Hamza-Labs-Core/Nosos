@@ -614,3 +614,42 @@ fn line_settings_accept_keyboard_and_accessibility_actions() {
         assert_eq!(doc.hyphenation.automatic, Some(true));
     }
 }
+
+#[test]
+fn ruler_releases_are_individual_undo_steps() {
+    use slint::Model;
+    for rtl in [false, true] {
+        let (ui, _editor) = show(EditSession::new_blank(rtl), rtl);
+        send(&ui, "rulers", "");
+        send(&ui, "ruler-edit", "set|٧٢|3|1");
+        let data = ui.get_ruler();
+        assert_eq!(data.rtl, rtl);
+        let stop = data.tabs.row_data(0).unwrap();
+        assert_eq!((stop.position, stop.kind, stop.leader), (72., 3, 1));
+        send(&ui, "ruler-edit", "set|108|2|3|72");
+        assert_eq!(ui.get_ruler().tabs.row_count(), 1);
+        send(&ui, "undo", "");
+        assert_eq!(ui.get_ruler().tabs.row_data(0).unwrap().position, 72.);
+        send(&ui, "redo", "");
+        assert_eq!(ui.get_ruler().tabs.row_data(0).unwrap().position, 108.);
+        send(&ui, "ruler-edit", "all");
+        assert_eq!(ui.get_ruler().tabs.row_count(), 0);
+        send(&ui, "ruler-edit", "first|18");
+        send(&ui, "ruler-edit", "hanging|36");
+        let data = ui.get_ruler();
+        assert_eq!((data.start, data.first), (36., -18.));
+        send(&ui, "ruler-preview", "top|90");
+        assert_eq!(ui.get_ruler().top, data.top);
+        assert!(ui.get_ruler_preview().size().width > 0);
+        send(&ui, "ruler-preview", "");
+        assert_eq!(ui.get_ruler_preview().size().width, 0);
+        send(&ui, "ruler-edit", "top|90");
+        assert_eq!(ui.get_ruler().top, 90.);
+        send(&ui, "undo", "");
+        assert_eq!(ui.get_ruler().top, data.top);
+        send(&ui, "tabs", "");
+        assert_eq!(ui.get_dialog(), "tabs");
+        press(&ui, Key::Escape);
+        assert_eq!(ui.get_dialog(), "");
+    }
+}
