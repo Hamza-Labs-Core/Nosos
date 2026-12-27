@@ -700,6 +700,8 @@ fn ribbon_preserves_quick_commands() {
                 "Table: Banded columns",
                 "Table: Fixed layout",
                 "Table: AutoFit",
+                "Show or hide rulers",
+                "Tabs, indents and margins…",
             ]
         );
     }
