@@ -835,3 +835,71 @@ fn list_keys_and_arabic_restart_are_undoable() {
     send("redo", "");
     assert_eq!(editor.borrow().session().full_text(), "١٢.  بند");
 }
+
+#[test]
+fn review_is_bilingual_keyboard_accessible_and_read_only() {
+    use slint::Model;
+    use std::io::{Cursor, Write};
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    i_slint_backend_testing::init_no_event_loop();
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("word/document.xml", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(br#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:del w:id="1" w:author="Ada" w:date="2025-02-03T10:11:12Z"><w:r><w:delText>past</w:delText></w:r></w:del><w:ins w:id="2" w:author="Jo"><w:r><w:t>present</w:t></w:r></w:ins></w:p></w:body></w:document>"#).unwrap();
+    let bytes = zip.finish().unwrap().into_inner();
+    let ui = EditorWindow::new().unwrap();
+    let controller = EditorController::new(EditSession::open(&bytes).unwrap(), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    let original = controller.borrow().session().full_text();
+    for (rtl, kind) in [(false, "Deleted"), (true, "حذف")] {
+        ui.set_ui_rtl(rtl);
+        ui.invoke_dispatch("review".into(), "".into());
+        assert_eq!(ui.get_dialog(), "review");
+        let projection = nosos_core::review::Review::new(
+            controller.borrow().session().document(),
+            nosos_core::review::View::All,
+        );
+        let pages = nosos_core::layout(&projection.document).unwrap();
+        let page = &pages[0];
+        let rect = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                nosos_core::Item::Link(rect, link) if link.as_ref() == "review:0" => Some(rect),
+                _ => None,
+            })
+            .unwrap();
+        ui.invoke_command(
+            "review".into(),
+            format!(
+                "hover {} {}",
+                (rect.x + rect.w / 2.) / page.width,
+                (rect.y + rect.h / 2.) / page.height
+            )
+            .into(),
+        );
+        assert!(ui.get_review_hover().contains("Ada"));
+        let items = ui.get_review_items();
+        assert_eq!(items.row_count(), 2);
+        let label = items.row_data(0).unwrap();
+        assert!(
+            label.contains(kind) && label.contains("Ada") && label.contains("2025-02-03T10:11:12Z")
+        );
+        accessible(&ui, &label, AccessibleRole::Text);
+        let review = |arg: &str| ui.invoke_command("review".into(), arg.into());
+        review("next");
+        assert_eq!(ui.get_review_index(), 1);
+        review("prev");
+        assert_eq!(ui.get_review_index(), 0);
+        review("2");
+        assert!(!ui.get_review_text().contains("past"));
+        review("3");
+        assert!(!ui.get_review_text().contains("present"));
+        key(&ui, Key::Escape);
+        assert_eq!(ui.get_dialog(), "");
+        assert!(!ui.get_state().dirty);
+        assert_eq!(controller.borrow().session().full_text(), original);
+    }
+}

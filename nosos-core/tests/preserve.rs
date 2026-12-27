@@ -1446,3 +1446,82 @@ fn read_document_properties_and_insert_a_complex_field_in_existing_word_file() {
     assert_eq!(xml.matches("w:fldCharType=\"separate\"").count(), 3);
     assert!(xml.contains("A&amp;B"));
 }
+
+#[test]
+fn reviewing_does_not_rewrite_word_history() {
+    use nosos_core::review::{Kind, Review, View};
+    let bytes = package(
+        r#"<w:p><w:moveFrom w:id="1" w:author="نور" w:date="2026-01-01T12:03:04+03:00"><w:r><w:delText>old</w:delText></w:r></w:moveFrom><w:r><w:rPr><w:b/><w:rPrChange w:id="2" w:author="Lee"><w:rPr/></w:rPrChange></w:rPr><w:t>now</w:t></w:r><w:moveTo w:id="3" w:author="نور"><w:r><w:t>new</w:t></w:r></w:moveTo></w:p>"#,
+        &[],
+    );
+    let d = parse(&bytes).unwrap();
+    for (view, want) in [
+        (View::All, "oldnownew"),
+        (View::Simple, "nownew"),
+        (View::Final, "nownew"),
+        (View::Original, "oldnow"),
+    ] {
+        let r = Review::new(&d, view);
+        assert_eq!(
+            r.entries.iter().map(|e| e.info.kind).collect::<Vec<_>>(),
+            [Kind::From, Kind::Formatting, Kind::To]
+        );
+        assert_eq!(&*r.entries[0].info.date, "2026-01-01T12:03:04+03:00");
+        assert_eq!(r.entries[0].color, r.entries[2].color);
+        assert_ne!(r.entries[0].color, r.entries[1].color);
+        let Block::Paragraph(p) = &r.document.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.runs.iter().map(|r| r.text.as_str()).collect::<String>(),
+            want
+        );
+        assert_eq!(
+            p.runs.iter().find(|r| r.text == "now").unwrap().format.bold,
+            view != View::Original
+        );
+    }
+    assert_eq!(main_xml(&write_docx(&d).unwrap()), main_xml(&bytes));
+}
+
+#[test]
+fn odt_history_survives_review_and_save() {
+    use nosos_core::review::{Kind, Review, View};
+    let xml = r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><office:body><office:text><text:tracked-changes><text:changed-region text:id="a"><text:insertion><office:change-info><dc:creator>علي</dc:creator><dc:date>2025-01-02T12:00:00Z</dc:date></office:change-info></text:insertion></text:changed-region><text:changed-region text:id="d"><text:deletion><office:change-info><dc:creator>Mia</dc:creator></office:change-info><text:p>old</text:p></text:deletion></text:changed-region><text:changed-region text:id="f"><text:format-change><office:change-info><dc:creator>Sam</dc:creator></office:change-info></text:format-change></text:changed-region></text:tracked-changes><text:p>A<text:change-start text:change-id="a"/>B<text:change-end text:change-id="a"/><text:change text:change-id="d"/><text:change-start text:change-id="f"/>C<text:change-end text:change-id="f"/></text:p></office:text></office:body></office:document-content>"#;
+    let bytes = zip(&[
+        (
+            "mimetype".into(),
+            b"application/vnd.oasis.opendocument.text".to_vec(),
+        ),
+        ("content.xml".into(), xml.as_bytes().to_vec()),
+    ]);
+    let d = parse(&bytes).unwrap();
+    let r = Review::new(&d, View::Original);
+    assert_eq!(r.entries[0].info.kind, Kind::Insertion);
+    assert_eq!(r.entries[0].sample, "B");
+    assert_eq!(r.entries[1].info.kind, Kind::Deletion);
+    assert_eq!(r.entries[2].info.kind, Kind::Formatting);
+    assert!(!d.incomplete());
+    assert_eq!(text(&r.document), ["AoldC"]);
+    let saved = nosos_core::write::write_odt(&d).unwrap();
+    let reopened = Review::new(&parse(&saved).unwrap(), View::All);
+    assert_eq!(&*reopened.entries[0].info.author, "علي");
+    assert_eq!(&*reopened.entries[0].info.date, "2025-01-02T12:00:00Z");
+}
+
+#[test]
+fn overlapping_paragraph_and_run_changes_share_a_hit_target() {
+    use nosos_core::review::{Review, View};
+    let bytes = package(
+        r#"<w:p><w:pPr><w:pPrChange w:id="1" w:author="A"><w:pPr/></w:pPrChange></w:pPr><w:r><w:rPr><w:rPrChange w:id="2" w:author="B"><w:rPr/></w:rPrChange></w:rPr><w:t>one</w:t><w:t>two</w:t></w:r></w:p>"#,
+        &[],
+    );
+    let d = parse(&bytes).unwrap();
+    let review = Review::new(&d, View::All);
+    assert_eq!(review.entries.len(), 2);
+    assert!(review.entries.iter().all(|e| e.sample == "onetwo"));
+    let Block::Paragraph(p) = &review.document.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(p.runs[0].format.link.as_deref(), Some("review:0:1"));
+}

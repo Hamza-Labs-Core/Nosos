@@ -557,6 +557,7 @@ fn ribbon_preserves_quick_commands() {
                 "Insert field…",
                 "Update selected fields",
                 "Show field code",
+                "Review tracked changes…",
             ]
         );
     }

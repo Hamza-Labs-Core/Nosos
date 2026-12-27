@@ -271,6 +271,18 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists;
+    in property <[string]> review-items;
+    in-out property <int> review-index;
+    in-out property <int> review-mode;
+    in property <float> review-x;
+    in property <float> review-y;
+    in property <image> review-image;
+    in property <float> review-ratio;
+    in property <int> review-page;
+    in property <int> review-pages;
+    in property <string> review-text;
+    in property <string> review-hover;
+    in property <bool> review-partial;
     in-out property <[string]> access-items;
     in-out property <int> access-index;
     in-out property <string> access-description;
@@ -640,6 +652,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
         else if root.dialog == "merge" { source-file.focus(); }
+        else if root.dialog == "review" { review-mode-box.focus(); }
         else if root.dialog == "accessibility" {
             if root.access-items.length == 0 { access-close.focus(); }
             else { access-list.focus(); }
@@ -794,6 +807,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 118, ar: "إدراج حقل…", en: "Insert field…" },
         { id: 119, ar: "تحديث الحقول المحددة", en: "Update selected fields", keys: "F9" },
         { id: 120, ar: "عرض رمز الحقل", en: "Show field code", keys: "Shift+F9" },
+        { id: 121, ar: "مراجعة التغييرات المتعقّبة…", en: "Review tracked changes…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -918,6 +932,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "field", value: "" },
         { id: "field-update", value: "" },
         { id: "field-code", value: "" },
+        { id: "review", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -2023,7 +2038,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "review" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2228,6 +2243,91 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("symbols-show",""); }
             insert(code) => { root.dispatch("symbol-insert",code); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "review"; background: root.p.stage;
+        TouchArea {}
+        FocusScope {
+            enabled: root.dialog == "review" && !root.update-installing;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+                return reject;
+            }
+            review-side := Rectangle {
+                width: min(360px,parent.width * 0.46); height: parent.height;
+                x: root.ar ? parent.width - self.width : 0px;
+                background: root.p.page; clip: true;
+                VerticalLayout {
+                    padding: 12px; spacing: 8px;
+                    Text {
+                        text: (root.ar ? "التغييرات · " : "Tracked changes · ") + root.review-items.length;
+                        color: root.p.strong; font-size: 18px;
+                        horizontal-alignment: root.ar ? right : left;
+                        accessible-role: text; accessible-label: self.text;
+                    }
+                    review-mode-box := ComboBox {
+                        model: root.ar ? ["كل التغييرات","مبسّط","نهائي","أصلي"] : ["All changes","Simple","Final","Original"];
+                        accessible-label: root.ar ? "عرض التغييرات" : "Show changes";
+                        current-index <=> root.review-mode;
+                        selected(value) => { root.command("review",root.review-mode + ""); }
+                    }
+                    ComboBox {
+                        enabled: root.review-items.length > 0;
+                        model: root.review-items; current-index <=> root.review-index;
+                        accessible-label: root.ar ? "قائمة التغييرات" : "List of changes";
+                        selected(value) => { root.command("review","pick"); }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0;
+                            clicked => { root.command("review","prev"); } }
+                        Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length;
+                            clicked => { root.command("review","next"); } }
+                    }
+                    Text {
+                        color: root.p.strong; wrap: word-wrap; overflow: elide; height: 108px;
+                        horizontal-alignment: root.ar ? right : left;
+                        text: review-pointer.has-hover && root.review-hover != "" ? root.review-hover :
+                            root.review-items.length > 0 ? root.review-items[root.review-index] : (root.ar ? "لا تغييرات" : "No changes");
+                        accessible-role: text; accessible-label: self.text;
+                    }
+                    TextEdit {
+                        text: root.review-text; read-only: true; wrap: word-wrap; vertical-stretch: 1;
+                        horizontal-alignment: root.ar ? right : left;
+                        accessible-label: root.ar ? "نص الصفحة" : "Page text";
+                    }
+                    HorizontalLayout {
+                        Button { text: root.ar ? "صفحة سابقة" : "Page back"; enabled: root.review-page > 0;
+                            clicked => { root.command("review","back"); } }
+                        Text { color: root.p.strong; text: (root.review-page + 1) + " / " + root.review-pages;
+                            horizontal-alignment: center; vertical-alignment: center; }
+                        Button { text: root.ar ? "صفحة تالية" : "Page ahead"; enabled: root.review-page + 1 < root.review-pages;
+                            clicked => { root.command("review","forward"); } }
+                    }
+                    if root.review-partial: Text { color: root.p.strong; text: root.ar ? "معاينة غير مكتملة" : "Incomplete preview"; }
+                    Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
+                }
+            }
+            Rectangle {
+                width: parent.width - review-side.width; height: parent.height;
+                x: root.ar ? 0px : review-side.width;
+                Image {
+                    width: min(parent.width - 16px,(parent.height - 16px)*root.review-ratio);
+                    height: self.width / max(0.01,root.review-ratio);
+                    x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                    source: root.review-image; image-fit: fill;
+                    if root.review-x >= 0 && root.review-mode < 2: Rectangle {
+                        x: parent.width * root.review-x; y: parent.height * root.review-y;
+                        width: 14px; height: 3px; background: root.p.accent;
+                    }
+                    review-pointer := TouchArea {
+                        moved => { root.command("review","hover " + (self.mouse-x/self.width) + " " + (self.mouse-y/self.height)); }
+                    }
+                }
+            }
         }
     }
     Rectangle {

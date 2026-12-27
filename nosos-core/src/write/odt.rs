@@ -660,6 +660,14 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
             if !crate::edit::formats_match(&one.format, &two.format) || one.picture != two.picture {
                 return None;
             }
+            // Deleted words live in the tracked-changes part of content.xml.
+            // The body has only a marker, so consume no body text for them.
+            if one.format.change == Some(Change::Deletion) {
+                if one.text != two.text {
+                    return None;
+                }
+                continue;
+            }
             if one.format.generated_marker {
                 continue;
             }
