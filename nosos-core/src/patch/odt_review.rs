@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{
+    edit::{author, DocPos, DocRange, EditSession},
+    write::write_odt,
+    Comment,
+};
+const BAD: &str = "the document uses markup that cannot be edited safely";
+const NS: &str = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""#;
+fn escaped(s: &str) -> String {
+    let mut out = String::new();
+    escape_xml_text(s, &mut out);
+    out
+}
+fn content_text(text: &str) -> String {
+    let mut out = String::new();
+    crate::write::odt::words(text, &mut out);
+    out
+}
+fn metadata() -> String {
+    let who = escaped(&author());
+    let date = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    format!("<dc:creator>{who}</dc:creator><dc:date>{date}</dc:date>")
+}
+fn annotations<'a>(body: Node<'a>) -> Vec<Node<'a>> {
+    body.descendants()
+        .filter(|n| name(*n) == "annotation")
+        .collect()
+}
+fn body<'a>(root: Node<'a>) -> Result<Node<'a>> {
+    find(find(root, "body").ok_or(BAD)?, "text").ok_or(BAD)
+}
+pub(super) fn notes(doc: &Document) -> Result<Vec<Comment>> {
+    let parts = unpack(&write_odt(doc)?)?;
+    let tree = xml(parts.get("content.xml").ok_or(BAD)?)?;
+    let list = annotations(body(tree.root_element())?);
+    let ids: HashMap<_, _> = list
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| !attribute(**n, "name").is_empty())
+        .map(|(i, n)| (attribute(*n, "name"), i))
+        .collect();
+    Ok(list
+        .iter()
+        .map(|&n| Comment {
+            reference: String::new(),
+            author: find(n, "creator")
+                .and_then(|n| n.text())
+                .unwrap_or("")
+                .into(),
+            text: n
+                .children()
+                .filter(|p| name(*p) == "p")
+                .flat_map(|p| p.descendants())
+                .filter(|t| t.is_text())
+                .filter_map(|t| t.text())
+                .collect(),
+            parent: ids.get(attribute(n, "parent-name")).copied(),
+            resolved: matches!(attribute(n, "resolved"), "true" | "1"),
+        })
+        .collect())
+}
+type Edits = Vec<(Range<usize>, String)>;
+fn change(edit: &mut EditSession, f: impl FnOnce(Node<'_>, &str) -> Result<Edits>) -> Result<()> {
+    let package = write_odt(edit.document())?;
+    let parts = unpack(&package)?;
+    let data = parts.get("content.xml").ok_or(BAD)?;
+    let tree = xml(data)?;
+    let raw = std::str::from_utf8(data).map_err(|_| BAD)?;
+    let mut edits = f(body(tree.root_element())?, raw)?;
+    edits.sort_by_key(|e| e.0.start);
+    if edits.is_empty() || edits.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+        return Err(BAD);
+    }
+    let bytes = repack(
+        &package,
+        BTreeMap::from([("content.xml".into(), splice(raw, edits).into_bytes())]),
+        false,
+    )?;
+    edit.commit_package(EditSession::open(&bytes)?)
+}
+fn fresh(body: Node<'_>) -> String {
+    // Style names outlive the revisions that introduced them. Reserve the
+    // numeric prefix for every derived id, including deleted text fragments.
+    let used: HashSet<usize> = body
+        .document()
+        .descendants()
+        .flat_map(|n| [attribute(n, "name"), attribute(n, "id")])
+        .filter_map(|v| v.strip_prefix("nosos"))
+        .filter_map(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+        .collect();
+    let i = (1usize..).find(|i| !used.contains(i)).unwrap();
+    format!("nosos{i}")
+}
+fn paragraph<'a>(body: Node<'a>, i: usize) -> Result<Node<'a>> {
+    body.children()
+        .filter(|n| matches!(name(*n), "p" | "h" | "table"))
+        .nth(i)
+        .filter(|n| matches!(name(*n), "p" | "h"))
+        .ok_or(BAD)
+}
+fn append_region(body: Node<'_>, raw: &str, regions: &str) -> Result<(Range<usize>, String)> {
+    let n = find(body, "tracked-changes").ok_or(BAD)?;
+    let own = &raw[n.range()];
+    let updated = if let Some(i) = own.rfind("</") {
+        format!("{}{regions}{}", &own[..i], &own[i..])
+    } else {
+        start_tag(own) + regions + &end_tag(own)
+    };
+    Ok((n.range(), updated))
+}
+fn attribute_value(s: &str) -> String {
+    let mut out = String::new();
+    escape_xml_attr(s, &mut out);
+    out
+}
+const REVIEW: &str = r#"xmlns:nr="urn:nosos:review:1""#;
+pub(super) fn paragraph_break(edit: &mut EditSession, pos: DocPos, split: bool) -> Result<DocPos> {
+    change(edit, |body, raw| {
+        let p = paragraph(body, pos.block)?;
+        let id = fresh(body);
+        let (boundary, kind, payload) = if split {
+            let marker = format!(r#"<text:change-start {NS} text:change-id="{id}"/>"#);
+            let (range, content) =
+                replace(body, raw, DocRange::collapsed(pos), |_| marker.clone())?;
+            let mut close = String::new();
+            let mut open = String::new();
+            if let Some(t) = p.descendants().find(|n| {
+                n.is_text() && n.range().start <= range.start && range.end <= n.range().end
+            }) {
+                for wrapper in t.ancestors().skip(1).take_while(|n| *n != p) {
+                    if !matches!(name(wrapper), "span" | "a") {
+                        return Err(BAD);
+                    }
+                    close += &end_tag(&raw[wrapper.range()]);
+                    open = start_tag(&raw[wrapper.range()]) + &open;
+                }
+            }
+            let own = &raw[p.range()];
+            let cut = format!(
+                r#"{close}{marker}{}{}<text:change-end {NS} text:change-id="{id}"/>{open}"#,
+                end_tag(own),
+                start_tag(own)
+            );
+            (
+                (range, content.replacen(&marker, &cut, 1)),
+                "insertion",
+                String::new(),
+            )
+        } else {
+            let next = p
+                .next_sibling_element()
+                .filter(|n| name(*n) == name(p))
+                .ok_or(BAD)?;
+            let own = &raw[p.range()];
+            let other = &raw[next.range()];
+            let style = attribute_value(attribute(next, "style-name"));
+            let start = p.range().start + own.rfind("</").ok_or(BAD)?;
+            let end = next.range().start + start_tag(other).len();
+            if other.ends_with("/>") {
+                return Err(BAD);
+            }
+            (
+                (
+                    start..end,
+                    format!(r#"<text:change {NS} text:change-id="{id}"/>"#),
+                ),
+                "deletion",
+                format!(r#"<text:p/><text:p text:style-name="{style}"/>"#),
+            )
+        };
+        let region = format!(
+            r#"<text:changed-region {NS} {REVIEW} nr:paragraph-break="true" text:id="{id}"><text:{kind}><office:change-info>{}</office:change-info>{payload}</text:{kind}></text:changed-region>"#,
+            metadata()
+        );
+        Ok(vec![boundary, append_region(body, raw, &region)?])
+    })?;
+    Ok(if split {
+        DocPos::new(pos.block + 1, 0)
+    } else {
+        pos
+    })
+}
+fn replace(
+    body: Node<'_>,
+    raw: &str,
+    range: DocRange,
+    make: impl FnOnce(&str) -> String,
+) -> Result<(Range<usize>, String)> {
+    let (a, b) = range.ordered();
+    if a.block != b.block {
+        return Err(BAD);
+    }
+    let p = body
+        .children()
+        .filter(|n| matches!(name(*n), "p" | "h" | "table"))
+        .nth(a.block)
+        .ok_or(BAD)?;
+    if name(p) == "table" {
+        return Err(BAD);
+    }
+    let mut offset = 0;
+    for t in p.descendants().skip(1) {
+        if t.ancestors().skip(1).any(|n| name(n) == "annotation") {
+            continue;
+        }
+        if name(t) == "annotation" {
+            offset += 3;
+            continue;
+        }
+        if name(t) == "change" {
+            if offset == a.offset && a == b {
+                let at = t.range().start;
+                return Ok((at..at, make("")));
+            }
+            let id = attribute(t, "change-id");
+            let region = find(body, "tracked-changes")
+                .and_then(|n| n.children().find(|x| attribute(*x, "id") == id))
+                .ok_or(BAD)?;
+            offset += region
+                .descendants()
+                .filter(|n| n.is_text() && n.ancestors().any(|p| name(p) == "p"))
+                .filter_map(|n| n.text())
+                .map(str::len)
+                .sum::<usize>();
+            continue;
+        }
+        if matches!(name(t), "s" | "tab" | "line-break") {
+            let size = if name(t) == "s" {
+                attribute(t, "c")
+                    .parse::<usize>()
+                    .unwrap_or(1)
+                    .min(crate::edit::MAX_PARAGRAPH_BYTES)
+            } else {
+                1
+            };
+            if a == b && offset == a.offset {
+                let at = t.range().start;
+                return Ok((at..at, make("")));
+            }
+            offset += size;
+            continue;
+        }
+        if name(t) == "note" {
+            return Err(BAD);
+        }
+        if !t.is_text() {
+            continue;
+        }
+        let text = t.text().unwrap_or("");
+        if offset <= a.offset && b.offset <= offset + text.len() {
+            let lo = a.offset - offset;
+            let hi = b.offset - offset;
+            let mid = text.get(lo..hi).ok_or(BAD)?;
+            if &raw[t.range()] == text {
+                let at = t.range().start;
+                return Ok((at + lo..at + hi, make(mid)));
+            }
+            return Ok((
+                t.range(),
+                escaped(&text[..lo]) + &make(mid) + &escaped(&text[hi..]),
+            ));
+        }
+        offset += text.len()
+    }
+    if a.offset == offset && a == b {
+        let own = &raw[p.range()];
+        if let Some(i) = own.rfind("</") {
+            let at = p.range().start + i;
+            return Ok((at..at, make("")));
+        }
+        return Ok((p.range(), start_tag(own) + &make("") + &end_tag(own)));
+    }
+    Err(BAD)
+}
+pub(super) fn comment(
+    edit: &mut EditSession,
+    range: DocRange,
+    index: usize,
+    action: &str,
+    message: &str,
+) -> Result<()> {
+    if matches!(action, "add" | "reply" | "edit")
+        && (message.trim().is_empty() || message.len() > 65536)
+    {
+        return Err("invalid document comment");
+    }
+    change(edit, |body, raw| {
+        let list = annotations(body);
+        let words = escaped(message);
+        let id = fresh(body);
+        let note = |relation: &str| {
+            format!(
+                r#"<office:annotation {NS} office:name="{id}"{relation}>{}<text:p>{words}</text:p></office:annotation>"#,
+                metadata()
+            )
+        };
+        if action == "add" {
+            return Ok(vec![replace(body, raw, range, |mid| {
+                format!(
+                    r#"{}{}<office:annotation-end {NS} office:name="{id}"/>"#,
+                    note(""),
+                    escaped(mid)
+                )
+            })?]);
+        }
+        let n = *list.get(index).ok_or(BAD)?;
+        let key = attribute(n, "name");
+        match action {
+            "reply" if !key.is_empty() => {
+                let mut parent = String::new();
+                escape_xml_attr(key, &mut parent);
+                let at = n.range().end;
+                Ok(vec![(
+                    at..at,
+                    note(&format!(r#" loext:parent-name="{parent}""#)),
+                )])
+            }
+            "edit" => {
+                let mut edits = vec![];
+                for p in n.children().filter(|p| name(*p) == "p") {
+                    let new = if edits.is_empty() {
+                        format!("<text:p {NS}>{words}</text:p>")
+                    } else {
+                        String::new()
+                    };
+                    edits.push((p.range(), new))
+                }
+                Ok(edits)
+            }
+            "resolve" => {
+                if let Some(a) = n.attributes().find(|a| a.name() == "resolved") {
+                    return Ok(vec![(
+                        a.range_value(),
+                        (!matches!(a.value(), "true" | "1")).to_string(),
+                    )]);
+                }
+                let at =
+                    n.range().start + raw[n.range()].find([' ', '>', '\n', '\t']).ok_or(BAD)?;
+                Ok(vec![(at..at,r#" xmlns:nr="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0" nr:resolved="true""#.into())])
+            }
+            "delete" => {
+                let mut edits = vec![(n.range(), String::new())];
+                if !key.is_empty() {
+                    for x in body.descendants().filter(|x| {
+                        (name(*x) == "annotation-end" && attribute(*x, "name") == key)
+                            || (name(*x) == "annotation" && attribute(*x, "parent-name") == key)
+                    }) {
+                        edits.push((x.range(), String::new()))
+                    }
+                }
+                Ok(edits)
+            }
+            _ => Err(BAD),
+        }
+    })
+}
+pub(super) fn tracking(edit: &mut EditSession, on: bool) -> Result<()> {
+    change(edit, |body, raw| {
+        if let Some(n) = find(body, "tracked-changes") {
+            if let Some(a) = n.attributes().find(|a| a.name() == "track-changes") {
+                return Ok(vec![(a.range_value(), on.to_string())]);
+            }
+            let at = n.range().start
+                + raw[n.range()]
+                    .find([' ', '/', '>', '\n', '\t'])
+                    .ok_or(BAD)?;
+            return Ok(vec![(
+                at..at,
+                format!(
+                    r#" xmlns:nr="urn:oasis:names:tc:opendocument:xmlns:text:1.0" nr:track-changes="{on}""#
+                ),
+            )]);
+        }
+        let at = body.range().start + start_tag(&raw[body.range()]).len();
+        Ok(vec![(
+            at..at,
+            format!(r#"<text:tracked-changes {NS} text:track-changes="{on}"/>"#),
+        )])
+    })
+}
+pub(super) fn record(edit: &mut EditSession, range: DocRange, text: &str) -> Result<DocPos> {
+    let (a, _) = range.ordered();
+    change(edit, |body, raw| {
+        let id = fresh(body);
+        let mut regions = String::new();
+        let (_, b) = range.ordered();
+        let mut edits = vec![];
+        let mut inserted = String::new();
+        if !text.is_empty() {
+            regions += &format!(
+                r#"<text:changed-region {NS} text:id="{id}"><text:insertion><office:change-info>{}</office:change-info></text:insertion></text:changed-region>"#,
+                metadata()
+            );
+            inserted = format!(
+                r#"<text:change-start {NS} text:change-id="{id}"/>{}<text:change-end {NS} text:change-id="{id}"/>"#,
+                content_text(text)
+            );
+        }
+        if a == b {
+            edits.push(replace(body, raw, range, |_| inserted)?);
+        } else {
+            let p = paragraph(body, a.block)?;
+            let mut offset = 0;
+            for t in p.descendants().skip(1) {
+                if offset >= b.offset {
+                    break;
+                }
+                if t.ancestors().skip(1).any(|n| name(n) == "annotation") {
+                    continue;
+                }
+                if name(t) == "annotation" {
+                    if a.offset < offset + 3 {
+                        return Err(BAD);
+                    }
+                    offset += 3;
+                    continue;
+                }
+                if matches!(name(t), "change" | "note" | "image") {
+                    return Err(BAD);
+                }
+                let text = match name(t) {
+                    "s" => " ".repeat(
+                        attribute(t, "c")
+                            .parse::<usize>()
+                            .unwrap_or(1)
+                            .min(crate::edit::MAX_PARAGRAPH_BYTES),
+                    ),
+                    "tab" => "\t".to_owned(),
+                    "line-break" => "\n".to_owned(),
+                    _ if t.is_text() => t.text().unwrap_or("").to_owned(),
+                    _ => continue,
+                };
+                let from = offset;
+                offset += text.len();
+                if offset <= a.offset {
+                    continue;
+                }
+                let lo = a.offset.saturating_sub(from);
+                let hi = b.offset.min(offset) - from;
+                let mid = text.get(lo..hi).ok_or(BAD)?;
+                if mid.is_empty() {
+                    continue;
+                }
+                let key = format!("{id}del{}", edits.len());
+                if raw.contains(&key) {
+                    return Err(BAD);
+                }
+                regions += &format!(
+                    r#"<text:changed-region {NS} text:id="{key}"><text:deletion><office:change-info>{}</office:change-info><text:p>{}</text:p></text:deletion></text:changed-region>"#,
+                    metadata(),
+                    escaped(mid)
+                );
+                let marker = format!(r#"<text:change {NS} text:change-id="{key}"/>"#);
+                edits.push((
+                    t.range(),
+                    escaped(&text[..lo]) + &inserted + &marker + &escaped(&text[hi..]),
+                ));
+                inserted.clear();
+            }
+            if offset < b.offset || edits.is_empty() {
+                return Err(BAD);
+            }
+        }
+        edits.push(append_region(body, raw, &regions)?);
+        Ok(edits)
+    })?;
+    Ok(DocPos::new(a.block, a.offset + text.len()))
+}
+pub(super) fn decide(edit: &mut EditSession, index: Option<usize>, accept: bool) -> Result<()> {
+    let target = if let Some(i) = index {
+        Some(
+            crate::review::Review::new(edit.document(), crate::review::View::All)
+                .entries
+                .get(i)
+                .ok_or(BAD)?
+                .info
+                .source,
+        )
+    } else {
+        None
+    };
+    change(edit, |body, raw| {
+        let mut edits = vec![];
+        let mut marks: HashMap<&str, Vec<Node<'_>>> = HashMap::new();
+        for n in body
+            .descendants()
+            .filter(|n| matches!(name(*n), "change" | "change-start" | "change-end"))
+        {
+            marks.entry(attribute(n, "change-id")).or_default().push(n)
+        }
+        for region in body.descendants().filter(|n| name(*n) == "changed-region") {
+            let kind = region.children().find(|n| n.is_element()).ok_or(BAD)?;
+            if target.is_some_and(|at| at != kind.range().start) {
+                continue;
+            }
+            let refs = marks.get(attribute(region, "id")).ok_or(BAD)?;
+            let structural = attribute(region, "paragraph-break") == "true";
+            match (name(kind), refs.as_slice()) {
+                ("insertion", [start, end]) if structural && !accept => {
+                    let p = start.parent_element().ok_or(BAD)?;
+                    let next = end.parent_element().ok_or(BAD)?;
+                    if p.next_sibling_element() != Some(next)
+                        || start.next_sibling().is_some()
+                        || end.prev_sibling().is_some()
+                    {
+                        return Err(BAD);
+                    }
+                    edits.push((start.range().start..end.range().end, String::new()))
+                }
+                ("deletion", [at]) if structural && !accept => {
+                    let p = at
+                        .parent_element()
+                        .filter(|n| matches!(name(*n), "p" | "h"))
+                        .ok_or(BAD)?;
+                    let style = kind.children().rfind(|n| name(*n) == "p").ok_or(BAD)?;
+                    let value = attribute_value(attribute(style, "style-name"));
+                    edits.push((
+                        at.range(),
+                        format!(
+                            r#"{}<text:{} {NS} text:style-name="{value}">"#,
+                            end_tag(&raw[p.range()]),
+                            name(p)
+                        ),
+                    ));
+                }
+                ("format-change", [start, end]) => {
+                    let scope = attribute(region, "scope");
+                    if !accept {
+                        match scope {
+                            "paragraph" => {
+                                let p = start.parent_element().ok_or(BAD)?;
+                                let style = p
+                                    .attributes()
+                                    .find(|a| a.name() == "style-name")
+                                    .ok_or(BAD)?;
+                                edits.push((
+                                    style.range_value(),
+                                    attribute_value(attribute(region, "previous-style")),
+                                ));
+                            }
+                            "text" => {
+                                let span = start
+                                    .next_sibling_element()
+                                    .filter(|n| {
+                                        name(*n) == "span" && n.next_sibling_element() == Some(*end)
+                                    })
+                                    .ok_or(BAD)?;
+                                let own = &raw[span.range()];
+                                edits.push((
+                                    span.range().start..span.range().start + start_tag(own).len(),
+                                    String::new(),
+                                ));
+                                edits.push((
+                                    span.range().start + own.rfind("</").ok_or(BAD)?
+                                        ..span.range().end,
+                                    String::new(),
+                                ));
+                            }
+                            _ => return Err(BAD),
+                        }
+                    }
+                    edits.push((start.range(), String::new()));
+                    edits.push((end.range(), String::new()));
+                }
+
+                ("insertion", [start, end])
+                    if name(*start) == "change-start" && name(*end) == "change-end" =>
+                {
+                    if accept {
+                        edits.push((start.range(), String::new()));
+                        edits.push((end.range(), String::new()))
+                    } else if start.parent() == end.parent() {
+                        edits.push((start.range().start..end.range().end, String::new()))
+                    } else {
+                        return Err(BAD);
+                    }
+                }
+                ("deletion", [at]) => {
+                    let words = kind
+                        .children()
+                        .filter(|p| name(*p) == "p")
+                        .flat_map(|p| p.descendants())
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect::<String>();
+                    edits.push((
+                        at.range(),
+                        if accept {
+                            String::new()
+                        } else {
+                            content_text(&words)
+                        },
+                    ))
+                }
+                _ => return Err(BAD),
+            }
+            edits.push((region.range(), String::new()))
+        }
+        Ok(edits)
+    })
+}
+
+pub(crate) fn format(
+    edit: &mut EditSession,
+    range: DocRange,
+    run: Option<&crate::edit::RunFormatPatch>,
+    para: Option<&crate::edit::ParaFormatPatch>,
+) -> Result<()> {
+    use crate::write::odt::{paragraph_properties, text_properties};
+    let (a, b) = range.ordered();
+    let mut changes = vec![];
+    for i in a.block..=b.block {
+        let Some(Block::Paragraph(p)) = edit.document().blocks.get(i) else {
+            return Err(BAD);
+        };
+        if let Some(patch) = para {
+            let mut f = p.format.clone();
+            patch.apply_to(&mut f);
+            changes.push((
+                i,
+                0,
+                0,
+                paragraph_properties(&f, edit.document().section.rtl == Some(true)),
+            ));
+        } else if let Some(patch) = run {
+            let mut offset = 0;
+            for r in &p.runs {
+                let end = offset + r.text.len();
+                let lo = if i == a.block {
+                    offset.max(a.offset)
+                } else {
+                    offset
+                };
+                let hi = if i == b.block { end.min(b.offset) } else { end };
+                if lo < hi && r.format.object == 0 && r.format.change != Some(Change::Deletion) {
+                    let mut f = r.format.clone();
+                    patch.apply_to(&mut f);
+                    let props = text_properties(&f, &mut Default::default());
+                    // The ODF writer emits spaces, tabs and line breaks as
+                    // separate XML elements. Never span them with a text edit.
+                    let selected = r.text.get(lo - offset..hi - offset).ok_or(BAD)?;
+                    let mut from = lo;
+                    for (index, c) in selected
+                        .char_indices()
+                        .filter(|(_, c)| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                    {
+                        let until = lo + index;
+                        if from < until {
+                            changes.push((i, from, until, props.clone()));
+                        }
+                        from = until + c.len_utf8();
+                    }
+                    if from < hi {
+                        changes.push((i, from, hi, props));
+                    }
+                }
+                offset = end;
+            }
+        }
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    change(edit, |body, raw| {
+        let root = body.document().root_element();
+        let styles = find(root, "automatic-styles").ok_or(BAD)?;
+        let mut definitions = String::new();
+        let mut regions = String::new();
+        let mut edits = vec![];
+        let prefix = fresh(body);
+        for (j, (i, lo, hi, props)) in changes.into_iter().enumerate() {
+            let id = format!("{prefix}fmt{j}");
+            if raw.contains(&id) {
+                return Err(BAD);
+            }
+            let scope = if para.is_some() { "paragraph" } else { "text" };
+            let start = format!(r#"<text:change-start {NS} text:change-id="{id}"/>"#);
+            let end = format!(r#"<text:change-end {NS} text:change-id="{id}"/>"#);
+            let mut old = String::new();
+            if para.is_some() {
+                let p = paragraph(body, i)?;
+                let style = p
+                    .attributes()
+                    .find(|a| a.name() == "style-name")
+                    .ok_or(BAD)?;
+                old = attribute_value(style.value());
+                let own = &raw[p.range()];
+                let first = p.range().start + start_tag(own).len();
+                let last = p.range().start + own.rfind("</").ok_or(BAD)?;
+                edits.push((style.range_value(), id.clone()));
+                edits.push((first..first, start));
+                edits.push((last..last, end));
+            } else {
+                let selection = DocRange::new(DocPos::new(i, lo), DocPos::new(i, hi));
+                edits.push(replace(body, raw, selection, |mid| {
+                    format!(
+                        r#"{start}<text:span {NS} text:style-name="{id}">{}</text:span>{end}"#,
+                        escaped(mid)
+                    )
+                })?);
+            }
+            definitions += &format!(
+                r#"<style:style style:name="{id}" style:family="{scope}">{props}</style:style>"#
+            );
+            regions += &format!(
+                r#"<text:changed-region {NS} {REVIEW} nr:scope="{scope}" nr:previous-style="{old}" text:id="{id}"><text:format-change><office:change-info>{}</office:change-info></text:format-change></text:changed-region>"#,
+                metadata()
+            );
+        }
+        let at = styles.range().start + raw[styles.range()].rfind("</").ok_or(BAD)?;
+        edits.push((at..at, definitions));
+        edits.push(append_region(body, raw, &regions)?);
+        Ok(edits)
+    })
+}

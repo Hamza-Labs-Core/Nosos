@@ -13,7 +13,7 @@ These things do not work in this version of Nosos.
 - **Replace in notes and comments.** The search finds text there. Replace leaves it as it is.
 - **Tracked changes in a file you save as a new Word file.** Nosos cannot write them. Accept or reject them in the original document first.
 - **Other proofing languages.** Spelling, basic grammar and the small offline thesaurus cover English and Arabic. Other language tags are kept in the document.
-- **Cropping a picture, or moving it by dragging.** Cut and paste moves it.
+- **Editing linked charts.** Keep their original workbook and use Word to change its data.
 
 ## Tables and objects
 
@@ -22,10 +22,10 @@ These things do not work in this version of Nosos.
 
 ## Page
 
-- **Some objects are not drawn.** Charts, SmartArt and some other objects leave no picture on the page. A line tells you that they are there. They stay in the file when you save.
+- **Complex layouts.** Some grouped drawings and SmartArt layouts are read-only. Without a saved drawing, SmartArt may look different.
 - **Part of a page may be missing.** A very complex page can reach a drawing limit. A line says **Part of a page in view couldn't be shown**.
 
 ## Other
 
-- **Printing charts and SmartArt.** What is not drawn on the page is not printed either.
+- **Changing SmartArt layout.** Only node text can be edited when the data and drawing agree.
 - **Accessibility tags in a PDF.** A PDF made from the print window has none.

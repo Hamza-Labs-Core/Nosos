@@ -94,7 +94,33 @@ fn laid_out_anew(document: &Document, setup: &Setup) -> Option<Document> {
     if hide_comments {
         document.comments.clear();
         let omit_marks = |p: &mut nosos_core::Paragraph| {
-            p.runs.retain(|run| !run.format.comment_reference);
+            // PDF link destinations use byte offsets in the print copy.
+            // A point inside an omitted reference collapses to its start.
+            let mut removed = Vec::new();
+            let (mut offset, mut total) = (0, 0);
+            p.runs.retain(|run| {
+                let start = offset;
+                offset += run.text.len();
+                if run.format.comment_reference {
+                    total += run.text.len();
+                    removed.push((start, offset, total));
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed.is_empty() {
+                return;
+            }
+            if let Some(anchors) = &mut p.format.anchors {
+                for mark in Arc::make_mut(anchors) {
+                    let n = removed.partition_point(|&(start, _, _)| start < mark.offset);
+                    if n > 0 {
+                        let (_, end, bytes) = removed[n - 1];
+                        mark.offset = mark.offset.max(end) - bytes;
+                    }
+                }
+            }
         };
         for block in &mut document.blocks {
             match block {
@@ -390,6 +416,23 @@ fn draw(
             Item::Highlight(r, color) | Item::Rect(r, color) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid(*color))
             }
+            Item::Drawing(..) => {}
+            Item::Adjusted(r, data, fx) => {
+                if let Ok((b, image)) = nosos_render::adjusted(data, fx, *r, 4., remaining) {
+                    let size = (image.width(), image.height());
+                    canvas.pixels(
+                        &Arc::<[u8]>::from(image.take()),
+                        size,
+                        true,
+                        b.x,
+                        b.y,
+                        b.w,
+                        b.h,
+                    );
+                } else {
+                    outline(canvas, *r)
+                }
+            }
             Item::Image(r, Some(data))
                 if {
                     // Render at 288 dpi, independent of screen zoom.
@@ -403,6 +446,20 @@ fn draw(
                         pixels
                             .as_ref()
                             .is_some_and(|p| canvas.pixels(p, size, true, r.x, r.y, r.w, r.h))
+                    } else if nosos_render::orientation(data).is_some() {
+                        nosos_render::adjusted(data, &Default::default(), *r, 4., remaining)
+                            .is_ok_and(|(_, image)| {
+                                let size = (image.width(), image.height());
+                                canvas.pixels(
+                                    &Arc::<[u8]>::from(image.take()),
+                                    size,
+                                    true,
+                                    r.x,
+                                    r.y,
+                                    r.w,
+                                    r.h,
+                                )
+                            })
                     } else {
                         canvas.picture(data, r.x, r.y, r.w, r.h)
                     }
@@ -587,4 +644,52 @@ pub(crate) fn told(outcome: &Outcome, arabic: bool) -> Option<String> {
         (Outcome::Saved(path), false) => format!("Saved as {}", name(path)),
         (Outcome::Saved(path), true) => format!("حُفظ باسم \u{2068}{}\u{2069}", name(path)),
     })
+}
+
+#[cfg(test)]
+mod review_print_tests {
+    use super::*;
+    use nosos_core::{
+        edit::{DocPos, DocRange, EditSession},
+        write::{write_docx, write_odt},
+    };
+
+    #[test]
+    fn hiding_a_thread_keeps_the_bookmark_at_the_same_word() {
+        let mut original = EditSession::new_blank(false);
+        original
+            .insert_text(DocPos::default(), "abc هنا", None, false)
+            .unwrap();
+        let point = Some(((0, None), 4));
+        original.set_bookmark("Destination", point).unwrap();
+        for write in [write_docx, write_odt] {
+            let mut edit = EditSession::open(&write(original.document()).unwrap()).unwrap();
+            let range = DocRange::collapsed(DocPos::new(0, 1));
+            edit.comment(range, 0, "add", "Note").unwrap();
+            edit.comment(range, 0, "reply", "Reply").unwrap();
+            let doc = edit.document();
+            assert_eq!(doc.comments.len(), 2);
+            let before = doc.bookmark_positions()["destination"];
+            assert!(before.1 > 4);
+            let mut setup = Setup::default();
+            setup.options.insert(COMMENTS, 0);
+            let clean = laid_out_anew(doc, &setup).unwrap();
+            assert!(clean.comments.is_empty());
+            assert_eq!(
+                clean.bookmark_positions().get("destination").copied(),
+                point
+            );
+            assert_eq!(
+                EditSession::from_document(clean)
+                    .paragraph_text(0)
+                    .as_deref(),
+                Some("abc هنا")
+            );
+            setup.options.insert(COMMENTS, 1);
+            let printed = laid_out_anew(doc, &setup);
+            let printed = printed.as_ref().unwrap_or(doc);
+            assert_eq!(printed.comments.len(), 2);
+            assert_eq!(printed.bookmark_positions()["destination"], before);
+        }
+    }
 }

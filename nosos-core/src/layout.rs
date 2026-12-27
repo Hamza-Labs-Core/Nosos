@@ -46,6 +46,9 @@ pub enum Item {
     /// One tab decoration regardless of how many dots or dashes are visible.
     Leader(Range<f32>, f32, nosos_text::TabLeader, Color),
     Image(Rect, Option<Arc<[u8]>>),
+    Adjusted(Rect, Arc<[u8]>, Arc<artwork::Effects>),
+    /// Hit target. The following ordinary paths and glyphs paint the object.
+    Drawing(Rect, Arc<artwork::Artwork>),
     Link(Rect, Arc<str>),
     /// A filled and/or stroked vector path (e.g. from VML), in page points.
     Path {
@@ -939,9 +942,8 @@ fn lines(
     directed: bool,
     editing: bool,
     show_hidden: bool,
-    page_num: Option<usize>,
+    numbers: Option<PageNumbers>,
     default_tab_stop: f32,
-    totals: [Option<usize>; 2],
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
     let lines = |cut| {
@@ -954,9 +956,8 @@ fn lines(
             directed,
             editing,
             show_hidden,
-            page_num,
+            numbers,
             default_tab_stop,
-            totals,
             cut,
             beside,
         )
@@ -993,9 +994,8 @@ fn lines_with(
     directed: bool,
     editing: bool,
     show_hidden: bool,
-    page_num: Option<usize>,
+    numbers: Option<PageNumbers>,
     default_tab_stop: f32,
-    totals: [Option<usize>; 2],
     cut: Cut,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
@@ -1048,25 +1048,8 @@ fn lines_with(
             if r.format.field_continuation {
                 ""
             } else {
-                match r.format.field {
-                    Some(PageField::Page) => {
-                        if let Some(n) = page_num {
-                            dynamic = crate::edit::like(n, &r.text);
-                            &dynamic
-                        } else {
-                            &r.text
-                        }
-                    }
-                    Some(field @ (PageField::NumPages | PageField::SectionPages)) => {
-                        if let Some(n) = totals[usize::from(field == PageField::SectionPages)] {
-                            dynamic = crate::edit::like(n, &r.text);
-                            &dynamic
-                        } else {
-                            &r.text
-                        }
-                    }
-                    _ => &r.text,
-                }
+                dynamic = numbers.and_then(|numbers| numbers.display(r.format.field?, &r.text));
+                dynamic.as_deref().unwrap_or(&r.text)
             }
         } else {
             &r.text
@@ -1273,7 +1256,18 @@ fn lines_with(
         .iter()
         .filter(|s| s.alignment != nosos_text::TabAlignment::Bar)
         .map(|s| nosos_text::TabStop {
-            position: s.position - start,
+            // The shaper measures from the leading edge in both directions.
+            // Reserve the page number's width even for a physical left stop.
+            position: if f.contents {
+                width - end - start
+            } else {
+                s.position - start
+            },
+            alignment: if f.contents {
+                nosos_text::TabAlignment::Right
+            } else {
+                s.alignment
+            },
             ..*s
         })
         .collect();
@@ -1555,6 +1549,7 @@ struct CachedPara {
 /// Boundary state recorded at the start of every laid-out page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PageStart {
+    blank: bool,
     section_idx: usize,
     block_idx: usize,
     /// `true` when the page starts cleanly at the beginning of `block_idx`
@@ -1608,7 +1603,87 @@ pub struct BodyLine {
     pub cell: Option<(usize, usize, usize, Rect)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PageNumbers {
+    current: usize,
+    total: Option<usize>,
+    count: Option<usize>,
+    format: Option<&'static str>,
+}
+impl PageNumbers {
+    fn for_page(
+        doc: &Document,
+        starts: &[PageStart],
+        section: usize,
+        physical: usize,
+        total: Option<usize>,
+        count: Option<usize>,
+    ) -> Self {
+        let mut current = physical;
+        let mut format = None;
+        let mut restarted = false;
+        for idx in (0..=section).rev() {
+            let sec = section_at(doc, idx).2;
+            format = format.or(sec.page_format);
+            if let Some(start) = sec.page_start.filter(|_| !restarted) {
+                let first = starts.partition_point(|ps| {
+                    ps.section_idx < idx || (ps.section_idx == idx && ps.blank)
+                });
+                current = (start as usize).saturating_add(physical.saturating_sub(first + 1));
+                restarted = true;
+            }
+            if restarted && format.is_some() {
+                break;
+            }
+        }
+        Self {
+            current,
+            total,
+            count,
+            format,
+        }
+    }
+    pub(crate) fn display(self, field: PageField, previous: &str) -> Option<String> {
+        let n = match field {
+            PageField::Page => self.current,
+            PageField::NumPages => self.total?,
+            PageField::SectionPages => self.count?,
+        };
+        Some(match self.format {
+            None => crate::edit::like(n, previous),
+            Some("arabicAlpha") => crate::parse::number(n, "hindiNumbers"),
+            Some(kind) if n > 0 => crate::parse::number(n, kind),
+            _ => n.to_string(),
+        })
+    }
+}
+impl DocumentLayout {
+    pub fn page_field_text(
+        &self,
+        doc: &Document,
+        page: usize,
+        field: PageField,
+        previous: &str,
+    ) -> Option<String> {
+        self.numbers_on(doc, page)?.display(field, previous)
+    }
+    pub(crate) fn numbers_on(&self, doc: &Document, page: usize) -> Option<PageNumbers> {
+        let section = self.page_starts.get(page)?.section_idx;
+        let count = self.section_page_count(section);
+        Some(PageNumbers::for_page(
+            doc,
+            &self.page_starts,
+            section,
+            page + 1,
+            Some(self.pages.len()),
+            Some(count),
+        ))
+    }
+}
+
 struct Layer {
+    follows_text: bool,
+    wrap_top: Option<f32>,
     behind: bool,
     z: u32,
     item: Item,
@@ -1616,11 +1691,12 @@ struct Layer {
 }
 
 struct Pager<'a> {
-    running_page: Option<usize>,
+    running_page: Option<PageNumbers>,
     section_totals: &'a [usize],
     story_docs: std::collections::HashMap<usize, (Document, bool)>,
     templates: std::collections::HashMap<Running, Arc<story::Template>>,
     show_hidden: bool,
+    body_start: (usize, usize),
     columns: Vec<(f32, f32)>,
     column: usize,
     deepest: f32,
@@ -1670,6 +1746,7 @@ struct Pager<'a> {
     boxes: Vec<Boxed>,
     cell: Option<([f32; 2], Option<Color>)>,
     pending: Vec<(OwnedRow, &'a Paragraph, f32, f32)>,
+    note_positions: std::collections::BTreeMap<u32, (f32, f32, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
     /// The pictures at the sides of this page, and what they take from the
@@ -1854,6 +1931,18 @@ impl<'a> Pager<'a> {
         // Each staged row costs at least ten units and may land on a later page.
         let max = max_lines.min(PENDING_BUDGET / 10 + 1);
         let chars = p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
+        let numbers = page_num
+            .filter(|_| !editing && p.runs.iter().any(|r| r.format.field.is_some()))
+            .map(|physical| {
+                PageNumbers::for_page(
+                    self.doc,
+                    &self.page_starts,
+                    self.section_idx,
+                    physical,
+                    self.total_pages,
+                    self.section_totals.get(self.section_idx).copied(),
+                )
+            });
         match lines(
             p,
             width,
@@ -1863,12 +1952,8 @@ impl<'a> Pager<'a> {
             self.doc.directed_runs,
             editing,
             self.show_hidden,
-            self.running_page.or(page_num),
+            self.running_page.or(numbers),
             self.doc.default_tab_stop.unwrap_or(36.),
-            [
-                self.total_pages,
-                self.section_totals.get(self.section_idx).copied(),
-            ],
             &self.insets,
         ) {
             Err("paragraph limit") => {
@@ -1970,15 +2055,125 @@ impl<'a> Pager<'a> {
                 // A bitmap keeps its frame so that it is not rescaled. A
                 // placeholder is only as large as its visible part.
                 let frame = if i.data.is_some() { rect } else { visible };
-                self.behind.push(Item::Image(frame, i.data.clone()));
+                self.behind.push(i.item(frame));
             }
         }
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
-        for (note, para, x, y) in std::mem::take(&mut self.pending) {
-            self.draw(note, para, x, y)?;
+        if self.pages.len() > self.resume_page {
+            let index = self.page_starts.last().map_or(0, |ps| ps.section_idx);
+            let alignment = section_at(self.doc, index).2.vertical;
+            if alignment != "top" {
+                let (line, item) = self.body_start;
+                let bottom = self.bottom;
+                let page = self.pages.last_mut().expect("body page");
+                let lines = &mut page.lines[line..];
+                let top = lines.iter().map(|l| l.bounds.y).fold(bottom, f32::min);
+                let end = lines
+                    .iter()
+                    .map(|l| l.bounds.y + l.bounds.h)
+                    .fold(top, f32::max);
+                // Keep moving objects in the body and avoid sliding an earlier
+                // row down into a fixed object's wrapping exclusion.
+                let mut spare = (bottom - end).max(0.);
+                for layer in &self.layers {
+                    let rect = layer.hit.2;
+                    if layer.follows_text {
+                        spare = spare.min((bottom - rect.y - rect.h).max(0.));
+                    } else if let Some(edge) = layer.wrap_top {
+                        let above = lines
+                            .iter()
+                            .map(|l| l.bounds.y + l.bounds.h)
+                            .filter(|&y| y <= edge)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        spare = spare.min(edge - above);
+                    }
+                }
+                let last = lines.iter().map(|l| l.bounds.y).fold(top, f32::max);
+                // Assign a baseline, its background and decorations the same
+                // offset. Interpolating each glyph's y independently stretches
+                // the contents of a line instead of the space between lines.
+                let mut rows = Vec::new();
+                if alignment == "both" {
+                    rows.extend(lines.iter().map(|l| l.bounds.y));
+                    rows.sort_by(f32::total_cmp);
+                    rows.dedup();
+                }
+                let shift = |y: f32| match alignment {
+                    "center" => spare * 0.5,
+                    "bottom" => spare,
+                    "both" if last > top => {
+                        let index = rows.partition_point(|v| *v <= y).saturating_sub(1);
+                        spare * (rows[index] - top) / (last - top)
+                    }
+                    _ => 0.,
+                };
+                for layer in &mut self.layers {
+                    let dy = shift(layer.hit.3);
+                    layer.hit.3 += dy;
+                    if layer.follows_text {
+                        layer.hit.2.y += dy;
+                        story::lower(&mut layer.item, dy);
+                    }
+                }
+                for draw in &mut page.items[item..] {
+                    match draw {
+                        Item::Glyphs { origin, .. } => origin[1] += shift(origin[1]),
+                        Item::Rect(r, _)
+                        | Item::Highlight(r, _)
+                        | Item::Drawing(r, _)
+                        | Item::Adjusted(r, _, _)
+                        | Item::Image(r, _)
+                        | Item::Link(r, _)
+                        | Item::Placeholder(r) => r.y += shift(r.y),
+                        Item::Line(a, b, _) | Item::TextLine(a, b, _) => {
+                            let dy = shift(a[1]);
+                            a[1] += dy;
+                            b[1] += dy;
+                        }
+                        Item::Leader(_, y, ..) => *y += shift(*y),
+                        Item::Path { .. } => {}
+                    }
+                }
+                for l in lines {
+                    l.bounds.y += shift(l.bounds.y)
+                }
+                for (r, _) in &mut page.repeated {
+                    r.y += shift(r.y)
+                }
+                if let Some(body) = self.page_lines.last_mut() {
+                    for src in body {
+                        if let Some((_, _, _, r)) = &mut src.cell {
+                            r.y += shift(r.y)
+                        }
+                    }
+                }
+            }
         }
+        for (note, para, x, y) in std::mem::take(&mut self.pending) {
+            let (top, _, width) = self.note_positions[&x.to_bits()];
+            if y == 0. {
+                let rtl = para
+                    .format
+                    .bidi
+                    .unwrap_or(self.section.rtl.unwrap_or(false));
+                let start = x + if rtl { width * 0.7 } else { 0. };
+                rule(
+                    &mut self.page().items,
+                    [start, start + width * 0.3],
+                    [top - 4.; 2],
+                    &Border {
+                        width: 0.6,
+                        space: 0.,
+                        color: [0, 0, 0],
+                        style: BorderStyle::Single,
+                    },
+                );
+            }
+            self.draw(note, para, x, top + y)?;
+        }
+        self.note_positions.clear();
         self.layers.sort_by_key(|layer| (!layer.behind, layer.z));
         for Layer {
             behind, item, hit, ..
@@ -2003,6 +2198,34 @@ impl<'a> Pager<'a> {
             let mut items = std::mem::take(&mut self.behind);
             items.append(&mut self.page().items);
             self.page().items = items;
+        }
+        if self.pages.len() > self.resume_page
+            && self
+                .page()
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Drawing(..)))
+        {
+            let items = std::mem::take(&mut self.page().items);
+            let mut offsets = Vec::with_capacity(items.len() + 1);
+            for item in items {
+                offsets.push(self.page().items.len());
+                let drawing = match &item {
+                    Item::Drawing(r, art) => Some((*r, art.clone())),
+                    _ => None,
+                };
+                self.page().items.push(item);
+                if let Some((r, art)) = drawing {
+                    self.draw_graphic(&art.graphic(r.w, r.h), r.x, r.y, false)?;
+                }
+            }
+            offsets.push(self.page().items.len());
+            for (_, range) in &mut self.page().repeated {
+                *range = offsets[range.start]..offsets[range.end];
+            }
+            for range in self.page().aside.iter_mut().flatten() {
+                *range = offsets[range.start]..offsets[range.end];
+            }
         }
         if let Some(start) = self.page_starts.last_mut() {
             // The last page of a resumed prefix was already finalized.
@@ -2160,13 +2383,10 @@ impl<'a> Pager<'a> {
             }
             if let Some(img) = &run.picture {
                 if drawn {
-                    page.items.push(Item::Image(
-                        Rect {
-                            h: img.height * w / img.width,
-                            ..rect
-                        },
-                        img.data.clone(),
-                    ));
+                    page.items.push(img.item(Rect {
+                        h: img.height * w / img.width,
+                        ..rect
+                    }));
                 }
                 continue;
             }
@@ -2653,6 +2873,9 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn new_page(&mut self) -> Result<()> {
+        self.start_page(false)
+    }
+    fn start_page(&mut self, blank: bool) -> Result<()> {
         self.end_columns(false);
         if !self.pages.is_empty() {
             self.finish()?;
@@ -2680,6 +2903,7 @@ impl<'a> Pager<'a> {
         });
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
+            blank,
             section_idx: self.section_idx,
             block_idx: self.block.unwrap_or(self.doc.blocks.len()),
             clean_boundary: self.in_clean_block_start,
@@ -2704,6 +2928,11 @@ impl<'a> Pager<'a> {
         self.picture_area = 0.;
         self.moved = 0;
         self.kept = None;
+        if blank {
+            self.body_start = (0, 0);
+            self.y = self.top;
+            return Ok(());
+        }
         let page = self.pages.len();
         let which = if s.first && page == self.first_page + 1 {
             1
@@ -2891,6 +3120,7 @@ impl<'a> Pager<'a> {
             let last = [self.behind.len(), self.page().items.len()];
             self.page().aside[usize::from(!header)] = [first[0]..last[0], first[1]..last[1]];
         }
+        self.body_start = (self.page().lines.len(), self.page().items.len());
         self.y = self.top;
         self.begin_columns();
         Ok(())
@@ -2967,7 +3197,15 @@ impl<'a> Pager<'a> {
         };
         let height = height + extra * part;
         self.bottom -= height + 6.;
-        let mut y = self.bottom + 6.;
+        // Reservations grow upward. Earlier notes remain above later ones.
+        let reservation = self.note_positions.entry(self.left.to_bits()).or_insert((
+            self.bottom + 6.,
+            0.,
+            self.width,
+        ));
+        reservation.0 = self.bottom + 6.;
+        let mut y = reservation.1;
+        reservation.1 += height + 6.;
         for (note, note_para) in content {
             let h = least(&note) + (note.h - least(&note)) * part;
             self.pending.push((note, note_para, self.left, y));
@@ -4156,7 +4394,7 @@ impl<'a> Pager<'a> {
 /// range after an edit, reusing cached shaped rows for untouched paragraphs
 /// and splicing the unchanged suffix as soon as page boundaries converge.
 pub struct DocumentLayout {
-    running_page: Option<usize>,
+    running_page: Option<PageNumbers>,
     section_totals: Vec<usize>,
     laid_height: f32,
     shaped: usize,
@@ -4400,6 +4638,7 @@ impl DocumentLayout {
         let old_frontier = self.frontier.clone();
 
         let resume_start = old_starts.first().cloned().unwrap_or(PageStart {
+            blank: false,
             section_idx: 0,
             block_idx: 0,
             clean_boundary: true,
@@ -4547,7 +4786,7 @@ impl DocumentLayout {
 
     fn count_sections(&self) -> Vec<usize> {
         let mut counts = vec![];
-        for page in &self.page_starts {
+        for page in self.page_starts.iter().filter(|p| !p.blank) {
             if counts.len() <= page.section_idx {
                 counts.resize(page.section_idx + 1, 0);
             }
@@ -4600,6 +4839,9 @@ impl DocumentLayout {
         let resume_page = self.pages.len();
         let mut notes = std::collections::BTreeMap::<String, Vec<&Paragraph>>::new();
         for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
+            if p.format.numbered_note && p.runs.first().is_none_or(|r| r.text.is_empty()) {
+                continue;
+            }
             let key = p
                 .format
                 .note
@@ -4623,6 +4865,7 @@ impl DocumentLayout {
             .min(num_sections.saturating_sub(1));
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
+            body_start: (0, 0),
             running_page: self.running_page,
             section_totals: &self.section_totals,
             story_docs: Default::default(),
@@ -4666,6 +4909,7 @@ impl DocumentLayout {
             kept: None,
             clipped: self.frontier.clipped,
             pending: vec![],
+            note_positions: Default::default(),
             layers: vec![],
             behind: vec![],
             boxes: vec![],
@@ -4723,6 +4967,12 @@ impl DocumentLayout {
                     pager.bottom = (s.height - bottom).min(pager.body_bottom);
                     pager.begin_columns();
                 } else {
+                    if let Some(odd) = s.parity.filter(|_| !pager.pages.is_empty()) {
+                        let rtl = s.rtl.or(doc.section.rtl).unwrap_or(false);
+                        if pager.pages.len().is_multiple_of(2) != (odd ^ rtl) {
+                            pager.start_page(true)?;
+                        }
+                    }
                     pager.first_page = pager.pages.len();
                     pager.new_page()?;
                 }
@@ -4895,7 +5145,6 @@ pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
         false, // AutoFit measures the printed text, regardless of the editor view.
         None,
         doc.default_tab_stop.unwrap_or(36.),
-        [None; 2],
         &[],
     )
     .ok()?;

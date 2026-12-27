@@ -202,19 +202,25 @@ impl Pager<'_> {
                 if self.over_budget() {
                     return Err("layout limit");
                 }
-                let frame = if i.data.is_some() { rect } else { visible };
-                let item = fl.shape.as_ref().map_or_else(
-                    || Item::Image(frame, i.data.clone()),
-                    |shape| shape.item(rect),
-                );
+                let frame = if i.data.is_some() || i.art.is_some() {
+                    rect
+                } else {
+                    visible
+                };
+                let item = fl
+                    .shape
+                    .as_ref()
+                    .map_or_else(|| i.item(frame), |shape| shape.item(rect));
+                let top = rect.y - fl.distance[0];
                 self.layers.push(Layer {
+                    follows_text: fl.vertical == AnchorRef::Paragraph,
+                    wrap_top: (fl.wrap != WrapMode::None).then_some(top),
                     behind: fl.behind,
                     z: fl.z,
                     item,
                     hit: (self.block.unwrap_or_default(), offset, rect, self.y),
                 });
                 self.in_clean_block_start = false;
-                let top = rect.y - fl.distance[0];
                 let bottom = rect.y + rect.h + fl.distance[2];
                 match fl.wrap {
                     WrapMode::None => (),
@@ -271,7 +277,7 @@ impl Pager<'_> {
                 Side::Right => self.left + self.width - w,
             };
             let rect = Rect { x, y: top, w, h };
-            self.behind.push(Item::Image(rect, i.data.clone()));
+            self.behind.push(i.item(rect));
             let others: f32 = self.taken(top, h).iter().sum();
             if self.width - others - w - GAP < NARROWEST {
                 self.exclusions.push((top, top + h));
@@ -462,6 +468,76 @@ mod tests {
             _ => None,
         });
         all.next().expect("a picture")
+    }
+
+    #[test]
+    fn wrapping_crosses_a_continuous_break_but_stops_at_a_page_boundary() {
+        let mut doc = document(Side::Left, false, 180.);
+        let Block::Paragraph(first) = &mut doc.blocks[0] else {
+            unreachable!()
+        };
+        first.runs[1].text = "First".into();
+        let image = first.runs[0].picture.as_mut().unwrap();
+        image.side = None;
+        image.floating = Some(Arc::new(Float {
+            wrap: WrapMode::Square,
+            ..Default::default()
+        }));
+        let Block::Paragraph(second) = &mut doc.blocks[1] else {
+            unreachable!()
+        };
+        second.runs[0].text = "Second".into();
+        doc.sections.push((1, doc.section.clone()));
+        for continuous in [true, false] {
+            doc.section.continuous = continuous;
+            let pages = layout(&doc).unwrap();
+            assert_eq!(pages.len(), if continuous { 1 } else { 2 });
+            let page = pages.last().unwrap();
+            let line = page
+                .lines
+                .iter()
+                .find(|l| page.text[l.start..].starts_with("Second"))
+                .unwrap();
+            let rect = picture(&pages[0]);
+            if continuous {
+                assert!(line.bounds.x >= rect.x + rect.w - 0.1);
+            } else {
+                assert!(page.floating.is_empty());
+                assert!(line.bounds.x < rect.x + rect.w);
+            }
+        }
+    }
+
+    #[test]
+    fn vertical_alignment_moves_the_anchor_and_only_paragraph_relative_pictures() {
+        for vertical in [AnchorRef::Paragraph, AnchorRef::Page] {
+            let mut doc = document(Side::Left, false, 60.);
+            doc.blocks.truncate(1);
+            let Block::Paragraph(p) = &mut doc.blocks[0] else {
+                unreachable!()
+            };
+            let image = p.runs[0].picture.as_mut().unwrap();
+            image.side = None;
+            image.floating = Some(Arc::new(Float {
+                vertical,
+                wrap: WrapMode::Square,
+                ..Default::default()
+            }));
+            let before = layout(&doc).unwrap();
+            doc.section.vertical = "center";
+            let after = layout(&doc).unwrap();
+            let dy = after[0].lines[0].bounds.y - before[0].lines[0].bounds.y;
+            assert!(dy > 0.);
+            let (_, _, hit, anchor) = after[0].floating[0];
+            assert!((anchor - before[0].floating[0].3 - dy).abs() < 0.01);
+            let moved = if vertical == AnchorRef::Paragraph {
+                dy
+            } else {
+                0.
+            };
+            assert!((hit.y - before[0].floating[0].2.y - moved).abs() < 0.01);
+            assert_eq!(picture(&after[0]).y, hit.y);
+        }
     }
 
     #[test]

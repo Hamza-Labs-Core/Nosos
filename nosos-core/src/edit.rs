@@ -11,6 +11,7 @@ mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};
 mod captions;
+pub(crate) mod references;
 pub(crate) use captions::note_index;
 mod cells;
 mod counts;
@@ -391,6 +392,8 @@ pub struct ParaFormatPatch {
     /// The indents one by one. Each leaves the others as they are, unlike
     /// `indent`.
     pub indents: Indents,
+    /// Relative change at the logical start edge, in points.
+    pub start_by: Option<f32>,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -417,6 +420,7 @@ impl ParaFormatPatch {
             && self.page_break.is_none()
             && self.indent.is_none()
             && self.indents.is_empty()
+            && self.start_by.is_none()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
@@ -477,6 +481,15 @@ impl ParaFormatPatch {
             }
         }
         self.indents.apply_to(f);
+        if let Some(delta) = self.start_by.filter(|d| d.is_finite()) {
+            let start = f.indent[0] + f.indent[2].min(0.);
+            Indents {
+                start: Some((start + delta).clamp(0., MAX_INDENT)),
+                ..Default::default()
+            }
+            .apply_to(f);
+            f.indent_set[0] = true;
+        }
         if let Some(tab) = self.tab {
             tab.apply(f);
         }
@@ -835,7 +848,7 @@ impl EditSession {
         self.commit_package(Self::from_document(next))
     }
 
-    fn commit_package(&mut self, next: Self) -> Result<()> {
+    pub(crate) fn commit_package(&mut self, next: Self) -> Result<()> {
         next.ensure_editable()?;
         self.break_typing_coalesce();
         self.word_count = next.word_count;
@@ -953,6 +966,7 @@ impl EditSession {
         self.last_typing_pos = txn.last_typing_pos;
         self.last_typing_explicit_fmt = txn.last_typing_explicit_fmt;
         self.last_change = txn.last_change;
+        self.refresh_note_numbers();
         self.history_bytes = txn.history_bytes;
     }
 
@@ -1045,6 +1059,7 @@ impl EditSession {
         self.revision = prev.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -1086,6 +1101,7 @@ impl EditSession {
         self.revision = next.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -1189,6 +1205,7 @@ impl EditSession {
         }
         let change = change_from_payload(&payload);
         self.last_change = change;
+        self.refresh_note_numbers();
         if checkpoint {
             self.clear_redo();
             let bytes = payload.approx_bytes();
@@ -1321,6 +1338,9 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
+        if self.doc.track_changes {
+            return self.record_text(DocRange::collapsed(pos), text);
+        }
         let clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let current_para_bytes = match self.doc.blocks.get(clamped.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
@@ -1410,6 +1430,9 @@ impl EditSession {
         self.ensure_editable()?;
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
+        }
+        if self.doc.track_changes {
+            return self.record_text(range, text);
         }
         let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let (raw_start, raw_end) = range.ordered();
@@ -1625,7 +1648,7 @@ impl EditSession {
                     });
                 left.push(Run {
                     text: text.clone(),
-                    format: fmt,
+                    format: inside_result(fmt, &left, &right),
                     picture: None,
                 });
             }
@@ -2008,6 +2031,10 @@ impl EditSession {
     }
 
     fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
+        if self.doc.track_changes && !range.is_collapsed() {
+            self.ensure_editable()?;
+            return self.record_text(range, "");
+        }
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
@@ -2226,6 +2253,9 @@ impl EditSession {
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
     pub fn split_paragraph(&mut self, pos: DocPos) -> Result<DocPos> {
+        if self.doc.track_changes {
+            return self.record_break(pos, true);
+        }
         self.ensure_editable()?;
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
@@ -2431,6 +2461,13 @@ impl EditSession {
         if block == 0 || block >= self.doc.blocks.len() {
             return Err("no previous block to merge with");
         }
+        if self.doc.track_changes {
+            let at = self
+                .paragraph_text(block - 1)
+                .ok_or("block index out of bounds")?
+                .len();
+            return self.record_break(DocPos::new(block - 1, at), false);
+        }
         match (&self.doc.blocks[block - 1], &self.doc.blocks[block]) {
             (Block::Paragraph(prev), Block::Paragraph(cur)) => {
                 if paragraph_text_bytes(prev).saturating_add(paragraph_text_bytes(cur))
@@ -2513,6 +2550,7 @@ impl EditSession {
             }
             prev.format.graphics = Some(Arc::from(all));
         }
+        prev.format.fields_out = removed.format.fields_out.clone();
         prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
@@ -2569,6 +2607,19 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         if start == end {
             return Ok(());
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_some() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(start, end),
+                Some(patch),
+                None,
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(start.block, end.block, false, |e| {
+                e.apply_run_format(range, patch)
+            });
         }
         if patch.proofing.is_some() {
             tracing::debug!("apply text language");
@@ -2716,6 +2767,17 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
+        if self.doc.track_changes && self.doc.odt_origin.is_some() && !patch.is_empty() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(DocPos::new(lo, 0), DocPos::new(hi, 0)),
+                None,
+                Some(patch),
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
+        }
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
@@ -3599,6 +3661,25 @@ fn rebase_sections_remove(sections: &mut Vec<(usize, Section)>, remove_start: us
     sections.retain(|(end, _)| *end > 0);
 }
 
+/// Text typed strictly between two runs of the same field has a source
+/// for the package patcher even after every original character is deleted.
+fn inside_result(mut f: Format, left: &[Run], right: &[Run]) -> Format {
+    if let (Some(a), Some(b)) = (left.last(), right.first()) {
+        let (a, b) = (&a.format, &b.format);
+        if a.complex_field != 0 && a.complex_field == b.complex_field {
+            f.complex_field = a.complex_field;
+        }
+        if a.simple_field != 0 && a.simple_field == b.simple_field {
+            f.simple_field = a.simple_field;
+        }
+        if f.complex_field != 0 || f.simple_field != 0 {
+            f.run = a.run;
+            f.stands_in = true;
+        }
+    }
+    f
+}
+
 fn insert_into_paragraph(
     para: &mut Paragraph,
     offset: usize,
@@ -3615,7 +3696,7 @@ fn insert_into_paragraph(
     };
     left.push(Run {
         text: text.to_string(),
-        format: fmt,
+        format: inside_result(fmt, &left, &right),
         picture: None,
     });
     left.extend(right);
@@ -3793,6 +3874,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     }
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -3916,6 +3998,7 @@ fn inherited<const N: usize>(
     f.generated_marker = false;
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -4026,7 +4109,9 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control
+        && a.simple_field == b.simple_field
         && a.complex_field == b.complex_field
+        && a.stands_in == b.stands_in
         && a.generated_marker == b.generated_marker
         && a.field_code == b.field_code
         && a.reference == b.reference

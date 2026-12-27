@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Pictures made ready for a document: read, turned the right way up and, when
-//! they are far larger than any page needs, made smaller.
-use image::{
-    codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
-};
+//! Picture import validates the source without changing its resolution.
+//! Only the explicit Compress Pictures command downsamples embedded files.
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use nosos_core::{edit::NOT_A_PICTURE, Result};
 use std::{io::Cursor, path::Path, sync::Arc};
 
-/// The longer side of the largest picture put in a document: a full page at
-/// 220 pixels an inch, as Word keeps them.
+/// Above this size, prepare the picture outside the UI thread.
 const LONGEST: u32 = 2400;
 /// The largest file read. A photo of a good camera is a fifth of it.
 const LARGEST: u64 = 128 << 20;
@@ -32,7 +29,7 @@ pub(crate) enum Source {
 #[derive(Clone, Debug)]
 pub(crate) struct Photo {
     pub data: Arc<[u8]>,
-    /// Its size in pixels as it was, before it was made smaller.
+    /// Size in pixels when displayed in its original orientation.
     pub width: u32,
     pub height: u32,
 }
@@ -58,7 +55,7 @@ impl Source {
             Self::File(path) => prepare(read(&path)?),
             Self::Pixels(w, h, pixels) => {
                 let image = RgbaImage::from_raw(w, h, pixels).ok_or(NOT_A_PICTURE)?;
-                written(DynamicImage::ImageRgba8(image), ImageFormat::Png)
+                written(DynamicImage::ImageRgba8(image))
             }
         }
     }
@@ -105,44 +102,25 @@ pub(crate) fn prepare(bytes: Vec<u8>) -> Result<Photo> {
         return Err(TOO_LARGE);
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let plain = turn == Orientation::NoTransforms
-        && width.max(height) <= LONGEST
-        // This kind has no compression.
-        && (format != Bmp || bytes.len() < 1 << 20);
     // All of it is decoded in any case: a damaged picture is refused here and
     // not found out on the page.
     let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
-    if plain {
-        return Ok(Photo {
-            data: bytes.into(),
-            width,
-            height,
-        });
-    }
     image.apply_orientation(turn);
-    written(image, if format == Jpeg { Jpeg } else { Png })
+    Ok(Photo {
+        data: bytes.into(),
+        width: image.width(),
+        height: image.height(),
+    })
 }
 
-/// The picture written as a file, no larger than a page needs.
-fn written(image: DynamicImage, format: ImageFormat) -> Result<Photo> {
+/// Encode clipboard or watermark pixels. Imported files retain their original bytes.
+fn written(image: DynamicImage) -> Result<Photo> {
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return Err(NOT_A_PICTURE);
     }
-    let image = if width.max(height) > LONGEST {
-        image.resize(LONGEST, LONGEST, image::imageops::FilterType::Triangle)
-    } else {
-        image
-    };
     let mut out = Cursor::new(vec![]);
-    if format == ImageFormat::Jpeg {
-        let encoder = JpegEncoder::new_with_quality(&mut out, 90);
-        let image = DynamicImage::ImageRgb8(image.into_rgb8());
-        image.write_with_encoder(encoder)
-    } else {
-        image.write_to(&mut out, ImageFormat::Png)
-    }
-    .map_err(failed)?;
+    image.write_to(&mut out, ImageFormat::Png).map_err(failed)?;
     Ok(Photo {
         data: out.into_inner().into(),
         width,
@@ -166,12 +144,15 @@ pub(crate) fn watermark(path: &str) -> Result<Arc<[u8]>> {
         i64::from((side - image.width()) / 2),
         i64::from((side - image.height()) / 2),
     );
-    Ok(written(DynamicImage::ImageRgba8(square), ImageFormat::Png)?.data)
+    Ok(written(DynamicImage::ImageRgba8(square))?.data)
 }
 
 /// The pixels of a picture of a document, for the clipboard.
 pub(crate) fn pixels(data: &[u8]) -> Option<RgbaImage> {
-    let image = image::load_from_memory(data).ok()?;
+    let mut image = image::load_from_memory(data).ok()?;
+    if let Some(turn) = nosos_render::orientation(data) {
+        image.apply_orientation(turn);
+    }
     Some(image.into_rgba8())
 }
 
@@ -196,11 +177,13 @@ mod tests {
     }
 
     #[test]
-    fn a_large_one_is_made_smaller_and_keeps_its_shape() {
-        let photo = prepare(png(4800, 1200)).unwrap();
+    fn large_png_bytes_are_preserved_until_compression_is_confirmed() {
+        let original = png(4800, 1200);
+        let photo = prepare(original.clone()).unwrap();
+        assert_eq!(photo.data.as_ref(), original.as_slice());
         assert_eq!((photo.width, photo.height), (4800, 1200));
         let now = image::load_from_memory(&photo.data).unwrap();
-        assert_eq!((now.width(), now.height()), (2400, 600));
+        assert_eq!((now.width(), now.height()), (4800, 1200));
     }
 
     #[test]
@@ -212,7 +195,9 @@ mod tests {
         // Exif with one tag: orientation 6, a quarter turn to the right.
         let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         bytes.splice(2..2, exif.iter().copied());
-        let photo = prepare(bytes).unwrap();
+        let photo = prepare(bytes.clone()).unwrap();
+        assert_eq!(photo.data.as_ref(), bytes.as_slice());
+        assert_eq!(pixels(&photo.data).unwrap().dimensions(), (20, 40));
         assert_eq!((photo.width, photo.height), (20, 40));
         assert!(photo.data.starts_with(&[0xff, 0xd8, 0xff]));
     }
