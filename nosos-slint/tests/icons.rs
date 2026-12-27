@@ -632,6 +632,7 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
                 "Show or hide formatting marks",
+                "Select Similar Formatting",
             ]
         );
     }

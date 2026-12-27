@@ -22,6 +22,30 @@ pub struct Formatting {
 }
 
 impl Formatting {
+    /// Compare resolved appearance in both directions. A missing property
+    /// is a wildcard in the one-way style writer.
+    pub fn matches_text(a: &Format, b: &Format) -> bool {
+        crate::parse::styles::PARTS_OF_LOOK
+            .iter()
+            .all(|part| (part.same)(a, b) && (part.same)(b, a))
+    }
+
+    pub fn matches_paragraph(a: &Format, b: &Format) -> bool {
+        a.bidi.unwrap_or(a.rtl) == b.bidi.unwrap_or(b.rtl)
+            && a.align == b.align
+            && a.indent == b.indent
+            && a.spacing == b.spacing
+            && a.auto_spacing == b.auto_spacing
+            && a.line_rule_at_least == b.line_rule_at_least
+            && a.heading == b.heading
+            && a.level == b.level
+            && a.list == b.list
+            && a.keep == b.keep
+            && a.keep_lines == b.keep_lines
+            && a.page_break == b.page_break
+            && a.widow_control.unwrap_or(true) == b.widow_control.unwrap_or(true)
+    }
+
     pub fn capture(text: &Format, first: &Paragraph, last: &Paragraph, range: DocRange) -> Self {
         let (start, end) = range.ordered();
         let len: usize = last.runs.iter().map(|r| r.text.len()).sum();

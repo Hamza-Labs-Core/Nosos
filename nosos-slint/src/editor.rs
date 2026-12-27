@@ -62,6 +62,7 @@ mod pictures;
 mod replace;
 mod review;
 mod security;
+mod selection;
 mod spelling;
 mod style_definition;
 mod styles;
@@ -194,6 +195,9 @@ fn documents() -> Option<PathBuf> {
 
 #[derive(Clone, Copy, Default)]
 struct Cursor {
+    origin: Option<(usize, usize, usize)>,
+    multi: bool,
+    similar: bool,
     range: DocRange,
     cell: Option<(usize, usize, usize)>,
     // Preserve the visual edge of an ambiguous bidi or line-wrap boundary: (page, line_idx, x).
@@ -236,7 +240,9 @@ pub struct EditorController {
     cursor: Cursor,
     typing: Option<Format>,
     painter: styles::Painter,
-    history: HashMap<u64, Cursor>,
+    history: HashMap<u64, selection::Snapshot>,
+    pieces: selection::Pieces,
+    gesture: selection::Gesture,
     zoom: i32,
     frame: Option<Frame>,
     partial: bool,
@@ -915,6 +921,8 @@ impl EditorController {
             typing: None,
             painter: Default::default(),
             history: HashMap::new(),
+            pieces: Default::default(),
+            gesture: Default::default(),
             zoom: 100,
             frame: None,
             partial: false,
@@ -1807,6 +1815,22 @@ impl EditorController {
         });
         let c = shared.clone();
         let weak = ui.as_weak();
+        ui.on_piece_hit(move |page, x, y, mode| {
+            if let Some(ui) = weak.upgrade() {
+                let mut editor = c.borrow_mut();
+                if editor.is_update_installing(&ui) {
+                    return;
+                }
+                if mode == "end" {
+                    editor.gesture = Default::default();
+                    return;
+                }
+                let error = editor.pointer(page as usize, x, y, mode.as_str()).err();
+                editor.sync(&ui, error);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
         ui.on_hit(move |page, x, y, extend| {
             if let Some(ui) = weak.upgrade() {
                 let mut editor = c.borrow_mut();
@@ -1816,7 +1840,7 @@ impl EditorController {
                     );
                     return;
                 }
-                let error = editor.hit(page as usize, x, y, extend).err();
+                let error = editor.drag(page as usize, x, y, extend).err();
                 editor.spelling.typing = false;
                 editor.sync(&ui, error);
             }
@@ -2136,6 +2160,11 @@ impl EditorController {
         self.security.field_edit = false;
         let prev_rev = self.edit.revision();
         let before = self.cursor;
+        let saved_pieces = if before.multi {
+            self.pieces.clone()
+        } else {
+            Default::default()
+        };
         let typing = self.typing.clone();
         let before_page = self.cursor_page_hint();
         let mut layout_touched = false;
@@ -2208,12 +2237,13 @@ impl EditorController {
             self.cursor.visual = self
                 .history
                 .get(&self.edit.revision())
-                .and_then(|c| c.visual);
-            self.history.insert(prev_rev, before);
+                .and_then(|c| c.0.visual);
+            self.history
+                .insert(prev_rev, (before, saved_pieces.clone()));
             self.history = self
                 .edit
                 .checkpoint_revisions()
-                .filter_map(|rev| self.history.get(&rev).map(|&cursor| (rev, cursor)))
+                .filter_map(|rev| self.history.get(&rev).map(|cursor| (rev, cursor.clone())))
                 .collect();
             Ok(())
         });
@@ -2222,6 +2252,7 @@ impl EditorController {
         } else {
             self.edit.rollback_transaction();
             self.cursor = before;
+            self.pieces = saved_pieces;
             self.typing = typing;
             if layout_touched {
                 self.layout = self.laid_out()?;
@@ -2718,11 +2749,21 @@ impl EditorController {
         let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
         let offset = offset.max(self.marker_at(src.block, cell));
         let pos = DocPos::new(src.block, offset);
+        let (anchor, origin) = if extend {
+            self.selection_origin()
+        } else {
+            (pos, cell)
+        };
         if extend
-            && (cell != self.cursor.cell
-                || (cell.is_some() && pos.block != self.cursor.range.focus.block)
-                || self.has_cells())
+            && anchor.block == pos.block
+            && cell.is_some()
+            && (cell != origin || self.has_cells())
+            && self.gesture.corner.is_none()
         {
+            if pos.block != self.cursor.range.focus.block {
+                self.cursor = Cursor::at(anchor);
+                self.cursor.cell = origin;
+            }
             self.extend_over(src.block, cell, offset)?;
             self.viewed = None;
             self.typing = None;
@@ -2730,14 +2771,8 @@ impl EditorController {
             return Ok(());
         }
         self.cursor = Cursor {
-            range: DocRange::new(
-                if extend {
-                    self.cursor.range.anchor
-                } else {
-                    pos
-                },
-                pos,
-            ),
+            range: DocRange::new(anchor, pos),
+            origin,
             cell,
             visual: x.filter(|_| requested == offset).map(|x| (page, li, x)),
             ..Cursor::default()
@@ -2802,15 +2837,11 @@ impl EditorController {
             };
             dx.hypot(dy)
         };
-        // A drag that began in a table stays in it.
-        let block = self.cursor.range.focus.block;
-        let within = extend && self.cursor.cell.is_some();
         let nearest = self
             .layout
             .page_lines(page)
             .iter()
             .enumerate()
-            .filter(|(_, line)| !within || line.block == block)
             .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)));
         let Some((li, src)) = nearest else {
             return Ok(());
@@ -2874,12 +2905,25 @@ impl EditorController {
             return Ok(fmt.clone());
         }
         let start = self.cursor.range.ordered().0;
-        let p = match self.edit.document().blocks.get(start.block) {
-            Some(Block::Paragraph(p)) => p.as_ref(),
-            _ => self.paragraph()?,
+        let p = if self.multiple() {
+            let pieces = self.pieces();
+            if let Some(piece) = pieces.first() {
+                self.selected_paragraph(piece.at)?
+            } else {
+                self.paragraph()?
+            }
+        } else {
+            match self.edit.document().blocks.get(start.block) {
+                Some(Block::Paragraph(p)) => p.as_ref(),
+                _ => self.paragraph()?,
+            }
         };
-        let mut offset = start.offset;
-        if !self.cursor.range.is_collapsed() {
+        let mut offset = if self.cursor.multi {
+            self.pieces.first().map_or(start.offset, |p| p.bytes.start)
+        } else {
+            start.offset
+        };
+        if self.cursor.multi || !self.cursor.range.is_collapsed() {
             offset += 1;
         }
         for r in &p.runs {
@@ -3028,6 +3072,8 @@ impl EditorController {
             DocPos::new(block, aligned)
         };
         self.cursor.range = DocRange::new(position(anchor), position(caret));
+        self.cursor.multi = false;
+        self.cursor.origin = None;
         self.cursor.cells = None;
         self.cursor.forget();
         self.viewed = None;
@@ -3259,12 +3305,10 @@ impl EditorController {
             return self.type_over_cells(value, coalesce);
         }
         let (start, end) = range.ordered();
-        if start.block < end.block
-            && self.edit.document().blocks[start.block..end.block]
-                .iter()
-                .any(|b| matches!(b, Block::Table(_)))
+        if self.cursor.multi
+            || self.multiple() && (self.cursor.cell.is_some() || self.cursor.origin.is_some())
         {
-            return Err("select text without crossing a table");
+            return self.replace_pieces(value);
         }
         let next = if let Some(cell) = self.cursor.cell.filter(|_| value.contains(['\n', '\r'])) {
             let part = [start, end].map(|pos| DocPos::new(cell.2, pos.offset));
@@ -3364,6 +3408,9 @@ impl EditorController {
     /// Delete what is selected, or else the letter before the caret or after
     /// it, or up to where a word starts.
     fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
+        if self.cursor.multi {
+            return self.replace(self.cursor.range, "");
+        }
         if self.has_cells() {
             return self.erase_cells(back);
         }
@@ -3507,6 +3554,14 @@ impl EditorController {
             paragraph = !para.is_empty(),
             "format selection"
         );
+        if self.multiple() {
+            return self.apply_pieces(|edit, range| {
+                if !para.is_empty() {
+                    edit.apply_paragraph_format(range.anchor.block, range.focus.block, &para)?;
+                }
+                edit.apply_run_format(range, &run)
+            });
+        }
         if self.has_cells() {
             return self.in_chosen_cells(|cell, all| {
                 if !para.is_empty() {
@@ -3565,6 +3620,9 @@ impl EditorController {
                 .clipboard()?
                 .set_text(text)
                 .map_err(|_| "clipboard write failed");
+        }
+        if self.multiple() {
+            return self.copy_pieces(false);
         }
         if self.has_picture() {
             return self.copy_picture();
@@ -4296,16 +4354,17 @@ impl EditorController {
                 };
                 if changed {
                     self.viewed = None;
-                    self.cursor = self
+                    (self.cursor, self.pieces) = self
                         .history
                         .get(&self.edit.revision())
-                        .copied()
+                        .cloned()
                         .unwrap_or_default();
                     self.typing = None;
                 }
             }
             // Enter does not take the text of many cells away.
             "enter" if self.has_cells() => self.cursor.cells = None,
+            "enter" if self.multiple() => self.replace(range, "\n")?,
             "commit" => self.replace_input(range, arg, false)?,
             "paragraph-text" => self.replace_paragraph_text(arg)?,
             "text" => {
@@ -4345,39 +4404,30 @@ impl EditorController {
             }
             "tables" => self.table_command(ui, cmd, arg)?,
             _ if cmd == "table" || cmd.starts_with("table-") => self.table_command(ui, cmd, arg)?,
+            "select-similar" => self.similar()?,
+            "all" if self.whole_table() || self.multiple() => self.select_document()?,
             "all" if self.all_in_table()? => {}
+            "all" if self.cursor.cell.is_none() => self.select_document()?,
             "break" => {
                 self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
                 self.typing = None;
             }
             "all" => {
-                let (first, last) = if self.cursor.cell.is_some() {
-                    (pos.block, pos.block)
-                } else {
-                    let blocks = &self.edit.document().blocks;
-                    let first = blocks
-                        .iter()
-                        .position(|b| matches!(b, Block::Paragraph(_)))
-                        .ok_or("select a cell")?;
-                    let last = blocks
-                        .iter()
-                        .rposition(|b| matches!(b, Block::Paragraph(_)))
-                        .unwrap_or(first);
-                    (first, last)
-                };
-                let len = if self.cursor.cell.is_some() {
-                    self.text()?.len()
-                } else {
-                    self.edit
-                        .paragraph_text(last)
-                        .ok_or("missing paragraph")?
-                        .len()
-                };
-                self.cursor.range = DocRange::new(DocPos::new(first, 0), DocPos::new(last, len));
+                self.cursor.range = DocRange::new(
+                    DocPos::new(pos.block, 0),
+                    DocPos::new(pos.block, self.text()?.len()),
+                );
                 self.cursor.forget();
                 self.viewed = None;
                 self.typing = None;
                 self.edit.break_typing_coalesce();
+            }
+            "cut" if self.multiple() => {
+                if self.viewed.is_some() {
+                    return Err(AWAY);
+                }
+                self.copy_pieces(true)?;
+                self.replace(range, "")?;
             }
             "cut" if self.has_cells() => self.cut_cells()?,
             "copy" | "cut" => {
@@ -4540,7 +4590,7 @@ impl EditorController {
             {
                 self.viewed = arg.parse().ok().map(|page| (page, 0..0));
             }
-            "block" | "page" => {
+            "block" | "page" | "extend-page" | "extend-previous" => {
                 let target = arg.parse::<usize>().map_err(|_| "invalid location")?;
                 let (tp, tli) = if cmd == "block" {
                     self.layout
@@ -4556,11 +4606,38 @@ impl EditorController {
                     .body_line((tp, tli))
                     .ok_or("no editable text on page")?;
                 let start_off = self.line(&src).line.range.start;
-                self.go(tp, tli, start_off, None, false)?;
+                if matches!(cmd, "extend-page" | "extend-previous") {
+                    if tp == self.shown() {
+                        self.flow_command(
+                            if cmd == "extend-previous" {
+                                "document-start"
+                            } else {
+                                "document-end"
+                            },
+                            "extend",
+                        )
+                        .transpose()?;
+                    } else {
+                        self.go_near((tp, tli), self.caret_x(), true)?;
+                    }
+                } else {
+                    self.go(tp, tli, start_off, None, false)?;
+                }
             }
             "home" | "end" | "up" | "down" | "left" | "right" | "word-left" | "word-right"
             | "line-left" | "line-right" | "next" | "previous" => {
-                self.move_cursor(cmd, arg == "extend")?
+                if arg == "rectangle" {
+                    if !self.cursor.multi || self.gesture.corner.is_none() {
+                        self.gesture.corner = self.corner();
+                    }
+                    self.move_cursor(cmd, true)?;
+                    if let Some(to) = self.corner() {
+                        self.rectangle(to);
+                    }
+                } else {
+                    self.gesture = Default::default();
+                    self.move_cursor(cmd, arg == "extend")?;
+                }
             }
             "zoom" => {
                 self.zoom =
@@ -4800,7 +4877,20 @@ impl EditorController {
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
             _ => message,
         };
-        ui.set_notice(message.into());
+        if message.is_empty() && self.multiple() {
+            let count = self.pieces().len();
+            let label = match (ar, self.cursor.similar, self.cursor.multi) {
+                (true, true, _) => "مقاطع محددة بتنسيق مماثل",
+                (true, _, true) => "مقاطع محددة",
+                (true, _, _) => "فقرات محددة عبر الجدول",
+                (false, true, _) => "Similar formatting matches selected",
+                (false, _, true) => "Text ranges selected",
+                (false, _, _) => "Paragraphs selected across tables",
+            };
+            ui.set_notice(format!("{label}: {count}").into());
+        } else {
+            ui.set_notice(message.into());
+        }
     }
 
     fn update(&mut self, ui: &EditorWindow, state: &mut EditorState) -> Result<()> {
@@ -4927,10 +5017,13 @@ impl EditorController {
     /// The part of the selection that is on a page.
     fn chosen_marks(&self, page: usize, marks: &mut Vec<PaperMark>) {
         // A picture that is chosen has a frame instead.
-        if !self.has_cells() && (self.cursor.range.is_collapsed() || self.has_picture()) {
+        if !self.multiple()
+            && !self.has_cells()
+            && (self.cursor.range.is_collapsed() || self.has_picture())
+        {
             return;
         }
-        let (a, b) = self.cursor.range.ordered();
+        let pieces = self.pieces();
         // The colours that are under the text of the page.
         let shown = self.layout.pages().get(page);
         let grounds: Vec<_> = shown
@@ -4957,35 +5050,41 @@ impl EditorController {
         if self.has_cells() {
             return;
         }
-        for s in self.layout.page_lines(page) {
-            let l = self.line(s);
-            if s.block < a.block
-                || s.block > b.block
-                || s.cell.map(|(r, c, p, _)| (r, c, p)) != self.cursor.cell
+        for (at, offset, r) in self.pictures_on(page) {
+            if pieces
+                .iter()
+                .any(|p| p.at == at && p.bytes.contains(&offset))
             {
-                continue;
-            }
-            let start = if s.block == a.block { a.offset } else { 0 };
-            let end = if s.block == b.block {
-                b.offset
-            } else {
-                usize::MAX
-            };
-            for span in l.line.selection(start..end) {
-                let x = l.bounds.x + (span.start + span.end) / 2.;
-                let y = l.bounds.y + l.bounds.h / 2.;
                 marks.push(PaperMark {
-                    deep: deep_at(x, y),
-                    x: l.bounds.x + span.start,
-                    y: l.bounds.y,
-                    w: span.end - span.start,
-                    h: l.bounds.h,
-                    label: SharedString::default(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.w,
+                    h: r.h,
+                    deep: false,
+                    label: Default::default(),
                 });
             }
         }
+        for s in self.layout.page_lines(page) {
+            let l = self.line(s);
+            let at = (s.block, s.cell.map(|(r, c, p, _)| (r, c, p)));
+            let i = pieces.partition_point(|piece| piece.at < at);
+            for piece in pieces[i..].iter().take_while(|piece| piece.at == at) {
+                for span in l.line.selection(piece.bytes.clone()) {
+                    let x = l.bounds.x + (span.start + span.end) / 2.;
+                    let y = l.bounds.y + l.bounds.h / 2.;
+                    marks.push(PaperMark {
+                        deep: deep_at(x, y),
+                        x: l.bounds.x + span.start,
+                        y: l.bounds.y,
+                        w: span.end - span.start,
+                        h: l.bounds.h,
+                        label: SharedString::default(),
+                    });
+                }
+            }
+        }
     }
-
     /// The numbers and bullets of the lists on a page.
     fn list_marks(layout: &DocumentLayout, doc: &Document, page: usize) -> Vec<PaperMark> {
         let line = |s: &BodyLine| &layout.pages()[s.page].lines[s.line];

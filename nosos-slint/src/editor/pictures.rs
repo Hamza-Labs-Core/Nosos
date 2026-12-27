@@ -80,7 +80,11 @@ impl EditorController {
     /// The picture that is chosen: its paragraph and its place in the text.
     fn chosen_at(&self) -> Option<(ParagraphAt, usize)> {
         let (start, end) = self.cursor.range.ordered();
-        if self.viewed.is_some() || start.block != end.block || end.offset != start.offset + MARK {
+        if self.cursor.multi
+            || self.viewed.is_some()
+            || start.block != end.block
+            || end.offset != start.offset + MARK
+        {
             return None;
         }
         let at = (start.block, self.cursor.cell);
@@ -113,7 +117,7 @@ impl EditorController {
     }
 
     /// The pictures on a page and where each is, in the order they are drawn.
-    fn pictures_on(&self, page: usize) -> Vec<(ParagraphAt, usize, Rect)> {
+    pub(super) fn pictures_on(&self, page: usize) -> Vec<(ParagraphAt, usize, Rect)> {
         let Some(sheet) = self.layout.page(page) else {
             return vec![];
         };
