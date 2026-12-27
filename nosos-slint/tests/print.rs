@@ -853,6 +853,33 @@ fn local_links_have_pdf_destinations() {
 }
 
 #[test]
+fn chart_and_pen_export_without_a_raster_image() {
+    use nosos_core::{
+        artwork::{Artwork, Chart, Ink},
+        edit::{DocPos, EditSession},
+    };
+    let mut s = EditSession::new_blank(true);
+    let chart = Chart::read("column", "أ;ب\nشرق;7;4", true).unwrap();
+    s.insert_picture(DocPos::new(0, 0), Artwork::Chart(chart).picture(220., 140.))
+        .unwrap();
+    let ink = Ink {
+        points: vec![[1., 1.], [12., 6.], [45., 1.]],
+        color: [140, 50, 10],
+        width: 2.,
+        highlighter: false,
+    };
+    s.insert_picture(DocPos::new(0, 3), Artwork::Ink(vec![ink]).picture(50., 12.))
+        .unwrap();
+    let pdf = to_pdf(s.document().clone(), "رسم").unwrap();
+    assert!(!pdf.partial);
+    assert!(!String::from_utf8_lossy(&pdf.pdf).contains("/Subtype /Image"));
+    let page = preview(&pdf).page(0, 1., &Cancel::default()).unwrap();
+    let (pixels, remainder) = page.rgba.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert!(pixels.iter().any(|v| v[2] > 170 && v[0] < 80));
+}
+
+#[test]
 fn exported_line_numbers_ink_the_section_margin_without_changing_body_text() {
     for rtl in [false, true] {
         let mut doc = Document::default();

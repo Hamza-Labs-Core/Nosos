@@ -58,6 +58,7 @@ jobs:
       # All that Nosos keeps for itself is in %LOCALAPPDATA%\Nosos, and no
       # document is. The language, theme and dark page of all Maktab apps are
       # elsewhere and stay.
+      setup-window: packaging/setup.slint
       delete-data: true
       publish-feed: true
       feed-public-key: packaging/release.pub

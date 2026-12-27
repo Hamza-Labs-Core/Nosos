@@ -70,6 +70,8 @@ mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod templates;
+mod writing;
 use super::matching::Query;
 use caret::Taken;
 
@@ -475,8 +477,14 @@ fn untitled(arabic: bool) -> &'static str {
 /// What to tell the user about a save, and about what an edit may not do.
 fn explained(message: &str, arabic: bool) -> Option<&'static str> {
     let (ar, en) = match message {
-        "unsupported or unresolved document field" => ("تحقق من رمز الحقل والمرجع.", "Check the field code and its reference."),
-        "no document field" => ("ضع المؤشر في حقل أو حدّد حقلًا.", "Place the caret in a field or select one."),
+        "unsupported or unresolved document field" => (
+            "تحقق من رمز الحقل والمرجع.",
+            "Check the field code and its reference.",
+        ),
+        "no document field" => (
+            "ضع المؤشر في حقل أو حدّد حقلًا.",
+            "Place the caret in a field or select one.",
+        ),
         "paste options" => (
             "خيارات اللصق في قائمة الأوامر: احتفظ بالتنسيق أو طابقه أو اختر النص فقط.",
             "Paste options in Commands: keep formatting, match destination, or text only.",
@@ -522,10 +530,18 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             || m.starts_with("failed to write temporary")
             || m.starts_with("failed to create temporary")
             || m.starts_with("failed to allocate") =>
-        (
-            "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
-            "Could not save here. The file is as it was. Choose another place.",
-        ),
+        {
+            (
+                "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
+                "Could not save here. The file is as it was. Choose another place.",
+            )
+        }
+        writing::UNREADABLE=>("تعذّرت قراءة بعض الخصائص. لم تُزل البيانات الشخصية.","Some properties could not be read. Personal details have not been removed."),
+        writing::BAD_TAG=>("اكتب رمز لغة مثل en-GB أو ar-EG أو ja-JP.","Use a language tag such as en-GB, ar-EG or ja-JP."),
+        writing::BAD_CUSTOM=>("اكتب كل خاصية في سطر بالصيغة اسم=قيمة دون تكرار الأسماء.","Use one unique name=value per line."),
+        writing::CLEAN=>("لا توجد اقتراحات نحوية أخرى.","No grammar suggestions found."),
+        writing::NO_SYNONYM=>("ضع المؤشر على كلمة لها مرادفات في القاموس المضمّن.","No built-in synonyms found. Place the caret on a single word."),
+        writing::SCRUBBED=>("أُزيلت البيانات الشخصية من الخصائص. احفظ المستند قبل مشاركته.","Personal details removed from properties. Save before sharing."),
         spelling::NO_MISTAKES => (
             "لا توجد كلمات أخرى تحتاج إلى مراجعة إملائية.",
             "There are no more words to check for spelling.",
@@ -534,8 +550,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "انتهت مراجعة الترويسة أو التذييل المفتوح فقط. أغلقه لمراجعة نص المستند.",
             "Only this header or footer was checked, and it has no more words to check. Close it to check the text of the document.",
         ),
-        "invalid destination" => ("أدخل رقمًا موجودًا بدءًا من ١.", "Enter an existing destination number, starting at 1."),
-        "invalid chapter move" => ("اختر عنوانًا يمكن نقله أو تغيير مستواه.", "Choose a heading that can move or change level."),
+        "invalid destination" => (
+            "أدخل رقمًا موجودًا بدءًا من ١.",
+            "Enter an existing destination number, starting at 1.",
+        ),
+        "invalid chapter move" => (
+            "اختر عنوانًا يمكن نقله أو تغيير مستواه.",
+            "Choose a heading that can move or change level.",
+        ),
         spelling::SEARCHING => (
             "يجري البحث عن الكلمة التالية…",
             "Looking for the next word…",
@@ -545,6 +567,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "This word can't be changed here.",
         ),
         autocorrect::NOT_KEPT => ("تعذّر حفظ خيارات الكتابة.", "Could not save typing options."),
+        crate::settings::WORDS_NOT_SHARED => (
+            "حُفظ التغيير في قاموس نصوص فقط. تعذّر تحديث قاموس مكتب المشترك.",
+            "Saved in Nosos only. The shared Maktab dictionary could not be updated.",
+        ),
         crate::settings::WORDS_NOT_KEPT => (
             "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
             "Your dictionary could not be saved. The change holds in this window only.",
@@ -577,10 +603,14 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لم يُطبّق التعديل لأن المستند سيصبح أطول من ١٠٬٠٠٠ صفحة أو أعقد من أن يُعرض بالكامل. جرّب تقسيمه إلى ملفات أصغر.",
             "This edit would take the document past 10,000 pages or make it too complex to display in full. Try splitting it into smaller files.",
         ),
-        m if nosos_core::error_kind(m) == nosos_core::ErrorKind::Limit && m.starts_with("serialized") => (
-            "تعذّر حفظ المستند بهذا الحجم. بقي الملف الأصلي كما هو. جرّب تقسيم المستند إلى ملفات أصغر.",
-            "This document is too large to save safely. The original file is unchanged. Try splitting the document into smaller files.",
-        ),
+        m if nosos_core::error_kind(m) == nosos_core::ErrorKind::Limit
+            && m.starts_with("serialized") =>
+        {
+            (
+                "تعذّر حفظ المستند بهذا الحجم. بقي الملف الأصلي كما هو. جرّب تقسيم المستند إلى ملفات أصغر.",
+                "This document is too large to save safely. The original file is unchanged. Try splitting the document into smaller files.",
+            )
+        }
         INCOMPLETE_LAYOUT => (
             "تعذّر تنسيق المستند بالكامل، ولم يتغيّر ملفك.",
             "This document couldn't be laid out in full. Your file hasn't been changed.",
@@ -625,10 +655,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا يمكن الكتابة هنا. انقر في نص المستند أولًا، ثم اكتب.",
             "You can't type here. Click in the text of the document first, then type.",
         ),
-        NO_LINK => (
-            "لا يوجد رابط عند المؤشر.",
-            "There is no link at the cursor.",
-        ),
+        NO_LINK => ("لا يوجد رابط عند المؤشر.", "There is no link at the cursor."),
         LINK_REFUSED => (
             "لا يمكن فتح هذا الرابط من هنا. تُفتح روابط الويب والبريد فقط.",
             "This link can't be opened from here. Only web and mail links open.",
@@ -637,10 +664,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب حجمًا من 1 إلى 1638 نقطة، مثل 13.5.",
             "Type a size from 1 to 1638 points, such as 13.5.",
         ),
-        fonts::BAD_FONT => (
-            "لا يصلح هذا اسمًا لخط.",
-            "This can't be the name of a font.",
-        ),
+        fonts::BAD_FONT => ("لا يصلح هذا اسمًا لخط.", "This can't be the name of a font."),
         "unsupported document design" => (
             "تعذر تطبيق التصميم على هذا المستند. استخدم ملف DOCX.",
             "Could not apply the design to this document. Use a DOCX file.",
@@ -788,16 +812,43 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "هذا الحقل داخل رابط، ويُكتب الرابط حول الحقل كله. حدد الحقل كله لتغيير رابطه.",
             "This form field is inside a link, which the file writes around the whole field. Select all of the field to change its link.",
         ),
-        "comment added"=>("أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.","Document comment added. Save and reopen to read it."),
-        "invalid document comment"=>("أدخل تعليقًا قصيرًا.","Enter a short comment."),
-        "wrong password" => ("كلمة المرور غير صحيحة. حاول مجددًا.","Incorrect password. Try again."),
-        "password required" => ("أدخل كلمة مرور من ١ إلى ٢٥٥ وحدة UTF-16.","Enter a password of 1–255 UTF-16 units."),
-        "cannot decrypt" => ("الملف تالف أو تشفيره غير مدعوم.","The file is damaged or uses unsupported encryption."),
-        "cannot encrypt" => ("تعذّر تشفير المستند. لم يُحفظ.","Encryption failed. The document was not saved."),
-        "invalid form control" => ("تحقق من التاريخ أو الخيارات. قد يكون الحقل أو ارتباطه غير مدعوم.","Check the date or options. This field or binding may be unsupported."),
-        "protected settings require Word" => ("غيّر قيود التحرير المحمية في Word.","Change password-protected or advanced editing restrictions in Word."),
-        "protected Word only" => ("احفظ بصيغة Word للحفاظ على الحماية.","Save as a Word document to retain protection."),
-        "security changed" => ("احفظ لتطبيق الحماية. الاسترداد متوقف مع التشفير وحتى إعادة الفتح بعد تغيير القيود.","Save to apply protection. Recovery is off for encrypted files and until you reopen after changing limits."),
+        "comment added" => (
+            "أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.",
+            "Document comment added. Save and reopen to read it.",
+        ),
+        "invalid document comment" => ("أدخل تعليقًا قصيرًا.", "Enter a short comment."),
+        "wrong password" => (
+            "كلمة المرور غير صحيحة. حاول مجددًا.",
+            "Incorrect password. Try again.",
+        ),
+        "password required" => (
+            "أدخل كلمة مرور من ١ إلى ٢٥٥ وحدة UTF-16.",
+            "Enter a password of 1–255 UTF-16 units.",
+        ),
+        "cannot decrypt" => (
+            "الملف تالف أو تشفيره غير مدعوم.",
+            "The file is damaged or uses unsupported encryption.",
+        ),
+        "cannot encrypt" => (
+            "تعذّر تشفير المستند. لم يُحفظ.",
+            "Encryption failed. The document was not saved.",
+        ),
+        "invalid form control" => (
+            "تحقق من التاريخ أو الخيارات. قد يكون الحقل أو ارتباطه غير مدعوم.",
+            "Check the date or options. This field or binding may be unsupported.",
+        ),
+        "protected settings require Word" => (
+            "غيّر قيود التحرير المحمية في Word.",
+            "Change password-protected or advanced editing restrictions in Word.",
+        ),
+        "protected Word only" => (
+            "احفظ بصيغة Word للحفاظ على الحماية.",
+            "Save as a Word document to retain protection.",
+        ),
+        "security changed" => (
+            "احفظ لتطبيق الحماية. الاسترداد متوقف مع التشفير وحتى إعادة الفتح بعد تغيير القيود.",
+            "Save to apply protection. Recovery is off for encrypted files and until you reopen after changing limits.",
+        ),
         SIGNED => (
             "المستند موقّع رقميًا. اضغط Alt+F9 لعرض الحالة. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
             "This document is digitally signed. Press Alt+F9 for status. If you edit it, the signature is removed when you save, as Word does.",
@@ -849,10 +900,12 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         m if m.contains("saved into this file yet")
             || m.contains("cannot be edited safely")
             || m.contains("would not read back") =>
-        (
-            "تعذّر حفظ هذا التعديل دون الإضرار بالملف، فلم يُكتب شيء. تراجع عن آخر تعديل ثم احفظ.",
-            "This change could not be saved without harm to the file, so nothing was written. Undo the last edit, then save.",
-        ),
+        {
+            (
+                "تعذّر حفظ هذا التعديل دون الإضرار بالملف، فلم يُكتب شيء. تراجع عن آخر تعديل ثم احفظ.",
+                "This change could not be saved without harm to the file, so nothing was written. Undo the last edit, then save.",
+            )
+        }
         _ => return None,
     };
     Some(if arabic { ar } else { en })
@@ -1238,12 +1291,24 @@ impl EditorController {
             _ => (),
         }
         match (nosos_core::error_kind(error), arabic) {
-            (ErrorKind::Limit, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}» لأنه أكبر أو أعقد مما يمكن عرضه. لم يتغيّر الملف."),
-            (ErrorKind::Limit, false) => format!("“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."),
-            (ErrorKind::Corrupt, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."),
-            (ErrorKind::Corrupt, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."),
-            (_, true) => format!("تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(.doc، .docx، .docm، .dotx، .dotm) والنص المنسق (.rtf) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."),
-            (_, false) => format!("Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm, .dotx, .dotm), Rich Text (.rtf) and OpenDocument (.odt) files. The file hasn't been changed."),
+            (ErrorKind::Limit, true) => format!(
+                "تعذّر فتح «\u{2068}{name}\u{2069}» لأنه أكبر أو أعقد مما يمكن عرضه. لم يتغيّر الملف."
+            ),
+            (ErrorKind::Limit, false) => format!(
+                "“\u{2068}{name}\u{2069}” is too large or complex to open. The file hasn't been changed."
+            ),
+            (ErrorKind::Corrupt, true) => format!(
+                "تعذّر فتح «\u{2068}{name}\u{2069}». قد يكون الملف تالفًا، أو ليس مستند Word أو OpenDocument. لم يتغيّر الملف."
+            ),
+            (ErrorKind::Corrupt, false) => format!(
+                "Couldn't open “\u{2068}{name}\u{2069}”. The file may be damaged, or isn't a Word or OpenDocument file. It hasn't been changed."
+            ),
+            (_, true) => format!(
+                "تعذّر فتح «\u{2068}{name}\u{2069}». يفتح نصوص مستندات Word ‏(.doc، .docx، .docm، .dotx، .dotm) والنص المنسق (.rtf) و OpenDocument ‏(‎.odt). لم يتغيّر الملف."
+            ),
+            (_, false) => format!(
+                "Couldn't open “\u{2068}{name}\u{2069}”. Nosos opens Word (.doc, .docx, .docm, .dotx, .dotm), Rich Text (.rtf) and OpenDocument (.odt) files. The file hasn't been changed."
+            ),
         }
     }
 
@@ -1257,7 +1322,9 @@ impl EditorController {
                 )
             }
             (Some((name, _)), false) => {
-                format!("Couldn't reopen “\u{2068}{name}\u{2069}” after the update. The file may have been moved or deleted.")
+                format!(
+                    "Couldn't reopen “\u{2068}{name}\u{2069}” after the update. The file may have been moved or deleted."
+                )
             }
             (None, true) => "تعذّر فتح بعض المستندات من جديد بعد التحديث.".into(),
             (None, false) => "Some documents could not be reopened after the update.".into(),
@@ -1683,6 +1750,33 @@ impl EditorController {
                 }
                 if cmd == "ruler-preview" {
                     ui.set_ruler_preview(editor.ruler_preview(&ui, &arg).unwrap_or_default());
+                    return;
+                }
+                if matches!(
+                    cmd.as_str(),
+                    "accept-change" | "reject-change" | "accept-all" | "reject-all"
+                ) {
+                    let index = cmd
+                        .ends_with("-change")
+                        .then_some(ui.get_review_index().max(0) as usize);
+                    let result = editor.transact(|e| {
+                        if e.in_margin() || e.restricted {
+                            return Err(RESTRICTED);
+                        }
+                        e.edit.decide_changes(index, cmd.starts_with("accept"))?;
+                        e.caret_at(DocPos::default());
+                        Ok(())
+                    });
+                    editor.sync(&ui, result.err());
+                    if result.is_ok() && ui.get_dialog() == "review" {
+                        if let Err(err) = review.borrow_mut().show(
+                            &ui,
+                            editor.body().document(),
+                            &ui.get_review_mode().to_string(),
+                        ) {
+                            editor.sync(&ui, Some(err));
+                        }
+                    }
                     return;
                 }
                 if cmd == "review" {
@@ -2262,8 +2356,13 @@ impl EditorController {
                 .history
                 .get(&self.edit.revision())
                 .and_then(|c| c.0.visual);
+            // Undo restores the selection, but never a previous confirmation.
+            let mut restored = before;
+            if restored.multi || restored.range.anchor.block != restored.range.focus.block {
+                restored.whole = None;
+            }
             self.history
-                .insert(prev_rev, (before, saved_pieces.clone()));
+                .insert(prev_rev, (restored, saved_pieces.clone()));
             self.history = self
                 .edit
                 .checkpoint_revisions()
@@ -3437,7 +3536,13 @@ impl EditorController {
     /// Delete what is selected, or else the letter before the caret or after
     /// it, or up to where a word starts.
     fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
-        if self.cursor.multi {
+        if self.multiple() {
+            if self.cursor.whole != Some(self.cursor.range) && self.selection_takes_field()? {
+                self.cursor.whole = Some(self.cursor.range);
+                self.edit.break_typing_coalesce();
+                return Ok(());
+            }
+            self.cursor.whole = None;
             return self.replace(self.cursor.range, "");
         }
         if self.has_cells() {
@@ -3491,6 +3596,12 @@ impl EditorController {
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
         use nosos_core::edit::ListEdit;
+        if matches!(cmd, "indent" | "outdent" | "list-indent" | "list-outdent") && self.multiple() {
+            return self.indent_pieces(
+                matches!(cmd, "indent" | "list-indent"),
+                cmd.starts_with("list-"),
+            );
+        }
         let f = self.run()?;
         if cmd.starts_with("list-") {
             let edit = match cmd {
@@ -3538,6 +3649,23 @@ impl EditorController {
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
         match cmd {
+            "highlight" => {
+                run.highlight = Some(if arg == "none" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("invalid selection")?)
+                })
+            }
+            "indent" | "outdent" => {
+                if !list_kind(self.edit.document(), self.paragraph()?).is_empty() {
+                    return self.change_list(if cmd == "indent" {
+                        ListEdit::Indent
+                    } else {
+                        ListEdit::Outdent
+                    });
+                }
+                para.start_by = Some(if cmd == "indent" { 36. } else { -36. });
+            }
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
             "underline-style" => {
@@ -4345,6 +4473,12 @@ impl EditorController {
         if !matches!(cmd, "refresh" | "language") {
             self.hint = None;
         }
+        if self.cursor.whole.is_some()
+            && self.multiple()
+            && !matches!(cmd, "delete" | "backspace" | "refresh" | "language")
+        {
+            self.cursor.whole = None;
+        }
         if self.picture_command(ui, cmd, arg)? {
             return Ok(());
         }
@@ -4353,6 +4487,10 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "text-language" | "language-save" | "grammar" | "thesaurus" | "suggestion-use"
+            | "word-count" | "properties" | "properties-save" | "remove-personal" => {
+                self.writing(ui, cmd)?
+            }
             "formatting-marks" => {
                 let show = !ui.get_show_formatting();
                 if show != self.show_hidden {
@@ -4389,8 +4527,87 @@ impl EditorController {
                     self.security.pending = None;
                 }
             }
+            "track-changes" => {
+                if self.in_margin() || self.restricted {
+                    return Err(RESTRICTED);
+                }
+                self.edit
+                    .set_tracking(!self.edit.document().track_changes)?;
+            }
+            "comments" | "new-comment" | "thread" => {
+                if self.in_margin() {
+                    return Err(RESTRICTED);
+                }
+                let mut i = ui.get_review_index().max(0) as usize;
+                if cmd != "thread" {
+                    i = 0;
+                    ui.set_destination("".into());
+                }
+                match arg {
+                    "prev" => i = i.saturating_sub(1),
+                    "next" => i += 1,
+                    "add" | "reply" | "resolve" | "delete" | "edit" => {
+                        if self.restricted {
+                            return Err(RESTRICTED);
+                        }
+                        self.edit
+                            .comment(range, i, arg, ui.get_destination().as_str())?;
+                        ui.set_destination("".into());
+                    }
+                    _ => (),
+                }
+                let notes = self.edit.comments()?;
+                if matches!(arg, "add" | "reply") {
+                    i = notes.len()
+                }
+                i = i.min(notes.len().saturating_sub(1));
+                if matches!(arg, "prev" | "next" | "delete") || cmd == "comments" {
+                    if let Some(pos) = self.edit.comment_position(&notes, i) {
+                        self.caret_at(pos)
+                    } else if arg == "delete" {
+                        self.caret_at(DocPos::default())
+                    }
+                }
+                let ar = ui.get_ui_rtl();
+                let labels = notes
+                    .iter()
+                    .enumerate()
+                    .map(|(j, n)| {
+                        let state = if n.resolved {
+                            if ar {
+                                "تم الحل · "
+                            } else {
+                                "Resolved · "
+                            }
+                        } else {
+                            ""
+                        };
+                        let parent = n
+                            .parent
+                            .map_or_else(String::new, |p| format!("↳ {} · ", p + 1));
+                        SharedString::from(format!(
+                            "{} · {parent}{state}\u{2068}{}\u{2069} · \u{2068}{}\u{2069}",
+                            j + 1,
+                            n.author,
+                            n.text
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if arg == "load" {
+                    if let Some(n) = notes.get(i) {
+                        ui.set_destination(n.text.as_str().into());
+                    }
+                }
+                ui.set_review_items(model(labels));
+                ui.set_review_index(i as i32);
+                ui.set_dialog("comments".into());
+            }
             "typing-options" | "typing-save" | "typing-add" | "typing-delete" => {
                 self.typing_options(ui, cmd, arg)?
+            }
+            "template" => {
+                self.open_template(arg)?;
+                ui.set_dialog("".into());
             }
             "goto-run" => self.navigate_number(ui, arg)?,
             "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {
@@ -4578,6 +4795,36 @@ impl EditorController {
                     _ => return Err(NO_LINK),
                 };
                 self.follow(ui, link)?;
+            }
+            "toc" | "toc-update" | "footnote" | "footnote-edit" | "footnote-save" => {
+                if self.restricted {
+                    return Err(RESTRICTED);
+                }
+                if self.cursor.cell.is_some() {
+                    return Err("invalid selection");
+                }
+                match cmd {
+                    "footnote" | "footnote-edit" => {
+                        let text = if cmd == "footnote-edit" {
+                            self.edit.footnote_at(pos).ok_or("invalid selection")?.1
+                        } else {
+                            String::new()
+                        };
+                        ui.set_field_instruction(text.into());
+                        ui.set_dialog(cmd.into());
+                    }
+                    _ => {
+                        let next = if cmd == "footnote-save" {
+                            self.edit
+                                .footnote(pos, arg, ui.get_dialog() == "footnote-edit")?
+                        } else {
+                            self.edit.table_of_contents(pos.block, cmd == "toc")?
+                        };
+                        self.cursor = Cursor::at(next);
+                        self.viewed = None;
+                        ui.set_dialog("".into());
+                    }
+                }
             }
             "caption" | "figure-list" | "references-update" => {
                 if self.restricted {
@@ -4862,6 +5109,7 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        ui.set_tracking(self.body().document().track_changes);
         ui.set_can_comment(
             self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
         );
@@ -4906,6 +5154,21 @@ impl EditorController {
                 |n| n.to_string_lossy().as_ref().into(),
             );
         let result = self.update(ui, &mut state);
+        state.footnote_description = if self.cursor.cell.is_none() {
+            self.edit
+                .footnote_at(self.cursor.range.focus)
+                .map(|(_, body)| {
+                    if ui.get_ui_rtl() {
+                        format!("حاشية سفلية، {body}")
+                    } else {
+                        format!("Footnote, {body}")
+                    }
+                })
+                .unwrap_or_default()
+                .into()
+        } else {
+            Default::default()
+        };
         ui.set_state(state);
         let mut offset = 0;
         let focus = self.cursor.range.focus.offset;
@@ -5042,7 +5305,14 @@ impl EditorController {
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
             _ => message,
         };
-        if message.is_empty() && self.multiple() {
+        if message.is_empty() && self.multiple() && self.cursor.whole == Some(self.cursor.range) {
+            let warning = if ar {
+                "سيؤدي الحذف إلى إزالة حقل أو إفراغه. اضغط مفتاح الحذف مرة أخرى للتأكيد."
+            } else {
+                "Deleting these ranges will remove or empty a field. Press Delete or Backspace again to confirm."
+            };
+            ui.set_notice(warning.into());
+        } else if message.is_empty() && self.multiple() {
             let count = self.pieces().len();
             let label = match (ar, self.cursor.similar, self.cursor.multi) {
                 (true, true, _) => "مقاطع محددة بتنسيق مماثل",
@@ -5178,6 +5448,12 @@ impl EditorController {
         .into();
         state.list = list_kind(self.edit.document(), self.paragraph()?).into();
         state.list_level = para.level.min(8) as i32 + 1;
+        // Tab follows selected list items even when the active range is plain text.
+        state.selection_has_list = self.multiple()
+            && self.pieces().iter().any(|piece| {
+                self.paragraph_at(piece.at)
+                    .is_some_and(|p| !list_kind(self.edit.document(), p).is_empty())
+            });
         state.heading = para.heading.into();
         state.style_name = self.style_shown(ui.get_ui_rtl()).into();
         let arabic = self.in_arabic(&run);

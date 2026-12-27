@@ -66,14 +66,15 @@ impl<'a> Pager<'a> {
                 ..Default::default()
             };
             let mut layout = DocumentLayout::with_hidden(doc, false, self.show_hidden)?;
-            layout.running_page = Some(self.pages.len());
+            layout.running_page = Some(PageNumbers::for_page(
+                self.doc,
+                &self.page_starts,
+                self.section_idx,
+                self.pages.len(),
+                self.total_pages,
+                self.section_totals.get(self.section_idx).copied(),
+            ));
             layout.total_pages = self.total_pages;
-            layout.section_totals = self
-                .section_totals
-                .get(self.section_idx)
-                .copied()
-                .into_iter()
-                .collect();
             layout.run_from(doc, None, None, None)?;
             self.saw_numpages |= layout.frontier.saw_numpages;
             self.running_shaped += layout.shaped;
@@ -142,13 +143,16 @@ impl DocumentLayout {
     pub fn section_page_count(&self, section: usize) -> usize {
         self.page_starts
             .iter()
-            .filter(|p| p.section_idx == section)
+            .filter(|p| p.section_idx == section && !p.blank)
             .count()
     }
 
     /// The header or footer that a page shows.
     pub fn story_on(&self, doc: &Document, page: usize, header: bool) -> Option<StoryAt> {
         let start = self.page_starts.get(page)?;
+        if start.blank {
+            return None;
+        }
         let (_, _, s) = section_at(doc, start.section_idx);
         let which = if s.first && page == start.first_page {
             FIRST
@@ -177,7 +181,10 @@ impl Page {
                     let size = glyphs.first().map_or(12., |g| g.size);
                     (origin[1] - size, origin[1] + size * 0.3)
                 }
-                Item::Rect(r, _) | Item::Image(r, _) => (r.y, r.y + r.h),
+                Item::Rect(r, _)
+                | Item::Drawing(r, _)
+                | Item::Adjusted(r, _, _)
+                | Item::Image(r, _) => (r.y, r.y + r.h),
                 Item::Line(a, b, _) => (a[1].min(b[1]), a[1].max(b[1])),
                 _ => continue,
             };
@@ -216,6 +223,7 @@ pub fn story_layout_visible(
         headers: Default::default(),
         footers: Default::default(),
         columns: None,
+        vertical: "top",
         ..section.clone()
     };
     let tall = section.height;
@@ -301,6 +309,8 @@ pub(super) fn lower(item: &mut Item, down: f32) {
         Item::Glyphs { origin, .. } => origin[1] += down,
         Item::Rect(r, _)
         | Item::Highlight(r, _)
+        | Item::Drawing(r, _)
+        | Item::Adjusted(r, _, _)
         | Item::Image(r, _)
         | Item::Link(r, _)
         | Item::Placeholder(r) => r.y += down,
@@ -329,6 +339,8 @@ pub(super) fn shift(item: &mut Item, right: f32) {
         Item::Glyphs { origin, .. } => origin[0] += right,
         Item::Rect(r, _)
         | Item::Highlight(r, _)
+        | Item::Drawing(r, _)
+        | Item::Adjusted(r, _, _)
         | Item::Image(r, _)
         | Item::Link(r, _)
         | Item::Placeholder(r) => r.x += right,

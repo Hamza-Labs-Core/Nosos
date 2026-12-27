@@ -8,6 +8,9 @@
 //! and the section properties that differ from what the file says.
 use super::*;
 mod decoration;
+mod discussion;
+pub use discussion::Comment;
+
 use crate::numbering::W_NS;
 pub(crate) use decoration::decorate;
 
@@ -503,7 +506,7 @@ fn same_layout(a: &Section, b: &Section) -> bool {
         && a.rtl == b.rtl
         && a.same_columns(b)
         && a.line_numbers == b.line_numbers
-        && a.continuous == b.continuous
+        && a.same_numbering(b)
         && same_size(a, b)
         && same_margins(a, b)
 }
@@ -579,17 +582,21 @@ fn section_xml(
     if !have.same_columns(want) || source.is_none() {
         put("cols", want.columns_xml(p));
     }
-    if have.continuous != want.continuous {
+    if source.is_none()
+        || have.page_start != want.page_start
+        || have.page_format != want.page_format
+    {
+        put("pgNumType", want.numbering_xml(p));
+    }
+    if source.is_none() || have.vertical != want.vertical {
+        put("vAlign", want.alignment_xml(p));
+    }
+    if have.break_type() != want.break_type()
+        || (source.is_none() && want.break_type() != "nextPage")
+    {
         put(
             "type",
-            Some(format!(
-                "<{p}:type {p}:val=\"{}\"/>",
-                if want.continuous {
-                    "continuous"
-                } else {
-                    "nextPage"
-                }
-            )),
+            Some(format!("<{p}:type {p}:val=\"{}\"/>", want.break_type())),
         )
     }
     if source.is_none() || !same_size(have, want) {
@@ -1441,6 +1448,14 @@ pub fn set_restriction(package: &[u8], mode: &str) -> Result<Vec<u8>> {
 /// Add a document comment at the first body paragraph. Leave existing
 /// comments, references and their identifiers intact.
 pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Result<Vec<u8>> {
+    anchored(package, message, author, None)
+}
+fn anchored(
+    package: &[u8],
+    message: &str,
+    author: &str,
+    range: Option<crate::edit::DocRange>,
+) -> Result<Vec<u8>> {
     if message.trim().is_empty() || message.len() > 65536 {
         return Err("invalid document comment");
     }
@@ -1510,8 +1525,9 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     escape_xml_attr(author, &mut who);
     let mut words = String::new();
     escape_xml_text(message, &mut words);
+    let date = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let note = format!(
-        r#"<w:comment xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
+        r#"<w:comment w:date="{date}" xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
     );
     changed.insert(
         part.into(),
@@ -1525,10 +1541,17 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     } else {
         format!("{}{}{}", start_tag(own), reference, end_tag(own))
     };
-    changed.insert(
-        path,
-        splice(raw, vec![(para.range(), updated)]).into_bytes(),
-    );
+    if let Some(range) = range {
+        changed.insert(
+            path,
+            super::revisions::anchor(raw, root, range, id, &reference)?.into_bytes(),
+        );
+    } else {
+        changed.insert(
+            path,
+            splice(raw, vec![(para.range(), updated)]).into_bytes(),
+        );
+    }
     let unsigned = has_signature(package);
     if unsigned {
         unsign(&parts, &mut changed)?
@@ -1538,4 +1561,203 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
         return Err(UNSAFE);
     }
     Ok(result)
+}
+
+pub(super) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
+    let parts = unpack(package)?;
+    let path = main_path(&parts)?;
+    let tree = xml(parts.get(&path).ok_or("missing document")?)?;
+    let ns = tree.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let mut changed = BTreeMap::new();
+    let wanted = if !enabled {
+        String::new()
+    } else {
+        format!(r#"<w:trackRevisions xmlns:w="{ns}"/>"#)
+    };
+    if let Some((part, data)) = settings_part(&parts) {
+        let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+        let tree = xml(data)?;
+        let root = tree.root_element();
+        let mut nodes = root.children().filter(|n| name(*n) == "trackRevisions");
+        let text = if let Some(n) = nodes.next() {
+            if nodes.next().is_some() || n.attributes().any(|a| !matches!(a.name(), "val")) {
+                return Err("protected settings require Word");
+            }
+            splice(raw, vec![(n.range(), wanted)])
+        } else if let Some(n) = root.children().find(|n| {
+            n.is_element()
+                && !BEFORE_EVEN
+                    .iter()
+                    .take_while(|tag| **tag != "trackRevisions")
+                    .any(|tag| *tag == name(*n))
+        }) {
+            let at = n.range().start;
+            splice(raw, vec![(at..at, wanted)])
+        } else {
+            append(data, &wanted)?
+        };
+        changed.insert(part.clone(), text.into_bytes());
+    } else {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let data = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(data)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososSettings" || attribute(n, "Type").ends_with("/settings")
+        }) {
+            return Err(UNSAFE);
+        }
+        changed.insert(rel,append(data,&format!(r#"<{{}}Relationship Id="rIdNososSettings" Type="{kinds}/settings" Target="/word/settings.xml"/>"#))?.into_bytes());
+        changed.insert(TYPES.into(),append(parts.get(TYPES).ok_or("missing document")?,r#"<{}Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#)?.into_bytes());
+        changed.insert(
+            "word/settings.xml".into(),
+            format!(r#"<w:settings xmlns:w="{ns}">{wanted}</w:settings>"#).into_bytes(),
+        );
+    }
+    let unsigned = has_signature(package);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let output = repack(package, changed, unsigned)?;
+    Ok(output)
+}
+
+/// Only replace the single-paragraph notes authored here. Leave other notes,
+/// separator definitions, relationships and embedded objects in their parts.
+pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
+    if !doc.footnotes.iter().any(|p| p.format.numbered_note) {
+        return Ok(package);
+    }
+    let parts = unpack(&package)?;
+    let path = main_path(&parts)?;
+    let main = xml(parts.get(&path).ok_or(UNSAFE)?)?;
+    let ns = main.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let part = "word/footnotes.xml";
+    let mut changed = BTreeMap::new();
+    let rtl = doc
+        .footnotes
+        .iter()
+        .find(|p| p.format.numbered_note)
+        .is_some_and(|p| p.format.bidi == Some(true));
+    let side = if rtl {
+        r#"<w:bidi/><w:jc w:val="right"/>"#
+    } else {
+        ""
+    };
+    let empty = format!(
+        r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let raw = parts.get(part).map_or(Ok(empty.as_str()), |data| {
+        std::str::from_utf8(data).map_err(|_| "XML encoding")
+    })?;
+    let tree = xml(raw.as_bytes())?;
+    let mut edits = vec![];
+    let mut additions = String::new();
+    let mut existing = HashMap::new();
+    for n in tree
+        .root_element()
+        .children()
+        .filter(|n| name(*n) == "footnote")
+    {
+        existing.insert(attribute(n, "id"), n);
+    }
+    for note in doc.footnotes.iter().filter(|p| p.format.numbered_note) {
+        let id = note.format.note.as_deref().ok_or(UNSAFE)?;
+        let number = id.parse::<i32>().map_err(|_| UNSAFE)?;
+        let mut value = String::new();
+        if note.runs.first().is_some_and(|r| !r.text.is_empty()) {
+            let bidi = if note.format.bidi == Some(true) {
+                r#"<w:bidi/><w:jc w:val="right"/>"#
+            } else {
+                ""
+            };
+            let mut body = String::new();
+            for r in note.runs.iter().skip(1) {
+                escape_xml_text(&r.text, &mut body);
+            }
+            value = format!(
+                r#"<w:footnote xmlns:w="{ns}" w:id="{number}"><w:p><w:pPr><w:pStyle w:val="NososFootnote"/>{bidi}</w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{body}</w:t></w:r></w:p></w:footnote>"#
+            );
+        }
+        if let Some(old) = existing.get(id) {
+            if !old
+                .descendants()
+                .any(|n| name(n) == "pStyle" && attribute(n, "val") == "NososFootnote")
+            {
+                return Err(UNSAFE);
+            }
+            // Preserve Word's run formatting and other markup on an unrelated edit.
+            let previous: String = old
+                .descendants()
+                .filter(|n| name(*n) == "t")
+                .filter_map(|n| n.text())
+                .collect();
+            if !value.is_empty()
+                && note
+                    .runs
+                    .iter()
+                    .skip(1)
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == previous
+            {
+                continue;
+            }
+            if old.children().filter(|n| name(*n) == "p").count() != 1
+                || old.descendants().any(|n| {
+                    matches!(
+                        name(n),
+                        "drawing"
+                            | "pict"
+                            | "fldChar"
+                            | "fldSimple"
+                            | "bookmarkStart"
+                            | "hyperlink"
+                            | "ins"
+                            | "del"
+                    )
+                })
+            {
+                return Err(UNSAFE);
+            }
+            edits.push((old.range(), value));
+        } else {
+            additions.push_str(&value);
+        }
+    }
+    if edits.is_empty() && additions.is_empty() {
+        return Ok(package);
+    }
+    let updated = splice(raw, edits);
+    let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
+    changed.insert(part.into(), updated.into_bytes());
+    if !parts.contains_key(part) {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let rels = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(rels)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososNotes" || attribute(n, "Type").ends_with("/footnotes")
+        }) {
+            return Err(UNSAFE);
+        }
+        let relationship = format!(
+            r#"<{{}}Relationship Id="rIdNososNotes" Type="{kinds}/footnotes" Target="/word/footnotes.xml"/>"#
+        );
+        changed.insert(rel, append(rels, &relationship)?.into_bytes());
+        let content = r#"<{}Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#;
+        changed.insert(
+            TYPES.into(),
+            append(parts.get(TYPES).ok_or(UNSAFE)?, content)?.into_bytes(),
+        );
+    }
+    repack(&package, changed, false)
 }

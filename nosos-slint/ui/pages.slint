@@ -21,6 +21,7 @@ export struct MarginState {
 
 // The page setup as it is typed, in centimeters.
 export struct PageForm {
+    section-kind: int, can-remove: bool, numbering: int, restart: string, alignment: int,
     column-preset: int, column-line: bool, column-rtl: bool,
     watermark: string, picture-path: string, page-color: string, border-color: string,
     width: string, height: string,
@@ -77,7 +78,7 @@ export component MarginBar inherits Rectangle {
     pure function place(offset: length, span: length) -> length {
         return root.ar ? self.width - offset - span : offset;
     }
-    width: 332px; height: 42px;
+    width: 364px; height: 42px;
     background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
     drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
     accessible-role: groupbox;
@@ -85,14 +86,15 @@ export component MarginBar inherits Rectangle {
     TouchArea {}
     for tool[i] in [
         {id: "page-number", icon: NososIcons.page-number},
-        {id: "page-count", icon: NososIcons.page-count}
+        {id: "page-count", icon: NososIcons.page-count},
+        {id: "page-section-count", icon: NososIcons.section-count}
     ]: IconButton {
         x: root.place(8px + i * 32px, self.width); y: 7px; enabled: root.enabled; icon: tool.icon;
-        text: root.ar ? ["رقم الصفحة","عدد الصفحات"][i] : ["Page number","Number of pages"][i];
+        text: root.ar ? ["رقم الصفحة","عدد الصفحات","عدد صفحات المقطع"][i] : ["Page number","Number of pages","Pages in this section"][i];
         clicked => { root.run(tool.id); }
     }
     IconButton {
-        x: root.place(72px, self.width); y: 7px; enabled: root.enabled;
+        x: root.place(104px, self.width); y: 7px; enabled: root.enabled;
         icon: NososIcons.arabic-digits; accessible-checkable: true; checked: root.margin.arabic;
         text: root.ar ? "أرقام عربية" : "Arabic digits";
         clicked => { root.run("page-digits"); }
@@ -102,7 +104,7 @@ export component MarginBar inherits Rectangle {
         {id: "margin-even", icon: NososIcons.even-pages, on: root.margin.even},
         {id: "margin-linked", icon: NososIcons.link, on: root.margin.linked}
     ]: IconButton {
-        x: root.place(118px + i * 32px, self.width); y: 7px;
+        x: root.place(150px + i * 32px, self.width); y: 7px;
         enabled: root.enabled && (i < 2 || root.margin.later);
         icon: tool.icon; accessible-checkable: true; checked: tool.on;
         text: root.ar ? ["صفحة أولى مختلفة","صفحات زوجية مختلفة","كالقسم السابق"][i] :
@@ -113,12 +115,12 @@ export component MarginBar inherits Rectangle {
         {id: "margin-other", icon: root.margin.header ? NososIcons.footer : NososIcons.header},
         {id: "page-setup", icon: NososIcons.page-setup}
     ]: IconButton {
-        x: root.place(224px + i * 32px, self.width); y: 7px; enabled: root.enabled; icon: tool.icon;
+        x: root.place(256px + i * 32px, self.width); y: 7px; enabled: root.enabled; icon: tool.icon;
         text: i == 1 ? (root.ar ? "إعداد الصفحة" : "Page setup") :
             root.margin.header ? (root.ar ? "التذييل" : "Footer") : (root.ar ? "الترويسة" : "Header");
         clicked => { root.run(tool.id); }
     }
-    for at in [108, 214]: Rectangle {
+    for at in [140, 246]: Rectangle {
         x: root.place(at * 1px, self.width); y: 10px; width: 1px; height: 22px; background: Tokens.border-card;
     }
     IconButton {
@@ -212,7 +214,7 @@ export component PageDialog inherits Rectangle {
     pure function place(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
     }
-    width: 520px; height: 630px;
+    width: 742px; height: 630px;
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
     accessible-role: groupbox; accessible-label: title.text;
     TouchArea {}
@@ -222,12 +224,40 @@ export component PageDialog inherits Rectangle {
             if e.text == Key.Escape { root.cancel(); return accept; }
             return reject;
         }
+        Label { x: root.place(522px, self.width); y: 46px; width: 202px; height: 18px; text: root.ar ? "بداية المقطع" : "Section start"; }
+        for i in 5: Choice {
+            x: root.place(522px, self.width); y: 67px + i * 34px; width: 202px;
+            label: root.ar ? ["الصفحة التالية","مستمر","صفحة فردية","صفحة زوجية","حذف الفاصل"][i] : ["Next page","Continuous","Odd page","Even page","Remove break"][i];
+            enabled: root.open && (root.form.scope == 2 ? i < 4 : root.form.can-remove);
+            chosen: root.form.section-kind == i;
+            clicked => { root.form.section-kind = i; }
+        }
+        Label { x: root.place(522px, self.width); y: 245px; width: 202px; height: 18px; text: root.ar ? "المحاذاة الرأسية" : "Vertical alignment"; }
+        for i in 4: Choice {
+            x: root.place(522px + mod(i, 2) * 103px, self.width); y: 268px + floor(i / 2) * 34px; width: 99px;
+            label: root.ar ? ["أعلى","وسط","ضبط","أسفل"][i] : ["Top","Center","Justified","Bottom"][i];
+            enabled: root.open; chosen: root.form.alignment == i;
+            clicked => { root.form.alignment = i; }
+        }
+        Label { x: root.place(522px, self.width); y: 345px; width: 202px; height: 18px; text: root.ar ? "ترقيم صفحات المقطع" : "Section numbering"; }
+        for i in 9: Choice {
+            x: root.place(522px + mod(i, 3) * 68px, self.width); y: 368px + floor(i / 3) * 34px; width: 65px;
+            label: [root.ar ? "تلقائي" : "Auto","1, 2","i, ii","I, II","a, b","A, B","١، ٢","أ، ب","٠١٢"][i];
+            enabled: root.open; chosen: root.form.numbering == i;
+            clicked => { root.form.numbering = i; }
+        }
+        Length {
+            x: root.place(522px, self.width); y: 498px; width: 202px;
+            label: root.ar ? "ابدأ من (فارغ للمتابعة)" : "Start at (blank to continue)";
+            enabled: root.open; value <=> root.form.restart; unit: ""; unit-name: "";
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
         title := Text {
             x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
             font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
             text: root.ar ? "إعداد الصفحة" : "Page setup";
         }
-        Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.ar ? "الورق" : "Paper"; }
+        Label { x: root.place(18px, self.width); y: 46px; width: 484px; height: 18px; text: root.ar ? "الورق" : "Paper"; }
         HorizontalLayout {
             x: root.place(18px, self.width); y: 67px; width: self.preferred-width; height: 30px; spacing: 6px;
             for name[i] in root.ar ? ["Legal","Letter","A5","A3","A4"] : ["A4","A3","A5","Letter","Legal"]: Choice {
@@ -253,8 +283,8 @@ export component PageDialog inherits Rectangle {
             enabled: root.open; value <=> root.form.height;
             edited => { root.form.paper = -1; } accepted => { root.save(); } escaped => { root.cancel(); }
         }
-        Rectangle { x: 18px; y: 172px; width: parent.width - 36px; height: 1px; background: Tokens.border-card; }
-        Label { x: 18px; y: 182px; width: parent.width - 36px; height: 18px; text: root.ar ? "الهوامش" : "Margins"; font-weight: 600; }
+        Rectangle { x: root.place(18px, self.width); y: 172px; width: 484px; height: 1px; background: Tokens.border-card; }
+        Label { x: root.place(18px, self.width); y: 182px; width: 484px; height: 18px; text: root.ar ? "الهوامش" : "Margins"; font-weight: 600; }
         top := Length {
             x: root.place(18px, self.width); y: 204px; label: root.ar ? "أعلى" : "Top";
             enabled: root.open; value <=> root.form.top;
@@ -312,7 +342,7 @@ export component PageDialog inherits Rectangle {
             chosen: root.form.scope == i;
             clicked => { root.form.scope = i; }
         }
-        Label { x: 18px; y: 422px; width: parent.width - 36px; height: 18px;
+        Label { x: root.place(18px, self.width); y: 422px; width: 484px; height: 18px;
             text: root.ar ? "لكل الصفحات · امسح الحقل للإزالة" : "All pages · Clear a field to remove it"; }
         Length {
             x: root.place(18px, self.width); y: 442px; width: 236px;
