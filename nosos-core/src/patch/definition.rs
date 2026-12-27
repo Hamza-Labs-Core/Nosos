@@ -3,8 +3,6 @@
 use super::*;
 use crate::Styles;
 
-const BAD: &str = "invalid style settings";
-const CYCLE: &str = "style inheritance cycle";
 const ORDER: &[&str] = &[
     "name",
     "aliases",
@@ -126,7 +124,7 @@ pub(crate) fn read(styles: &Styles, id: &str) -> Result<StyleDefinition> {
     let n = root
         .children()
         .find(|n| name(*n) == "style" && attribute(*n, "styleId") == id)
-        .ok_or(BAD)?;
+        .ok_or("invalid style settings")?;
     let mut d = local(n);
     if d.name.is_empty() {
         d.name = id.into()
@@ -184,7 +182,7 @@ impl StyleDefinition {
                 })
             })
         {
-            return Err(BAD);
+            return Err("invalid style settings");
         }
         Ok(())
     }
@@ -346,7 +344,9 @@ pub(crate) fn apply(
 ) -> Result<Document> {
     design::transform(doc, 0, 0, |bytes| {
         // A gallery style can be edited before it has ever been applied.
-        let mut raw = std::str::from_utf8(bytes).map_err(|_| BAD)?.to_owned();
+        let mut raw = std::str::from_utf8(bytes)
+            .map_err(|_| "invalid style settings")?
+            .to_owned();
         let id = if let Some((styles, id)) = &target {
             let tree = xml(bytes)?;
             if !tree
@@ -358,8 +358,12 @@ pub(crate) fn apply(
                     .added()
                     .iter()
                     .find(|(key, _)| key == id)
-                    .ok_or(BAD)?;
-                let ns = tree.root_element().tag_name().namespace().ok_or(BAD)?;
+                    .ok_or("invalid style settings")?;
+                let ns = tree
+                    .root_element()
+                    .tag_name()
+                    .namespace()
+                    .ok_or("invalid style settings")?;
                 raw = append(
                     bytes,
                     &element.replacen("<w:style ", &format!(r#"<w:style xmlns:w="{ns}" "#), 1),
@@ -371,14 +375,17 @@ pub(crate) fn apply(
         };
         let tree = xml(raw.as_bytes())?;
         let root = tree.root_element();
-        let ns = root.tag_name().namespace().ok_or(BAD)?;
+        let ns = root
+            .tag_name()
+            .namespace()
+            .ok_or("invalid style settings")?;
         let all: HashMap<_, _> = root
             .children()
             .filter(|n| n.has_tag_name((ns, "style")))
             .map(|n| (attribute(n, "styleId"), n))
             .collect();
         let current = if target.is_some() {
-            Some(*all.get(id.as_str()).ok_or(BAD)?)
+            Some(*all.get(id.as_str()).ok_or("invalid style settings")?)
         } else {
             None
         };
@@ -393,7 +400,7 @@ pub(crate) fn apply(
             !matches!(attribute(n, "type"), "" | "paragraph" | "character")
                 || d.character != old.character
         }) {
-            return Err(BAD);
+            return Err("invalid style settings");
         }
         if d.name != old.name
             && all
@@ -406,11 +413,11 @@ pub(crate) fn apply(
         let mut base = d.based_on.as_str();
         while !base.is_empty() {
             if base == id || !seen.insert(base) || seen.len() >= 24 {
-                return Err(CYCLE);
+                return Err("style inheritance cycle");
             }
-            let n = *all.get(base).ok_or(BAD)?;
+            let n = *all.get(base).ok_or("invalid style settings")?;
             if attribute(n, "type") != kind && (d.character || !attribute(n, "type").is_empty()) {
-                return Err(BAD);
+                return Err("invalid style settings");
             }
             base = val(n, "basedOn");
         }
@@ -420,7 +427,7 @@ pub(crate) fn apply(
                     .get(d.next.as_str())
                     .is_none_or(|n| !matches!(attribute(*n, "type"), "" | "paragraph")))
         {
-            return Err(BAD);
+            return Err("invalid style settings");
         }
         let (mut ops, p, r) = d.changes(&old);
         for (tag, order, changes) in [("pPr", PPR.as_slice(), p), ("rPr", RPR.as_slice(), r)] {
@@ -445,7 +452,7 @@ pub(crate) fn apply(
             if n.lookup_namespace_uri(Some("w"))
                 .is_some_and(|uri| uri != ns)
             {
-                return Err(BAD);
+                return Err("invalid style settings");
             }
             let mut element = property_list(&raw, ns, Some(n), "style", ORDER, ops);
             if n.lookup_namespace_uri(Some("w")).is_none() {
@@ -456,7 +463,7 @@ pub(crate) fn apply(
             let taken: HashSet<_> = all.keys().map(|id| id.to_ascii_lowercase()).collect();
             let number = (1..)
                 .find(|i| !taken.contains(&format!("nosos{i}")))
-                .ok_or(BAD)?;
+                .ok_or("invalid style settings")?;
             ops.push(Op::Put("qFormat", "<w:qFormat/>".into()));
             let header = format!(
                 r#"<w:style xmlns:w="{ns}" w:type="{kind}" w:customStyle="1" w:styleId="Nosos{number}">"#
