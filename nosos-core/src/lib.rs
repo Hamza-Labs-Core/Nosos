@@ -178,6 +178,8 @@ pub struct Format {
     pub field: Option<PageField>,
     /// Word instruction associated with a cached non-pagination result.
     pub field_code: Option<Arc<str>>,
+    /// Numbered caption, cross-reference or illustration index.
+    pub reference: Option<Reference>,
     /// `true` on the second and later runs of a multi-run page field result so
     /// dynamic evaluation replaces the whole field once without duplicating it.
     pub field_continuation: bool,
@@ -289,6 +291,73 @@ pub enum TruncationKind {
     LayoutStopped,
     /// The file itself was not read in full; editing and saving are disabled.
     IncompleteRead,
+}
+
+/// Fields whose result depends on the order of the document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reference {
+    Sequence(Arc<str>),
+    Target(Arc<str>),
+    Note(Arc<str>),
+    Figures(Arc<str>),
+}
+
+impl Reference {
+    pub(crate) fn word(code: &str) -> Option<Self> {
+        let mut words = code.split_whitespace();
+        let kind = words.next()?;
+        let name = if kind.eq_ignore_ascii_case("TOC") {
+            words.find(|w| w.eq_ignore_ascii_case(r"\c"))?;
+            words.next()?
+        } else {
+            words.next()?
+        }
+        .trim_matches('"');
+        if !Self::valid(name) {
+            return None;
+        }
+        if kind.eq_ignore_ascii_case("SEQ") {
+            // Leave special counters (restart, repeat, chapter, etc.) to Word.
+            if words.any(|w| {
+                w != r"\*"
+                    && !w.eq_ignore_ascii_case("arabic")
+                    && !w.eq_ignore_ascii_case("mergeformat")
+            }) {
+                return None;
+            }
+            Some(Self::Sequence(name.into()))
+        } else if kind.eq_ignore_ascii_case("NOTEREF") {
+            Some(Self::Note(name.into()))
+        } else if kind.eq_ignore_ascii_case("REF") {
+            if words.any(|w| {
+                !w.eq_ignore_ascii_case(r"\h")
+                    && w != r"\*"
+                    && !w.eq_ignore_ascii_case("mergeformat")
+            }) {
+                return None;
+            }
+            Some(Self::Target(name.into()))
+        } else if kind.eq_ignore_ascii_case("TOC") {
+            Some(Self::Figures(name.into()))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn valid(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 160
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+
+    pub(crate) fn instruction(&self) -> String {
+        match self {
+            Self::Sequence(s) => format!(r"SEQ {s} \* ARABIC"),
+            Self::Note(s) => format!(r"NOTEREF {s} \h"),
+            Self::Target(s) => format!(r"REF {s} \h"),
+            Self::Figures(s) => format!(r#"TOC \c "{s}" \h \n"#),
+        }
+    }
 }
 
 /// Dynamic field evaluated per page during layout.

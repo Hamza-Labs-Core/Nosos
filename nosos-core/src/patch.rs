@@ -254,6 +254,8 @@ enum Around {
 /// Content on its way out, in the order it is written.
 struct Out {
     around: Vec<Around>,
+    /// Close a generated caption bookmark immediately after its SEQ field.
+    end_caption: bool,
     /// Where the source run starts, and the run properties to write.
     run: Option<(Option<usize>, Rc<String>)>,
     /// The item of the source this was, if it was one.
@@ -1460,7 +1462,7 @@ impl<'a> Saver<'a> {
             let holds_field = run.is_none()
                 && leaves[from..to.max(from)]
                     .iter()
-                    .any(|l| l.format.field.is_some());
+                    .any(|l| l.format.field.is_some() || l.format.reference.is_some());
             if from < to && leaves[from].format.object != 0 && !holds_field {
                 item.kind = Kind::Object;
                 item.len = 1;
@@ -2227,17 +2229,34 @@ impl<'a> Saver<'a> {
             }
         };
         out.push_str(&properties);
+        let mut ends = String::new();
+        let mut caption_end = String::new();
+        let mut note_marks = HashMap::new();
+        let mut marker = 0;
         for name in format.and_then(|f| f.bookmarks.as_deref()).unwrap_or(&[]) {
             // Both halves of a split paragraph have its names.
             if self.bookmarked.insert(name.to_lowercase()) {
                 let id = self.fresh_id();
-                crate::write::bookmark_xml(name, id, out)
+                if let Some(index) = crate::edit::note_index(name) {
+                    note_marks.insert(index, (name, id));
+                    continue;
+                }
+                crate::write::bookmark_xml(
+                    name,
+                    id,
+                    out,
+                    if name.starts_with("_NososCaption") {
+                        &mut caption_end
+                    } else {
+                        &mut ends
+                    },
+                )
             }
         }
         let mut stack: Vec<Around> = vec![];
-        for group in
-            content.chunk_by(|a, b| a.around == b.around && a.run.is_some() && a.run == b.run)
-        {
+        for group in content.chunk_by(|a, b| {
+            !a.end_caption && a.around == b.around && a.run.is_some() && a.run == b.run
+        }) {
             let around = &group[0].around;
             let shared = stack.iter().zip(around).take_while(|(a, b)| a == b).count();
             for open in stack.drain(shared..).rev() {
@@ -2298,6 +2317,22 @@ impl<'a> Saver<'a> {
                 }
                 continue;
             };
+            let mut note_end = String::new();
+            if !note_marks.is_empty() {
+                for piece in group {
+                    if piece.item.is_some_and(|i| {
+                        matches!(
+                            name(items[i].node),
+                            "footnoteReference" | "endnoteReference"
+                        )
+                    }) {
+                        marker += 1;
+                        if let Some((target, id)) = note_marks.remove(&marker) {
+                            crate::write::bookmark_xml(target, id, out, &mut note_end);
+                        }
+                    }
+                }
+            }
             let run = start.and_then(|s| self.elements.get(&s).copied());
             // A run that is all there is copied as it was.
             let whole = run.filter(|r| {
@@ -2312,6 +2347,7 @@ impl<'a> Saver<'a> {
             });
             if let Some(run) = whole {
                 out.push_str(self.slice(run));
+                out.push_str(&note_end);
                 continue;
             }
             out.push_str(&run.map_or("<w:r>".into(), |r| start_tag(self.slice(r))));
@@ -2332,6 +2368,11 @@ impl<'a> Saver<'a> {
                 }
             }
             out.push_str(&run.map_or("</w:r>".into(), |r| end_tag(self.slice(r))));
+            out.push_str(&note_end);
+            if group.last().is_some_and(|piece| piece.end_caption) {
+                out.push_str(&caption_end);
+                caption_end.clear();
+            }
         }
         for open in stack.into_iter().rev() {
             out.push_str(match &open {
@@ -2340,6 +2381,8 @@ impl<'a> Saver<'a> {
                 Around::Mine(_) => "</w:ins>",
             })
         }
+        out.push_str(&caption_end);
+        out.push_str(&ends);
         out.push_str(&close);
         Ok(())
     }
@@ -2614,6 +2657,7 @@ impl<'a> Placing<'_, 'a> {
         let item = &self.items[i];
         let holder = matches!(item.kind, Kind::Holder);
         self.line.push(Out {
+            end_caption: false,
             around: Self::source(&item.path),
             run: item.run.map(|r| {
                 (
@@ -2711,7 +2755,9 @@ impl<'a> Placing<'_, 'a> {
                 }
                 (Token::Object(_), None) => new
                     .field
-                    .filter(|_| have.field.is_some() && name(item.node) == "t")
+                    .filter(|_| {
+                        (have.field.is_some() || have.reference.is_some()) && name(item.node) == "t"
+                    })
                     .filter(|text| **text != saver.trace.leaves[item.leaf].text)
                     .map(|text| {
                         let raw = saver.slice(item.node);
@@ -2722,6 +2768,7 @@ impl<'a> Placing<'_, 'a> {
                 _ => None,
             };
             self.line.push(Out {
+                end_caption: false,
                 around,
                 run,
                 item: changed.is_none().then_some(i),
@@ -2751,6 +2798,7 @@ impl<'a> Placing<'_, 'a> {
             }
         }
         self.line.push(Out {
+            end_caption: false,
             around,
             run,
             item: Some(i),
@@ -2898,6 +2946,7 @@ impl<'a> Placing<'_, 'a> {
             }
         }
         self.line.push(Out {
+            end_caption: matches!(new.format.reference, Some(crate::Reference::Sequence(_))),
             around,
             run,
             item: None,

@@ -557,6 +557,14 @@ fn ribbon_preserves_quick_commands() {
                 "Insert field…",
                 "Update selected fields",
                 "Show field code",
+                "Insert figure caption above",
+                "Insert figure caption below",
+                "Insert table caption above",
+                "Insert table caption below",
+                "Insert list of figures",
+                "Insert list of tables",
+                "Insert cross-reference…",
+                "Update captions, references and lists",
                 "Fill forms and insert fields",
             ]
         );

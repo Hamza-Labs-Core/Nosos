@@ -4322,8 +4322,57 @@ impl EditorController {
             "replace" => self.replace_one(ui)?,
             "replace-all" => self.replace_all(ui)?,
             "link" => {
-                let link = self.run()?.link.ok_or(NO_LINK)?;
-                self.follow(ui, link.to_string())?;
+                let run = self.run()?;
+                let link = match (run.link, run.reference) {
+                    (Some(link), _) => link.to_string(),
+                    (_, Some(nosos_core::Reference::Target(name))) => format!("#{name}"),
+                    _ => return Err(NO_LINK),
+                };
+                self.follow(ui, link)?;
+            }
+            "caption" | "figure-list" | "references-update" => {
+                if self.restricted {
+                    return Err(RESTRICTED);
+                }
+                let ar = ui.get_ui_rtl();
+                if cmd == "references-update" {
+                    self.edit.update_references()?;
+                    if let Ok(text) = self.text() {
+                        let mut offset = pos.offset.min(text.len());
+                        while !text.is_char_boundary(offset) {
+                            offset -= 1
+                        }
+                        self.caret_at(DocPos::new(pos.block, offset));
+                    }
+                    self.hint = Some(if ar {
+                        "تم تحديث التسميات والإحالات والقوائم."
+                    } else {
+                        "Captions, references and lists updated."
+                    });
+                    tracing::debug!("Updated document references");
+                } else {
+                    let label = match (arg.starts_with("table"), ar) {
+                        (true, true) => "جدول",
+                        (true, false) => "Table",
+                        (false, true) => "شكل",
+                        (false, false) => "Figure",
+                    };
+                    let next = if cmd == "caption" {
+                        self.edit
+                            .caption(pos.block, arg.ends_with("above"), label)?
+                    } else {
+                        self.edit.figure_list(pos.block, label)?
+                    };
+                    self.leave_picture();
+                    self.cursor.cell = None;
+                    self.viewed = None;
+                    self.caret_at(next);
+                    tracing::debug!(
+                        list = cmd == "figure-list",
+                        above = arg.ends_with("above"),
+                        "Inserted document field"
+                    );
+                }
             }
             "link-edit" => self.edit_link(ui)?,
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
