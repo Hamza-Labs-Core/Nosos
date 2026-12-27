@@ -20,6 +20,44 @@ pub(super) const NONE_OPEN: &str = "no header or footer is open";
 /// What was typed is no length.
 pub(super) const BAD_LENGTH: &str = "not a length for a page";
 
+pub(super) const BAD_DESIGN: &str = "invalid page decoration";
+fn page_color(s: &str) -> Result<Option<nosos_core::Color>> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let s = s.strip_prefix('#').unwrap_or(s);
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BAD_DESIGN);
+    }
+    let [_, r, g, b] = u32::from_str_radix(s, 16)
+        .map_err(|_| BAD_DESIGN)?
+        .to_be_bytes();
+    Ok(Some([r, g, b]))
+}
+
+fn read_design(form: &PageForm, old: &nosos_core::PageDesign) -> Result<nosos_core::PageDesign> {
+    use nosos_core::{PageDesign, Watermark};
+    let paper = page_color(&form.page_color)?;
+    let border = page_color(&form.border_color)?;
+    let text = form.watermark.as_str();
+    let file = form.picture_path.trim();
+    let watermark = match (text, file) {
+        ("", "") => None,
+        ("", "*") if matches!(old.watermark, Some(Watermark::Picture(_))) => old.watermark.clone(),
+        ("", path) => Some(Watermark::Picture(crate::photo::watermark(path)?)),
+        (t, "") if t.len() <= 512 && !t.chars().any(char::is_control) => {
+            Some(Watermark::Text(t.into()))
+        }
+        _ => return Err(BAD_DESIGN),
+    };
+    Ok(PageDesign {
+        paper,
+        border,
+        watermark,
+    })
+}
+
 /// Points in a centimeter.
 const CM: f32 = 72. / 2.54;
 /// The kinds of paper to choose from, in points, upright.
@@ -510,6 +548,22 @@ impl EditorController {
             split: self.viewed.is_none() && self.cursor.range.focus.block > 0,
             ..Default::default()
         };
+        let design = &self.edit.document().design;
+        form.page_color = design
+            .paper
+            .map(nosos_core::PageDesign::rgb)
+            .unwrap_or_default()
+            .into();
+        form.border_color = design
+            .border
+            .map(nosos_core::PageDesign::rgb)
+            .unwrap_or_default()
+            .into();
+        match &design.watermark {
+            Some(nosos_core::Watermark::Text(t)) => form.watermark = t.as_ref().into(),
+            Some(nosos_core::Watermark::Picture(_)) => form.picture_path = "*".into(),
+            None => (),
+        }
         form.scope = i32::from(form.sections);
         write_form(&mut form, &PageSetup::of(self.edit.section(index)));
         ui.set_page_form(form);
@@ -525,19 +579,39 @@ impl EditorController {
         let setup = read_form(&form, &old)?;
         let block = self.cursor.range.focus.block;
         let last = self.edit.document().sections.len();
-        self.transact(|e| match form.scope {
-            2 => {
-                let index = e.edit.set_page_setup_from(block, setup)?;
-                // A page break before it is gone, and the text moved up.
-                let ends = &e.edit.document().sections;
-                let start = index.checked_sub(1).map_or(0, |i| ends[i].0);
-                if start + 1 == block && e.cursor.cell.is_none() {
-                    e.cursor = Cursor::at(DocPos::new(start, e.cursor.range.focus.offset))
-                }
-                Ok(())
+        let design = read_design(&form, &self.edit.document().design)?;
+        let changed = design != self.edit.document().design;
+        self.transact(|e| {
+            let geometry = setup != old || form.scope == 2 || (form.scope == 0 && last > 0);
+            if geometry {
+                match form.scope {
+                    2 => {
+                        let index = e.edit.set_page_setup_from(block, setup)?;
+                        // A page break before it is gone, and the text moved up.
+                        let ends = &e.edit.document().sections;
+                        let start = index.checked_sub(1).map_or(0, |i| ends[i].0);
+                        if start + 1 == block && e.cursor.cell.is_none() {
+                            e.cursor = Cursor::at(DocPos::new(start, e.cursor.range.focus.offset))
+                        }
+                        Ok(())
+                    }
+                    1 => e.edit.set_page_setup(index..=index, setup),
+                    _ => e.edit.set_page_setup(0..=last, setup),
+                }?;
             }
-            1 => e.edit.set_page_setup(index..=index, setup),
-            _ => e.edit.set_page_setup(0..=last, setup),
+            if changed {
+                tracing::debug!(
+                    watermark = design.watermark.is_some(),
+                    border = design.border.is_some(),
+                    paper = design.paper.is_some(),
+                    "page design"
+                );
+                e.edit.set_page_design(design)?;
+                if geometry {
+                    e.edit.join_steps()
+                }
+            }
+            Ok(())
         })?;
         ui.set_dialog("".into());
         Ok(())

@@ -150,6 +150,25 @@ fn written(image: DynamicImage, format: ImageFormat) -> Result<Photo> {
     })
 }
 
+/// Preserve aspect ratio inside the square watermark frame. Bake the wash
+/// into the alpha channel so printing and export see the same image.
+pub(crate) fn watermark(path: &str) -> Result<Arc<[u8]>> {
+    let photo = Source::File(path.into()).prepare()?;
+    let mut image = pixels(&photo.data).ok_or(NOT_A_PICTURE)?;
+    for pixel in image.pixels_mut() {
+        pixel.0[3] /= 4;
+    }
+    let side = image.width().max(image.height());
+    let mut square = RgbaImage::new(side, side);
+    image::imageops::replace(
+        &mut square,
+        &image,
+        i64::from((side - image.width()) / 2),
+        i64::from((side - image.height()) / 2),
+    );
+    Ok(written(DynamicImage::ImageRgba8(square), ImageFormat::Png)?.data)
+}
+
 /// The pixels of a picture of a document, for the clipboard.
 pub(crate) fn pixels(data: &[u8]) -> Option<RgbaImage> {
     let image = image::load_from_memory(data).ok()?;

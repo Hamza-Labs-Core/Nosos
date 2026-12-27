@@ -1289,7 +1289,7 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 /// stays as it was. Any other document gets a package of its own, and one that
 /// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
-    let bytes = serialize(doc)?;
+    let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
         crate::Block::Paragraph(p) => marked(p),

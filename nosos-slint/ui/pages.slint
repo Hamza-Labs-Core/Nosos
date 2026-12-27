@@ -21,6 +21,7 @@ export struct MarginState {
 
 // The page setup as it is typed, in centimeters.
 export struct PageForm {
+    watermark: string, picture-path: string, page-color: string, border-color: string,
     width: string, height: string,
     top: string, bottom: string, left: string, right: string,
     header: string, footer: string,
@@ -210,7 +211,7 @@ export component PageDialog inherits Rectangle {
     pure function place(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
     }
-    width: 520px; height: 460px;
+    width: 520px; height: 588px;
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
     accessible-role: groupbox; accessible-label: title.text;
     TouchArea {}
@@ -290,6 +291,32 @@ export component PageDialog inherits Rectangle {
             enabled: root.open && (i == 0 || (i == 1 && root.form.sections) || (i == 2 && root.form.split));
             chosen: root.form.scope == i;
             clicked => { root.form.scope = i; }
+        }
+        Label { x: 18px; y: 380px; width: parent.width - 36px; height: 18px;
+            text: root.ar ? "لكل الصفحات · امسح الحقل للإزالة" : "All pages · Clear a field to remove it"; }
+        Length {
+            x: root.place(18px, self.width); y: 400px; width: 236px;
+            label: root.ar ? "نص العلامة المائية" : "Watermark text";
+            enabled: root.open; value <=> root.form.watermark; unit: ""; unit-name: "";
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(266px, self.width); y: 400px; width: 236px;
+            label: root.ar ? "أو مسار ملف الصورة" : "Or picture file path";
+            enabled: root.open; value <=> root.form.picture-path; unit: ""; unit-name: "";
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(18px, self.width); y: 456px; width: 236px;
+            label: root.ar ? "لون الصفحة (RRGGBB)" : "Page color (RRGGBB)";
+            enabled: root.open; value <=> root.form.page-color; unit: ""; unit-name: "";
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(266px, self.width); y: 456px; width: 236px;
+            label: root.ar ? "لون الإطار (RRGGBB)" : "Border color (RRGGBB)";
+            enabled: root.open; value <=> root.form.border-color; unit: ""; unit-name: "";
+            accepted => { root.save(); } escaped => { root.cancel(); }
         }
         Text {
             x: root.place(18px, self.width); y: parent.height - 60px; width: 330px; height: 48px; text: root.notice;

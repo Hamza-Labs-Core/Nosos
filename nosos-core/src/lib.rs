@@ -35,6 +35,23 @@ use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub type Color = [u8; 3];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PageDesign {
+    pub paper: Option<Color>,
+    pub border: Option<Color>,
+    pub watermark: Option<Watermark>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Watermark {
+    Text(Arc<str>),
+    Picture(Arc<[u8]>),
+}
+impl PageDesign {
+    pub fn rgb([r, g, b]: Color) -> String {
+        format!("{r:02X}{g:02X}{b:02X}")
+    }
+}
 /// Whether the input has an OLE compound file signature. After a successful
 /// parse this identifies an imported binary Word file, even if renamed.
 pub fn is_compound_file(bytes: &[u8]) -> bool {
@@ -575,6 +592,7 @@ impl Default for Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    pub design: PageDesign,
     /// Core, extended and custom properties, indexed case-insensitively.
     pub field_properties: std::collections::BTreeMap<String, String>,
     /// The colours the theme of the file offers for text, in the order Word

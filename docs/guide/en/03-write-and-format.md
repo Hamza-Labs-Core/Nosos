@@ -244,3 +244,9 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 4. Inserting a caption refreshes the numbers, references and lists. After editing descriptions or deleting captions, run **Update captions, references and lists**. Press <kbd>Ctrl+Z</kbd> to undo the update.
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
+
+## Mark every page
+
+Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
+
+For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
