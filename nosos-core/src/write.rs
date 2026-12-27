@@ -151,7 +151,7 @@ pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn shading_xml(c: Color) -> String {
+fn shading_xml(c: Color) -> String {
     format!(
         "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
         hex_color(c)
@@ -184,7 +184,7 @@ fn painted_shading(c: Color, pattern: Option<&crate::Pattern>) -> String {
     )
 }
 /// The borders and shading of a paragraph, in schema order.
-pub(crate) fn write_frame(frame: &crate::Frame, out: &mut String) {
+fn write_frame(frame: &crate::Frame, out: &mut String) {
     if frame.borders.iter().any(Option::is_some) {
         out.push_str("<w:pBdr>");
         for (tag, i) in [
@@ -1103,7 +1103,11 @@ fn write_para_xml(
                 }
                 '\n' => {
                     flush_seg(&mut seg, out);
-                    out.push_str("<w:br/>");
+                    out.push_str(if run.format.column_break {
+                        r#"<w:br w:type="column"/>"#
+                    } else {
+                        "<w:br/>"
+                    });
                 }
                 '\u{000C}' => {
                     flush_seg(&mut seg, out);
@@ -2024,7 +2028,7 @@ pub fn export_text_with_options(
                 }
                 match block {
                     Block::Paragraph(p) => {
-                        for r in &p.runs {
+                        for r in p.runs.iter().filter(|r| !r.format.hidden) {
                             out.push_str(&crate::layout::signs(r));
                         }
                     }
@@ -2042,7 +2046,7 @@ pub fn export_text_with_options(
                                     if pi > 0 {
                                         out.push(' ');
                                     }
-                                    for r in &p.runs {
+                                    for r in p.runs.iter().filter(|r| !r.format.hidden) {
                                         out.push_str(&crate::layout::signs(r));
                                     }
                                 }
@@ -2177,7 +2181,7 @@ fn write_html_paragraph(p: &Paragraph, doc_rtl: Option<bool>, out: &mut String) 
         _ => "p",
     };
     out.push_str(&format!("<{tag} dir=\"{dir}\">"));
-    for r in &p.runs {
+    for r in p.runs.iter().filter(|r| !r.format.hidden) {
         let link = r
             .format
             .link

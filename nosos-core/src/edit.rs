@@ -680,7 +680,9 @@ impl EditSession {
             &self.doc, style, palette, fonts,
         )?);
         next.ensure_editable()?;
-        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+        if next.block_count() != self.block_count()
+            || next.joined_text(true) != self.joined_text(true)
+        {
             return Err("unsupported document design");
         }
         self.commit_package(next)
@@ -1091,8 +1093,13 @@ impl EditSession {
         }
     }
 
-    /// Return plain text of the entire document joined by newlines.
+    /// Return visible plain text of the entire document joined by newlines.
     pub fn full_text(&self) -> String {
+        self.joined_text(false)
+    }
+
+    // Package edits must preserve even the text omitted from plain output.
+    fn joined_text(&self, include_hidden: bool) -> String {
         let mut out = String::new();
         for (i, block) in self.doc.blocks.iter().enumerate() {
             if i > 0 {
@@ -1100,7 +1107,7 @@ impl EditSession {
             }
             match block {
                 Block::Paragraph(p) => {
-                    for r in &p.runs {
+                    for r in p.runs.iter().filter(|r| include_hidden || !r.format.hidden) {
                         out.push_str(&r.text);
                     }
                 }
@@ -1117,7 +1124,9 @@ impl EditSession {
                                 if pi > 0 {
                                     out.push(' ');
                                 }
-                                for r in &p.runs {
+                                for r in
+                                    p.runs.iter().filter(|r| include_hidden || !r.format.hidden)
+                                {
                                     out.push_str(&r.text);
                                 }
                             }
@@ -3724,6 +3733,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.revision_info == b.revision_info
         && a.format_revision == b.format_revision
         && a.hidden == b.hidden
+        && a.column_break == b.column_break
         && a.language == b.language
         && a.proofing == b.proofing
         && a.note == b.note

@@ -604,8 +604,26 @@ fn a_frame_on_the_page_stays_and_borders_go() {
     assert!(!xml.contains("w:pBdr") && !xml.contains("w:shd"), "{xml}");
 }
 
-/// Hidden text is not opened at all, so nothing here can select it, and a save
-/// leaves it as it was.
+#[test]
+fn hidden_text_stays_editable_but_out_of_plain_text() {
+    let body = r#"<w:p><w:r><w:t>one</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>two</w:t></w:r><w:r><w:br w:type="column"/></w:r></w:p>"#;
+    let edit = EditSession::open(&package(OWN, body)).unwrap();
+    let p = paragraphs(edit.document())[0];
+    assert!(p.runs.iter().any(|r| r.format.hidden && r.text == "two"));
+    assert!(p.runs.last().unwrap().format.column_break);
+    assert!(!edit.full_text().contains("two"));
+    use nosos_core::write::{export_text, ExportFormat};
+    for format in [
+        ExportFormat::PlainText,
+        ExportFormat::Markdown,
+        ExportFormat::Html,
+    ] {
+        let text = export_text(edit.document(), format).unwrap();
+        assert!(!text.contains("two"));
+        assert!(text.contains("one"));
+    }
+}
+
 #[test]
 fn clearing_takes_what_is_not_on_the_page_too() {
     let body = r#"<w:p><w:r><w:rPr><w:b/><w:outline/><w:shadow/><w:bdr w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:em w:val="dot"/></w:rPr><w:t>one</w:t></w:r><w:r><w:rPr><w:b/><w:vanish/></w:rPr><w:t>two</w:t></w:r></w:p>"#;
@@ -795,6 +813,27 @@ fn painting_respects_paragraph_boundaries_and_round_trips() {
         assert!(edit.undo());
         assert_eq!(paragraphs(edit.document())[1].format.bidi, Some(false));
     }
+}
+
+#[test]
+fn painting_and_clearing_a_patterned_frame_survive_save() {
+    use nosos_core::edit::Clear;
+    let body = r#"<w:p><w:pPr><w:pBdr><w:left w:val="dashed" w:sz="12" w:space="3" w:color="112233"/></w:pBdr><w:shd w:val="diagCross" w:fill="FFFFFF" w:color="223344"/></w:pPr><w:r><w:t>from</w:t></w:r></w:p>"#.to_owned() + &text("to");
+    let mut edit = EditSession::open(&package(OWN, &body)).unwrap();
+    let brush = edit.copy_formatting(range((0, 0), (0, 4))).unwrap();
+    let target = range((1, 0), (1, 2));
+    edit.paint_formatting(target, &brush).unwrap();
+    let (mut painted, xml, _) = saved(&edit, "paint-pattern");
+    assert_eq!(xml.matches("diagCross").count(), 2);
+    let original = &paragraphs(edit.document())[0].format.frame;
+    for doc in [edit.document(), painted.document()] {
+        assert_eq!(&paragraphs(doc)[1].format.frame, original);
+    }
+    painted.clear_direct(target, Clear::Paragraphs).unwrap();
+    let (cleared, _, _) = saved(&painted, "clear-pattern");
+    let rows = paragraphs(cleared.document());
+    assert_eq!(&rows[0].format.frame, original);
+    assert!(rows[1].format.frame.is_none());
 }
 
 #[test]

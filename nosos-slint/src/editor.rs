@@ -49,6 +49,7 @@ mod clipboard;
 mod controls;
 mod flow;
 mod fonts;
+mod formatting;
 mod forms;
 mod inks;
 mod leaving;
@@ -425,6 +426,7 @@ const NO_WINDOW: &str = "the new window cannot be started";
 const AWAY: &str = "the caret is not on this page";
 const NO_LINK: &str = "no link at the caret";
 const LINK_REFUSED: &str = "the link is not a web or mail address";
+const HIDDEN_CUT: &str = "selection includes hidden text";
 /// Part of the page in view could not be rasterized within budget.
 const PARTIAL_RENDER: &str = "partial render";
 
@@ -741,6 +743,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         tables::NOT_IN_TABLE => (
             "ضع المؤشر في خلية من جدول أولًا.",
             "Put the cursor in a cell of a table first.",
+        ),
+        HIDDEN_CUT => (
+            "يتضمن التحديد نصًا مخفيًا. اختر إظهار النص المخفي قبل القص. لم يُقص شيء.",
+            "The selection includes hidden text. Choose Show hidden text before cutting. Nothing was cut.",
         ),
         tables::NOT_CUT => (
             "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية أو تعليق، فلم يُقص شيء.",
@@ -3592,7 +3598,10 @@ impl EditorController {
         Ok(())
     }
 
-    fn copy(&mut self) -> Result<()> {
+    fn copy(&mut self, cut: bool) -> Result<()> {
+        if cut && self.viewed.is_some() {
+            return Err(AWAY);
+        }
         if let Some((page, found)) = &self.viewed {
             // What is marked on the page, not a selection out of sight.
             let text = self
@@ -3610,8 +3619,11 @@ impl EditorController {
         if self.has_picture() {
             return self.copy_picture();
         }
-        if let Some(text) = self.cells_text() {
-            let html = self.cells_html().ok_or("invalid selection")?;
+        if self.has_cells() {
+            let selected = self.selected_rows().ok_or("invalid selection")?;
+            let rows = clipboard::visible_rows(&selected, self.show_hidden, cut)?;
+            let text = Self::cells_text(&rows);
+            let html = clipboard::table_html(self.edit.document(), &rows);
             return self.write_clip(&html, &text);
         }
         let (a, b) = self.cursor.range.ordered();
@@ -3627,22 +3639,12 @@ impl EditorController {
             }
             if self.cursor.cell.is_none() {
                 if let Some(Block::Table(rows)) = self.edit.document().blocks.get(block) {
-                    html.push_str(&clipboard::table_html(self.edit.document(), rows));
-                    out.push_str(&clipboard::grid_text(rows));
+                    let rows = clipboard::visible_rows(rows, self.show_hidden, cut)?;
+                    html.push_str(&clipboard::table_html(self.edit.document(), &rows));
+                    out.push_str(&clipboard::grid_text(&rows));
                     continue;
                 }
             }
-            let s = if self.cursor.cell.is_some() {
-                self.text()?
-            } else {
-                self.edit
-                    .paragraph_text(block)
-                    .ok_or("copy one table cell at a time")?
-            };
-            let lo = if block == a.block { a.offset } else { 0 };
-            let hi = if block == b.block { b.offset } else { s.len() };
-            let from = out.len();
-            out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
             let p = if self.cursor.cell.is_some() {
                 self.paragraph()?
             } else if let Block::Paragraph(p) = &self.edit.document().blocks[block] {
@@ -3650,8 +3652,18 @@ impl EditorController {
             } else {
                 return Err("invalid selection");
             };
-            clipboard::paragraph_html(&mut html, self.edit.document(), p, lo..hi);
-            let here = self.signs(block, lo..hi).into_iter();
+            let lo = if block == a.block { a.offset } else { 0 };
+            let hi = if block == b.block {
+                b.offset
+            } else {
+                p.runs.iter().map(|r| r.text.len()).sum()
+            };
+            let (p, part) = clipboard::selection(p, lo..hi, self.show_hidden, cut)?;
+            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            let from = out.len();
+            out.push_str(text.get(part.clone()).ok_or("invalid selection")?);
+            clipboard::paragraph_html(&mut html, self.edit.document(), &p, part.clone());
+            let here = nosos_core::edit::signs_in(&p, part).into_iter();
             signs.extend(here.map(|(at, sign)| (from + at, sign)));
         }
         self.write_clip(&html, &out)?;
@@ -4259,6 +4271,13 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "formatting-marks" => {
+                let show = !ui.get_show_formatting();
+                if show != self.show_hidden {
+                    self.toggle_hidden()?;
+                }
+                ui.set_show_formatting(show);
+            }
             "show-hidden" => self.toggle_hidden()?,
             "change-case" => {
                 use nosos_core::edit::ChangeCase;
@@ -4444,7 +4463,7 @@ impl EditorController {
             }
             "cut" if self.has_cells() => self.cut_cells()?,
             "copy" | "cut" => {
-                self.copy()?;
+                self.copy(cmd == "cut")?;
                 if cmd == "cut" && self.has_picture() {
                     self.remove_picture()?;
                 } else if cmd == "cut" {
@@ -4708,6 +4727,10 @@ impl EditorController {
             }
         }
         let mut state = ui.get_state();
+        state.show_hidden = self.show_hidden;
+        if !self.show_hidden && ui.get_show_formatting() {
+            ui.set_show_formatting(false);
+        }
         state.painting = self.painter.active();
         state.paint_locked = self.painter.locked();
         state.dirty = self.dirty();
@@ -4971,7 +4994,6 @@ impl EditorController {
         state.text_scale = i32::from(run.text_scale.unwrap_or(100));
         state.kern = run.kern.map_or(-1., |k| f32::from(k) / 2.);
         state.hidden_text = run.hidden;
-        state.show_hidden = self.show_hidden;
         [state.raised_mixed, state.font_mixed, state.size_mixed, _] = self.differences(0);
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;

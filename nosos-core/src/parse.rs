@@ -1564,6 +1564,10 @@ impl<'a> Reader<'a> {
                     crate::edit::readable_fonts(&mut f, self.fonts.each_ref());
                 }
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
+                "br" if attr(n, "type") == "column" => {
+                    f.column_break = true;
+                    text.push('\n');
+                }
                 "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
                     '\u{c}'
                 } else {

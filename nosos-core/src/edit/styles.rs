@@ -466,7 +466,6 @@ fn same_look(a: &Paragraph, b: &Paragraph) -> bool {
     let (own, new) = (text(a), text(b));
     same_paragraph_format(f, g)
         && f.style_id == g.style_id
-        && f.frame == g.frame
         && f.contextual_spacing == g.contextual_spacing
         && f.hyphenate == g.hyphenate
         && tabs(f) == tabs(g)
@@ -510,7 +509,9 @@ impl EditSession {
         };
         let doc = crate::patch::definition::apply(&self.doc, target, definition)?;
         let next = Self::from_document(doc);
-        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+        if next.block_count() != self.block_count()
+            || next.joined_text(true) != self.joined_text(true)
+        {
             return Err("style would change document text");
         }
         self.commit_package(next)

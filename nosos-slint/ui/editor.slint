@@ -16,7 +16,7 @@ import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
-import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
+import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
 import { StyleForm, StyleDialog } from "style-dialog.slint";
 import { StyleRow, StylePanel } from "styles.slint";
@@ -190,6 +190,9 @@ component Caption inherits Text {
 export component DocumentEditor inherits Rectangle {
     in property <EditorState> state;
     in property <image> paper;
+    in property <bool> show-formatting;
+    in property <[FormattingMark]> formatting;
+    in property <[FormattingMark]> tile-formatting;
     in property <[PaperMark]> marks;
     // The pages around the one of the caret, which is the sheet, and what is
     // on them. Their marks are placed on the canvas.
@@ -863,37 +866,38 @@ export component DocumentEditor inherits Rectangle {
         { id: 140, ar: "مسح تنسيق الأحرف", en: "Clear Character Formatting", keys: "Ctrl+Space" },
         { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
-        { id: 143, ar: "التسطير · بلا تسطير", en: "Underline · None" },
-        { id: 144, ar: "التسطير · مفرد", en: "Underline · Single" },
-        { id: 145, ar: "التسطير · مزدوج", en: "Underline · Double" },
-        { id: 146, ar: "التسطير · منقّط", en: "Underline · Dotted" },
-        { id: 147, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
-        { id: 148, ar: "التسطير · متموّج", en: "Underline · Wavy" },
-        { id: 149, ar: "التسطير · سميك", en: "Underline · Thick" },
-        { id: 150, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
-        { id: 151, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
-        { id: 152, ar: "لون التسطير · أسود", en: "Underline color · Black" },
-        { id: 153, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
-        { id: 154, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
-        { id: 155, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
-        { id: 156, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
-        { id: 157, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
-        { id: 158, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
-        { id: 159, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
-        { id: 160, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
-        { id: 161, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
-        { id: 162, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
-        { id: 163, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
-        { id: 164, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
-        { id: 165, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
-        { id: 166, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
-        { id: 167, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
-        { id: 168, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
-        { id: 169, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
-        { id: 170, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
-        { id: 171, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
-        { id: 172, ar: "نص مخفي", en: "Hidden text" },
-        { id: 173, ar: "إظهار النص المخفي", en: "Show hidden text" },
+        { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
+        { id: 144, ar: "التسطير · بلا تسطير", en: "Underline · None" },
+        { id: 145, ar: "التسطير · مفرد", en: "Underline · Single" },
+        { id: 146, ar: "التسطير · مزدوج", en: "Underline · Double" },
+        { id: 147, ar: "التسطير · منقّط", en: "Underline · Dotted" },
+        { id: 148, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
+        { id: 149, ar: "التسطير · متموّج", en: "Underline · Wavy" },
+        { id: 150, ar: "التسطير · سميك", en: "Underline · Thick" },
+        { id: 151, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
+        { id: 152, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
+        { id: 153, ar: "لون التسطير · أسود", en: "Underline color · Black" },
+        { id: 154, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
+        { id: 155, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
+        { id: 156, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
+        { id: 157, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
+        { id: 158, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
+        { id: 159, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
+        { id: 160, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
+        { id: 161, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
+        { id: 162, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
+        { id: 163, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
+        { id: 164, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
+        { id: 165, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
+        { id: 166, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
+        { id: 167, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
+        { id: 168, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
+        { id: 169, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
+        { id: 170, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
+        { id: 171, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
+        { id: 172, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
+        { id: 173, ar: "نص مخفي", en: "Hidden text" },
+        { id: 174, ar: "إظهار النص المخفي", en: "Show hidden text" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1040,6 +1044,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-characters", value: "" },
         { id: "clear-paragraphs", value: "" },
         { id: "clear-all", value: "" },
+        { id: "formatting-marks", value: "" },
         { id: "underline-style", value: "none" },
         { id: "underline-style", value: "single" },
         { id: "underline-style", value: "double" },
@@ -1582,6 +1587,9 @@ export component DocumentEditor inherits Rectangle {
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        else if ctrl && shift && !e.modifiers.alt && (e.text == "8" || e.text == "*" || e.text == "٨") {
+                            if !e.repeat { root.dispatch("formatting-marks",""); }
+                        }
                         else if root.table.shown && e.text == Key.F4 && !e.modifiers.alt { root.dispatch("table-format",""); }
                         else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
                         else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
@@ -1696,6 +1704,10 @@ export component DocumentEditor inherits Rectangle {
                         deep: mark.deep && root.paper-mode == 0;
                         ink: root.page-ink; selection: root.page-selection;
                     }
+                    for symbol in root.tile-formatting: FormattingSymbol {
+                        x: scroll.content-width / 2 + symbol.x * 1px; y: root.above + symbol.y * 1px;
+                        mark: symbol; scale: root.scale; ink: root.page-ink;
+                    }
                     sheet := Paper {
                         x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.above + root.canvas.y * 1px;
                         width: root.state.w * root.scale * 1px + 2px;
@@ -1713,6 +1725,11 @@ export component DocumentEditor inherits Rectangle {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
                                 wide: mark.w * root.scale * 1px; scale: root.scale;
                                 commands: mark.wave; dark-paper: root.paper-mode > 0;
+                            }
+                            for symbol in root.formatting: FormattingSymbol {
+                                x: clamp((symbol.x * root.scale * 1px), 0px, max(0px, parent.width - self.width));
+                                y: max(0px, symbol.y * root.scale * 1px);
+                                mark: symbol; scale: root.scale; ink: root.page-ink;
                             }
                             for mark in root.marks: Mark {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
@@ -2204,7 +2221,7 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(item.id,""); }
             }
             Text {
-                x: root.at(362px,self.width); width: min(305px, root.width - 345px - 370px); overflow: elide;
+                x: root.at(382px,self.width); width: min(305px, max(0px, root.width - 345px - 390px)); overflow: elide;
                 text: root.state.font + "  ·  " + root.state.size + " pt  ·  " + (root.state.rtl ? "RTL" : "LTR");
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? right : left;
@@ -2215,9 +2232,21 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? left : right;
             }
+            IconButton {
+                x: root.at(320px,self.width); y: 2px;
+                icon: NososIcons.formatting-marks; directional: true;
+                text: root.ar ? "علامات التنسيق" : "Formatting marks";
+                shortcut: "Ctrl+Shift+8";
+                // The command owns the toggle so keyboard and palette changes stay in sync.
+                checked: root.show-formatting; accessible-checkable: true;
+                accessible-live-region: polite;
+                accessible-value: root.show-formatting ? (root.ar ? "علامات التنسيق ظاهرة" : "Formatting marks shown")
+                    : (root.ar ? "علامات التنسيق مخفية" : "Formatting marks hidden");
+                clicked => { root.dispatch("formatting-marks",""); }
+            }
             // The file is not saved over, and why.
             if root.state.protection != "": IconButton {
-                x: root.at(326px,self.width); y: 2px;
+                x: root.at(350px,self.width); y: 2px;
                 icon: AppIcons.lock;
                 text: root.state.protection == "legacy" ?
                         (root.ar ? "مستند Word قديم. احفظ نسخة بصيغة ‎.docx أو ‎.odt. قد يختلف التنسيق" : "Older Word file. Save a .docx or .odt copy. Formatting may differ") :

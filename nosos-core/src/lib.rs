@@ -97,6 +97,8 @@ pub struct Format {
     pub cs_italic: Option<bool>,
     pub bold_set: bool,
     pub hidden: bool,
+    /// A Word column break has the same editable character as a line break.
+    pub column_break: bool,
     pub language: Option<&'static str>,
     /// The languages to check the spelling in.
     pub proofing: Option<Arc<Proofing>>,

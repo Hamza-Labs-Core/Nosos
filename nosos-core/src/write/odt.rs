@@ -1235,6 +1235,21 @@ mod tests {
     }
 
     #[test]
+    fn hidden_spans_remain_in_the_original_package() {
+        let bytes = fixture(
+            r#"<text:p>left<text:span text:style-name="Hidden">inside</text:span>right</text:p>"#,
+            r#"<office:styles><style:style style:name="Hidden" style:family="text"><style:text-properties text:display="none"/></style:style></office:styles>"#,
+        );
+        let edit = EditSession::open(&bytes).unwrap();
+        assert_eq!(edit.full_text(), "leftright");
+        let saved = write_odt(edit.document()).unwrap();
+        assert_eq!(
+            package::unpack(&bytes).unwrap()["content.xml"],
+            package::unpack(&saved).unwrap()["content.xml"]
+        );
+    }
+
+    #[test]
     fn indexes_keep_every_block_after_edit_and_word_save() {
         for kind in [
             "table-of-content",
