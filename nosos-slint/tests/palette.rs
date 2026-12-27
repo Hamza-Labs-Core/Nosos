@@ -10,7 +10,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 204);
+        assert!(commands.row_count() >= 206);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32 + 1, "{}", command.en);
@@ -24,12 +24,18 @@ fn command_ids_index_their_actions_in_both_languages() {
             (195, "Table: Banded columns", "الجدول: أعمدة متناوبة"),
             (196, "Table: Fixed layout", "الجدول: تخطيط ثابت"),
             (197, "Table: AutoFit", "الجدول: احتواء تلقائي"),
-            (198, "Text language…", "لغة النص…"),
-            (199, "Check grammar…", "تدقيق القواعد…"),
-            (200, "Thesaurus and synonyms…", "قاموس المرادفات…"),
-            (201, "Word count…", "إحصاء الكلمات…"),
-            (202, "Document properties…", "خصائص المستند…"),
-            (203, "Remove personal details", "إزالة البيانات الشخصية"),
+            (198, "Show or hide rulers", "إظهار المساطر أو إخفاؤها"),
+            (
+                199,
+                "Tabs, indents and margins…",
+                "علامات الجدولة والمسافات البادئة والهوامش…",
+            ),
+            (200, "Text language…", "لغة النص…"),
+            (201, "Check grammar…", "تدقيق القواعد…"),
+            (202, "Thesaurus and synonyms…", "قاموس المرادفات…"),
+            (203, "Word count…", "إحصاء الكلمات…"),
+            (204, "Document properties…", "خصائص المستند…"),
+            (205, "Remove personal details", "إزالة البيانات الشخصية"),
         ] {
             let item = commands.row_data(index).unwrap();
             assert_eq!(item.en, en);

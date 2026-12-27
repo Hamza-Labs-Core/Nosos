@@ -36,7 +36,7 @@ fn shown(value: f32) -> String {
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" { "0" } else { text }.to_owned()
 }
-fn points(typed: &str) -> Option<f32> {
+pub(super) fn points(typed: &str) -> Option<f32> {
     let plain = typed.trim().trim_end_matches("pt");
     let plain = plain.trim_end_matches("نقطة").trim();
     // A comma in front of three digits, as in 1,000, divides thousands. Before
@@ -215,7 +215,7 @@ impl EditorController {
         Ok(found)
     }
 
-    fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
+    pub(super) fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
         if self.multiple() {
             return self.apply_pieces(|edit, range| {
                 edit.apply_paragraph_format(range.anchor.block, range.focus.block, patch)
@@ -236,7 +236,7 @@ impl EditorController {
 
     /// Whether the text of a paragraph runs from right to left, as the page
     /// shows it.
-    fn runs_rtl(&self, f: &Format, block: usize) -> bool {
+    pub(super) fn runs_rtl(&self, f: &Format, block: usize) -> bool {
         let shown = || {
             let at = self
                 .layout
