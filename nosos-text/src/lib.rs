@@ -1017,17 +1017,26 @@ impl Paragraph<'_> {
                 stretch.remove(key);
             }
         }
+        let adjustable = |g: &Glyph| {
+            if g.advance <= 0. || !self.text[g.byte..].starts_with(' ') {
+                return false;
+            }
+            let at = units.partition_point(|u| u.start < g.byte);
+            units
+                .get(at)
+                .is_some_and(|u| !u.style.mark && u.style.object_width == 0.)
+        };
         let spaces: Vec<_> = line
             .glyphs
             .iter()
-            .filter(|g| g.advance > 0. && self.text[g.byte..].starts_with(' '))
+            .filter(|g| adjustable(g))
             .map(|g| g.x + g.advance)
             .collect();
         if !spaces.is_empty() && line.width < available {
             let step = (available - line.width) / spaces.len() as f32;
             for g in &mut line.glyphs {
                 g.x += step * spaces.partition_point(|x| *x <= g.x + 0.001) as f32;
-                if g.advance > 0. && self.text[g.byte..].starts_with(' ') {
+                if adjustable(g) {
                     g.advance += step
                 }
             }
@@ -1534,10 +1543,14 @@ pub fn layout_beside(
             };
         }
     }
-    let gaps: Vec<_> = units
-        .windows(2)
-        .map(|pair| p.boundary(pair[0], pair[1]))
-        .collect();
+    let gaps: Vec<_> = if options.auto_space_de || options.auto_space_dn {
+        units
+            .windows(2)
+            .map(|pair| p.boundary(pair[0], pair[1]))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut consecutive = 0u16;
     tracing::trace!(
         units = units.len(),
@@ -1670,8 +1683,12 @@ pub fn layout_beside(
                 let face = font.try_face().ok_or(Error::Font)?;
                 if let Some(id) = face.glyph_index('…') {
                     let size = units[start].style.size;
-                    let advance = face.glyph_hor_advance(id).unwrap_or_default() as f32 * size
-                        / face.units_per_em() as f32;
+                    let width_factor =
+                        f32::from(units[start].style.text_scale.unwrap_or(100).clamp(1, 600))
+                            / 100.;
+                    let advance =
+                        face.glyph_hor_advance(id).unwrap_or_default() as f32 * size * width_factor
+                            / face.units_per_em() as f32;
                     while end > start
                         && text[units[end - 1].start..units[end - 1].end]
                             .trim()
@@ -1692,7 +1709,7 @@ pub fn layout_beside(
                         font,
                         size,
                         fit: 1.,
-                        width_factor: 1.,
+                        width_factor,
                         id: id.0,
                         byte: line.range.end,
                         x: if rtl { 0. } else { line.width },

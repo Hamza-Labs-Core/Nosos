@@ -1027,10 +1027,10 @@ fn lines_with(
     }
     let column_width = width;
     let width = (width - start - end).max(min);
-    let hyphenate = (doc
+    let hyphenate = doc
         .hyphenation
         .automatic
-        .unwrap_or(f.hyphenate || f.suppress_auto_hyphens == Some(false)))
+        .unwrap_or(f.hyphenate || f.suppress_auto_hyphens == Some(false))
         && f.suppress_auto_hyphens != Some(true);
     let mut first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
     // The source number of the last run, and the run number given to its spans.
@@ -1132,6 +1132,7 @@ fn lines_with(
             )
             .map_err(|_| "paragraph limit")?
             .width;
+            tracing::trace!(width=prefix_w,alignment=?format.marker_alignment,scale=?format.text_scale,"measured list marker");
             if -first > prefix_w + 0.5 {
                 let available = (-first - prefix_w - 2.).max(0.);
                 first += match format.marker_alignment {
@@ -3093,6 +3094,7 @@ impl<'a> Pager<'a> {
         if !number.is_multiple_of(spec.count_by) {
             return Ok(());
         }
+        tracing::trace!(section, page, number, "draw margin number");
         let text = number.to_string();
         let line = nosos_text::measure(
             &text,
@@ -3110,7 +3112,7 @@ impl<'a> Pager<'a> {
         )
         .map_err(|_| "no fonts registered")?;
         let distance = spec.distance.unwrap_or(240) as f32 / 20.;
-        let x = if self.section.rtl == Some(true) {
+        let x = if self.section.rtl.or(self.doc.section.rtl) == Some(true) {
             self.left + self.width + distance
         } else {
             self.left - distance - line.width

@@ -24,8 +24,12 @@ fn command_ids_index_their_actions_in_both_languages() {
             (195, "Table: Banded columns", "الجدول: أعمدة متناوبة"),
             (196, "Table: Fixed layout", "الجدول: تخطيط ثابت"),
             (197, "Table: AutoFit", "الجدول: احتواء تلقائي"),
-            (200,"Line numbers and hyphenation…","أرقام الأسطر والوصل التلقائي…"),
-            (201,"Insert optional hyphen","إدراج واصلة اختيارية"),
+            (
+                200,
+                "Line numbers and hyphenation…",
+                "أرقام الأسطر والوصل التلقائي…",
+            ),
+            (201, "Insert optional hyphen", "إدراج واصلة اختيارية"),
             (198, "Show or hide rulers", "إظهار المساطر أو إخفاؤها"),
             (
                 199,

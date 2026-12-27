@@ -4081,7 +4081,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         "styles.xml",
     ] {
         if word == name.starts_with("word/") {
-            if let Some(data) = parts.get(name) {
+            let data = if name == "word/settings.xml" {
+                crate::patch::settings(&parts)
+            } else {
+                parts.get(name).map(|bytes| bytes.as_ref())
+            };
+            if let Some(data) = data {
                 let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)

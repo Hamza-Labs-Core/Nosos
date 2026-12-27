@@ -207,3 +207,37 @@ fn arabic_soft_hyphens_never_draw_and_automatic_breaks_respect_limits() {
     assert!(has_dash(&first(0.)));
     assert!(!has_dash(&first(60.)));
 }
+
+#[test]
+fn language_dictionaries_and_optional_breaks_are_independent() {
+    common::setup();
+    let dash = measure("-", &[], Options::default()).unwrap().glyphs[0].id;
+    for (word, language, automatic) in [
+        ("Silbentrennung", "de-DE", true),
+        ("représentation", "fr-FR", true),
+        ("re\u{ad}presentation", "en-GB", false),
+    ] {
+        let shown = layout(
+            word,
+            &[],
+            Options {
+                width: 43.,
+                language: Some(language),
+                hyphenate: automatic,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            shown
+                .iter()
+                .any(|l| l.glyphs.last().is_some_and(|g| g.id == dash)),
+            "{word}"
+        );
+        let source = shown
+            .iter()
+            .map(|l| &word[l.range.clone()])
+            .collect::<String>();
+        assert_eq!(source, word);
+    }
+}

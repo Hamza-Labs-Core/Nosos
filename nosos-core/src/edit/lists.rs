@@ -369,9 +369,8 @@ impl EditSession {
             let indent = styles
                 .get(&list)
                 .map(|s| s.levels[para.format.level.min(8)].indent);
-            if marker_list.is_some() {
-                // Keep any direct paragraph indents when only the label changes.
-            } else if let Some([left, _, hanging]) = indent {
+            // Keep direct paragraph indents when only the label changes.
+            if let Some([left, _, hanging]) = indent.filter(|_| marker_list.is_none()) {
                 // A single-level imported definition can lack indents for
                 // its deeper levels. Write direct indents for those items.
                 let moved = matches!(edit, ListEdit::Indent | ListEdit::Outdent);
@@ -382,7 +381,7 @@ impl EditSession {
                 };
                 para.format.indent[0] = left.unwrap_or(fallback);
                 para.format.indent[2] = hanging.unwrap_or(if moved { -HANGING } else { 0. });
-            } else if listed {
+            } else if listed && marker_list.is_none() {
                 para.format.indent[0] = 0.;
                 para.format.indent[2] = 0.;
             }

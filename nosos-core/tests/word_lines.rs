@@ -43,7 +43,10 @@ fn list_alignment_moves_only_the_scaled_marker_in_both_directions() {
                 line.line
                     .glyphs
                     .iter()
-                    .filter(|g| g.span == Some(span) && g.advance > 0.)
+                    .filter(|g| {
+                        // Ignore the synthetic tab after the Roman numeral.
+                        g.span == Some(span) && g.advance > 0. && (span != 0 || g.byte < 2)
+                    })
                     .map(|g| line.bounds.x + g.x)
                     .fold(f32::INFINITY, f32::min)
             };
@@ -139,18 +142,17 @@ fn numbered(rtl: bool, restart: LineRestart) -> Document {
     }
 }
 fn margin_ids(page: &Page, rtl: bool) -> Vec<u16> {
+    let in_margin = |x: f32| {
+        if rtl {
+            x >= page.width - 54. + 11.9
+        } else {
+            x < 54. - 11.9
+        }
+    };
     page.items
         .iter()
         .filter_map(|item| match item {
-            Item::Glyphs { origin, glyphs, .. }
-                if if rtl {
-                    origin[0] >= page.width - 54. + 11.9
-                } else {
-                    origin[0] < 54. - 11.9
-                } =>
-            {
-                Some(glyphs[0].id)
-            }
+            Item::Glyphs { origin, glyphs, .. } if in_margin(origin[0]) => Some(glyphs[0].id),
             _ => None,
         })
         .collect()
@@ -202,4 +204,86 @@ fn settings_edits_patch_an_existing_package_and_undo() {
         edit.document().section.line_numbers,
         doc.section.line_numbers
     );
+}
+
+#[test]
+fn marker_edits_keep_numbers_and_text_and_survive_patching() {
+    use nosos_core::{edit::ListEdit, MarkerAlignment};
+    let mut edit = EditSession::from_document(numbered(false, LineRestart::Continuous));
+    edit.set_list(0, 2, "decimal").unwrap();
+    let mut edit = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+    let before = edit.full_text();
+    edit.edit_list(1, 1, ListEdit::MarkerScale(175)).unwrap();
+    edit.edit_list(1, 1, ListEdit::MarkerAlignment(MarkerAlignment::End))
+        .unwrap();
+    let copy = EditSession::open(&write_docx(edit.document()).unwrap()).unwrap();
+    assert_eq!(copy.full_text(), before);
+    for block in &copy.document().blocks[..3] {
+        let Block::Paragraph(p) = block else { panic!() };
+        let marker = &p.runs[0].format;
+        assert!(marker.generated_marker);
+        assert_eq!(marker.text_scale, Some(175));
+        assert_eq!(marker.marker_alignment, MarkerAlignment::End);
+        assert_ne!(p.runs[1].format.text_scale, Some(175));
+    }
+}
+
+#[test]
+fn display_every_nth_number_and_suppress_selected_paragraphs_after_reopen() {
+    let mut doc = numbered(true, LineRestart::Continuous);
+    doc.sections.clear();
+    doc.section.line_numbers.as_mut().unwrap().count_by = 2;
+    let mut edit = EditSession::open(&write_docx(&doc).unwrap()).unwrap();
+    edit.apply_paragraph_format(
+        2,
+        2,
+        &nosos_core::edit::ParaFormatPatch {
+            suppress_line_numbers: Some(true),
+            suppress_auto_hyphens: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reopened = parse(&write_docx(edit.document()).unwrap()).unwrap();
+    let Block::Paragraph(p) = &reopened.blocks[2] else {
+        panic!()
+    };
+    assert_eq!(p.format.suppress_auto_hyphens, Some(true));
+    let ids: Vec<_> = layout(&reopened)
+        .unwrap()
+        .iter()
+        .flat_map(|p| margin_ids(p, true))
+        .collect();
+    let expected = nosos_text::measure("46", &[], Default::default()).unwrap();
+    assert_eq!(
+        ids,
+        expected.glyphs.iter().map(|g| g.id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn manual_break_justification_and_paragraph_suppression_follow_word_settings() {
+    let body = r#"<w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t>one two</w:t><w:br/><w:t>three</w:t></w:r></w:p>"#;
+    let width = |settings| {
+        let doc = parse(&package(body, settings, "")).unwrap();
+        layout(&doc).unwrap()[0].lines[0].line.width
+    };
+    assert!(width("") > width("<w:compat><w:doNotExpandShiftReturn/></w:compat>") + 50.);
+    let text = r#"<w:p><w:r><w:t>representation</w:t></w:r></w:p><w:p><w:pPr><w:suppressAutoHyphens/></w:pPr><w:r><w:t>representation</w:t></w:r></w:p>"#;
+    let mut doc = parse(&package(text, "<w:autoHyphenation/>", "")).unwrap();
+    doc.section.width = 180.;
+    doc.section.margins = [20., 60., 20., 60.];
+    let lines = &layout(&doc).unwrap()[0].lines;
+    let first: Vec<_> = lines.iter().filter(|l| l.line.range.start == 0).collect();
+    assert_eq!(first.len(), 2);
+    let hyphen = |l: &nosos_core::TextLine| {
+        let g = l.line.glyphs.last().unwrap();
+        g.font
+            .try_face()
+            .unwrap()
+            .glyph_index('-')
+            .is_some_and(|id| id.0 == g.id)
+    };
+    assert!(hyphen(first[0]));
+    assert!(!hyphen(first[1]));
 }

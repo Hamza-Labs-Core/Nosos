@@ -3611,7 +3611,7 @@ pub(crate) fn restriction(bytes: &[u8]) -> Option<&'static str> {
 
 /// The settings part of the package (resolved via the main document's
 /// relationships when present, falling back to `word/settings.xml`).
-fn settings(parts: &Parts) -> Option<&[u8]> {
+pub(crate) fn settings(parts: &Parts) -> Option<&[u8]> {
     settings_part(parts).map(|(_, data)| data.as_ref())
 }
 

@@ -472,6 +472,43 @@ mod tests {
     }
 
     #[test]
+    fn word_97_can_keep_a_negative_line_anchor_on_the_preceding_page() {
+        let mut doc = document(Side::Left, false, 120.);
+        doc.section.height = 200.;
+        doc.section.margins = [40.; 4];
+        let Block::Paragraph(p) = &mut doc.blocks[0] else {
+            panic!()
+        };
+        let image = p.runs[0].picture.as_mut().unwrap();
+        image.side = None;
+        image.anchor = Some([0., -5.]);
+        image.floating = Some(Arc::new(Float {
+            vertical: AnchorRef::Line,
+            wrap: WrapMode::TopAndBottom,
+            ..Default::default()
+        }));
+        p.runs[1].text = "Second".into();
+        doc.blocks.truncate(1);
+        doc.blocks.insert(
+            0,
+            Block::Paragraph(Box::new(Paragraph {
+                runs: vec![Run {
+                    text: "First".into(),
+                    format: Format::default(),
+                    picture: None,
+                }],
+                ..Default::default()
+            })),
+        );
+        let normal = layout(&doc).unwrap();
+        doc.compat.shape_layout_like_ww8 = true;
+        let legacy = layout(&doc).unwrap();
+        assert!(!normal[0].text.contains("Second"));
+        assert!(legacy[0].text.contains("Second"));
+        assert_eq!(picture(&legacy[0]).y, picture(&normal[0]).y);
+    }
+
+    #[test]
     fn contour_tracks_the_line_and_mirrors_the_allowed_side() {
         for wrap in [WrapMode::Tight, WrapMode::Through] {
             let rect = Rect {
