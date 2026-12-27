@@ -299,7 +299,7 @@ impl crate::ListStyle {
     }
 }
 
-fn number(n: usize, kind: &str) -> String {
+pub(crate) fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
@@ -1042,6 +1042,8 @@ struct Reader<'a> {
     cell: Option<CellStyle<'a>>,
     styles: HashMap<&'a str, Node<'a>>,
     rels: HashMap<String, (Arc<str>, bool)>,
+    masters: HashMap<&'a str, Node<'a>>,
+    layouts: HashMap<&'a str, Node<'a>>,
     odt_lists: HashMap<&'a str, Node<'a>>,
 
     revisions: HashMap<&'a str, Node<'a>>,
@@ -1306,6 +1308,12 @@ impl<'a> Reader<'a> {
             }
             "num" => {
                 self.numbering.insert(attr(n, "numId"), n);
+            }
+            "master-page" if !self.word => {
+                self.masters.insert(attr(n, "name"), n);
+            }
+            "page-layout" if !self.word => {
+                self.layouts.insert(attr(n, "name"), n);
             }
             "list-style" => {
                 self.odt_lists.insert(attr(n, "name"), n);
@@ -1819,7 +1827,9 @@ impl<'a> Reader<'a> {
                     });
                 }
                 "page-number" | "page-count" if !self.word => {
-                    f.field = Some(if tag(n) == "page-number" {
+                    f.field = Some(if attr(n, "section-count") == "true" {
+                        PageField::SectionPages
+                    } else if tag(n) == "page-number" {
                         PageField::Page
                     } else {
                         PageField::NumPages
@@ -2749,7 +2759,23 @@ impl<'a> Reader<'a> {
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
-        section.continuous = child(n, "type").is_some_and(|v| attr(v, "val") == "continuous");
+        let kind = child(n, "type").map(|v| attr(v, "val"));
+        section.continuous = kind == Some("continuous");
+        section.parity = match kind {
+            Some("oddPage") => Some(true),
+            Some("evenPage") => Some(false),
+            _ => None,
+        };
+        if let Some(v) = child(n, "pgNumType") {
+            section.page_start = attr(v, "start").parse().ok();
+            section.page_format = Section::FORMATS.into_iter().find(|s| *s == attr(v, "fmt"));
+        }
+        if let Some(v) = child(n, "vAlign") {
+            section.vertical = Section::ALIGNMENTS
+                .into_iter()
+                .find(|s| *s == attr(v, "val"))
+                .unwrap_or("top");
+        }
         for c in n
             .children()
             .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
@@ -3565,11 +3591,71 @@ impl<'a> Reader<'a> {
         }
         Ok(rows)
     }
+    fn odt_master(&mut self, style: Node<'a>, before: usize) {
+        let name = attr(style, "master-page-name");
+        let Some(master) = self.masters.get(name).copied() else {
+            return;
+        };
+        let Some(layout) = self.layouts.get(attr(master, "page-layout-name")).copied() else {
+            return;
+        };
+        let Some(props) = child(layout, "page-layout-properties") else {
+            return;
+        };
+        if before > self.doc.sections.last().map_or(0, |(end, _)| *end) {
+            self.doc.sections.push((before, self.doc.section.clone()));
+        }
+        self.doc.section = Section::default();
+        self.metadata(props);
+        if let Some(cols) = child(props, "columns") {
+            read_columns(&mut self.doc.section, cols, false)
+        }
+        let sec = &mut self.doc.section;
+        if name != "Standard" {
+            for (kind, slots) in [("header", &mut sec.headers), ("footer", &mut sec.footers)] {
+                for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                    let tag = format!("{kind}{suffix}");
+                    if child(master, &tag).is_some() {
+                        slots[i] = Some(format!("odt/{tag}/{name}"));
+                        sec.first |= i == 1;
+                        sec.even |= i == 2;
+                    }
+                }
+            }
+        }
+        sec.page_start =
+            child(style, "paragraph-properties").and_then(|p| attr(p, "page-number").parse().ok());
+        sec.vertical = Section::ALIGNMENTS
+            .into_iter()
+            .find(|s| *s == attr(props, "align"))
+            .unwrap_or("top");
+        sec.page_format = Section::FORMATS
+            .into_iter()
+            .find(|s| *s == attr(props, "format"))
+            .or(match attr(props, "num-format") {
+                "i" => Some("lowerRoman"),
+                "I" => Some("upperRoman"),
+                "a" => Some("lowerLetter"),
+                "A" => Some("upperLetter"),
+                _ => None,
+            });
+        let rtl = sec.rtl.unwrap_or(false);
+        sec.parity = match attr(layout, "page-usage") {
+            "right" => Some(!rtl),
+            "left" => Some(rtl),
+            _ => None,
+        };
+    }
     fn body(&mut self, n: Node<'_>) -> Result<()> {
         for x in n.children().filter(|c| c.is_element()) {
             match tag(x) {
                 "p" | "h" => {
                     let before = self.doc.blocks.len();
+                    if !self.word {
+                        if let Some(style) = self.styles.get(attr(x, "style-name")).copied() {
+                            self.odt_master(style, before);
+                        }
+                    }
                     let mut p = self.paragraph(x)?;
                     let number = p.format.source;
                     let runs = std::mem::take(&mut p.runs);
@@ -3596,7 +3682,8 @@ impl<'a> Reader<'a> {
                         });
                     }
                     if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
-                        let section = self.section(sec);
+                        let mut section = self.section(sec);
+                        section.source_section = Some(self.doc.sections.len());
                         if self.record_trace {
                             self.trace.sections.push(number);
                         }
@@ -3644,6 +3731,20 @@ impl<'a> Reader<'a> {
                         }
                         read_columns(&mut self.doc.section, cols, false);
                         if let Some(props) = cols.parent_element() {
+                            let sec = &mut self.doc.section;
+                            if attr(props, "implicit-columns") == "true" {
+                                sec.columns = None;
+                                sec.column_gap = None;
+                            }
+                            sec.parity = None;
+                            sec.page_start = attr(props, "start").parse().ok();
+                            sec.vertical = Section::ALIGNMENTS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "align"))
+                                .unwrap_or("top");
+                            sec.page_format = Section::FORMATS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "format"));
                             match attr(props, "writing-mode") {
                                 "rl-tb" | "rl" => self.doc.section.rtl = Some(true),
                                 "lr-tb" | "lr" => self.doc.section.rtl = Some(false),
@@ -3652,6 +3753,12 @@ impl<'a> Reader<'a> {
                         }
                         self.doc.section.continuous = true;
                         self.body(x)?;
+                        if cols
+                            .parent_element()
+                            .is_some_and(|p| attr(p, "final") == "true")
+                        {
+                            continue;
+                        }
                         let inner = std::mem::replace(&mut self.doc.section, outer);
                         let end = self.doc.blocks.len();
                         if end == before {
@@ -4358,6 +4465,16 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 )
             }) {
                 let kind = tag(root);
+                let master = root
+                    .ancestors()
+                    .find(|n| tag(*n) == "master-page")
+                    .map_or("", |n| attr(n, "name"));
+                let own = format!("odt/{kind}/{master}");
+                if refs.contains(&own) {
+                    let text = reader.running_story(root, &own)?;
+                    reader.doc.running.insert(own, text);
+                    continue;
+                }
                 let key = format!("odt:{kind}");
                 let text = reader.running_story(root, &key)?;
                 let header = kind.starts_with("header");
@@ -4384,7 +4501,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 } else {
                     &mut section.footers
                 };
-                refs[which] = Some(key.clone());
+                refs[which].get_or_insert_with(|| key.clone());
                 for (_, other) in &mut reader.doc.sections {
                     other.first |= section.first;
                     other.even |= section.even;
@@ -4393,7 +4510,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     } else {
                         &mut other.footers
                     };
-                    refs[which] = Some(key.clone());
+                    refs[which].get_or_insert_with(|| key.clone());
                 }
                 reader.doc.running.insert(key, text);
             }

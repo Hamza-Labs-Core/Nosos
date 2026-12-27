@@ -937,6 +937,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
         { id: 198, ar: "إظهار المساطر أو إخفاؤها", en: "Show or hide rulers", keys: "Ctrl+Shift+R" },
         { id: 199, ar: "علامات الجدولة والمسافات البادئة والهوامش…", en: "Tabs, indents and margins…" },
+        { id: 200, ar: "إدراج عدد صفحات المقطع", en: "Insert the number of pages in this section" },
+        { id: 201, ar: "فاصل مقطعي وترقيم الصفحات…", en: "Section break and page numbering…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1140,6 +1142,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-paint", value: "autofit" },
         { id: "rulers", value: "" },
         { id: "tabs", value: "" },
+        { id: "page-section-count", value: "" },
+        { id: "page-section-setup", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {

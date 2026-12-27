@@ -327,12 +327,7 @@ impl EditorController {
             .layout
             .story_on(self.edit.document(), page, header)
             .ok_or("page index")?;
-        let (name, story) = self.edit.open_story_with_section_count(
-            at,
-            page + 1,
-            pages,
-            self.layout.section_page_count(at.section),
-        )?;
+        let (name, story) = self.edit.open_story_on(at, page, &self.layout)?;
         let own = EditSession::from_document(story.doc.clone());
         own.ensure_editable()?;
         let under = self.layout.page(page).ok_or("page index")?;
@@ -524,7 +519,16 @@ impl EditorController {
             PageField::NumPages => self.page_count(),
             _ => page,
         };
-        let number = digits(&number.to_string(), self.arabic_digits());
+        let fallback = digits(&number.to_string(), self.arabic_digits());
+        let number = self
+            .margins
+            .open
+            .as_ref()
+            .and_then(|open| {
+                open.layout
+                    .page_field_text(open.body.document(), open.page, field, &fallback)
+            })
+            .unwrap_or(fallback);
         self.transact(|e| {
             if e.cursor.cell.is_some() {
                 return Err(NO_NUMBER_HERE);
@@ -589,6 +593,26 @@ impl EditorController {
         let index = self.section_shown()?;
         let section = self.edit.section(index);
         let mut form = PageForm {
+            can_remove: index > 0,
+            section_kind: match section.break_type() {
+                "continuous" => 1,
+                "oddPage" => 2,
+                "evenPage" => 3,
+                _ => 0,
+            },
+            numbering: Section::FORMATS
+                .iter()
+                .position(|v| Some(*v) == section.page_format)
+                .map_or(0, |i| i as i32 + 1),
+            alignment: Section::ALIGNMENTS
+                .iter()
+                .position(|v| *v == section.vertical)
+                .unwrap_or(0) as i32,
+            restart: section
+                .page_start
+                .map(|n| n.to_string())
+                .unwrap_or_default()
+                .into(),
             column_preset: if section.column_sizes.is_empty() {
                 i32::from(section.columns.unwrap_or(1))
             } else {
@@ -654,6 +678,36 @@ impl EditorController {
         let last = self.edit.document().sections.len();
         let design = read_design(&form, &self.edit.document().design)?;
         let changed = design != self.edit.document().design;
+        let start = match form.restart.trim() {
+            "" => None,
+            s => Some(
+                s.chars()
+                    .map(|c| match c {
+                        '٠'..='٩' => char::from(b'0' + (c as u32 - 0x660) as u8),
+                        _ => c,
+                    })
+                    .collect::<String>()
+                    .parse::<u32>()
+                    .map_err(|_| BAD_LENGTH)?,
+            ),
+        };
+        let format = Section::FORMATS.get((form.numbering - 1) as usize).copied();
+        let vertical = Section::ALIGNMENTS
+            .get(form.alignment as usize)
+            .copied()
+            .unwrap_or("top");
+        let kind = if form.scope == 2 && form.section_kind == 4 {
+            0
+        } else {
+            form.section_kind as usize
+        };
+        let options = section.page_start != start
+            || section.page_format != format
+            || section.vertical != vertical
+            || Some(section.break_type())
+                != ["nextPage", "continuous", "oddPage", "evenPage"]
+                    .get(kind)
+                    .copied();
         self.transact(|e| {
             let mut from = index;
             let geometry = setup != old || form.scope == 2 || (form.scope == 0 && last > 0);
@@ -687,6 +741,13 @@ impl EditorController {
                     e.edit.join_steps()
                 }
             }
+            if options || form.scope == 2 {
+                e.edit
+                    .set_section_options(from, kind, format, start, vertical)?;
+                if geometry || columns {
+                    e.edit.join_steps()
+                }
+            }
             if changed {
                 tracing::debug!(
                     watermark = design.watermark.is_some(),
@@ -695,7 +756,7 @@ impl EditorController {
                     "page design"
                 );
                 e.edit.set_page_design(design)?;
-                if geometry || columns {
+                if geometry || columns || options {
                     e.edit.join_steps()
                 }
             }
@@ -784,8 +845,11 @@ impl EditorController {
             }),
             "page-number" => self.put_number(PageField::Page),
             "page-count" => self.put_number(PageField::NumPages),
+            "page-section-count" => self.put_number(PageField::SectionPages),
             "page-digits" => self.turn_digits(),
-            "page-setup" => self.close_margin().and_then(|()| self.ask_setup(ui)),
+            "page-section-setup" | "page-setup" => {
+                self.close_margin().and_then(|()| self.ask_setup(ui))
+            }
             "page-paper" | "page-turn" => self.change_form(ui, cmd, arg),
             "page-setup-save" => self.set_up_pages(ui),
             "break" if self.in_margin() => Err(NO_BREAK_HERE),

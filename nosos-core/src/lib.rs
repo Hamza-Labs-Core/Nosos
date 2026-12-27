@@ -642,6 +642,10 @@ pub struct Section {
     pub rtl: Option<bool>,
     /// Continuous section break (`w:sectPr/w:type w:val="continuous"`): does not start a new page.
     pub continuous: bool,
+    pub parity: Option<bool>, // true for odd pages
+    pub page_start: Option<u32>,
+    pub page_format: Option<&'static str>,
+    pub vertical: &'static str,
     pub columns: Option<u16>,
     pub column_gap: Option<f32>,
     /// Width weights and trailing spaces in reading order (DOCX uses points).
@@ -653,8 +657,49 @@ pub struct Section {
     pub footer_distance: f32,
     /// The section was made here: the file has no end of one at its end.
     pub added: bool,
+    /// Original paragraph section index for byte-preserving edits after deletion.
+    pub source_section: Option<usize>,
 }
 impl Section {
+    pub const FORMATS: [&str; 8] = [
+        "decimal",
+        "lowerRoman",
+        "upperRoman",
+        "lowerLetter",
+        "upperLetter",
+        "arabicAlpha",
+        "arabicAbjad",
+        "hindiNumbers",
+    ];
+    pub const ALIGNMENTS: [&str; 4] = ["top", "center", "both", "bottom"];
+    pub fn break_type(&self) -> &'static str {
+        match (self.continuous, self.parity) {
+            (true, _) => "continuous",
+            (_, Some(true)) => "oddPage",
+            (_, Some(false)) => "evenPage",
+            _ => "nextPage",
+        }
+    }
+    pub(crate) fn numbering_xml(&self, p: &str) -> Option<String> {
+        let mut attrs = String::new();
+        if let Some(fmt) = self.page_format.filter(|v| Self::FORMATS.contains(v)) {
+            attrs += &format!(r#" {p}:fmt="{fmt}""#)
+        }
+        if let Some(n) = self.page_start {
+            attrs += &format!(r#" {p}:start="{n}""#)
+        }
+        (!attrs.is_empty()).then(|| format!("<{p}:pgNumType{attrs}/>"))
+    }
+    pub(crate) fn alignment_xml(&self, p: &str) -> Option<String> {
+        (self.vertical != "top" && Self::ALIGNMENTS.contains(&self.vertical))
+            .then(|| format!(r#"<{p}:vAlign {p}:val="{}"/>"#, self.vertical))
+    }
+    pub(crate) fn same_numbering(&self, b: &Self) -> bool {
+        self.page_format == b.page_format
+            && self.page_start == b.page_start
+            && self.vertical == b.vertical
+            && self.break_type() == b.break_type()
+    }
     pub(crate) fn same_columns(&self, other: &Self) -> bool {
         self.columns == other.columns
             && self.column_gap == other.column_gap
@@ -698,6 +743,10 @@ impl Default for Section {
             margins: [54.; 4],
             rtl: None,
             continuous: false,
+            parity: None,
+            page_start: None,
+            page_format: None,
+            vertical: "top",
             columns: None,
             column_gap: None,
             column_sizes: vec![],
@@ -705,6 +754,7 @@ impl Default for Section {
             header_distance: 36.,
             footer_distance: 36.,
             added: false,
+            source_section: None,
         }
     }
 }

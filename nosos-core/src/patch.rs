@@ -3818,7 +3818,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .len()
         .checked_sub(doc.sections.len())
         .ok_or("page setup changes cannot be saved into this file yet")?;
-    let changed = !doc.stories.is_empty()
+    let changed = (dropped > 0 && !doc.running.is_empty())
+        || !doc.stories.is_empty()
         || !pages::same(&doc.section, &read.section)
         || doc
             .sections
@@ -3981,10 +3982,15 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .collect();
     let new = pieces(&doc.blocks);
     let mut ends = vec![vec![]; new.len()];
-    for (i, (end, _)) in doc.sections.iter().enumerate() {
+    for (i, (end, section)) in doc.sections.iter().enumerate() {
         ends.get_mut(end.wrapping_sub(1))
             .ok_or("page setup changes cannot be saved into this file yet")?
-            .push(dropped + i)
+            .push(
+                section
+                    .source_section
+                    .filter(|&idx| idx < read.sections.len())
+                    .unwrap_or(dropped + i),
+            )
     }
     if units.is_empty() {
         // A body with nothing in it yet.
@@ -4220,7 +4226,9 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     }
     if outline(&reopened, false, &known) != outline(doc, true, &known)
         || reopened.sections.len() != doc.sections.len()
-        || !story && side(&reopened) != side(doc)
+        // A removed boundary may have carried the only explicit reference to
+        // a shared header. finish restores it and verifies the visible stories.
+        || !story && dropped==0 && side(&reopened) != side(doc)
     {
         return Err("the saved file would not read back as the edited document");
     }
