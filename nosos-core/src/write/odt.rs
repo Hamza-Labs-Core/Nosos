@@ -541,20 +541,8 @@ impl Writer {
             self.tables
         )
         .unwrap();
-        let columns = rows
-            .iter()
-            .flatten()
-            .map(|c| c.column + c.span.max(1))
-            .max()
-            .unwrap_or(1)
-            .min(64);
-        for col in 0..columns {
-            if let Some(w) = rows
-                .iter()
-                .flatten()
-                .find(|c| c.column == col && c.span <= 1)
-                .and_then(|c| c.width)
-            {
+        for width in crate::table::widths(rows, |c| c.width).into_iter().take(64) {
+            if let Some(w) = width {
                 let style = self.style(
                     "table-column",
                     format!(r#"<style:table-column-properties style:column-width="{w}pt"/>"#),
@@ -565,11 +553,34 @@ impl Writer {
             }
         }
         for row in rows {
-            out.push_str("<table:table-row>");
+            let mut attrs = String::new();
+            if let Some(c) = row.first() {
+                if c.origin.keep {
+                    attrs += r#" fo:keep-together="always""#;
+                }
+                if let Some((v, exact)) = c.row_height {
+                    attrs += &format!(
+                        r#" style:{}row-height="{v}pt""#,
+                        if exact { "" } else { "min-" }
+                    );
+                }
+            }
+            if attrs.is_empty() {
+                out.push_str("<table:table-row>");
+            } else {
+                let style =
+                    self.style("table-row", format!("<style:table-row-properties{attrs}/>"));
+                write!(out, r#"<table:table-row table:style-name="{style}">"#).unwrap();
+            }
             for c in row {
                 let span = c.span.clamp(1, 64);
                 if !c.continuation {
                     let mut props = String::from("<style:table-cell-properties");
+                    if let Some(m) = c.cell_margins {
+                        for (side, v) in ["top", "right", "bottom", "left"].into_iter().zip(m) {
+                            props += &format!(r#" fo:padding-{side}="{v}pt""#);
+                        }
+                    }
                     use crate::table::{Turn, Vertical};
                     let vertical = match c.origin.vertical {
                         Vertical::Top => "top",

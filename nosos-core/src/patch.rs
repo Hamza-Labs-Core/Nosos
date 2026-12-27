@@ -510,7 +510,8 @@ fn end_tag(raw: &str) -> String {
 
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
-    a.heading == b.heading
+    a.frame == b.frame
+        && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
         && widows(a) == widows(b)
@@ -594,6 +595,12 @@ fn same_table_layout(a: &Rows, b: &Rows) -> bool {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
                     a.origin.same(&b.origin)
+                        && a.origin.tracks == b.origin.tracks
+                        && a.origin.keep == b.origin.keep
+                        && a.row_height == b.row_height
+                        && a.origin.table_margins == b.origin.table_margins
+                        && a.cell_margins == b.cell_margins
+                        && a.origin.custom_margins == b.origin.custom_margins
                         && a.span == b.span
                         && a.rows == b.rows
                         && a.continuation == b.continuation
@@ -3174,8 +3181,17 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
         let twips = (want.letter_spacing.clamp(-1584., 1584.) * 20.).round() as i64;
         ops.push(Op::val("spacing", &twips.to_string()))
     }
-    if set!(underline) {
-        ops.push(Op::val("u", if want.underline { "single" } else { "none" }))
+    if set!(underline) || set!(underline_kind) {
+        let mut kind = String::new();
+        escape_xml_attr(
+            if want.underline {
+                want.underline_kind.as_deref().unwrap_or("single")
+            } else {
+                "none"
+            },
+            &mut kind,
+        );
+        ops.push(Op::val("u", &kind))
     }
     if set!(color) || have.color_in_theme() != want.color_in_theme() {
         let named = want.theme.as_ref().and_then(|t| t.color.as_ref());
@@ -3255,6 +3271,25 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
 /// The same for what a paragraph says of itself, but for its style, its list
 /// and its mark.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
+    if have.frame != want.frame {
+        let frame = want.frame.as_deref().cloned().unwrap_or_default();
+        let mut borders = String::new();
+        crate::write::write_frame(
+            &crate::Frame {
+                fill: None,
+                ..frame
+            },
+            &mut borders,
+        );
+        ops.push(if borders.is_empty() {
+            Op::Remove("pBdr")
+        } else {
+            Op::Put("pBdr", borders)
+        });
+        ops.push(frame.fill.map_or(Op::Remove("shd"), |fill| {
+            Op::Put("shd", crate::write::shading_xml(fill))
+        }));
+    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }

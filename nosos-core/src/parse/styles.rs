@@ -801,7 +801,14 @@ pub(crate) static PARTS_OF_LOOK: [Part; 18] = [
     part!("vertAlign", script),
     part!("position", raised),
     part!("spacing", letter_spacing),
-    part!("u", underline),
+    Part {
+        tag: "u",
+        same: |a, b| a.underline == b.underline && a.underline_kind == b.underline_kind,
+        take: |a, b| {
+            a.underline = b.underline;
+            a.underline_kind.clone_from(&b.underline_kind);
+        },
+    },
     Part {
         tag: "color",
         same: |a, b| a.color == b.color && a.color_in_theme() == b.color_in_theme(),
