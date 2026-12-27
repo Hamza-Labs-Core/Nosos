@@ -35,7 +35,7 @@ pub use parse::{
     styles::{Style, StyleKind, Styles, NO_STYLE},
 };
 pub use patch::pages::Story;
-pub use patch::pages::{add_document_comment, set_restriction};
+pub use patch::pages::{add_document_comment, set_restriction, Comment};
 use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -120,6 +120,10 @@ pub struct Format {
     /// (`w:beforeAutospacing`, `w:afterAutospacing`), whatever `spacing` says.
     pub auto_spacing: [bool; 2],
     pub note: Option<Arc<str>>,
+    /// A note with an editable plain body and a generated citation.
+    pub numbered_note: bool,
+    /// Cached heading index, distinct from a list of illustrations.
+    pub contents: bool,
     /// A comment reference in the body, in document order.
     pub comment_reference: bool,
     pub font: Arc<str>,
@@ -212,11 +216,13 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
-    /// The complex field of a DOCX file (`w:fldChar`) whose result this text
-    /// of the file is, numbered from one: the innermost one that ends in the
-    /// same paragraph. When all of that text is gone a save leaves out the
-    /// field too. Zero outside one, and for text typed inside one.
+    /// Independent of an enclosing structured document control.
+    pub simple_field: u32,
+    /// Innermost Word result, including text typed between its runs.
     pub complex_field: u32,
+    /// Fields crossing the paragraph boundaries, in nesting order.
+    pub fields_in: Option<Arc<[u32]>>,
+    pub fields_out: Option<Arc<[u32]>>,
     /// Written in the place of text of the same [`run`](Self::run) by a
     /// replacement: a field or a bookmark around that text stays around it.
     /// Text typed over all of a field takes the field away instead.
@@ -774,6 +780,7 @@ pub struct Document {
     pub theme_colors: Arc<[ThemeColor]>,
     /// The input contains tracked changes, including revisions with no visible run.
     pub has_revisions: bool,
+    pub track_changes: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     /// Imported running stories containing tables, in source order. Edits

@@ -8,7 +8,7 @@ pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<
     }
     crate::patch::template(&write_docx(doc)?, macros)
 }
-mod odt;
+pub(crate) mod odt;
 pub use odt::write_odt;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
@@ -141,6 +141,15 @@ pub(crate) fn is_safe_external_link(url: &str) -> bool {
 
 pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     match c {
+        [255, 0, 255] => Some("magenta"),
+        [0, 0, 128] => Some("darkBlue"),
+        [0, 128, 128] => Some("darkCyan"),
+        [0, 128, 0] => Some("darkGreen"),
+        [128, 0, 128] => Some("darkMagenta"),
+        [128, 0, 0] => Some("darkRed"),
+        [128, 128, 0] => Some("darkYellow"),
+        [128, 128, 128] => Some("darkGray"),
+        [192, 192, 192] => Some("lightGray"),
         [255, 255, 0] => Some("yellow"),
         [0, 255, 0] => Some("green"),
         [0, 255, 255] => Some("cyan"),
@@ -436,7 +445,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
     if (doc.odt_origin.is_none() && (!doc.header.is_empty() || !doc.footer.is_empty()))
         || !doc.running.is_empty()
-        || !doc.footnotes.is_empty()
+        || doc.footnotes.iter().any(|p| !p.format.numbered_note)
         || !doc.endnotes.is_empty()
         || !doc.comments.is_empty()
         || doc.any_paragraph(|p| {
@@ -444,7 +453,9 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
                 || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
         })
     {
-        return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
+        return Err(
+            "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable",
+        );
     }
     if doc.odt_origin.is_some()
         && doc.any_paragraph(|p| {
@@ -934,13 +945,23 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         ppr.push_str("<w:ind");
         if told[0] {
             ppr.push_str(&format!(
-                " w:left=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "start"
+                } else {
+                    "left"
+                },
                 (f.indent[0] * 20.0).round() as i64
             ));
         }
         if told[1] {
             ppr.push_str(&format!(
-                " w:right=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "end"
+                } else {
+                    "right"
+                },
                 (f.indent[1] * 20.0).round() as i64
             ));
         }
@@ -1008,6 +1029,9 @@ fn write_para_xml(
     }
     let mut ends = String::new();
     let mut caption_end = String::new();
+    if f.contents {
+        out.push_str(crate::edit::references::BEGIN);
+    }
     for name in p.format.bookmarks.as_deref().unwrap_or(&[]) {
         // Both halves of a split paragraph have its names.
         if num.bookmarks.insert(name.to_lowercase()) {
@@ -1041,6 +1065,17 @@ fn write_para_xml(
                 hyperlinks.push((id, url.to_string()));
             }
             None => {}
+        }
+        if run.format.numbered_note {
+            if let Some(id) = run.format.note.as_deref() {
+                out.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id=""#);
+                escape_xml_attr(id, out);
+                out.push_str(r#""/></w:r>"#);
+                if safe_link.is_some() {
+                    out.push_str("</w:hyperlink>");
+                }
+                continue;
+            }
         }
         let field = run.format.field.filter(|_| run.picture.is_none());
         if let Some(code) = run
@@ -1159,6 +1194,9 @@ fn write_para_xml(
     }
     out.push_str(&caption_end);
     out.push_str(&ends);
+    if f.contents {
+        out.push_str(crate::edit::references::END);
+    }
     if f.break_after {
         out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }
@@ -1551,6 +1589,7 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 /// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
+    let bytes = crate::patch::pages::footnotes(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
         crate::Block::Paragraph(p) => marked(p),

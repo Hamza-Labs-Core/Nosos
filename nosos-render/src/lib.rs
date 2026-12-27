@@ -398,7 +398,22 @@ pub fn render_display(
     // page colour even over a tinted fill. Leave text and markers alone.
     // The white output path must preserve exact RGB values, including ivory.
     let paper_colour = |c: Color| paper != [255; 3] && c.iter().all(|&v| v >= 248);
-    let mut marked = false;
+    // Keep the displayed marker through underline/strike and the next glyph run.
+    // White paper is also the print/export path and keeps exact source colours.
+    let mut marker = None;
+    let text_ink = |c, marker: Option<Color>| {
+        let mapped = ink(c, marker.is_some());
+        match marker {
+            Some(bg) if paper != [255; 3] && contrast(mapped, bg) < 4.5 => {
+                if contrast([0; 3], bg) > contrast([255; 3], bg) {
+                    [0; 3]
+                } else {
+                    [255; 3]
+                }
+            }
+            _ => mapped,
+        }
+    };
     // The fills so far, to know the ground of a piece of text.
     let mut grounds: Vec<(Rect, Color)> = vec![];
     for item in &page.items {
@@ -412,13 +427,13 @@ pub fn render_display(
                 glyphs,
                 color,
             } => {
-                let mut color = ink(*color, marked);
-                if let Some(g) = glyphs.first().filter(|_| !marked) {
+                let mut color = text_ink(*color, marker);
+                if let Some(g) = glyphs.first().filter(|_| marker.is_none()) {
                     let at = [origin[0] + g.x + g.advance / 2., origin[1] - 1.];
                     color = on_ground(&grounds, at, color)
                 }
                 let p = paint(color);
-                marked = false;
+                marker = None;
                 for g in glyphs {
                     drawn += 1;
                     if drawn.is_multiple_of(512) && stopped() {
@@ -497,31 +512,22 @@ pub fn render_display(
                 }
             }
             Item::Leader(gap, baseline, leader, c) => {
+                let rule = if paper_colour(*c) {
+                    paper
+                } else {
+                    text_ink(*c, marker)
+                };
                 let (length, step, at) = match leader {
                     nosos_text::TabLeader::Solid => {
                         let start = gap.start + 1.;
                         let end = gap.end;
                         if end > start {
-                            canvas.line(
-                                [start, *baseline],
-                                [end, *baseline],
-                                if paper_colour(*c) {
-                                    paper
-                                } else {
-                                    ink(*c, marked)
-                                },
-                                0.7,
-                            );
+                            canvas.line([start, *baseline], [end, *baseline], rule, 0.7);
                         }
                         continue;
                     }
                     nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
                     nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
-                };
-                let rule = if paper_colour(*c) {
-                    paper
-                } else {
-                    ink(*c, marked)
                 };
                 let mut pos = gap.start.max(0.) + 1.;
                 let end = gap.end.min(canvas.width);
@@ -538,20 +544,21 @@ pub fn render_display(
                 let rule = if paper_colour(*c) {
                     paper
                 } else {
-                    ink(*c, marked)
+                    text_ink(*c, marker)
                 };
                 canvas.line(*a, *b, rule, 0.7);
             }
             Item::TextLine(a, b, c) => {
-                let mut color = ink(*c, marked);
-                if !marked {
+                let mut color = text_ink(*c, marker);
+                if marker.is_none() {
                     color = on_ground(&grounds, [(a[0] + b[0]) / 2., a[1] - 3.], color)
                 }
                 canvas.line(*a, *b, color, 0.7);
             }
             Item::Highlight(r, c) => {
-                marked = true;
-                canvas.fill(*r, shade(*c, true));
+                let fill = shade(*c, true);
+                marker = Some(fill);
+                canvas.fill(*r, fill);
             }
             Item::Rect(r, c) => {
                 let rule = r.w.min(r.h) <= 1.5;
@@ -912,6 +919,32 @@ fn black_ink_on_white_table_fill_has_contrast_in_both_themes() {
         assert!(map.pixels().iter().filter(|p| p.red() == 255).count() > map.pixels().len() / 2);
     }
     assert!(light.data() == dark.data());
+}
+
+#[test]
+fn solid_tab_leader_uses_highlight_contrast_only_on_display() {
+    ensure_test_fonts();
+    let edit = nosos_core::edit::EditSession::new_blank(false);
+    let mut page = nosos_core::layout(edit.document()).unwrap().remove(0);
+    page.width = 32.;
+    page.height = 16.;
+    page.items = vec![
+        Item::Highlight(
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: 32.,
+                h: 16.,
+            },
+            [0; 3],
+        ),
+        Item::Leader(2.0..30.0, 8., nosos_text::TabLeader::Solid, [0; 3]),
+    ];
+    let stop = AtomicBool::new(false);
+    let display = render_display(&page, 4., &stop, [45; 3], |c, _| c, |c, _| c).unwrap();
+    let paper = render_checked(&page, 4., &stop).unwrap();
+    assert!(display.pixmap.pixel(64, 32).unwrap().red() > 200);
+    assert_eq!(paper.pixmap.pixel(64, 32).unwrap().red(), 0);
 }
 
 #[cfg(test)]

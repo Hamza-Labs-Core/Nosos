@@ -111,6 +111,10 @@ const EDITOR_EN: &[&str] = &[
     "Italic",
     "Underline",
     "Text color",
+    "Select Similar Formatting",
+    "Text Highlight Color",
+    "Increase Indent",
+    "Decrease Indent",
     "Common sizes",
     "More colors",
     "Strikethrough",
@@ -139,6 +143,8 @@ const EDITOR_EN: &[&str] = &[
     "Thumbnails",
     "Inspector",
     "Formatting marks",
+    "Comments",
+    "Track Changes",
     "Zoom out",
     "Zoom in",
 ];
@@ -152,6 +158,10 @@ const EDITOR_AR: &[&str] = &[
     "مائل",
     "تسطير",
     "لون النص",
+    "تحديد النص ذي التنسيق المماثل",
+    "لون تمييز النص",
+    "زيادة المسافة البادئة",
+    "إنقاص المسافة البادئة",
     "أحجام شائعة",
     "ألوان أخرى",
     "يتوسطه خط",
@@ -179,6 +189,8 @@ const EDITOR_AR: &[&str] = &[
     "الصفحات",
     "تنسيق",
     "علامات التنسيق",
+    "التعليقات",
+    "تعقّب التغييرات",
     "تصغير العرض",
     "تكبير العرض",
 ];
@@ -348,6 +360,15 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         });
         assert!(count > 40, "{count} buttons");
         assert!(found_start, "missing outline list item {outline_start}");
+        let tools = if rtl {
+            ["مراجع", "تحديد النص ذي التنسيق المماثل"]
+        } else {
+            ["References", "Select Similar Formatting"]
+        };
+        for label in tools {
+            assert!(words(ui.window(), label).is_empty());
+            assert!(!drawn(ui.window(), label).is_empty());
+        }
         expected.sort();
         worded.sort();
         assert_eq!(worded, expected);
@@ -463,11 +484,15 @@ fn directional_icons_mirror_in_arabic_only() {
     let list = drawn(ui.window(), "Bulleted list");
     let bold = drawn(ui.window(), "Bold");
     let marks = drawn(ui.window(), "Formatting marks");
+    let comments = drawn(ui.window(), "Comments");
+    let tracking = drawn(ui.window(), "Track Changes");
     ui.set_ui_rtl(true);
     assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
     assert_eq!(drawn(ui.window(), "غامق"), bold);
     assert_ne!(drawn(ui.window(), "علامات التنسيق"), marks);
+    assert_ne!(drawn(ui.window(), "التعليقات"), comments);
+    assert_ne!(drawn(ui.window(), "تعقّب التغييرات"), tracking);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
     let redo = drawn(ui.window(), "Redo");
@@ -536,6 +561,70 @@ fn ribbon_preserves_quick_commands() {
     for expanded in [false, true] {
         ui.set_more_open(expanded);
         let model = ui.get_commands();
+        let arabic: Vec<_> = model
+            .iter()
+            .skip(177)
+            .map(|item| item.ar.to_string())
+            .collect();
+        assert_eq!(
+            arabic,
+            [
+                "العنصر: التفاف مربع",
+                "العنصر: التفاف محكم",
+                "العنصر: التفاف عبر العنصر",
+                "العنصر: أعلى وأسفل",
+                "العنصر: خلف النص",
+                "العنصر: أمام النص",
+                "العنصر: تحريك مع النص",
+                "العنصر: تثبيت الموضع في الصفحة",
+                "العنصر: إحضار إلى المقدمة",
+                "العنصر: تقديم خطوة",
+                "العنصر: إرسال خطوة للخلف",
+                "العنصر: إرسال إلى الخلف",
+                "تحديد النص ذي التنسيق المماثل",
+                "الجدول: صف العنوان",
+                "الجدول: صف المجموع",
+                "الجدول: صفوف متناوبة",
+                "الجدول: العمود الأول",
+                "الجدول: العمود الأخير",
+                "الجدول: أعمدة متناوبة",
+                "الجدول: تخطيط ثابت",
+                "الجدول: احتواء تلقائي",
+                "إظهار المساطر أو إخفاؤها",
+                "علامات الجدولة والمسافات البادئة والهوامش…",
+                "إدراج عدد صفحات المقطع",
+                "فاصل مقطعي وترقيم الصفحات…",
+                "لون تمييز النص",
+                "مسح تمييز النص",
+                "زيادة المسافة البادئة",
+                "إنقاص المسافة البادئة",
+                "جديد من قالب",
+                "إضافة تعليق",
+                "التعليقات",
+                "تعقّب التغييرات",
+                "قبول التغيير",
+                "رفض التغيير",
+                "قبول كل التغييرات",
+                "رفض كل التغييرات",
+                "إدراج جدول المحتويات",
+                "تحديث جدول المحتويات",
+                "إدراج حاشية سفلية",
+                "تحرير الحاشية السفلية",
+                "إدراج مخطط…",
+                "إدراج مربع نص…",
+                "إدراج شكل…",
+                "تحرير رسم أو نص SmartArt…",
+                "اقتصاص الصورة وتدويرها وضبطها…",
+                "إعادة ضبط الصورة",
+                "ضغط الصور…",
+                "الرسم بالقلم…",
+                "قلم التمييز…",
+                "ممحاة الضربات",
+                "إيقاف الرسم",
+                "تحديد الرسم التالي",
+                "تحديد ضربة الحبر التالية",
+            ]
+        );
         let after: Vec<_> = model
             .iter()
             .map(|item| (item.id, item.en.to_string()))
@@ -712,6 +801,22 @@ fn ribbon_preserves_quick_commands() {
                 "Tabs, indents and margins…",
                 "Insert the number of pages in this section",
                 "Section break and page numbering…",
+                "Text Highlight Color",
+                "Clear Highlight",
+                "Increase Indent",
+                "Decrease Indent",
+                "New from Template",
+                "Add Comment",
+                "Comments",
+                "Track Changes",
+                "Accept Change",
+                "Reject Change",
+                "Accept All Changes",
+                "Reject All Changes",
+                "Insert Table of Contents",
+                "Update Table of Contents",
+                "Insert Footnote",
+                "Edit Footnote",
                 "Insert chart…",
                 "Insert text box…",
                 "Insert shape…",

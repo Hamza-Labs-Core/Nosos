@@ -1256,7 +1256,18 @@ fn lines_with(
         .iter()
         .filter(|s| s.alignment != nosos_text::TabAlignment::Bar)
         .map(|s| nosos_text::TabStop {
-            position: s.position - start,
+            // The shaper measures from the leading edge in both directions.
+            // Reserve the page number's width even for a physical left stop.
+            position: if f.contents {
+                width - end - start
+            } else {
+                s.position - start
+            },
+            alignment: if f.contents {
+                nosos_text::TabAlignment::Right
+            } else {
+                s.alignment
+            },
             ..*s
         })
         .collect();
@@ -1735,6 +1746,7 @@ struct Pager<'a> {
     boxes: Vec<Boxed>,
     cell: Option<([f32; 2], Option<Color>)>,
     pending: Vec<(OwnedRow, &'a Paragraph, f32, f32)>,
+    note_positions: std::collections::BTreeMap<u32, (f32, f32, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
     /// The pictures at the sides of this page, and what they take from the
@@ -2140,8 +2152,28 @@ impl<'a> Pager<'a> {
             }
         }
         for (note, para, x, y) in std::mem::take(&mut self.pending) {
-            self.draw(note, para, x, y)?;
+            let (top, _, width) = self.note_positions[&x.to_bits()];
+            if y == 0. {
+                let rtl = para
+                    .format
+                    .bidi
+                    .unwrap_or(self.section.rtl.unwrap_or(false));
+                let start = x + if rtl { width * 0.7 } else { 0. };
+                rule(
+                    &mut self.page().items,
+                    [start, start + width * 0.3],
+                    [top - 4.; 2],
+                    &Border {
+                        width: 0.6,
+                        space: 0.,
+                        color: [0, 0, 0],
+                        style: BorderStyle::Single,
+                    },
+                );
+            }
+            self.draw(note, para, x, top + y)?;
         }
+        self.note_positions.clear();
         self.layers.sort_by_key(|layer| (!layer.behind, layer.z));
         for Layer {
             behind, item, hit, ..
@@ -3165,7 +3197,15 @@ impl<'a> Pager<'a> {
         };
         let height = height + extra * part;
         self.bottom -= height + 6.;
-        let mut y = self.bottom + 6.;
+        // Reservations grow upward. Earlier notes remain above later ones.
+        let reservation = self.note_positions.entry(self.left.to_bits()).or_insert((
+            self.bottom + 6.,
+            0.,
+            self.width,
+        ));
+        reservation.0 = self.bottom + 6.;
+        let mut y = reservation.1;
+        reservation.1 += height + 6.;
         for (note, note_para) in content {
             let h = least(&note) + (note.h - least(&note)) * part;
             self.pending.push((note, note_para, self.left, y));
@@ -4799,6 +4839,9 @@ impl DocumentLayout {
         let resume_page = self.pages.len();
         let mut notes = std::collections::BTreeMap::<String, Vec<&Paragraph>>::new();
         for (i, p) in doc.footnotes.iter().chain(&doc.endnotes).enumerate() {
+            if p.format.numbered_note && p.runs.first().is_none_or(|r| r.text.is_empty()) {
+                continue;
+            }
             let key = p
                 .format
                 .note
@@ -4866,6 +4909,7 @@ impl DocumentLayout {
             kept: None,
             clipped: self.frontier.clipped,
             pending: vec![],
+            note_positions: Default::default(),
             layers: vec![],
             behind: vec![],
             boxes: vec![],

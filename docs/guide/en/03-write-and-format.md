@@ -1,5 +1,11 @@
 # Write and format
 
+## Highlight text and change the indent
+
+Select words or place the caret where you want to type. Choose **Text Highlight Color** or press <kbd>Ctrl+Alt+H</kbd>. Use <kbd>Tab</kbd> to reach a color and <kbd>Enter</kbd> to apply it. Choose **No Color** to remove highlighting. You can also find **Clear Highlight** with <kbd>Alt+Q</kbd>.
+
+**Increase Indent** and **Decrease Indent** move the start of each paragraph by 1.27 cm. The start is on the right for right-to-left paragraphs and on the left for left-to-right paragraphs. In lists these buttons change the level, as do <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>.
+
 ## Move the caret and select
 
 - Click in the text to place the caret.
@@ -323,9 +329,17 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
 
+## Comments
+
+Select text or place the caret and press <kbd>Ctrl+Alt+M</kbd>. Type a note and choose **Add Comment**. The author comes from **Author name for tracked changes…**. Open **Comments** with <kbd>Alt+Q</kbd> to read notes beside the document. Use **Previous** and **Next** to follow the references. A reply shows its parent’s number.
+
+Type an answer and choose **Reply**. Choose **Edit**, change the text and choose **Save edit**. **Resolve / Reopen** toggles the status. Deleting the first comment removes its replies. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo after closing the pane.
+
 ## Review tracked changes
 
-Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. The review window is read-only. Use the arrow keys to choose a view.
+Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.
+
+Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.
 
 - **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
 - **Simple** shows the latest text and highlights changed passages.
@@ -387,6 +401,18 @@ Drag a margin at the edge of the white strip. The upper triangle sets the first 
 Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
 
 Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
+
+## Table of contents and footnotes
+
+Apply **Heading 1**, **Heading 2** or **Heading 3** to the headings you want to include. Place the caret in the paragraph that should follow the table. Open **More** and choose **References** then **Insert Table of Contents**. On a narrow screen, press <kbd>Alt+Q</kbd> and search for the same command.
+
+Follow a linked entry to its heading. After changing a heading or moving text to another page, choose **Update Table of Contents**. The title and page numbers follow the direction of the paragraph where you insert the table.
+
+Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
+
+Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
+
+If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.
 
 ## Charts, text boxes and shapes
 

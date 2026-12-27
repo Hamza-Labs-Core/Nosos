@@ -17,7 +17,7 @@ fn attr(s: &str) -> String {
     escaped
 }
 
-fn words(text: &str, out: &mut String) {
+pub(crate) fn words(text: &str, out: &mut String) {
     let mut rest = text;
     while let Some(i) = rest.find([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']) {
         escape_xml_text(&rest[..i], out);
@@ -76,7 +76,10 @@ fn edge_xml(s: &mut String, side: &str, b: crate::Border) {
     )
     .unwrap()
 }
-fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>) -> String {
+pub(crate) fn text_properties(
+    f: &Format,
+    fonts: &mut std::collections::BTreeSet<Arc<str>>,
+) -> String {
     let mut s = String::from("<style:text-properties");
     if let Some(b) = f.run_border {
         edge_xml(&mut s, "", b)
@@ -185,10 +188,22 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
     s
 }
 
-fn paragraph_properties(f: &Format, rtl: bool) -> String {
+// Model indents are logical start/end. ODT uses physical margins, including
+// explicit zeroes that cancel a parent style's indent.
+fn indent_keys(rtl: bool) -> [&'static str; 3] {
+    if rtl {
+        ["margin-right", "margin-left", "text-indent"]
+    } else {
+        ["margin-left", "margin-right", "text-indent"]
+    }
+}
+
+pub(crate) fn paragraph_properties(f: &Format, rtl: bool) -> String {
+    let rtl = f.bidi.unwrap_or(rtl);
+    let [start, end, first] = indent_keys(rtl);
     let mut s = format!(
         r#"<style:paragraph-properties style:writing-mode="{}""#,
-        mode(f.bidi.unwrap_or(rtl))
+        mode(rtl)
     );
     if let Some(frame) = &f.frame {
         if let Some(c) = frame.fill {
@@ -218,9 +233,9 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
     for (name, value) in [
         ("margin-top", f.spacing[0]),
         ("margin-bottom", f.spacing[1]),
-        ("margin-left", Some(f.indent[0])),
-        ("margin-right", Some(f.indent[1])),
-        ("text-indent", Some(f.indent[2])),
+        (start, Some(f.indent[0])),
+        (end, Some(f.indent[1])),
+        (first, Some(f.indent[2])),
     ] {
         if let Some(v) = value.filter(|x| *x != 0.) {
             write!(s, " fo:{name}=\"{v}pt\"").unwrap()
@@ -476,6 +491,14 @@ impl Writer {
             Some(crate::Reference::Figures(label)) => Some(label),
             _ => None,
         });
+        if f.contents {
+            self.indexes += 1;
+            write!(out,r#"<text:table-of-content text:name="NososContents{}"><text:table-of-content-source text:outline-level="3" text:use-outline-level="true">"#,self.indexes).unwrap();
+            for level in 1..=3 {
+                write!(out,r#"<text:table-of-content-entry-template text:outline-level="{level}" text:style-name="Standard"><text:index-entry-link-start/><text:index-entry-text/><text:index-entry-tab-stop style:type="right" style:leader-char="."/><text:index-entry-page-number/><text:index-entry-link-end/></text:table-of-content-entry-template>"#).unwrap();
+            }
+            out.push_str("</text:table-of-content-source><text:index-body>");
+        }
         if let Some(label) = index {
             self.indexes += 1;
             write!(out,r#"<text:illustration-index text:name="NososFigures_{}"><text:illustration-index-source text:caption-sequence-name="{}" text:use-caption="true"><text:illustration-index-entry-template text:style-name="Standard"><text:index-entry-text/></text:illustration-index-entry-template></text:illustration-index-source><text:index-body>"#,self.indexes,attr(label)).unwrap();
@@ -577,6 +600,9 @@ impl Writer {
             if rf.generated_marker || rf.field_continuation {
                 continue;
             }
+            if !body && i == 0 && f.numbered_note {
+                continue;
+            }
             if !body
                 && i == 0
                 && doc.origin.is_some()
@@ -605,7 +631,7 @@ impl Writer {
                         None => ("footnote", &doc.footnotes, id),
                     };
                     marker += 1;
-                    let note_id = f
+                    let mut note_id = f
                         .bookmarks
                         .iter()
                         .flat_map(|b| b.iter())
@@ -613,6 +639,14 @@ impl Writer {
                         .find(|name| crate::edit::note_index(name) == Some(marker))
                         .map(|name| format!(r#" text:id="{}""#, attr(name)))
                         .unwrap_or_default();
+                    let number = if rf.numbered_note {
+                        if note_id.is_empty() {
+                            note_id = format!(r#" text:id="NososFootnote{}""#, attr(id));
+                        }
+                        r.text.as_str()
+                    } else {
+                        number
+                    };
                     write!(out,r#"<text:note text:note-class="{class}"{note_id}><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
                     for note in notes
                         .iter()
@@ -758,6 +792,9 @@ impl Writer {
             .unwrap();
         }
         write!(out, "</text:{tag}>").unwrap();
+        if f.contents {
+            out.push_str("</text:index-body></text:table-of-content>");
+        }
         if index.is_some() {
             out.push_str("</text:index-body></text:illustration-index>");
         }
@@ -1247,7 +1284,8 @@ fn patch_margins(source: &[u8], old: &Document, doc: &Document, goal: &str) -> O
 // when only text or ruler settings changed. Match the reader's paragraph and run boundaries,
 // never search/replace strings elsewhere in the package.
 fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
-    if old.sections.len() != doc.sections.len()
+    if doc.footnotes.iter().any(|p| p.format.numbered_note)
+        || old.sections.len() != doc.sections.len()
         || old
             .sections
             .iter()
@@ -1306,11 +1344,9 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
             }
             let old_style = node.attributes().find(|v| v.name() == "style-name");
             let parent = old_style.as_ref().map_or("", |v| v.value());
-            let mut props = paragraph_properties(&updated, doc.section.rtl == Some(true));
-            for (i, key) in ["margin-left", "margin-right", "text-indent"]
-                .into_iter()
-                .enumerate()
-            {
+            let rtl = updated.bidi.or(doc.section.rtl) == Some(true);
+            let mut props = paragraph_properties(&updated, rtl);
+            for (i, key) in indent_keys(rtl).into_iter().enumerate() {
                 if updated.indent[i] == 0. && a.format.indent[i] != 0. {
                     props.insert_str(
                         "<style:paragraph-properties".len(),
@@ -1757,6 +1793,30 @@ mod tests {
     }
 
     #[test]
+    fn clearing_rtl_start_indent_keeps_the_left_margin() {
+        let bytes = fixture(
+            r#"<text:p text:style-name="Body">Text</text:p>"#,
+            r#"<office:styles><style:style style:name="Body" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb" fo:margin-right="36pt" fo:margin-left="12pt"/></style:style></office:styles>"#,
+        );
+        let mut edit = EditSession::open(&bytes).unwrap();
+        edit.apply_paragraph_format(
+            0,
+            0,
+            &crate::edit::ParaFormatPatch {
+                start_by: Some(-36.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let doc = crate::parse(&saved).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.format.indent, [0., 12., 0.]);
+    }
+
+    #[test]
     fn ruler_stops_keep_the_other_paragraph_verbatim() {
         use crate::edit::{ParaFormatPatch, TabEdit};
         use nosos_text::{TabAlignment, TabLeader, TabStop};
@@ -2086,7 +2146,9 @@ mod tests {
         let mut parts = Parts::new();
         let math = r#"<math xmlns="http://www.w3.org/1998/Math/MathML" dir="rtl"><msqrt><mn>4</mn></msqrt></math>"#;
         let frame = r#"<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>"#;
-        let content=format!("{XML}<office:document-content {NS}><office:body><office:text><text:p>abc{frame}</text:p></office:text></office:body></office:document-content>");
+        let content = format!(
+            "{XML}<office:document-content {NS}><office:body><office:text><text:p>abc{frame}</text:p></office:text></office:body></office:document-content>"
+        );
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("Object 1/content.xml".into(), Arc::from(math.as_bytes()));
         let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();

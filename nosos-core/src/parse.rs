@@ -140,6 +140,15 @@ fn length(s: &str) -> Option<f32> {
 pub(crate) fn color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     let v = match s {
+        "magenta" => 0xff00ff,
+        "darkBlue" => 0x000080,
+        "darkCyan" => 0x008080,
+        "darkGreen" => 0x008000,
+        "darkMagenta" => 0x800080,
+        "darkRed" => 0x800000,
+        "darkYellow" => 0x808000,
+        "darkGray" => 0x808080,
+        "lightGray" => 0xc0c0c0,
         "yellow" => 0xffff00,
         "green" => 0x00ff00,
         "red" => 0xff0000,
@@ -759,12 +768,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             if tag(prop) == "paragraph-properties" =>
                         {
                             let i = match a.name() {
-                                "margin-left" => 0,
-                                "margin-right" => 1,
+                                "margin-left" | "margin-right" => {
+                                    let rtl = match attr(prop, "writing-mode") {
+                                        "" | "page" => f.bidi.unwrap_or(false),
+                                        mode => mode.starts_with("rl"),
+                                    };
+                                    usize::from((a.name() == "margin-right") != rtl)
+                                }
                                 _ => 2,
                             };
                             if let Some(x) = length(v) {
-                                f.indent[i] = x.clamp(-1000., 1000.)
+                                f.indent[i] = x.clamp(-2000., 2000.)
                             }
                         }
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),
@@ -1143,7 +1157,11 @@ impl<'a> Reader<'a> {
     /// every language. Zero for any other.
     fn heading_level(&self, id: &str) -> u8 {
         if id.to_lowercase().starts_with("heading") {
-            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+            return id
+                .chars()
+                .next_back()
+                .and_then(|c| c.to_digit(10))
+                .unwrap_or(1) as u8;
         }
         let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
         let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
@@ -1457,12 +1475,12 @@ impl<'a> Reader<'a> {
             return 0;
         }
         // The selected branch and its fallback must move or disappear together.
-        let owner = n
-            .ancestors()
-            .take_while(|a| tag(*a) != "p")
-            .filter(|a| tag(*a) == "AlternateContent")
-            .last()
-            .unwrap_or(n);
+        let mut owner = n;
+        for ancestor in n.ancestors().take_while(|a| tag(*a) != "p") {
+            if tag(ancestor) == "AlternateContent" {
+                owner = ancestor;
+            }
+        }
         let id = owner.range().start;
         self.trace.graphics.insert(id);
         id
@@ -1622,6 +1640,9 @@ impl<'a> Reader<'a> {
                         let s = n.text().unwrap_or_default();
                         if instr.len() + s.len() <= 4096 {
                             instr.push_str(s);
+                            if instr.trim() == crate::edit::references::TOC {
+                                p.format.contents = true;
+                            }
                         } else {
                             instr.clear();
                             instr.push_str("UNSUPPORTED ");
@@ -1813,7 +1834,7 @@ impl<'a> Reader<'a> {
                 "desc" | "title"
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
-                    return Ok(())
+                    return Ok(());
                 }
                 "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
                     let seq = tag(n) == "sequence";
@@ -1898,6 +1919,17 @@ impl<'a> Reader<'a> {
                         f.note = Some(format!("{prefix}{number}").into());
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
+                            if attr(n, "id").starts_with("NososFootnote") {
+                                note.format.numbered_note = true;
+                                note.runs.insert(
+                                    0,
+                                    Run {
+                                        text: String::new(),
+                                        format: Format::default(),
+                                        picture: None,
+                                    },
+                                );
+                            }
                             notes.push(note);
                         }
                         text = format!("[{number}]")
@@ -1906,6 +1938,8 @@ impl<'a> Reader<'a> {
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
                     if tag(n) == "fldSimple" {
+                        self.control += 1;
+                        f.simple_field = self.control;
                         f.reference = crate::Reference::word(attr(n, "instr"));
                     }
                     let simple_field = (tag(n) == "fldSimple")
@@ -3009,6 +3043,11 @@ impl<'a> Reader<'a> {
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(mark) = child(pr, "rPr")
+                .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
+            {
+                f.format_revision = Some(revision(mark));
+            }
             if let Some(change) = child(pr, "pPrChange") {
                 f.format_revision = Some(revision(change));
                 if let Some(old) = child(change, "pPr") {
@@ -3018,6 +3057,19 @@ impl<'a> Reader<'a> {
                 }
             }
             properties(pr, &mut f, &self.theme)
+        }
+        if !self.word {
+            if let Some(kind) = n
+                .children()
+                .filter(|x| matches!(tag(*x), "change" | "change-start"))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .find(|r| {
+                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
+                })
+                .and_then(|r| r.children().find(|n| n.is_element()))
+            {
+                f.format_revision = Some(revision(kind));
+            }
         }
         // An ODF heading says its level, or is of the first one.
         let level = attr(n, "outline-level").parse().ok();
@@ -3127,6 +3179,9 @@ impl<'a> Reader<'a> {
             }
         }
         if !self.word {
+            p.format.contents = n.ancestors().any(|a| {
+                tag(a) == "table-of-content" && attr(a, "name").starts_with("NososContents")
+            });
             if let Some(index) = n.ancestors().find(|a| {
                 tag(*a) == "illustration-index" && attr(*a, "name").starts_with("NososFigures_")
             }) {
@@ -3138,21 +3193,35 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.fields.clear();
+        if !self.main
+            || !self.word
+            || n.prev_siblings()
+                .skip(1)
+                .find(|n| n.is_element())
+                .is_none_or(|x| tag(x) != "p")
+        {
+            self.fields.clear();
+        }
+        let crossing = |fields: &[(String, bool, bool, u32)]| {
+            (!fields.is_empty()).then(|| fields.iter().map(|f| f.3).collect::<Arc<[u32]>>())
+        };
+        p.format.fields_in = crossing(&self.fields);
         for c in n.children() {
             self.inline(c, &f, &mut p)?
         }
         // A field that goes on in the next paragraph stays, whatever goes in
         // this one.
-        for (.., number) in std::mem::take(&mut self.fields) {
+        p.format.fields_out = crossing(&self.fields);
+        for (instr, _, emitted, number) in &mut self.fields {
+            instr.clear();
+            *emitted = true;
+            let number = *number;
             for run in p.runs.iter_mut().filter(|_| number != 0) {
-                if run.format.complex_field == number {
-                    // A multi-paragraph Word index has nested fields and its
-                    // own paragraphs. Keep those intact on a local refresh.
-                    if matches!(run.format.reference, Some(crate::Reference::Figures(_))) {
-                        run.format.reference = None;
-                    }
-                    run.format.complex_field = 0
+                // Leave nested results in multi-paragraph Word indexes intact.
+                if run.format.complex_field == number
+                    && matches!(run.format.reference, Some(crate::Reference::Figures(_)))
+                {
+                    run.format.reference = None;
                 }
             }
         }
@@ -4273,11 +4342,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if !word {
+        reader.doc.track_changes = child(body, "text")
+            .and_then(|t| child(t, "tracked-changes"))
+            .is_some_and(|n| on(attr(n, "track-changes")));
+    }
     if word {
         let settings = extras
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        reader.doc.track_changes = settings
+            .and_then(|s| s.children().find(|n| tag(*n) == "trackRevisions"))
+            .is_some_and(|n| on(attr(n, "val")));
         let part = primary
             .iter()
             .flat_map(|rels| rels.descendants())
@@ -4488,6 +4565,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
                         .map_or("", |a| attr(a, "id"));
                     if !comments {
+                        p.format.numbered_note = name == "word/footnotes.xml"
+                            && n.descendants()
+                                .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
+                        if p.format.numbered_note && p.runs.first().is_some_and(|r| r.text == "\t")
+                        {
+                            p.runs.remove(0);
+                        }
                         p.format.note = Some(if name == "word/endnotes.xml" {
                             format!("end:{id}").into()
                         } else {
@@ -4616,6 +4700,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
     reader.doc.undrawn = reader.undrawn;
+    crate::edit::references::renumber(&mut reader.doc);
     Ok((reader.doc, reader.trace))
 }
 
