@@ -663,6 +663,19 @@ fn ribbon_preserves_quick_commands() {
                 "حرف استهلالي وإطار نص…",
                 "المظاريف…",
                 "أوراق الملصقات…",
+                "تأثيرات النص وورد آرت وميزات الخط…",
+                "عرض الطباعة",
+                "عرض القراءة",
+                "عرض الويب",
+                "عرض المسودة",
+                "تقسيم أفقي",
+                "مقارنة جنبًا إلى جنب",
+                "تمرير متزامن",
+                "جزء واحد",
+                "قراءة بصوت عالٍ",
+                "إملاء دون اتصال",
+                "أصوات القراءة وسرعتها…",
+                "إيقاف الصوت",
             ]
         );
         let after: Vec<_> = model
@@ -888,6 +901,19 @@ fn ribbon_preserves_quick_commands() {
                 "Drop cap and text frame…",
                 "Envelopes…",
                 "Label sheets…",
+                "Text effects, WordArt and OpenType…",
+                "Print view",
+                "Reading view",
+                "Web view",
+                "Draft view",
+                "Split horizontally",
+                "Compare side by side",
+                "Sync scrolling",
+                "One pane",
+                "Read aloud",
+                "Dictate offline",
+                "Speech voices and speed…",
+                "Stop speech",
             ]
         );
     }

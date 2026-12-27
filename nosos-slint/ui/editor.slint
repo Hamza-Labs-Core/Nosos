@@ -214,6 +214,42 @@ export component DocumentEditor inherits Rectangle {
     callback draw-next();
     // What of the canvas is in view: its top, its width and its height.
     callback scrolled(float,float,float);
+    callback second-scroll(float,float);
+    in property <bool> reading;
+    in property <bool> continuous;
+    in property <bool> book-rtl;
+    in property <bool> speech-active;
+    in property <string> speech-message;
+    in-out property <string> english-voice;
+    in-out property <string> arabic-voice;
+    in-out property <int> speech-rate;
+    in-out property <bool> dictate-arabic;
+    in-out property <int> split-mode;
+    in-out property <bool> sync-scroll;
+
+    private property <bool> second-active;
+    private property <length> parked;
+    private property <length> inset-x: root.rulers ? 30px : 0px;
+    private property <length> inset-y: root.rulers ? 32px : 0px;
+    private property <length> pane-w: root.split-mode == 2 ? (stage.width - root.inset-x - 5px) / 2 : stage.width - root.inset-x;
+    private property <length> pane-h: root.split-mode == 1 ? (stage.height - root.inset-y - 5px) / 2 : stage.height - root.inset-y;
+    private property <length> across: root.split-mode == 2 ? root.pane-w + 5px : 0px;
+    private property <length> down: root.split-mode == 1 ? root.pane-h + 5px : 0px;
+    function park(offset: length) {
+        root.parked = clamp(offset, scroll.height - scroll.content-height, 0px);
+        if root.sync-scroll { root.scroll-to(root.parked); }
+        root.tell-second();
+    }
+    function tell-second() {
+        root.second-scroll((-root.parked - root.above) / 1px, root.split-mode == 0 ? 0 : root.pane-h / 1px);
+    }
+    changed split-mode => {
+        root.second-active = false;
+        root.park(scroll.content-y);
+    }
+    changed sync-scroll => { if root.sync-scroll { root.park(scroll.content-y); } }
+    Timer { running: root.speech-active; interval: 40ms; triggered => { root.command("speech-poll",""); } }
+
     pure callback page-at(float,float) -> PageSpot;
     in property <[OutlineItem]> outline;
     private property <int> drop-row: -1;
@@ -456,6 +492,10 @@ export component DocumentEditor inherits Rectangle {
     }
     public function scroll-canvas(y: float) { root.scroll-to(-(root.above + y * 1px)); }
     function tell-view() {
+        if root.split-mode != 0 {
+            if root.sync-scroll { root.parked = scroll.content-y; }
+            root.tell-second();
+        }
         root.scrolled((-scroll.content-y - root.above) / 1px, scroll.width / 1px, scroll.height / 1px);
     }
     changed above => { root.tell-view(); }
@@ -635,6 +675,30 @@ export component DocumentEditor inherits Rectangle {
         if PrintState.open && name != "cancel" && name != "theme" && name != "language"
             && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
+        if name == "type-panel" || name == "view-panel" || name == "speech" {
+            root.dialog = name;
+            return;
+        }
+        if name == "split" {
+            root.command("pane-change","");
+            root.split-mode = value == "horizontal" ? 1 : value == "compare" ? 2 : 0;
+            // A second command can run before the deferred pane layout changes.
+            if root.split-mode != 2 { root.sync-scroll = false; }
+            root.dialog = "";
+            root.focus-editor();
+            return;
+        }
+        if name == "sync-scroll" {
+            root.command("pane-change","");
+            if root.split-mode != 2 { root.split-mode = 2; }
+            root.sync-scroll = !root.sync-scroll;
+            return;
+        }
+        if name == "view" || name == "read-aloud" || name == "dictate" {
+            root.dialog = "";
+            if name == "view" && root.speech-active { root.command("speech-stop",""); }
+            if value == "reading" { root.nav-open = false; root.inspector-open = false; root.rulers = false; }
+        }
         if name == "rulers" { root.rulers = !root.rulers; root.focus-editor(); return; }
         if name == "tabs" { root.dialog = "tabs"; tabs-dialog.start(); return; }
         if name == "templates" || name == "highlight-colors" {
@@ -696,7 +760,7 @@ export component DocumentEditor inherits Rectangle {
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
             || name == "next" || name == "previous" || name == "grammar" || name == "thesaurus" || name == "suggestion-use" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
             || name == "art-next" || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
-        if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
+        if name == "page" || name == "reading-turn" || name == "view" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
         if name == "font-size" && root.dialog == "fonts" { return; }
@@ -1011,6 +1075,19 @@ export component DocumentEditor inherits Rectangle {
         { id: 246, ar: "حرف استهلالي وإطار نص…", en: "Drop cap and text frame…" },
         { id: 247, ar: "المظاريف…", en: "Envelopes…" },
         { id: 248, ar: "أوراق الملصقات…", en: "Label sheets…" },
+        { id: 249, ar: "تأثيرات النص وورد آرت وميزات الخط…", en: "Text effects, WordArt and OpenType…" },
+        { id: 250, ar: "عرض الطباعة", en: "Print view" },
+        { id: 251, ar: "عرض القراءة", en: "Reading view" },
+        { id: 252, ar: "عرض الويب", en: "Web view" },
+        { id: 253, ar: "عرض المسودة", en: "Draft view" },
+        { id: 254, ar: "تقسيم أفقي", en: "Split horizontally" },
+        { id: 255, ar: "مقارنة جنبًا إلى جنب", en: "Compare side by side" },
+        { id: 256, ar: "تمرير متزامن", en: "Sync scrolling" },
+        { id: 257, ar: "جزء واحد", en: "One pane" },
+        { id: 258, ar: "قراءة بصوت عالٍ", en: "Read aloud" },
+        { id: 259, ar: "إملاء دون اتصال", en: "Dictate offline" },
+        { id: 260, ar: "أصوات القراءة وسرعتها…", en: "Speech voices and speed…" },
+        { id: 261, ar: "إيقاف الصوت", en: "Stop speech" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1263,6 +1340,19 @@ export component DocumentEditor inherits Rectangle {
         { id: "word-tools", value: "frame" },
         { id: "word-tools", value: "envelope" },
         { id: "word-tools", value: "labels" },
+        { id: "type-panel", value: "" },
+        { id: "view", value: "print" },
+        { id: "view", value: "reading" },
+        { id: "view", value: "web" },
+        { id: "view", value: "draft" },
+        { id: "split", value: "horizontal" },
+        { id: "split", value: "compare" },
+        { id: "sync-scroll", value: "" },
+        { id: "split", value: "none" },
+        { id: "read-aloud", value: "" },
+        { id: "dictate", value: "" },
+        { id: "speech", value: "" },
+        { id: "speech-stop", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1367,9 +1457,20 @@ export component DocumentEditor inherits Rectangle {
         y: 40px + update-banner.height; height: root.height - 40px - update-banner.height;
         x: 0px; width: root.width;
 
+        if root.reading: Rectangle {
+            height: 40px; background: Tokens.surface;
+            for item[i] in ["left","right"]: IconButton {
+                x: root.width / 2 - 34px + i * 36px; y: 6px;
+                text: (i == 0) == root.book-rtl ? (root.ar ? "الصفحة التالية" : "Next page") : (root.ar ? "الصفحة السابقة" : "Previous page");
+                icon: i == 0 ? NososIcons.turn-left : NososIcons.turn-right;
+                clicked => { root.dispatch("reading-turn",item); }
+            }
+            IconButton { x: root.at(14px,self.width); y: 6px; icon: NososIcons.views; text: root.ar ? "الخروج من القراءة" : "Exit reading view"; clicked => { root.dispatch("view","print"); } }
+            IconButton { x: root.at(52px,self.width); y: 6px; icon: NososIcons.sound; text: root.ar ? "القراءة بصوت عالٍ" : "Read aloud"; clicked => { root.dispatch("speech",""); } }
+        }
         // The ribbon: every format and insert command, under the title bar.
         toolbar := Rectangle {
-            y: 0px; height: root.more-open ? 130px : 46px; background: Tokens.surface;
+            visible: !root.reading; y: 0px; height: root.reading ? 40px : root.more-open ? 130px : 46px; background: Tokens.surface;
             Pick {
                 before-open => { root.dispatch("fonts",""); return false; }
                 p: root.p; chip: true; x: root.at(14px,self.width); y: 8px; width: 186px; height: 30px; rtl: root.ar;
@@ -1673,6 +1774,18 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: self.text;
                     clicked => { root.dispatch("word-tools",tool.id); }
                 }
+                for tool[i] in [
+                    {id:"type-panel", icon:NososIcons.effects, en:"Text effects, WordArt and OpenType", ar:"تأثيرات النص وورد آرت وميزات الخط"},
+                    {id:"view-panel", icon:NososIcons.views, en:"Views and split window", ar:"طرق العرض وتقسيم النافذة"},
+                    {id:"speech", icon:NososIcons.sound, en:"Read aloud and dictate", ar:"القراءة بصوت عالٍ والإملاء"},
+                    {id:"dictate",icon:NososIcons.mic, en:"Offline dictation", ar:"إملاء دون اتصال"}
+                ]: IconButton {
+                    x: root.at(361px + i * 34px,self.width); y: 5px;
+                    enabled: !root.update-installing && (tool.id != "dictate" || !root.state.read-only);
+                    icon: tool.icon; text: root.ar ? tool.ar : tool.en;
+                    accessible-label: self.text;
+                    clicked => { root.dispatch(tool.id,""); }
+                }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
         }
@@ -1775,7 +1888,7 @@ export component DocumentEditor inherits Rectangle {
             stage := Rectangle {
                 x: root.ar ? root.panel-width : root.nav-width;
                 width: parent.width - root.nav-width - root.panel-width;
-                background: root.p.stage; clip: true;
+                background: root.continuous ? root.page-color : root.p.stage; clip: true;
                 // The native input owns composition and accessibility. Rich text and
                 // selection are painted by the document renderer in front of it.
                 keys := TextInput {
@@ -1816,6 +1929,10 @@ export component DocumentEditor inherits Rectangle {
                     key-pressed(e) => {
                         if root.update-installing {
                             return accept;
+                        }
+                        if root.reading && root.dialog == "" {
+                            if e.text == Key.LeftArrow || e.text == Key.RightArrow { root.dispatch("reading-turn",e.text == Key.RightArrow ? "right" : "left"); return accept; }
+                            if e.text == Key.Escape { root.dispatch("view","print"); return accept; }
                         }
                         if root.dialog != "" {
                             if e.text == Key.Escape { root.dispatch("cancel",""); }
@@ -1965,9 +2082,48 @@ export component DocumentEditor inherits Rectangle {
                         return accept;
                     }
                 }
+                if root.split-mode != 0: Rectangle {
+                    x: root.inset-x + (root.second-active ? 0px : root.across);
+                    y: root.inset-y + (root.second-active ? 0px : root.down);
+                    width: root.pane-w; height: root.pane-h; clip: true;
+                    background: root.continuous ? root.page-color : root.p.stage;
+                    accessible-role: groupbox; accessible-label: root.ar ? "جزء المستند الآخر" : "Other document pane";
+                    Rectangle {
+                        width: scroll.content-width; height: scroll.content-height;
+                        x: scroll.content-x; y: root.parked;
+                        for tile in root.tiles: Paper {
+                            flat: root.continuous;
+                            x: scroll.content-width / 2 + tile.x * 1px; y: root.above + tile.y * 1px;
+                            width: tile.w * 1px; height: tile.h * 1px;
+                            background: root.page-color;
+                            Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; image-fit: fill; source: tile.image; }
+                        }
+                        Paper {
+                            flat: root.continuous;
+                            x: sheet.x; y: sheet.y; width: sheet.width; height: sheet.height;
+                            background: root.page-color;
+                            Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; image-fit: fill; source: root.paper; }
+                        }
+                        TouchArea {
+                            mouse-cursor: text;
+                            scroll-event(e) => { root.park(root.parked + e.delta-y); return accept; }
+                            clicked => {
+                                let spot = canvas.spot(self.mouse-x,self.mouse-y);
+                                if spot.inside && !root.update-installing && root.flush-composition() {
+                                    let old = scroll.content-y;
+                                    root.second-active = !root.second-active;
+                                    root.scroll-to(root.parked);
+                                    root.park(old);
+                                    root.focus-editor();
+                                    root.hit(spot.page,spot.x,spot.y,false);
+                                }
+                            }
+                        }
+                    }
+                }
                 scroll := Flickable {
-                    x: root.rulers ? 30px : 0px; y: root.rulers ? 32px : 0px;
-                    width: stage.width - self.x; height: stage.height - self.y;
+                    x: root.inset-x + (root.second-active ? root.across : 0px); y: root.inset-y + (root.second-active ? root.down : 0px);
+                    width: root.pane-w; height: root.pane-h;
                     interactive: false;
                     content-width: max(self.width, root.canvas.w * 1px + (self.width < 850px ? 24px : 72px));
                     content-height: max(self.height, root.canvas.h * 1px + 2 * root.above);
@@ -1977,6 +2133,7 @@ export component DocumentEditor inherits Rectangle {
                     // Text was deleted, or the pages got smaller.
                     changed content-height => { if root.resuming == 0 { root.scroll-by(0px); } }
                     for tile in root.tiles: Paper {
+                        flat: root.continuous;
                         x: scroll.content-width / 2 + tile.x * 1px; y: root.above + tile.y * 1px;
                         width: tile.w * 1px; height: tile.h * 1px;
                         background: root.page-color;
@@ -2009,6 +2166,7 @@ export component DocumentEditor inherits Rectangle {
                         mark: symbol; scale: root.scale; ink: root.page-ink;
                     }
                     sheet := Paper {
+                        flat: root.continuous;
                         x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.above + root.canvas.y * 1px;
                         width: root.state.w * root.scale * 1px + 2px;
                         height: root.state.h * root.scale * 1px + 2px;
@@ -2186,13 +2344,18 @@ export component DocumentEditor inherits Rectangle {
                     }
                 }
                 if scroll.content-height > scroll.height + 1px: PageBar {
-                    x: root.ar ? 0px : parent.width - self.width; height: parent.height;
+                    x: scroll.x + (root.ar ? 0px : scroll.width - self.width); y: scroll.y; height: scroll.height;
                     view: scroll.height; all: scroll.content-height; offset: -scroll.content-y;
                     page: root.view-page; pages: root.state.pages;
                     enabled: !root.update-installing;
                     go(y) => { root.touched = true; root.scroll-to(-y); }
                     turn(page) => { root.dispatch("page", clamp(page, 0, root.state.pages - 1) + ""); }
                     wheel(e) => { root.wheel(e); }
+                }
+                if root.speech-active: IconButton {
+                    x: root.at(22px,self.width); y: 8px;
+                    icon: NososIcons.stop; text: root.ar ? "إيقاف الصوت" : "Stop speech";
+                    clicked => { root.dispatch("speech-stop",""); }
                 }
                 if root.rulers: Rectangle {
                     clip: true;
@@ -2660,6 +2823,104 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
+    if root.dialog == "type-panel" || root.dialog == "view-panel" || root.dialog == "speech": Rectangle {
+        y: 40px; height: root.height - 40px; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        Rectangle {
+            width: min(parent.width - 24px, 670px);
+            height: min(parent.height - 16px, root.dialog == "type-panel" ? 412px : root.dialog == "speech" ? 350px : 228px);
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            background: root.p.page; border-radius: Tokens.radius;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    Text {
+                        text: root.dialog == "type-panel" ? (root.ar ? "تأثيرات النص وميزات الخط" : "Text effects and OpenType") : root.dialog == "view-panel" ? (root.ar ? "طرق العرض" : "Document views") : (root.ar ? "الصوت دون اتصال" : "Offline speech");
+                        color: root.p.strong; font-size: 19px; font-weight: 600;
+                    }
+                    Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
+                }
+                if root.dialog == "type-panel": VerticalLayout {
+                    spacing: 9px;
+                    Caption { text: root.ar ? "تبديل تأثيرات التحديد أو النص التالي" : "Toggle effects for the selection or the next text you type"; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for choice[i] in ["outline","shadow","glow","reflection","gradient","clear"]: Button {
+                            text: root.ar ? ["حدود","ظل","توهج","انعكاس","تدرج","مسح الكل"][i] : ["Outline","Shadow","Glow","Reflection","Gradient","Clear all"][i];
+                            clicked => { root.command("typography",choice); }
+                        }
+                    }
+                    Caption { text: root.ar ? "وورد آرت · حدّد نصًا أو اختر الشكل ثم اكتب" : "WordArt · Select text or choose a shape and type"; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for choice[i] in ["arch","wave","inflate","slant","circle","plain","normal"]: Button {
+                            text: root.ar ? ["قوس","موجة","انتفاخ","ميل","دائرة","مستقيم","إزالة"][i] : ["Arch","Wave","Inflate","Slant","Circle","Plain","Remove"][i];
+                            clicked => { root.dispatch("typography",choice); root.dispatch("cancel",""); }
+                        }
+                    }
+                    Caption { text: root.ar ? "الأحرف المركبة" : "Ligatures"; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for choice[i] in ["none","standard","contextual","historical","discretionary","all"]: Button {
+                            text: root.ar ? ["بلا","قياسية","سياقية","تاريخية","اختيارية","الكل"][i] : ["None","Standard","Contextual","Historical","Discretionary","All"][i];
+                            clicked => { root.command("typography",choice); }
+                        }
+                    }
+                    Caption { text: root.ar ? "الأرقام والمجموعات الأسلوبية" : "Numbers and stylistic sets"; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for choice[i] in ["lining","oldStyle","proportional","tabular"]: Button {
+                            text: root.ar ? ["مبطنة","قديمة","متناسبة","جدولية"][i] : ["Lining","Old style","Proportional","Tabular"][i];
+                            clicked => { root.command("typography",choice); }
+                        }
+                        set-id := SpinBox { minimum: 1; maximum: 20; value: 1; accessible-label: root.ar ? "رقم المجموعة" : "Set number"; }
+                        Button { text: root.ar ? "تبديل" : "Toggle set"; clicked => { root.command("typography","ss" + set-id.value); } }
+                    }
+                }
+                if root.dialog == "view-panel": VerticalLayout {
+                    spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for mode[i] in ["print","reading","web","draft"]: Button {
+                            text: root.ar ? ["الطباعة","القراءة","الويب","المسودة"][i] : ["Print","Reading","Web","Draft"][i];
+                            clicked => { root.dispatch("view",mode); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for mode[i] in ["none","horizontal","compare"]: Button {
+                            text: root.ar ? ["جزء واحد","تقسيم أفقي","جنبًا إلى جنب"][i] : ["One pane","Split horizontally","Compare side by side"][i];
+                            clicked => { root.dispatch("split",mode); }
+                        }
+                        CheckBox { text: root.ar ? "تمرير متزامن" : "Sync scrolling"; enabled: root.split-mode == 2; checked <=> root.sync-scroll; }
+                    }
+                }
+                if root.dialog == "speech": VerticalLayout {
+                    spacing: 8px;
+                    Text { text: root.ar ? "اكتب اسم صوت مثبّت أو اتركه فارغًا للاختيار التلقائي." : "Enter installed voice names or leave blank for automatic selection."; color: root.p.strong; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        LineEdit { text <=> root.english-voice; placeholder-text: root.ar ? "صوت إنجليزي" : "English voice"; accessible-label: self.placeholder-text; }
+                        LineEdit { text <=> root.arabic-voice; placeholder-text: root.ar ? "صوت عربي" : "Arabic voice"; accessible-label: self.placeholder-text; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Caption { text: root.ar ? "سرعة القراءة" : "Reading speed"; }
+                        SpinBox { minimum: -5; maximum: 5; value <=> root.speech-rate; accessible-label: root.ar ? "سرعة القراءة" : "Reading speed"; }
+                        CheckBox { text: root.ar ? "إملاء بالعربية" : "Dictate Arabic"; checked <=> root.dictate-arabic; }
+                    }
+                    Text { text: root.speech-message; wrap: word-wrap; color: root.p.strong; min-height: 72px; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: root.ar ? "قراءة بصوت عالٍ" : "Read aloud"; clicked => { root.dispatch("read-aloud",""); } }
+                        Button { text: root.ar ? "إملاء" : "Dictate"; enabled: !root.state.read-only; clicked => { root.dispatch("dictate",""); } }
+                        Button { text: root.ar ? "إيقاف" : "Stop"; enabled: root.speech-active; clicked => { root.dispatch("speech-stop",""); } }
+                    }
+                }
+            }
+        }
+    }
     if !root.maximized: Rectangle { border-width: 1px; border-color: Tokens.border-stage; border-radius: 10px; }
     // The window opens at the start of the document. It takes its size in steps,
     // so the caret is looked for again until the user goes somewhere.
@@ -2861,7 +3122,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

@@ -126,6 +126,7 @@ const DEFAULT_SIZE: f32 = 12.;
 pub struct RunFormatPatch {
     /// Only specified script tags are replaced. Other scripts keep their languages.
     pub proofing: Option<crate::Proofing>,
+    pub typography: Option<crate::typography::Change>,
     pub border: Option<Option<Border>>,
     pub shade: Option<Option<Color>>,
     pub bold: Option<bool>,
@@ -168,7 +169,8 @@ pub struct RunFormatPatch {
 
 impl RunFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.proofing.is_none()
+        self.typography.is_none()
+            && self.proofing.is_none()
             && self.border.is_none()
             && self.shade.is_none()
             && self.bold.is_none()
@@ -213,6 +215,9 @@ impl RunFormatPatch {
                 f.language = crate::parse::language(tag);
             }
             proof.off = update.off;
+        }
+        if let Some(change) = self.typography {
+            change.apply(f);
         }
         if let Some(b) = self.bold {
             f.bold = b;
@@ -3954,6 +3959,10 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         underline_color: f.underline_color,
         text_scale: f.text_scale,
         kern: f.kern,
+        features: f.features,
+        art: f.art,
+        effects: f.effects,
+        emphasis: f.emphasis,
         hidden: f.hidden,
 
         strike: f.strike,
@@ -4093,6 +4102,11 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.underline_color == b.underline_color
         && a.text_scale == b.text_scale
         && a.kern == b.kern
+        && a.effects == b.effects
+        && a.features == b.features
+        && a.art == b.art
+        && a.ruby == b.ruby
+        && a.emphasis == b.emphasis
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script

@@ -79,7 +79,8 @@ impl Style {
     }
     /// Whether text of both styles is drawn at one size and height.
     pub(crate) fn level_with(&self, other: &Self) -> bool {
-        self.text_scale == other.text_scale
+        self.features == other.features
+            && self.text_scale == other.text_scale
             && self.kern == other.kern
             && self.size == other.size
             && self.script == other.script

@@ -7,6 +7,11 @@ use std::ops::Range;
 use table::{resolve, CellDress, CellOrigin, Dress, Sides, TableLook, PARTS};
 use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
+/// Word names `textNoShape` in ordinary shapes with text. Those are artwork,
+/// not `WordArt`.
+fn is_warp(n: Node<'_>) -> bool {
+    tag(n) == "prstTxWarp" && attr(n, "prst") != "textNoShape"
+}
 pub(crate) mod styles;
 pub(crate) fn is_watermark(n: Node<'_>) -> bool {
     tag(n) == "shape"
@@ -436,9 +441,81 @@ fn odf_bold(weight: &str) -> bool {
     matches!(weight, "bold" | "600" | "700" | "800" | "900")
 }
 
+fn inline_text(n: Node<'_>) -> String {
+    n.descendants()
+        .filter(|x| tag(*x) == "t")
+        .filter_map(|t| t.text())
+        .collect()
+}
+fn extension(prop: Node<'_>, f: &mut Format) {
+    let val = attr(prop, "val");
+    let points =
+        |key, default| num(attr(prop, key)).map_or(default, |n| (n / 12700.).clamp(0., 48.));
+    let mut colors = prop
+        .descendants()
+        .filter(|n| tag(*n) == "srgbClr")
+        .filter_map(|n| color(attr(n, "val")));
+    fn effects(f: &mut Format) -> &mut crate::typography::Effects {
+        Arc::make_mut(f.effects.get_or_insert_default())
+    }
+    match tag(prop) {
+        "ligatures" => f.features.ligatures = nosos_text::Features::ligature_bits(val),
+        "numForm" => {
+            f.features.old_style = match val {
+                "lining" => Some(false),
+                "oldStyle" => Some(true),
+                _ => None,
+            }
+        }
+        "numSpacing" => {
+            f.features.tabular = match val {
+                "proportional" => Some(false),
+                "tabular" => Some(true),
+                _ => None,
+            }
+        }
+        "stylisticSets" => {
+            for set in prop.children().filter(|n| tag(*n) == "stylisticSet") {
+                if let Ok(id @ 1..=20) = attr(set, "id").parse::<u8>() {
+                    let bit = 1 << (id - 1);
+                    if on(attr(set, "val")) {
+                        f.features.sets |= bit;
+                    } else {
+                        f.features.sets &= !bit;
+                    }
+                }
+            }
+        }
+        "textOutline" if !prop.descendants().any(|n| tag(n) == "noFill") => {
+            effects(f).outline = Some((colors.next().unwrap_or([20; 3]), points("w", 0.75)))
+        }
+        "glow" => {
+            effects(f).glow = Some((colors.next().unwrap_or([98, 183, 230]), points("rad", 3.)))
+        }
+        "shadow" => {
+            let angle = (num(attr(prop, "dir")).unwrap_or(2700000.) / 60000.).to_radians();
+            let d = points("dist", 2.);
+            effects(f).shadow = Some((
+                colors.next().unwrap_or([130; 3]),
+                [angle.cos() * d, angle.sin() * d],
+            ));
+        }
+        "reflection" => effects(f).reflection = Some(points("dist", 2.)),
+        "textFill" | "gradFill" if prop.descendants().any(|n| tag(n) == "gradFill") => {
+            if let Some(a) = colors.next() {
+                effects(f).gradient = Some([a, colors.next_back().unwrap_or(a)]);
+            }
+        }
+        _ => {}
+    }
+}
 fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
+        if prop.tag_name().namespace() == Some(crate::typography::W14) {
+            extension(prop, f);
+            continue;
+        }
         match tag(prop) {
             "framePr" if tag(n) == "pPr" => {
                 let number = |key| attr(prop, key).parse().unwrap_or_default();
@@ -458,6 +535,16 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     y_align: attr(prop, "yAlign").into(),
                     height_rule: attr(prop, "hRule").into(),
                 }));
+            }
+            "em" => {
+                use crate::typography::Emphasis::*;
+                f.emphasis = match v {
+                    "dot" => Some(Dot),
+                    "circle" => Some(Circle),
+                    "underDot" => Some(UnderDot),
+                    "comma" => Some(Comma),
+                    _ => None,
+                };
             }
             "rPr" if tag(n) == "pPr" => {
                 let mut own = Format::default();
@@ -1750,6 +1837,60 @@ impl<'a> Reader<'a> {
                     self.format_changes.remove(attr(n, "change-id"));
                     return Ok(());
                 }
+                "ruby" if self.word => {
+                    self.charge(n.range().len())?;
+                    if let (Some(rt), Some(base)) = (child(n, "rt"), child(n, "rubyBase")) {
+                        let pr = child(n, "rubyPr").unwrap_or(n);
+                        if let Some(props) = base.descendants().find(|x| tag(*x) == "rPr") {
+                            properties(props, &mut f, &self.theme);
+                        }
+                        text = inline_text(base);
+                        let size = f.size.unwrap_or(12.);
+                        f.ruby = Some(Arc::new(crate::typography::Ruby {
+                            text: inline_text(rt),
+                            size: num(value(pr, "hps"))
+                                .map_or(size / 2., |v| v / 2.)
+                                .clamp(1., 128.),
+                            raise: num(value(pr, "hpsRaise"))
+                                .map_or(size, |v| v / 2.)
+                                .clamp(0., 256.),
+                            align: value(pr, "rubyAlign").into(),
+                        }));
+                    }
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                }
+                "drawing" | "pict" | "AlternateContent"
+                    if self.word
+                        && n.descendants().any(|x| {
+                            is_warp(x) || tag(x) == "textpath" && !attr(x, "string").is_empty()
+                        }) =>
+                {
+                    self.charge(n.range().len())?;
+                    if let Some(warp) = n.descendants().find(|x| is_warp(*x)) {
+                        let shape = warp.ancestors().find(|x| tag(*x) == "wsp").unwrap_or(n);
+                        text = inline_text(shape);
+                        if let Some(props) = shape.descendants().find(|x| tag(*x) == "rPr") {
+                            properties(props, &mut f, &self.theme);
+                        }
+                        f.art = Some(crate::typography::Warp::named(attr(warp, "prst")));
+                    } else if let Some(path) = n
+                        .descendants()
+                        .find(|x| tag(*x) == "textpath" && !attr(*x, "string").is_empty())
+                    {
+                        text = attr(path, "string").into();
+                        let shape = path.parent_element().unwrap_or(n);
+                        let id = attr(shape, "type").rsplit('t').next().unwrap_or_default();
+                        f.art = Some(crate::typography::Warp::named(id));
+                        f.color =
+                            color(attr(shape, "fillcolor").trim_start_matches('#')).or(f.color);
+                    }
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                    f.object = 0;
+                }
                 "AlternateContent" => {
                     if let Some(x) = self.branch(n) {
                         self.inline(x, &f, p)?
@@ -2931,6 +3072,11 @@ impl<'a> Reader<'a> {
                 _ => LineRestart::NewPage,
             },
         });
+        section.direction = match value(n, "textDirection") {
+            "tbRl" | "tbRlV" => crate::table::Turn::Down,
+            "btLr" => crate::table::Turn::Up,
+            _ => crate::table::Turn::Horizontal,
+        };
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
         let kind = child(n, "type").map(|v| attr(v, "val"));
         section.continuous = kind == Some("continuous");

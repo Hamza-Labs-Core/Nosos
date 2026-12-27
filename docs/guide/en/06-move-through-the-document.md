@@ -61,3 +61,20 @@ In read-only mode, click a link or press <kbd>Enter</kbd> on it. If a bookmark i
 ## Page view on a dark theme
 
 In the dark theme, the page is dark by default. To change its shade, see [Settings and themes](08-settings-and-themes.md#dark-page).
+
+## Choose a view
+
+Open **More** and choose **Views and split window**. Changing the view leaves the saved document and print layout alone.
+
+- **Print** shows pages with their margins, headers and footers.
+- **Reading** enlarges the text and hides the ribbon. Use the arrow buttons or keys to turn pages. In an Arabic document press <kbd>Left</kbd> for the next page. Press <kbd>Esc</kbd> to return to print view.
+- **Web** fits the text to the window as you resize it.
+- **Draft** shows continuous text with rules at page and section breaks.
+
+Choose **Split horizontally** to see two places in the same document. Scroll over either pane and click in it to edit. Choose **Compare side by side** to put the panes beside each other. Open the view options again to turn **Sync scrolling** on or off. Choose **One pane** to close the split.
+
+## Listen to the document
+
+Choose **More**, then **Read aloud and dictate**. Leave both voice names blank for automatic selection, or enter the names of installed Arabic and English voices. Set the speed and choose **Read aloud**. The highlight follows each word from the current page. The voice changes with the language. Press **Stop speech** to finish.
+
+Reading uses local voices. Install an Arabic or English voice if one is missing. On Linux, use eSpeak NG or Speech Dispatcher with a local voice.

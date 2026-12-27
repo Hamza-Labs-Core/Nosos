@@ -493,3 +493,19 @@ For envelopes enter the delivery and return addresses. For a sheet repeat one ad
 To use an open table, place the caret in it and select **Document table**. Mark a header row first to exclude it. **Mail merge rows** uses the included rows from the loaded and filtered recipient list. With **Right to left**, the first label goes at the top right.
 
 Enter a new DOCX file path. Choose **Save DOCX** to create a separate, editable document. An existing file will not be overwritten. In these dialogs use <kbd>Tab</kbd> to move between controls, <kbd>Ctrl+Enter</kbd> to apply and <kbd>Esc</kbd> to cancel.
+
+## Text effects and WordArt
+
+Open **More** and choose **Text effects, WordArt and OpenType**. Select text first, or pick a setting and type.
+
+- Choose **Outline**, **Shadow**, **Glow**, **Reflection** or **Gradient**. Choose the same effect again to remove it. **Clear all** removes the five effects.
+- Pick a WordArt shape, then type your title. Select the title to change its shape. **Remove** returns the letters to ordinary text.
+- Pick a ligature mode, choose lining or old-style numbers, then choose proportional or tabular spacing. To switch a stylistic set on or off, enter its number from 1 to 20 and choose **Toggle set**. The font determines which forms are available.
+
+Arabic letters keep their joined shapes. The same effects appear in a PDF. In Word documents, phonetic guides sit above the base characters or beside vertical text. Emphasis marks follow each character.
+
+## Dictate on this device
+
+Put the cursor where the text goes. Open **More** and choose **Read aloud and dictate**. Choose **Dictate Arabic** for Arabic, or leave it clear for English. Choose **Dictate** and speak a short phrase. Use the stop button to cancel.
+
+Dictation needs microphone permission and a local recognizer for the language. Windows uses installed desktop speech recognition. On a Mac, the Swift tools and on-device recognition must be available. Linux can use the local PocketSphinx continuous recognizer for English. If a local recognizer is unavailable, Nosos explains why and leaves the document alone.

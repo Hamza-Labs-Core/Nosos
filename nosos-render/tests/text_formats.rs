@@ -399,3 +399,176 @@ fn sizes_go_from_1_to_1638_and_each_piece_grows_from_its_own() {
         assert_eq!(letters, 10, "{size}: {text:?}");
     }
 }
+
+#[test]
+fn effects_are_painted_after_arabic_shaping_and_patched_individually() {
+    use nosos_core::typography::Change;
+    let raw = r#"<w14:glow w14:rad="25400"  w14:custom="retained"><w14:srgbClr w14:val="1166EE"/></w14:glow>"#;
+    let doc = docx(&format!(
+        r#"<w:p xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:r><w:rPr>{raw}</w:rPr><w:t>سلام</w:t></w:r></w:p>"#
+    ));
+    let mut edit = EditSession::open(&doc).unwrap();
+    let plain = parse(&docx("<w:p><w:r><w:t>سلام</w:t></w:r></w:p>")).unwrap();
+    let joined = layout(&plain)
+        .unwrap()
+        .remove(0)
+        .lines
+        .remove(0)
+        .line
+        .glyphs;
+    for change in [
+        Change::Outline,
+        Change::Shadow,
+        Change::Reflection,
+        Change::Gradient,
+    ] {
+        edit.apply_run_format(
+            words(0, "سلام".len()),
+            &RunFormatPatch {
+                typography: Some(change),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let (xml, doc) = saved(&edit);
+    assert!(xml.contains(raw), "{xml}");
+    let pages = layout(&doc).unwrap();
+    assert_eq!(pages[0].lines[0].line.glyphs, joined);
+    assert!(
+        pages[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Path { .. }))
+            .count()
+            > 5
+    );
+    nosos_render::render_checked(&pages[0], 1., &false.into()).unwrap();
+    edit.apply_run_format(
+        words(0, "سلام".len()),
+        &RunFormatPatch {
+            typography: Some(Change::Clear),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (xml, _) = saved(&edit);
+    for key in ["glow", "shadow", "textFill", "reflection", "textOutline"] {
+        assert!(!xml.contains(&format!("<w14:{key}")));
+    }
+}
+#[test]
+fn wordart_is_editable_native_drawing_text() {
+    use nosos_core::typography::{Change, Warp};
+    let mut edit = EditSession::open(&docx("<w:p><w:r><w:t>Title</w:t></w:r></w:p>")).unwrap();
+    let mut shapes = Vec::new();
+    for warp in [
+        Warp::Arch,
+        Warp::Wave,
+        Warp::Inflate,
+        Warp::Slant,
+        Warp::Circle,
+        Warp::Plain,
+    ] {
+        edit.apply_run_format(
+            words(0, 5),
+            &RunFormatPatch {
+                typography: Some(Change::Warp(warp)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (xml, doc) = saved(&edit);
+        assert!(xml.contains("a:prstTxWarp"), "{xml}");
+        assert_eq!(formats(&doc)[0].art, Some(warp));
+        let pages = layout(&doc).unwrap();
+        let shape = pages[0]
+            .items
+            .iter()
+            .find_map(|i| {
+                if let Item::Path { commands, .. } = i {
+                    Some(commands.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        assert!(!shapes.contains(&shape));
+        shapes.push(shape);
+    }
+}
+#[test]
+fn vertical_ruby_and_emphasis_do_not_enter_the_arabic_run() {
+    let ruby = r#"<w:ruby><w:rubyPr><w:rubyAlign w:val="center"/><w:hps w:val="10"/><w:hpsRaise w:val="24"/></w:rubyPr><w:rt><w:r><w:t>kan</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:em w:val="circle"/></w:rPr><w:t>漢</w:t></w:r></w:rubyBase></w:ruby>"#;
+    for direction in ["tbRl", "btLr", "tbRlV"] {
+        let data = docx(&format!(
+            r#"<w:p><w:r>{ruby}</w:r></w:p><w:p><w:r><w:t>سلام</w:t></w:r></w:p><w:sectPr><w:textDirection w:val="{direction}"/></w:sectPr>"#
+        ));
+        let mut edit = EditSession::open(&data).unwrap();
+        let pages = layout(edit.document()).unwrap();
+        let items = &pages[0].items;
+        assert!(!pages[0].text.contains("kan"));
+        assert!(items.iter().any(
+            |i| matches!(i,Item::Glyphs{glyphs,..} if glyphs.first().is_some_and(|g|g.size==5.))
+        ));
+        assert!(items.iter().any(|i|matches!(i,Item::Glyphs{turn:nosos_core::table::Turn::Horizontal,glyphs,..} if glyphs.len()>1 && glyphs[0].size>5.)));
+        edit.apply_run_format(
+            DocRange::new(DocPos::new(1, 0), DocPos::new(1, "سلام".len())),
+            &RunFormatPatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(saved(&edit).0.contains(ruby));
+    }
+}
+
+#[test]
+fn number_styles_and_sets_survive_a_second_edit() {
+    use nosos_core::typography::Change;
+    let mut edit = EditSession::open(&docx("<w:p><w:r><w:t>1234</w:t></w:r></w:p>")).unwrap();
+    for change in [
+        Change::Ligatures(8),
+        Change::OldStyle(true),
+        Change::Tabular(true),
+        Change::Set(17),
+    ] {
+        edit.apply_run_format(
+            words(0, 4),
+            &RunFormatPatch {
+                typography: Some(change),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let (xml, doc) = saved(&edit);
+    assert!(
+        xml.contains("oldStyle") && xml.contains("tabular") && xml.contains("discretionary"),
+        "{xml}"
+    );
+    assert_eq!(
+        formats(&doc)[0].features,
+        nosos_text::Features {
+            ligatures: Some(8),
+            old_style: Some(true),
+            tabular: Some(true),
+            sets: 1 << 16
+        }
+    );
+}
+#[test]
+fn legacy_wordart_and_vertical_cells() {
+    let xml = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t156"><v:textpath string="Title"/></v:shape></w:pict></w:r></w:p><w:tbl><w:tr><w:tc><w:tcPr><w:textDirection w:val="tbRlV"/></w:tcPr><w:p><w:r><w:rPr><w:em w:val="underDot"/></w:rPr><w:t>日本</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"##;
+    let document = parse(&docx(xml)).unwrap();
+    assert_eq!(
+        formats(&document)[0].art,
+        Some(nosos_core::typography::Warp::Wave)
+    );
+    let pages = layout(&document).unwrap();
+    assert!(pages[0]
+        .lines
+        .iter()
+        .any(|l| l.turn == nosos_core::table::Turn::Down));
+}

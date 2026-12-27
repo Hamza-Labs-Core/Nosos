@@ -27,6 +27,7 @@ pub mod rtf;
 pub mod store;
 pub mod table;
 mod theme;
+pub mod typography;
 mod vml;
 pub mod write;
 pub use equation::Equation;
@@ -101,6 +102,11 @@ pub struct BookmarkBoundary {
 
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    pub features: nosos_text::Features,
+    pub effects: Option<Arc<typography::Effects>>,
+    pub art: Option<typography::Warp>,
+    pub ruby: Option<Arc<typography::Ruby>>,
+    pub emphasis: Option<typography::Emphasis>,
     pub anchors: Option<Arc<Vec<BookmarkBoundary>>>,
     /// Read-only formula occupying a single object replacement character.
     pub equation: Option<Arc<Equation>>,
@@ -731,6 +737,7 @@ pub enum MarkerAlignment {
 #[derive(Clone, Debug)]
 pub struct Section {
     pub line_numbers: Option<LineNumbers>,
+    pub direction: table::Turn,
     pub first: bool,
     pub even: bool,
     pub headers: [Option<String>; 3],
@@ -834,6 +841,7 @@ impl Default for Section {
     fn default() -> Self {
         Self {
             line_numbers: None,
+            direction: table::Turn::Horizontal,
             first: false,
             even: false,
             headers: Default::default(),

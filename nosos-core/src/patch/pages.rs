@@ -505,6 +505,7 @@ fn same_layout(a: &Section, b: &Section) -> bool {
     a.first == b.first
         && a.rtl == b.rtl
         && a.same_columns(b)
+        && a.direction == b.direction
         && a.line_numbers == b.line_numbers
         && a.same_numbering(b)
         && same_size(a, b)
