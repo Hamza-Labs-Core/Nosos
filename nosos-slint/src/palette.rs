@@ -6,16 +6,16 @@ use slint::Model;
 
 pub(crate) fn word_tool(ui: &EditorWindow, tool: &str) -> Option<PaletteItem> {
     let id = match tool {
-        "save-block" => 199,
-        "insert-block" => 200,
-        "cover" => 201,
-        "sort" => 202,
-        "formula" => 203,
-        "to-table" => 204,
-        "to-text" => 205,
-        "frame" => 206,
-        "envelope" => 207,
-        "labels" => 208,
+        "save-block" => 201,
+        "insert-block" => 202,
+        "cover" => 203,
+        "sort" => 204,
+        "formula" => 205,
+        "to-table" => 206,
+        "to-text" => 207,
+        "frame" => 208,
+        "envelope" => 209,
+        "labels" => 210,
         _ => return None,
     };
     ui.get_commands().row_data(id - 1)
