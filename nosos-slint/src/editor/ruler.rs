@@ -89,6 +89,11 @@ impl EditorController {
         let range = self.cursor.range;
         if let Some((index, setup)) = page {
             draft.set_page_setup(index..=index, setup)?;
+        } else if self.multiple() {
+            // A disjoint selection may include cells and skip body paragraphs.
+            for piece in self.pieces().iter() {
+                draft.format_cell_paragraph(piece.at, &patch)?;
+            }
         } else if let Some(cell) = self.cursor.cell {
             draft.format_cell_paragraph((range.focus.block, Some(cell)), &patch)?;
         } else {

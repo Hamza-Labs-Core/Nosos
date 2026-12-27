@@ -216,6 +216,11 @@ impl EditorController {
     }
 
     pub(super) fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
+        if self.multiple() {
+            return self.apply_pieces(|edit, range| {
+                edit.apply_paragraph_format(range.anchor.block, range.focus.block, patch)
+            });
+        }
         if self.has_cells() {
             return self.in_chosen_cells(|cell, all| {
                 cell.apply_paragraph_format(0, all.focus.block, patch)
@@ -244,6 +249,25 @@ impl EditorController {
     /// Align the text to the left or right of the page, whichever way each of
     /// the paragraphs runs.
     pub(super) fn align_to_side(&mut self, right: bool) -> Result<()> {
+        if self.multiple() {
+            let mut aligns = Vec::new();
+            for piece in self.pieces().iter() {
+                let (b, c) = piece.at;
+                let f = &self.selected_paragraph(piece.at)?.format;
+                let rtl = f
+                    .bidi
+                    .or_else(|| {
+                        let row = self.layout.find_line_for_cursor(b, c, piece.bytes.start)?;
+                        Some(self.line(&self.body_line(row)?).line.rtl)
+                    })
+                    .unwrap_or(f.rtl);
+                aligns.push(if rtl == right { "start" } else { "end" });
+            }
+            return self.apply_pieces(|edit, range| {
+                let align = aligns.pop().ok_or("invalid selection")?;
+                edit.align_paragraphs(range.anchor.block, &[align.into()])
+            });
+        }
         let (start, end) = self.cursor.range.ordered();
         let align = |f: &Format, block| -> Arc<str> {
             let starts = self.runs_rtl(f, block) == right;

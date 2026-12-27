@@ -265,6 +265,21 @@ impl EditorController {
         Some((area.block, cells))
     }
 
+    pub(super) fn whole_table(&self) -> bool {
+        self.cursor.cells.is_some_and(|c| c.kind == Kind::Table)
+    }
+
+    pub(super) fn selection_origin(&self) -> (DocPos, Option<(usize, usize, usize)>) {
+        let b = self.cursor.range.anchor.block;
+        if let Some(chosen) = self.cursor.cells {
+            if let Some((r, c)) = self.edit.table(b).and_then(|rows| home(rows, chosen.from)) {
+                let (p, offset) = chosen.text.unwrap_or_default();
+                return (DocPos::new(b, offset), Some((r, c, p)));
+            }
+        }
+        (self.cursor.range.anchor, self.cursor.start_cell())
+    }
+
     pub(super) fn has_cells(&self) -> bool {
         self.cursor.cells.is_some()
     }
@@ -399,6 +414,26 @@ impl EditorController {
                 }
             }
         };
+        if to == chosen.to && chosen.text.is_some() && !matches!(cmd, "home" | "end") {
+            let forward = match cmd {
+                "up" => false,
+                "down" => true,
+                _ => matches!(cmd, "left" | "word-left" | "line-left") == mirrored,
+            };
+            let target = if forward {
+                block.checked_add(1)
+            } else {
+                block.checked_sub(1)
+            };
+            if let Some(b) = target {
+                if let Some(text) = self.edit.paragraph_text(b) {
+                    let end = if forward { 0 } else { text.len() };
+                    if let Some((page, line)) = self.layout.find_line_for_cursor(b, None, end) {
+                        return self.go(page, line, end, None, true);
+                    }
+                }
+            }
+        }
         self.go_choose(block, Chosen { to, ..chosen })
     }
 
@@ -774,7 +809,7 @@ impl EditorController {
         cells.next().is_some_and(|c| c.mirrored)
     }
 
-    fn choose_table(&mut self, block: usize) -> Result<()> {
+    pub(super) fn choose_table(&mut self, block: usize) -> Result<()> {
         let rows = self.edit.table(block).ok_or(NOT_IN_TABLE)?;
         let area = Area {
             block,
