@@ -120,7 +120,6 @@ fn saved(editor: &RefCell<EditorController>) {
 }
 /// A right-to-left table of one row.
 fn mirrored(cells: &[&str]) -> EditSession {
-    use std::io::{Cursor, Write};
     let grid = r#"<w:gridCol w:w="2000"/>"#.repeat(cells.len());
     let cells = cells.iter().map(|text| {
         format!(
@@ -128,6 +127,10 @@ fn mirrored(cells: &[&str]) -> EditSession {
         )
     });
     let cells: String = cells.collect();
+    mirrored_row(&grid, &cells)
+}
+fn mirrored_row(grid: &str, cells: &str) -> EditSession {
+    use std::io::{Cursor, Write};
     let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     zip.start_file(
         "word/document.xml",
@@ -1001,4 +1004,30 @@ fn keyboard_reaches_table_styles_and_named_cell_tools() {
     assert!(editor_table(&editor).1[0][0].mirrored);
     send(&ui, "undo", "");
     assert!(!editor_table(&editor).1[0][0].mirrored);
+}
+
+#[test]
+fn tab_enters_an_inner_table_and_announces_its_address() {
+    let cells = r#"<w:tc><w:p><w:r><w:t>قبل</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p><w:p/></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>بعد</w:t></w:r></w:p></w:tc>"#;
+    let (ui, editor) = show(mirrored_row(r#"<w:gridCol w:w="4000"/>"#, cells));
+    send(&ui, "block", &editor_table(&editor).0.to_string());
+    press(&ui, &[], Key::Tab);
+    assert!(ui
+        .get_table()
+        .place
+        .contains("inner table, row 1, column 1"));
+    press(&ui, &[], Key::Tab);
+    assert!(ui
+        .get_table()
+        .place
+        .contains("inner table, row 1, column 2"));
+    press(&ui, &[], "x");
+    assert!(said(&editor_table(&editor).1[0][0].paragraphs).contains("xB"));
+    press(&ui, &[], Key::Tab);
+    assert!(!ui.get_table().place.contains("inner table"));
+    press(&ui, &[Key::Shift], Key::Tab);
+    assert!(ui
+        .get_table()
+        .place
+        .contains("inner table, row 1, column 2"));
 }

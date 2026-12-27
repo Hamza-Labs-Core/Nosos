@@ -1220,6 +1220,14 @@ impl EditorController {
         }
         .into();
         if let Some((r, c, p)) = self.cursor.cell.filter(|_| kind.is_none()) {
+            if let Some((row, col)) = table[r][c].inner_place(p) {
+                state.place = if arabic {
+                    format!("{}، جدول داخلي، الصف {row}، العمود {col}", state.place)
+                } else {
+                    format!("{}, inner table, row {row}, column {col}", state.place)
+                }
+                .into();
+            }
             let count = table[r][c].paragraphs.len();
             if count > 1 {
                 state.place = if arabic {

@@ -279,8 +279,8 @@ export component TableFormatPanel inherits Rectangle {
         horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
     }
     for action[i] in root.actions: Rectangle {
-        private property <int> col: mod(i, 4);
-        x: 10px + (root.ar ? 3 - self.col : self.col) * 112px;
+        private property <int> swatch-col: mod(i, 4);
+        x: 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
         y: 40px + floor(i / 4) * 35px;
         width: 108px; height: 31px; border-radius: 4px;
         background: touch.has-hover || root.marked(i) ? Tokens.accent-soft : Tokens.base;

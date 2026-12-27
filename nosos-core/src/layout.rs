@@ -220,10 +220,72 @@ fn turn_line(
     }
 }
 
+/// Both levels use the same width, indent and direction rules.
+fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Cell, f32, f32)> {
+    let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
+    let first = &cells[0];
+    let tbl_left = left + first.table_indent;
+    let avail_w = (width - first.table_indent.max(0.)).max(1.);
+    let explicit_table = first
+        .table_width
+        .or_else(|| first.table_fraction.map(|x| x * avail_w));
+    let fixed_prelim = |c: &Cell| c.width;
+    let fixed_sum = cells.iter().filter_map(fixed_prelim).sum::<f32>();
+    let table = if let Some(tw) = explicit_table {
+        tw.clamp(1., avail_w)
+    } else if first.auto_width && fixed_sum > 0. && cells.iter().all(|c| c.width.is_some()) {
+        fixed_sum.clamp(1., avail_w)
+    } else {
+        avail_w
+    };
+    let fixed = move |c: &Cell| c.relative_width.map(|x| table * x).or(c.width);
+    let occupied = cells.iter().filter_map(fixed).sum::<f32>();
+    let auto = cells
+        .iter()
+        .filter(|c| fixed(c).is_none())
+        .map(|c| c.span)
+        .sum::<usize>()
+        .max(1);
+    let natural = move |c: &Cell| {
+        fixed(c)
+            .unwrap_or_else(|| {
+                if occupied < table {
+                    (table - occupied) * c.span as f32 / auto as f32
+                } else {
+                    table * c.span as f32 / columns as f32
+                }
+            })
+            .max(1.)
+    };
+    let total = cells.iter().map(natural).sum::<f32>();
+
+    let mut x = tbl_left;
+    cells.iter().map(move |cell| {
+        let w = table * natural(cell) / total;
+        let start = if cell.mirrored {
+            left + width - (x - left) - w
+        } else {
+            x
+        };
+        x += w;
+        (cell, start, w)
+    })
+}
+
+/// One horizontal slice of an inner cell. Tall rows break between slices.
+struct InnerLine<'c> {
+    cell: &'c Cell,
+    x: f32,
+    w: f32,
+    first: bool,
+    last: bool,
+    line: Option<CellRow<'c>>,
+}
 /// One line of a table cell, or the drawings of a paragraph without text.
 struct CellRow<'c> {
+    inner: Vec<InnerLine<'c>>,
     row: Option<OwnedRow>,
-    turned: bool,
+    turn: crate::table::Turn,
     paragraph: usize,
     graphics: &'c [Graphic],
     /// The height of the drawings that stand in the line.
@@ -232,7 +294,7 @@ struct CellRow<'c> {
 impl CellRow<'_> {
     fn height(&self) -> f32 {
         self.row.as_ref().map_or(0., |r| {
-            if self.turned {
+            if self.turn != crate::table::Turn::Horizontal {
                 r.line.width.max(r.h)
             } else {
                 r.h
@@ -241,6 +303,12 @@ impl CellRow<'_> {
     }
     fn glyphs(&self) -> usize {
         self.row.as_ref().map_or(0, |r| r.line.glyphs.len())
+            + self
+                .inner
+                .iter()
+                .filter_map(|c| c.line.as_ref())
+                .map(Self::glyphs)
+                .sum::<usize>()
     }
 }
 /// A cell of the table row being placed, and what is left of it.
@@ -2725,56 +2793,263 @@ impl<'a> Pager<'a> {
         width: f32,
         pending: &mut usize,
     ) -> Result<Vec<CellRow<'c>>> {
+        self.flow_cell(cell, &cell.paragraphs, 0, width, pending)
+    }
+    fn flow_cell<'c>(
+        &mut self,
+        cell: &'c Cell,
+        text: &'c [Paragraph],
+        mut offset: usize,
+        width: f32,
+        pending: &mut usize,
+    ) -> Result<Vec<CellRow<'c>>> {
         let mut content = vec![];
         let turned = cell.origin.turn != crate::table::Turn::Horizontal;
-        let width = if turned {
+        let text_width = if turned {
             cell.row_height
                 .map_or(180., |h| h.0 - 6.)
                 .clamp(12., (self.bottom - self.top).max(12.))
         } else {
             width
         };
-        for (paragraph, p) in cell.paragraphs.iter().enumerate() {
-            let mut rows = self.flow(p, width.max(1.), [0.; 2], usize::MAX)?;
-            self.place(&mut rows, p, around(paragraph, |i| cell.paragraphs.get(i)));
-            *pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
-            if *pending > PENDING_BUDGET {
-                return Err("table content limit");
-            }
-            let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
-            let inline: f32 = graphics
-                .iter()
-                .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
-                .map(|g| g.height.max(1.))
-                .sum();
-            if rows.is_empty() && !graphics.is_empty() {
-                content.push(CellRow {
-                    turned,
-                    row: None,
-                    paragraph,
-                    graphics,
-                    inline,
-                });
+        for (mut ps, grid) in cell.content(text) {
+            if let Some(rows) = grid {
+                for cells in rows.iter().filter(|r| !r.is_empty()) {
+                    let mut columns = vec![];
+                    for (child, x, w) in row_boxes(cells, 0., width.max(1.)) {
+                        let pad = child.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                        let here = child.take_text(&mut ps);
+                        let lines =
+                            self.flow_cell(child, here, offset, w - pad[1] - pad[3], pending)?;
+                        offset += here.len();
+                        columns.push((child, x, w, pad, lines.into_iter()));
+                    }
+                    let count = columns.iter().map(|c| c.4.len()).max().unwrap_or(0).max(1);
+                    *pending += count * columns.len() * 10;
+                    if *pending > PENDING_BUDGET {
+                        return Err("table content limit");
+                    }
+                    let mut remaining = cells[0].row_height.map_or(0., |h| h.0);
+                    for i in 0..count {
+                        let first = i == 0;
+                        let last = i + 1 == count;
+                        let mut height = 1f32;
+                        let mut inner = Vec::with_capacity(columns.len());
+                        for (cell, x, w, pad, lines) in &mut columns {
+                            let line = lines.next();
+                            let h = line.as_ref().map_or(0., CellRow::height);
+                            height = height.max(
+                                h + if first { pad[0] } else { 0. }
+                                    + if last { pad[2] } else { 0. },
+                            );
+                            inner.push(InnerLine {
+                                cell,
+                                x: *x,
+                                w: *w,
+                                first,
+                                last,
+                                line,
+                            });
+                        }
+                        if last {
+                            height = height.max(remaining);
+                        }
+                        remaining -= height;
+                        content.push(CellRow {
+                            turn: cell.origin.turn,
+                            inner,
+                            row: None,
+                            paragraph: 0,
+                            graphics: &[],
+                            inline: height,
+                        });
+                    }
+                }
                 continue;
             }
-            // The drawings come with the last line.
-            let last = rows.len().saturating_sub(1);
-            for (i, row) in rows.into_iter().enumerate() {
-                let (graphics, inline) = if i == last {
-                    (graphics, inline)
-                } else {
-                    (&[][..], 0.)
-                };
-                content.push(CellRow {
-                    turned,
-                    row: Some(row),
-                    paragraph,
-                    graphics,
-                    inline,
-                });
+            for (i, p) in ps.iter().enumerate() {
+                let paragraph = offset + i;
+                let mut rows = self.flow(p, text_width.max(1.), [0.; 2], usize::MAX)?;
+                self.place(&mut rows, p, around(i, |i| ps.get(i)));
+                *pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
+                if *pending > PENDING_BUDGET {
+                    return Err("table content limit");
+                }
+                let graphics = p.format.graphics.as_deref().unwrap_or(&[]);
+                let inline: f32 = graphics
+                    .iter()
+                    .filter(|g| matches!(g.placement, GraphicPlacement::Inline))
+                    .map(|g| g.height.max(1.))
+                    .sum();
+                if rows.is_empty() && !graphics.is_empty() {
+                    content.push(CellRow {
+                        turn: cell.origin.turn,
+                        inner: vec![],
+                        row: None,
+                        paragraph,
+                        graphics,
+                        inline,
+                    });
+                    continue;
+                }
+                // The drawings come with the last line.
+                let last = rows.len().saturating_sub(1);
+                for (i, row) in rows.into_iter().enumerate() {
+                    let (graphics, inline) = if i == last {
+                        (graphics, inline)
+                    } else {
+                        (&[][..], 0.)
+                    };
+                    content.push(CellRow {
+                        turn: cell.origin.turn,
+                        inner: vec![],
+                        row: Some(row),
+                        paragraph,
+                        graphics,
+                        inline,
+                    });
+                }
             }
+            offset += ps.len();
         }
         Ok(content)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cell_line(
+        &mut self,
+        entry: CellRow<'_>,
+        root: &Cell,
+        address: (usize, usize),
+        area: Rect,
+        top: f32,
+        [inset, right]: [f32; 2],
+        fill: Option<Color>,
+    ) -> Result<()> {
+        let Rect {
+            x,
+            w,
+            y: top_edge,
+            h,
+        } = area;
+        let below = top_edge + h;
+        let mut gy = top;
+        let height = entry.height();
+        for part in entry.inner {
+            let c = part.cell;
+            let x = x + inset + part.x;
+            let w = part.w;
+            let rect = Rect {
+                x,
+                y: top,
+                w,
+                h: height,
+            };
+            let items = &mut self.page().items;
+            if let Some(color) = c.fill {
+                items.push(Item::Rect(rect, color));
+            }
+            for (side, at) in [(1, x + w), (3, x)] {
+                if let Some(b) = &c.sides[side] {
+                    rule(items, [at; 2], [top, top + height], b);
+                }
+            }
+            for (side, at, show) in [
+                (0, top, part.first && !c.continuation),
+                (2, top + height, part.last && !c.continues),
+            ] {
+                if let Some(b) = c.sides[side].as_ref().filter(|_| show) {
+                    rule(items, [x, x + w], [at; 2], b);
+                }
+            }
+            if let Some(line) = part.line {
+                let pad = c.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                let inset_top = if part.first { pad[0] } else { 0. };
+                let shift = if part.first && part.last {
+                    let spare = (height - line.height() - pad[0] - pad[2]).max(0.);
+                    c.origin.vertical.offset(spare)
+                } else {
+                    0.
+                };
+                self.draw_cell_line(
+                    line,
+                    root,
+                    address,
+                    rect,
+                    top + inset_top + shift,
+                    [pad[3], pad[1]],
+                    c.fill.or(fill),
+                )?;
+            }
+        }
+        if let Some(mut r) = entry.row {
+            let start = self.page().items.len();
+            let turn = entry.turn;
+            let turned = turn != crate::table::Turn::Horizontal;
+            let advance = r.line.width;
+            let para = &root.paragraphs[entry.paragraph];
+            if turned {
+                let room = (w - right - inset - r.h).max(0.);
+                r.dx = match para.format.align.as_ref() {
+                    "center" => room / 2.,
+                    "physical-right" | "right" => room,
+                    _ => 0.,
+                };
+            }
+            let corner = [x + inset + r.dx, top];
+            let line_height = r.h;
+            gy += if turned { advance.max(r.h) } else { r.h };
+            self.cell = Some(([x, x + w], fill));
+            let drawn = self.draw(r, para, x + inset, top);
+            self.cell = None;
+            drawn?;
+            if turned {
+                turn_line(
+                    &mut self.page().items[start..],
+                    turn,
+                    corner,
+                    advance,
+                    line_height,
+                );
+            }
+            let around = Rect {
+                x,
+                y: top_edge,
+                w,
+                h: below - top_edge,
+            };
+            self.record(Some((address.0, address.1, entry.paragraph, around)));
+        }
+
+        for g in entry.graphics {
+            match g.placement {
+                GraphicPlacement::Inline => {
+                    self.draw_graphic(g, x + inset, gy, false)?;
+                    gy += g.height.max(1.);
+                }
+                GraphicPlacement::Anchored {
+                    x: ax,
+                    y: ay,
+                    ref_x,
+                    ref_y,
+                    behind,
+                    ..
+                } => {
+                    let gx = match ref_x {
+                        AnchorRef::Page => ax,
+                        AnchorRef::Margin => self.left + ax,
+                        AnchorRef::Paragraph => x + inset + ax,
+                    };
+                    let anchor_y = match ref_y {
+                        AnchorRef::Page => ay,
+                        AnchorRef::Margin => self.section.margins[0] + ay,
+                        AnchorRef::Paragraph => top + ay,
+                    };
+                    self.draw_graphic(g, gx, anchor_y, behind)?;
+                }
+            }
+        }
+
+        Ok(())
     }
     fn table(&mut self, rows: &[Vec<Cell>]) -> Result<()> {
         self.in_clean_block_start = true;
@@ -2782,43 +3057,7 @@ impl<'a> Pager<'a> {
         self.skip_next_before = false;
         self.below_bands();
         for (ri, cells) in rows.iter().enumerate() {
-            let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
             let Some(first) = cells.first() else { continue };
-            let tbl_left = self.left + first.table_indent;
-            let avail_w = (self.width - first.table_indent.max(0.)).max(1.);
-            let explicit_table = first
-                .table_width
-                .or_else(|| first.table_fraction.map(|x| x * avail_w));
-            let fixed_prelim = |c: &Cell| c.width;
-            let fixed_sum = cells.iter().filter_map(fixed_prelim).sum::<f32>();
-            let table = if let Some(tw) = explicit_table {
-                tw.clamp(1., avail_w)
-            } else if first.auto_width && fixed_sum > 0. && cells.iter().all(|c| c.width.is_some())
-            {
-                fixed_sum.clamp(1., avail_w)
-            } else {
-                avail_w
-            };
-            let fixed = |c: &Cell| c.relative_width.map(|x| table * x).or(c.width);
-            let occupied = cells.iter().filter_map(fixed).sum::<f32>();
-            let auto = cells
-                .iter()
-                .filter(|c| fixed(c).is_none())
-                .map(|c| c.span)
-                .sum::<usize>()
-                .max(1);
-            let natural = |c: &Cell| {
-                fixed(c)
-                    .unwrap_or_else(|| {
-                        if occupied < table {
-                            (table - occupied) * c.span as f32 / auto as f32
-                        } else {
-                            table * c.span as f32 / columns as f32
-                        }
-                    })
-                    .max(1.)
-            };
-            let total = cells.iter().map(natural).sum::<f32>();
             self.budget += cells.len() * 4;
             if self.over_budget() {
                 return Err("table limit");
@@ -2834,17 +3073,11 @@ impl<'a> Pager<'a> {
                 });
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
-            let mut x = tbl_left;
-            for (column, cell) in cells.iter().enumerate() {
-                let w = table * natural(cell) / total;
+            for (column, (cell, x, w)) in row_boxes(cells, self.left, self.width).enumerate() {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
                 parts.push(Part {
-                    x: if cell.mirrored {
-                        self.left + self.width - (x - self.left) - w
-                    } else {
-                        x
-                    },
+                    x,
                     w,
                     cell,
                     pad,
@@ -2852,7 +3085,6 @@ impl<'a> Pager<'a> {
                     column,
                     consumed: 0,
                 });
-                x += w;
             }
             // In Word a line between two rows takes its own room: that of the
             // row below it, and at the end of the table that of the last row.
@@ -3064,87 +3296,30 @@ impl<'a> Pager<'a> {
                     } else {
                         0.
                     };
-                    let shift = match c.origin.vertical {
-                        crate::table::Vertical::Top => 0.,
-                        crate::table::Vertical::Center => spare * 0.5,
-                        crate::table::Vertical::Bottom => spare,
-                    };
+                    let shift = c.origin.vertical.offset(spare);
                     let mut top_edge = y;
                     for (n, (top, entry)) in here.into_iter().enumerate() {
                         let top = top + shift;
-                        let mut gy = top;
                         let below = if n + 1 == count {
                             y + h
                         } else {
                             top + entry.height()
                         };
-                        if let Some(mut r) = entry.row {
-                            let start = self.page().items.len();
-                            let turn = c.origin.turn;
-                            let turned = turn != crate::table::Turn::Horizontal;
-                            let advance = r.line.width;
-                            if turned {
-                                let room = (w - pad[1] - pad[3] - r.h).max(0.);
-                                r.dx = match c.paragraphs[entry.paragraph].format.align.as_ref() {
-                                    "center" => room / 2.,
-                                    "physical-right" | "right" => room,
-                                    _ => 0.,
-                                };
-                            }
-                            let corner = [x + pad[3] + r.dx, top];
-                            let line_height = r.h;
-                            gy += if turned { advance.max(r.h) } else { r.h };
-                            self.cell = Some(([x, x + w], c.fill));
-                            let drawn =
-                                self.draw(r, &c.paragraphs[entry.paragraph], x + pad[3], top);
-                            self.cell = None;
-                            drawn?;
-                            if turned {
-                                turn_line(
-                                    &mut self.page().items[start..],
-                                    turn,
-                                    corner,
-                                    advance,
-                                    line_height,
-                                );
-                            }
-                            let around = Rect {
+                        self.draw_cell_line(
+                            entry,
+                            c,
+                            (ri, part.column),
+                            Rect {
                                 x,
                                 y: top_edge,
                                 w,
                                 h: below - top_edge,
-                            };
-                            self.record(Some((ri, part.column, entry.paragraph, around)));
-                        }
+                            },
+                            top,
+                            [pad[3], pad[1]],
+                            c.fill,
+                        )?;
                         top_edge = below;
-                        for g in entry.graphics {
-                            match g.placement {
-                                GraphicPlacement::Inline => {
-                                    self.draw_graphic(g, x + pad[3], gy, false)?;
-                                    gy += g.height.max(1.);
-                                }
-                                GraphicPlacement::Anchored {
-                                    x: ax,
-                                    y: ay,
-                                    ref_x,
-                                    ref_y,
-                                    behind,
-                                    ..
-                                } => {
-                                    let gx = match ref_x {
-                                        AnchorRef::Page => ax,
-                                        AnchorRef::Margin => self.left + ax,
-                                        AnchorRef::Paragraph => x + pad[3] + ax,
-                                    };
-                                    let anchor_y = match ref_y {
-                                        AnchorRef::Page => ay,
-                                        AnchorRef::Margin => self.section.margins[0] + ay,
-                                        AnchorRef::Paragraph => top + ay,
-                                    };
-                                    self.draw_graphic(g, gx, anchor_y, behind)?;
-                                }
-                            }
-                        }
                     }
                 }
                 first_part = false;

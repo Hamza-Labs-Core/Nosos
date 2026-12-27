@@ -57,7 +57,7 @@ impl EditSession {
                         Rotate(turn) if inside => c.origin.turn = turn,
                         Align(vertical, align) if inside => {
                             c.origin.vertical = vertical;
-                            for p in &mut c.paragraphs {
+                            for p in c.paragraphs.iter_mut().filter(|p| p.format.inner == 0) {
                                 p.format.align = align.into();
                             }
                         }
