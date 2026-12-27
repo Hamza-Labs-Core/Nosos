@@ -8,6 +8,9 @@
 //! and the section properties that differ from what the file says.
 use super::*;
 mod decoration;
+mod discussion;
+pub use discussion::Comment;
+
 use crate::numbering::W_NS;
 pub(crate) use decoration::decorate;
 
@@ -496,16 +499,20 @@ fn refs(s: &Section) -> [&Option<String>; 6] {
     let [d, e, f] = &s.footers;
     [a, b, c, d, e, f]
 }
-/// Whether the pages of two sections look alike.
-pub(super) fn same(a: &Section, b: &Section) -> bool {
+/// Section properties that are written directly to sectPr. Header and footer
+/// relationships are resolved separately, and even pages are a document setting.
+fn same_layout(a: &Section, b: &Section) -> bool {
     a.first == b.first
-        && a.even == b.even
         && a.rtl == b.rtl
         && a.same_columns(b)
-        && a.continuous == b.continuous
-        && refs(a) == refs(b)
+        && a.line_numbers == b.line_numbers
+        && a.same_numbering(b)
         && same_size(a, b)
         && same_margins(a, b)
+}
+/// Whether the pages of two sections look alike.
+pub(super) fn same(a: &Section, b: &Section) -> bool {
+    same_layout(a, b) && a.even == b.even && refs(a) == refs(b)
 }
 
 /// The properties of a section, from those the file has (`source`, which say
@@ -569,20 +576,27 @@ fn section_xml(
             )
         }
     }
+    if have.line_numbers != want.line_numbers || source.is_none() {
+        put("lnNumType", want.line_numbers.map(|n| n.xml(p)));
+    }
     if !have.same_columns(want) || source.is_none() {
         put("cols", want.columns_xml(p));
     }
-    if have.continuous != want.continuous {
+    if source.is_none()
+        || have.page_start != want.page_start
+        || have.page_format != want.page_format
+    {
+        put("pgNumType", want.numbering_xml(p));
+    }
+    if source.is_none() || have.vertical != want.vertical {
+        put("vAlign", want.alignment_xml(p));
+    }
+    if have.break_type() != want.break_type()
+        || (source.is_none() && want.break_type() != "nextPage")
+    {
         put(
             "type",
-            Some(format!(
-                "<{p}:type {p}:val=\"{}\"/>",
-                if want.continuous {
-                    "continuous"
-                } else {
-                    "nextPage"
-                }
-            )),
+            Some(format!("<{p}:type {p}:val=\"{}\"/>", want.break_type())),
         )
     }
     if source.is_none() || !same_size(have, want) {
@@ -670,6 +684,156 @@ fn slot_type(kind: &str) -> usize {
         "even" => 2,
         _ => 0,
     }
+}
+
+/// Change only the requested settings. Unknown compatibility switches and
+/// vendor settings with the same element name must survive an edit.
+fn line_settings(data: &[u8], read: &Document, doc: &Document) -> Result<String> {
+    use nosos_text::CharacterSpacing;
+    let raw = with_prefix(data)?;
+    let tree = xml(raw.as_bytes())?;
+    let root = tree.root_element();
+    let ns = root.tag_name().namespace().ok_or(UNSAFE)?;
+    let mut order = BEFORE_EVEN.to_vec();
+    order.extend([
+        "evenAndOddHeaders",
+        "bookFoldRevPrinting",
+        "bookFoldPrinting",
+        "bookFoldPrintingSheets",
+        "drawingGridHorizontalSpacing",
+        "drawingGridVerticalSpacing",
+        "displayHorizontalDrawingGridEvery",
+        "displayVerticalDrawingGridEvery",
+        "doNotUseMarginsForDrawingGridOrigin",
+        "drawingGridHorizontalOrigin",
+        "drawingGridVerticalOrigin",
+        "doNotShadeFormData",
+        "noPunctuationKerning",
+        "characterSpacingControl",
+        "printTwoOnOne",
+        "strictFirstAndLastChars",
+        "noLineBreaksAfter",
+        "noLineBreaksBefore",
+        "savePreviewPicture",
+        "doNotValidateAgainstSchema",
+        "saveInvalidXml",
+        "ignoreMixedContent",
+        "alwaysShowPlaceholderText",
+        "doNotDemarcateInvalidXml",
+        "saveXmlDataOnly",
+        "useXSLTWhenSaving",
+        "saveThroughXslt",
+        "showXMLTags",
+        "alwaysMergeEmptyNamespace",
+        "updateFields",
+        "hdrShapeDefaults",
+        "footnotePr",
+        "endnotePr",
+        "compat",
+    ]);
+    let (old, new) = (read.hyphenation, doc.hyphenation);
+    let mut ops = vec![];
+    if old.automatic != new.automatic {
+        ops.push(new.automatic.map_or(Op::Remove("autoHyphenation"), |v| {
+            Op::toggle("autoHyphenation", v)
+        }));
+    }
+    for (tag, from, to) in [
+        (
+            "consecutiveHyphenLimit",
+            old.limit.map(u32::from),
+            new.limit.map(u32::from),
+        ),
+        ("hyphenationZone", old.zone, new.zone),
+    ] {
+        if from != to {
+            ops.push(to.map_or(Op::Remove(tag), |v| Op::val(tag, &v.to_string())));
+        }
+    }
+    let (a, b) = (read.compat, doc.compat);
+    if a.character_spacing != b.character_spacing {
+        let tag = "characterSpacingControl";
+        ops.push(b.character_spacing.map_or(Op::Remove(tag), |v| {
+            Op::val(
+                tag,
+                match v {
+                    CharacterSpacing::Natural => "doNotCompress",
+                    CharacterSpacing::Punctuation => "compressPunctuation",
+                    CharacterSpacing::PunctuationAndKana => "compressPunctuationAndJapaneseKana",
+                },
+            )
+        }));
+    }
+    let compat = find(root, "compat");
+    let mut flags = vec![];
+    for (tag, from, to) in [
+        (
+            "ulTrailSpace",
+            a.underline_trailing_spaces,
+            b.underline_trailing_spaces,
+        ),
+        (
+            "doNotExpandShiftReturn",
+            a.do_not_expand_shift_return,
+            b.do_not_expand_shift_return,
+        ),
+        (
+            "balanceSingleByteDoubleByteWidth",
+            a.balance_widths,
+            b.balance_widths,
+        ),
+        (
+            "shapeLayoutLikeWW8",
+            a.shape_layout_like_ww8,
+            b.shape_layout_like_ww8,
+        ),
+    ] {
+        if from != to {
+            flags.push(Op::toggle(tag, to));
+        }
+    }
+    if !flags.is_empty() || a.mode != b.mode {
+        let mut fragment = property_list(
+            &raw,
+            ns,
+            compat,
+            "compat",
+            &[
+                "ulTrailSpace",
+                "doNotExpandShiftReturn",
+                "balanceSingleByteDoubleByteWidth",
+                "shapeLayoutLikeWW8",
+                "compatSetting",
+            ],
+            flags,
+        );
+        if a.mode != b.mode {
+            let mode=b.mode.map_or_else(String::new,|n| format!(r#"<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{n}"/>"#));
+            let existing = compat.and_then(|c| {
+                c.children().find(|n| {
+                    name(*n) == "compatSetting" && attribute(*n, "name") == "compatibilityMode"
+                })
+            });
+            if let Some(n) = existing {
+                fragment = fragment.replacen(&raw[n.range()], &mode, 1);
+            } else if fragment.is_empty() {
+                fragment = format!("<w:compat>{mode}</w:compat>");
+            } else {
+                let end = end_tag(&fragment);
+                if let Some(pos) = fragment.rfind(&end) {
+                    fragment.insert_str(pos, &mode);
+                } else {
+                    fragment = start_tag(&fragment) + &mode + &end;
+                }
+            }
+        }
+        ops.push(Op::Put("compat", fragment));
+    }
+    let mut body = property_list(&raw, ns, Some(root), "settings", &order, ops);
+    if body.is_empty() {
+        body = format!(r#"<w:settings xmlns:w="{ns}"/>"#);
+    }
+    Ok(splice(&raw, vec![(root.range(), body)]))
 }
 
 /// The settings with the one for different even pages turned on or off.
@@ -1058,14 +1222,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         for (slot, part) in refs(want).into_iter().enumerate() {
             carried[slot].clone_from(part)
         }
-        // Even pages are a setting of the whole document.
-        let alike = set.is_empty()
-            && old.first == want.first
-            && old.rtl == want.rtl
-            && old.same_columns(want)
-            && old.continuous == want.continuous
-            && same_size(old, want)
-            && same_margins(old, want);
+        let alike = set.is_empty() && same_layout(old, want);
         let source = node.map(|n| (n, &raw[n.range()]));
         if !fresh {
             // Apps differ about a last section that has no properties, so in
@@ -1141,30 +1298,30 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         }
         changed.insert(path.clone(), main.into_bytes());
     }
-    if doc.section.even != read.section.even {
-        let part = "word/settings.xml";
-        match parts.get(part) {
-            Some(data) => {
-                changed.insert(
-                    part.into(),
-                    even_pages(data, doc.section.even)?.into_bytes(),
-                );
-            }
-            None => {
-                let text = format!(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-                     <w:settings xmlns:w=\"{namespace}\"><w:evenAndOddHeaders/></w:settings>"
-                );
-                changed.insert(part.into(), text.into_bytes());
-                let _ = write!(
+    let lines = doc.hyphenation != read.hyphenation || doc.compat != read.compat;
+    if doc.section.even != read.section.even || lines {
+        let existing = settings_part(&parts);
+        let part = existing.map_or("word/settings.xml", |(path, _)| path.as_str());
+        let blank = format!(r#"<w:settings xmlns:w="{namespace}"/>"#);
+        let mut data = existing
+            .map_or(blank.as_bytes(), |(_, d)| d.as_ref())
+            .to_vec();
+        if doc.section.even != read.section.even {
+            data = even_pages(&data, doc.section.even)?.into_bytes();
+        }
+        if lines {
+            data = line_settings(&data, &read, doc)?.into_bytes();
+        }
+        changed.insert(part.into(), data);
+        if existing.is_none() {
+            let _ = write!(
                     new_rels,
                     "<{{}}Relationship Id=\"rIdNososSettings\" Type=\"{kinds}/settings\" Target=\"/{part}\"/>"
                 );
-                let _ = write!(
+            let _ = write!(
                     new_types,
                     "<{{}}Override PartName=\"/{part}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>"
                 );
-            }
         }
     }
     if !new_rels.is_empty() {
@@ -1201,6 +1358,8 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         .map(|(_, s)| s)
         .chain([&reopened.section]);
     if outline(&reopened, false, &known) != text
+        || reopened.hyphenation != doc.hyphenation
+        || reopened.compat != doc.compat
         || reopened.sections.len() != doc.sections.len()
         || sections_now.zip(sections()).any(|(a, b)| !same(a, b))
         || shown(&reopened) != shown(doc)
@@ -1289,6 +1448,14 @@ pub fn set_restriction(package: &[u8], mode: &str) -> Result<Vec<u8>> {
 /// Add a document comment at the first body paragraph. Leave existing
 /// comments, references and their identifiers intact.
 pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Result<Vec<u8>> {
+    anchored(package, message, author, None)
+}
+fn anchored(
+    package: &[u8],
+    message: &str,
+    author: &str,
+    range: Option<crate::edit::DocRange>,
+) -> Result<Vec<u8>> {
     if message.trim().is_empty() || message.len() > 65536 {
         return Err("invalid document comment");
     }
@@ -1358,8 +1525,9 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     escape_xml_attr(author, &mut who);
     let mut words = String::new();
     escape_xml_text(message, &mut words);
+    let date = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let note = format!(
-        r#"<w:comment xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
+        r#"<w:comment w:date="{date}" xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
     );
     changed.insert(
         part.into(),
@@ -1373,10 +1541,17 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     } else {
         format!("{}{}{}", start_tag(own), reference, end_tag(own))
     };
-    changed.insert(
-        path,
-        splice(raw, vec![(para.range(), updated)]).into_bytes(),
-    );
+    if let Some(range) = range {
+        changed.insert(
+            path,
+            super::revisions::anchor(raw, root, range, id, &reference)?.into_bytes(),
+        );
+    } else {
+        changed.insert(
+            path,
+            splice(raw, vec![(para.range(), updated)]).into_bytes(),
+        );
+    }
     let unsigned = has_signature(package);
     if unsigned {
         unsign(&parts, &mut changed)?
@@ -1386,4 +1561,203 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
         return Err(UNSAFE);
     }
     Ok(result)
+}
+
+pub(super) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
+    let parts = unpack(package)?;
+    let path = main_path(&parts)?;
+    let tree = xml(parts.get(&path).ok_or("missing document")?)?;
+    let ns = tree.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let mut changed = BTreeMap::new();
+    let wanted = if !enabled {
+        String::new()
+    } else {
+        format!(r#"<w:trackRevisions xmlns:w="{ns}"/>"#)
+    };
+    if let Some((part, data)) = settings_part(&parts) {
+        let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+        let tree = xml(data)?;
+        let root = tree.root_element();
+        let mut nodes = root.children().filter(|n| name(*n) == "trackRevisions");
+        let text = if let Some(n) = nodes.next() {
+            if nodes.next().is_some() || n.attributes().any(|a| !matches!(a.name(), "val")) {
+                return Err("protected settings require Word");
+            }
+            splice(raw, vec![(n.range(), wanted)])
+        } else if let Some(n) = root.children().find(|n| {
+            n.is_element()
+                && !BEFORE_EVEN
+                    .iter()
+                    .take_while(|tag| **tag != "trackRevisions")
+                    .any(|tag| *tag == name(*n))
+        }) {
+            let at = n.range().start;
+            splice(raw, vec![(at..at, wanted)])
+        } else {
+            append(data, &wanted)?
+        };
+        changed.insert(part.clone(), text.into_bytes());
+    } else {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let data = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(data)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososSettings" || attribute(n, "Type").ends_with("/settings")
+        }) {
+            return Err(UNSAFE);
+        }
+        changed.insert(rel,append(data,&format!(r#"<{{}}Relationship Id="rIdNososSettings" Type="{kinds}/settings" Target="/word/settings.xml"/>"#))?.into_bytes());
+        changed.insert(TYPES.into(),append(parts.get(TYPES).ok_or("missing document")?,r#"<{}Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#)?.into_bytes());
+        changed.insert(
+            "word/settings.xml".into(),
+            format!(r#"<w:settings xmlns:w="{ns}">{wanted}</w:settings>"#).into_bytes(),
+        );
+    }
+    let unsigned = has_signature(package);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let output = repack(package, changed, unsigned)?;
+    Ok(output)
+}
+
+/// Only replace the single-paragraph notes authored here. Leave other notes,
+/// separator definitions, relationships and embedded objects in their parts.
+pub(crate) fn footnotes(package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
+    if !doc.footnotes.iter().any(|p| p.format.numbered_note) {
+        return Ok(package);
+    }
+    let parts = unpack(&package)?;
+    let path = main_path(&parts)?;
+    let main = xml(parts.get(&path).ok_or(UNSAFE)?)?;
+    let ns = main.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let part = "word/footnotes.xml";
+    let mut changed = BTreeMap::new();
+    let rtl = doc
+        .footnotes
+        .iter()
+        .find(|p| p.format.numbered_note)
+        .is_some_and(|p| p.format.bidi == Some(true));
+    let side = if rtl {
+        r#"<w:bidi/><w:jc w:val="right"/>"#
+    } else {
+        ""
+    };
+    let empty = format!(
+        r#"<w:footnotes xmlns:w="{ns}"><w:footnote w:type="separator" w:id="-1"><w:p><w:pPr>{side}</w:pPr><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:pPr>{side}</w:pPr><w:r><w:continuationSeparator/></w:r></w:p></w:footnote></w:footnotes>"#
+    );
+    let raw = parts.get(part).map_or(Ok(empty.as_str()), |data| {
+        std::str::from_utf8(data).map_err(|_| "XML encoding")
+    })?;
+    let tree = xml(raw.as_bytes())?;
+    let mut edits = vec![];
+    let mut additions = String::new();
+    let mut existing = HashMap::new();
+    for n in tree
+        .root_element()
+        .children()
+        .filter(|n| name(*n) == "footnote")
+    {
+        existing.insert(attribute(n, "id"), n);
+    }
+    for note in doc.footnotes.iter().filter(|p| p.format.numbered_note) {
+        let id = note.format.note.as_deref().ok_or(UNSAFE)?;
+        let number = id.parse::<i32>().map_err(|_| UNSAFE)?;
+        let mut value = String::new();
+        if note.runs.first().is_some_and(|r| !r.text.is_empty()) {
+            let bidi = if note.format.bidi == Some(true) {
+                r#"<w:bidi/><w:jc w:val="right"/>"#
+            } else {
+                ""
+            };
+            let mut body = String::new();
+            for r in note.runs.iter().skip(1) {
+                escape_xml_text(&r.text, &mut body);
+            }
+            value = format!(
+                r#"<w:footnote xmlns:w="{ns}" w:id="{number}"><w:p><w:pPr><w:pStyle w:val="NososFootnote"/>{bidi}</w:pPr><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:tab/></w:r><w:r><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr><w:t xml:space="preserve">{body}</w:t></w:r></w:p></w:footnote>"#
+            );
+        }
+        if let Some(old) = existing.get(id) {
+            if !old
+                .descendants()
+                .any(|n| name(n) == "pStyle" && attribute(n, "val") == "NososFootnote")
+            {
+                return Err(UNSAFE);
+            }
+            // Preserve Word's run formatting and other markup on an unrelated edit.
+            let previous: String = old
+                .descendants()
+                .filter(|n| name(*n) == "t")
+                .filter_map(|n| n.text())
+                .collect();
+            if !value.is_empty()
+                && note
+                    .runs
+                    .iter()
+                    .skip(1)
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    == previous
+            {
+                continue;
+            }
+            if old.children().filter(|n| name(*n) == "p").count() != 1
+                || old.descendants().any(|n| {
+                    matches!(
+                        name(n),
+                        "drawing"
+                            | "pict"
+                            | "fldChar"
+                            | "fldSimple"
+                            | "bookmarkStart"
+                            | "hyperlink"
+                            | "ins"
+                            | "del"
+                    )
+                })
+            {
+                return Err(UNSAFE);
+            }
+            edits.push((old.range(), value));
+        } else {
+            additions.push_str(&value);
+        }
+    }
+    if edits.is_empty() && additions.is_empty() {
+        return Ok(package);
+    }
+    let updated = splice(raw, edits);
+    let updated = append(updated.as_bytes(), &additions.replace("{}", "&#123;&#125;"))?;
+    changed.insert(part.into(), updated.into_bytes());
+    if !parts.contains_key(part) {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let rels = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(rels)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososNotes" || attribute(n, "Type").ends_with("/footnotes")
+        }) {
+            return Err(UNSAFE);
+        }
+        let relationship = format!(
+            r#"<{{}}Relationship Id="rIdNososNotes" Type="{kinds}/footnotes" Target="/word/footnotes.xml"/>"#
+        );
+        changed.insert(rel, append(rels, &relationship)?.into_bytes());
+        let content = r#"<{}Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>"#;
+        changed.insert(
+            TYPES.into(),
+            append(parts.get(TYPES).ok_or(UNSAFE)?, content)?.into_bytes(),
+        );
+    }
+    repack(&package, changed, false)
 }

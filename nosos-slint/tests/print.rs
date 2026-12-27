@@ -851,3 +851,72 @@ fn local_links_have_pdf_destinations() {
     assert!(!text.contains("NOSOS.INVALID"));
     let _ = preview(&output);
 }
+
+#[test]
+fn chart_and_pen_export_without_a_raster_image() {
+    use nosos_core::{
+        artwork::{Artwork, Chart, Ink},
+        edit::{DocPos, EditSession},
+    };
+    let mut s = EditSession::new_blank(true);
+    let chart = Chart::read("column", "أ;ب\nشرق;7;4", true).unwrap();
+    s.insert_picture(DocPos::new(0, 0), Artwork::Chart(chart).picture(220., 140.))
+        .unwrap();
+    let ink = Ink {
+        points: vec![[1., 1.], [12., 6.], [45., 1.]],
+        color: [140, 50, 10],
+        width: 2.,
+        highlighter: false,
+    };
+    s.insert_picture(DocPos::new(0, 3), Artwork::Ink(vec![ink]).picture(50., 12.))
+        .unwrap();
+    let pdf = to_pdf(s.document().clone(), "رسم").unwrap();
+    assert!(!pdf.partial);
+    assert!(!String::from_utf8_lossy(&pdf.pdf).contains("/Subtype /Image"));
+    let page = preview(&pdf).page(0, 1., &Cancel::default()).unwrap();
+    let (pixels, remainder) = page.rgba.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert!(pixels.iter().any(|v| v[2] > 170 && v[0] < 80));
+}
+
+#[test]
+fn exported_line_numbers_ink_the_section_margin_without_changing_body_text() {
+    for rtl in [false, true] {
+        let mut doc = Document::default();
+        doc.section.rtl = Some(rtl);
+        doc.section.line_numbers = Some(Default::default());
+        doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            runs: vec![Run {
+                text: "Word".into(),
+                format: Format {
+                    text_scale: Some(150),
+                    ..Default::default()
+                },
+                picture: None,
+            }],
+            ..Default::default()
+        })));
+        let print = |d| {
+            preview(&to_pdf(d, "Numbered").unwrap())
+                .page(0, 2., &Cancel::default())
+                .unwrap()
+        };
+        let on = print(doc.clone());
+        doc.section.line_numbers = None;
+        let off = print(doc);
+        let mut changed = 0;
+        for (i, (a, b)) in on
+            .rgba
+            .chunks_exact(4)
+            .zip(off.rgba.chunks_exact(4))
+            .enumerate()
+        {
+            if a != b {
+                let x = i as u32 % on.width;
+                assert!(if rtl { x > on.width - 108 } else { x < 108 });
+                changed += 1;
+            }
+        }
+        assert!(changed > 5);
+    }
+}

@@ -1,5 +1,11 @@
 # Write and format
 
+## Highlight text and change the indent
+
+Select words or place the caret where you want to type. Choose **Text Highlight Color** or press <kbd>Ctrl+Alt+H</kbd>. Use <kbd>Tab</kbd> to reach a color and <kbd>Enter</kbd> to apply it. Choose **No Color** to remove highlighting. You can also find **Clear Highlight** with <kbd>Alt+Q</kbd>.
+
+**Increase Indent** and **Decrease Indent** move the start of each paragraph by 1.27 cm. The start is on the right for right-to-left paragraphs and on the left for left-to-right paragraphs. In lists these buttons change the level, as do <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>.
+
 ## Move the caret and select
 
 - Click in the text to place the caret.
@@ -47,7 +53,7 @@ Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the comm
 
 - Choose **Underline** for a single, double, dotted, dashed, wavy or thick line. **Words only** skips spaces. **Underline color** sets the line separately. **Automatic** follows the text color.
 - **Letter spacing** uses points. Positive values expand text and negative values condense it. Arabic letters stay joined. Expansion uses kashida at suitable joins or adds room between words.
-- **Horizontal scale** changes the width of letters. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
+- **Horizontal scale** changes the width of letters from 50% to 600%. Arabic letters stay joined and the height of the letters stays the same. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
 - **Hidden text** hides the selection. **Show hidden text** reveals it on screen with a dotted line. It stays in the file and is omitted from print and PDF. Copy skips hidden text while it is concealed. To cut a selection that includes it, reveal the text first.
 
 ## Change case
@@ -99,6 +105,18 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 - For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
 - In the first item of a new sequence, enter a number in **Restart at** and press <kbd>Enter</kbd>. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
 - Use <kbd>Tab</kbd> to move between controls, <kbd>Enter</kbd> to choose and <kbd>Esc</kbd> to close. Undo reverses the whole change.
+
+- Use **Marker at start**, **Center marker** or **Marker at end** to place the number in the hanging indent. The start is on the right in a right-to-left paragraph. Enter a percentage in **Marker width in percent** to change the whole level without stretching the item text.
+
+## Number lines and hyphenate words
+
+Press <kbd>Alt+Q</kbd> and choose **Line numbers and hyphenation**. Move with <kbd>Tab</kbd>, choose with <kbd>Space</kbd> and press <kbd>Enter</kbd> in a number field to apply. Press <kbd>Esc</kbd> to cancel.
+
+- Choose **Continuous**, **Each page** or **Each section**. Set the first number and the interval. A count of 5 displays every fifth number. Leave **Distance from text** blank for automatic spacing.
+- Apply numbering to the document or this section. Numbers appear on the left in left-to-right sections and on the right in right-to-left sections, including in PDF. **Suppress line numbers** skips the selected paragraphs.
+- Turn on **Automatic hyphenation** to use the proofing language of each word. A larger **Hyphenation zone** leaves more room at the line end before splitting a word. Set a limit on consecutive hyphenated lines, or enter 0 for no limit.
+- You can skip a section or the selected paragraphs. Press <kbd>Ctrl+-</kbd> to insert an optional hyphen where a word can break. It appears only at a line break. Arabic words are never hyphenated.
+- Nosos follows Word settings for spacing between East Asian characters, Latin letters and digits, trailing underlines, and wrapping near floating objects. Saving a DOCX keeps these settings.
 
 ## Use the styles of the document
 
@@ -160,7 +178,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 - Right-click the word, or put the caret in it and press <kbd>Shift+F10</kbd>. Choose the word you meant.
 - **Ignore in this document** leaves the word alone until you close the document.
-- **Add to my dictionary** keeps the word for all documents. To take it out, right-click it and choose **Remove from my dictionary**.
+- **Add to my dictionary** saves the word in both the local Nosos dictionary and the shared Maktab dictionary. Words in either list count. To remove a word from both, right-click it and choose **Remove from my dictionary**.
 - Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next. While a header or footer is open, only that one is checked.
 - Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
 - To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
@@ -285,7 +303,7 @@ A line under the ribbon tells you when an edit is not made:
 
 - Pictures in cells stay in line with the text. Click in one paragraph before inserting a picture. You can resize, describe, replace or delete it.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
-- Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
+- Press <kbd>F2</kbd> on a selected picture to crop it, rotate it or change its frame.
 - Insert new page numbers in a paragraph outside the table.
 - Paragraphs of a cell can't be selected together yet. Change them one at a time.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
@@ -323,9 +341,17 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
 
+## Comments
+
+Select text or place the caret and press <kbd>Ctrl+Alt+M</kbd>. Type a note and choose **Add Comment**. The author comes from **Author name for tracked changes…**. Open **Comments** with <kbd>Alt+Q</kbd> to read notes beside the document. Use **Previous** and **Next** to follow the references. A reply shows its parent’s number.
+
+Type an answer and choose **Reply**. Choose **Edit**, change the text and choose **Save edit**. **Resolve / Reopen** toggles the status. Deleting the first comment removes its replies. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo after closing the pane.
+
 ## Review tracked changes
 
-Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. The review window is read-only. Use the arrow keys to choose a view.
+Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.
+
+Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.
 
 - **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
 - **Simple** shows the latest text and highlights changed passages.
@@ -341,6 +367,14 @@ Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or re
 Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
+
+## Section breaks and numbering
+
+Place the cursor in the first paragraph of the new section. Open **More**, choose **Page setup**, then **From here on**. Under **Section start**, choose **Next page**, **Continuous**, **Odd page** or **Even page**. A continuous section shares the page. Odd and even starts can leave a blank page for binding.
+
+To change a section, click inside it and choose **This section**. Change the paper, orientation, margins, columns or **Vertical alignment**. To join it to the preceding section, choose **Remove break**. Choose **Apply**. Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
+
+Choose a style under **Section numbering**. For example, use Roman numerals for the contents, then enter 1 in **Start at** in the next section. Leave the box empty to continue numbering.
 
 ## Columns
 
@@ -379,6 +413,52 @@ Drag a margin at the edge of the white strip. The upper triangle sets the first 
 Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
 
 Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
+
+## Table of contents and footnotes
+
+Apply **Heading 1**, **Heading 2** or **Heading 3** to the headings you want to include. Place the caret in the paragraph that should follow the table. Open **More** and choose **References** then **Insert Table of Contents**. On a narrow screen, press <kbd>Alt+Q</kbd> and search for the same command.
+
+Follow a linked entry to its heading. After changing a heading or moving text to another page, choose **Update Table of Contents**. The title and page numbers follow the direction of the paragraph where you insert the table.
+
+Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
+
+Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
+
+If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.
+
+## Charts, text boxes and shapes
+
+Press <kbd>Alt+Q</kbd> and choose **Insert chart**, **Insert text box** or **Insert shape**. Use <kbd>Tab</kbd> to move between controls. Choose **Right to left** for Arabic. Press <kbd>Ctrl+Enter</kbd> to apply or <kbd>Esc</kbd> to cancel.
+
+For a column, bar, line, area or pie chart, type the categories on the first line, for example Jan;Feb;Mar. On the next line type Sales;4;8;6. Add a line for each series. Pie charts use the first series.
+
+Type text inside a text box or add a label to a shape. Put a six-digit color such as 174A96 in the border or fill field. Clear the fill field for a transparent shape. A border width of zero removes the line. Select the object to change its width or choose **Object: Square wrap** to put text beside it.
+
+Choose **Select next drawing** and press <kbd>F2</kbd> to edit. A SmartArt diagram uses the drawing saved by Word when available. Edit one line per node, keeping their order. If the labels cannot be matched safely, the layout stays read-only. Save in DOCX to keep the diagram. Text boxes can also be saved in ODT.
+
+## Picture adjustments
+
+Select a picture and press <kbd>F2</kbd>. Drag the crop handles in the preview or enter the percentage to trim from each edge. Set rotation in degrees and brightness or contrast between -100 and 100. Choose grayscale, sepia, washout or duotone and set a border color, width and rounded corners.
+
+**Reset Picture** restores the whole image and removes adjustments. DOCX retains the original bytes. **Compress Pictures** asks before reducing large PNG and JPEG pictures to a longest side of 1,600 pixels. Keep a copy before compressing. After saving, reset cannot recover the discarded resolution.
+
+## Draw on a page
+
+Choose **Draw with pen** or **Highlighter** in the command field. Set the color and width in points, apply and drag on the page. A stroke follows its paragraph as the text moves. **Stroke eraser** removes a stroke you touch. Press <kbd>Esc</kbd> to stop drawing.
+
+Choose **Select next ink stroke**. Use the arrow keys to move it, <kbd>F2</kbd> to change its color and width, or <kbd>Delete</kbd> to remove it. Press <kbd>Ctrl+Z</kbd> to undo. Save as DOCX to keep ink and its picture fallback. The PDF includes the strokes.
+
+## Text language, grammar and synonyms
+
+Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between fields, <kbd>Ctrl+Enter</kbd> to apply changes and <kbd>Esc</kbd> to cancel.
+
+- Select text and choose **Text language**. Enter en-GB or en-US for Latin text, ar-EG or ar-SA for Arabic and ja-JP for Japanese. Leave a field blank to keep the existing tags, including mixed languages. With no selection the tags apply to the next text you type. Save in DOCX or ODT to keep them.
+- Choose **Check grammar** to review repeated words, spacing, common English agreement errors and Arabic hamza and punctuation. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
+- Place the caret in a word such as quick or سريع and choose **Thesaurus and synonyms**. Select a suggestion with the arrow keys and choose **Replace**. Both tools use built-in English and Arabic rules and words offline. Press <kbd>Ctrl+Z</kbd> to undo a replacement.
+
+## Count text
+
+Choose **Word count** with <kbd>Alt+Q</kbd>. Compare words, characters with and without spaces, paragraphs and pages for the document and the selection. A page touched by two selected passages counts once. With no selection the selection column shows zero.
 
 ## Reuse a selection and add a cover
 

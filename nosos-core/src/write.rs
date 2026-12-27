@@ -8,7 +8,7 @@ pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<
     }
     crate::patch::template(&write_docx(doc)?, macros)
 }
-mod odt;
+pub(crate) mod odt;
 pub use odt::write_odt;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +17,7 @@ use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
 };
+use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
@@ -140,6 +141,15 @@ pub(crate) fn is_safe_external_link(url: &str) -> bool {
 
 pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     match c {
+        [255, 0, 255] => Some("magenta"),
+        [0, 0, 128] => Some("darkBlue"),
+        [0, 128, 128] => Some("darkCyan"),
+        [0, 128, 0] => Some("darkGreen"),
+        [128, 0, 128] => Some("darkMagenta"),
+        [128, 0, 0] => Some("darkRed"),
+        [128, 128, 0] => Some("darkYellow"),
+        [128, 128, 128] => Some("darkGray"),
+        [192, 192, 192] => Some("lightGray"),
         [255, 255, 0] => Some("yellow"),
         [0, 255, 0] => Some("green"),
         [0, 255, 255] => Some("cyan"),
@@ -352,9 +362,10 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     }
     let latin = proof.and_then(|p| p.latin.as_deref());
     let complex = proof.and_then(|p| p.complex.as_deref()).or(f.language);
-    if latin.or(complex).is_some() {
+    let east = proof.and_then(|p| p.east_asia.as_deref());
+    if latin.or(complex).or(east).is_some() {
         inner.push_str("<w:lang");
-        for (name, lang) in [("val", latin), ("bidi", complex)] {
+        for (name, lang) in [("val", latin), ("bidi", complex), ("eastAsia", east)] {
             if let Some(lang) = lang {
                 inner.push_str(&format!(" w:{name}=\""));
                 escape_xml_attr(lang, &mut inner);
@@ -410,6 +421,9 @@ pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
 fn serializable(picture: &Picture, odt: bool) -> bool {
+    if let Some(art) = picture.art.as_deref() {
+        return !picture.locked && !matches!(art, crate::artwork::Artwork::Diagram(_));
+    }
     // ODF frames are locked for editing, including ordinary inline images.
     (!picture.locked || (odt && !picture.cropped && picture.anchor.is_none()))
         && (picture.anchor.is_none() || picture.side.is_some() || picture.floating.is_some())
@@ -432,7 +446,7 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     let is_comment = |c: Option<&Change>| matches!(c, Some(Change::Comment));
     if (doc.odt_origin.is_none() && (!doc.header.is_empty() || !doc.footer.is_empty()))
         || !doc.running.is_empty()
-        || !doc.footnotes.is_empty()
+        || doc.footnotes.iter().any(|p| !p.format.numbered_note)
         || !doc.endnotes.is_empty()
         || !doc.comments.is_empty()
         || doc.any_paragraph(|p| {
@@ -440,7 +454,9 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
                 || p.runs.iter().any(|r| is_comment(r.format.change.as_ref()))
         })
     {
-        return Err("refusing lossy docx save: headers, footers, notes, or comments are not yet serializable");
+        return Err(
+            "refusing lossy docx save: headers, footers, notes, or comments are not yet serializable",
+        );
     }
     if doc.odt_origin.is_some()
         && doc.any_paragraph(|p| {
@@ -567,6 +583,7 @@ struct Numbering<'d> {
     /// The images of the pictures in the text, and how many drawings show them.
     pictures: Vec<std::sync::Arc<[u8]>>,
     drawings: u32,
+    art: Vec<crate::artwork::Part>,
     /// The styles that paragraphs and text can have.
     sheet: styled::Sheet<'d>,
     references: String,
@@ -680,6 +697,7 @@ fn write_list_level(ilvl: usize, level: &crate::ListLevel, pictures: &[&str], ou
     let [style, suffix] =
         <[String; 2]>::try_from(rebuilt(&level.before_text, &BEFORE_TEXT)).unwrap_or_default();
     let mut after = rebuilt(&level.after_text, &AFTER_TEXT);
+    crate::numbering::marker_properties(level, &mut after);
     let picture = std::mem::take(&mut after[0]);
     out.push_str(&format!(
         "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
@@ -772,23 +790,28 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
     let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
     let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let start = if s.continuous {
-        r#"<w:type w:val="continuous"/>"#
+    let start = if s.break_type() == "nextPage" {
+        String::new()
     } else {
-        ""
+        format!(r#"<w:type w:val="{}"/>"#, s.break_type())
     };
-    let orient = if pg_w > pg_h {
+    let orientation = if s.width > s.height {
         r#" w:orient="landscape""#
     } else {
         ""
     };
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orient}/>\
+        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
+    out.push_str(&s.numbering_xml("w").unwrap_or_default());
+    if let Some(numbers) = s.line_numbers {
+        out.push_str(&numbers.xml("w"));
+    }
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
+    out.push_str(&s.alignment_xml("w").unwrap_or_default());
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -867,12 +890,27 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
             f.level.min(8)
         ));
     }
+    if let Some(on) = f.suppress_line_numbers {
+        ppr.push_str(&format!(
+            r#"<w:suppressLineNumbers w:val="{}"/>"#,
+            u8::from(on)
+        ));
+    }
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
     }
     write_tabs(f, ppr);
-    if f.hyphenate {
-        ppr.push_str(r#"<w:suppressAutoHyphens w:val="0"/>"#)
+    for (tag, value) in [
+        (
+            "suppressAutoHyphens",
+            f.suppress_auto_hyphens.or(f.hyphenate.then_some(false)),
+        ),
+        ("autoSpaceDE", f.auto_space_de),
+        ("autoSpaceDN", f.auto_space_dn),
+    ] {
+        if let Some(on) = value {
+            ppr.push_str(&format!(r#"<w:{tag} w:val="{}"/>"#, u8::from(on)));
+        }
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
@@ -930,13 +968,23 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         ppr.push_str("<w:ind");
         if told[0] {
             ppr.push_str(&format!(
-                " w:left=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "start"
+                } else {
+                    "left"
+                },
                 (f.indent[0] * 20.0).round() as i64
             ));
         }
         if told[1] {
             ppr.push_str(&format!(
-                " w:right=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "end"
+                } else {
+                    "right"
+                },
                 (f.indent[1] * 20.0).round() as i64
             ));
         }
@@ -1004,6 +1052,9 @@ fn write_para_xml(
     }
     let mut ends = String::new();
     let mut caption_end = String::new();
+    if f.contents {
+        out.push_str(crate::edit::references::BEGIN);
+    }
     for name in p.format.bookmarks.as_deref().unwrap_or(&[]) {
         // Both halves of a split paragraph have its names.
         if num.bookmarks.insert(name.to_lowercase()) {
@@ -1038,6 +1089,17 @@ fn write_para_xml(
             }
             None => {}
         }
+        if run.format.numbered_note {
+            if let Some(id) = run.format.note.as_deref() {
+                out.push_str(r#"<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id=""#);
+                escape_xml_attr(id, out);
+                out.push_str(r#""/></w:r>"#);
+                if safe_link.is_some() {
+                    out.push_str("</w:hyperlink>");
+                }
+                continue;
+            }
+        }
         let field = run.format.field.filter(|_| run.picture.is_none());
         if let Some(code) = run
             .format
@@ -1068,17 +1130,23 @@ fn write_para_xml(
             )
         }
         if let Some(picture) = &run.picture {
-            // Only pictures that can be written come this far.
-            let known = num
-                .pictures
-                .iter()
-                .position(|d| Some(d) == picture.data.as_ref());
-            let at = known.unwrap_or_else(|| {
-                num.pictures.extend(picture.data.clone());
-                num.pictures.len() - 1
-            });
             num.drawings += 1;
-            let id = format!("rIdPicture{}", at + 1);
+            let id = if picture.art.is_some() {
+                let id = format!("rIdArtwork{}", num.drawings);
+                num.art.extend(picture.art_parts(&id));
+                id
+            } else {
+                // Only pictures that can be written come this far.
+                let known = num
+                    .pictures
+                    .iter()
+                    .position(|d| Some(d) == picture.data.as_ref());
+                let at = known.unwrap_or_else(|| {
+                    num.pictures.extend(picture.data.clone());
+                    num.pictures.len() - 1
+                });
+                format!("rIdPicture{}", at + 1)
+            };
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
             out.push_str("</w:r>");
             if safe_link.is_some() {
@@ -1149,6 +1217,9 @@ fn write_para_xml(
     }
     out.push_str(&caption_end);
     out.push_str(&ends);
+    if f.contents {
+        out.push_str(crate::edit::references::END);
+    }
     if f.break_after {
         out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }
@@ -1541,6 +1612,8 @@ fn extends(data: &[u8], own: &str, names: &[&str]) -> bool {
 /// holds what that cannot keep is refused.
 pub fn write_docx(doc: &Document) -> Result<Vec<u8>> {
     let bytes = crate::patch::pages::decorate(serialize(doc)?, doc)?;
+    let bytes = crate::patch::pages::footnotes(bytes, doc)?;
+    let bytes = crate::properties::docx(bytes, doc)?;
     let marked = |p: &crate::Paragraph| p.runs.iter().any(|r| r.text.contains('⟦'));
     if doc.blocks.iter().any(|b| match b {
         crate::Block::Paragraph(p) => marked(p),
@@ -1578,14 +1651,18 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         .running
         .keys()
         .all(|part| doc.stories.contains_key(part))
-        && doc
-            .sections
-            .iter()
-            .map(|(_, s)| s)
-            .chain([&doc.section])
-            .any(own)
+        && (doc.compat != Default::default()
+            || doc.hyphenation != Default::default()
+            || doc
+                .sections
+                .iter()
+                .map(|(_, s)| s)
+                .chain([&doc.section])
+                .any(own))
     {
         let mut text = doc.clone();
+        text.compat = Default::default();
+        text.hyphenation = Default::default();
         text.running.clear();
         text.stories.clear();
         for s in text
@@ -1615,6 +1692,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         odt_styles: doc.odt_origin.as_ref().map(|_| Default::default()),
         pictures: vec![],
         drawings: 0,
+        art: vec![],
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1774,6 +1852,27 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             i + 1,
             path.trim_start_matches("word/")
         ));
+    }
+    for part in &num.art {
+        let rel = if part.relationship.starts_with("http") {
+            part.relationship.to_owned()
+        } else {
+            format!(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{}",
+                part.relationship
+            )
+        };
+        let _ = write!(
+            doc_rels,
+            r#"<Relationship Id="{}" Type="{rel}" Target="{}"/>"#,
+            part.id,
+            part.path.trim_start_matches("word/")
+        );
+        let _ = write!(
+            story_types,
+            r#"<Override PartName="/{}" ContentType="{}"/>"#,
+            part.path, part.mime
+        );
     }
     let mut story_parts = Vec::new();
     for (kind, xml, links) in stories {
@@ -1963,6 +2062,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     }
     if !images.is_empty() {
         entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
+    }
+    for part in &num.art {
+        entries.push((&part.path, &part.bytes));
     }
     for (path, _, _, bytes) in &body_images {
         entries.push((path, bytes));

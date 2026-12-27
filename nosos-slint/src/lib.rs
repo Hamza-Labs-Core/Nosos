@@ -7,6 +7,8 @@ mod composing;
 pub mod desktop;
 mod download_mark;
 mod editor;
+mod logging;
+pub use logging::start_logging;
 mod matching;
 mod palette;
 mod photo;
