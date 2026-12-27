@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Tokens, IconLabelButton, AppIcons } from "@maktab-kit/kit.slint";
+import { Length, Choice } from "pages.slint";
+
+export struct RulerTab { position: float, kind: int, leader: int }
+export struct RulerState {
+    top: float, right: float, bottom: float, left: float,
+    start: float, end: float, first: float, rtl: bool, tabs: [RulerTab],
+}
+
+// Keep the pointer origin fixed while a marker is dragged. Only release edits
+// the document, so cancellation and intermediate frames create no history.
+component Handle inherits Rectangle {
+    in property <bool> vertical;
+    in property <string> shape;
+    in property <bool> margin;
+    callback preview(length, bool);
+    callback release(length, bool);
+    private property <length> distance: root.vertical ? drag.mouse-y - drag.pressed-y : drag.mouse-x - drag.pressed-x;
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 12; viewbox-height: 10;
+        commands: root.shape;
+        fill: drag.has-hover || drag.pressed ? Tokens.accent : root.margin ? Tokens.ink-body : Tokens.accent-ink;
+    }
+    drag := TouchArea {
+        mouse-cursor: root.vertical ? ns-resize : ew-resize;
+        moved => { if self.pressed { root.preview(root.distance,true); } }
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.cancel || ev.kind == PointerEventKind.up {
+                root.preview(0px,false);
+                if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                    root.release(root.distance,self.mouse-y < -22px || self.mouse-y > 20px);
+                }
+            }
+        }
+    }
+}
+
+export component ScaleStrip inherits Rectangle {
+    in property <bool> vertical;
+    in property <RulerState> data;
+    in property <float> scale;
+    in property <int> kind;
+    in property <int> leader;
+    in property <length> reach;
+    callback edit(string);
+    callback preview(string);
+    private property <string> pending;
+    private property <string> rendered;
+    Timer {
+        interval: 75ms; running: root.guiding;
+        triggered => {
+            if root.pending != root.rendered {
+                root.rendered = root.pending;
+                root.preview(root.pending);
+            }
+        }
+    }
+    private property <bool> reverse: !root.vertical && root.data.rtl;
+    private property <float> sign: root.reverse ? -1 : 1;
+    private property <length> unit: root.scale * 1px;
+    private property <float> near-edge: root.vertical ? root.data.top : root.data.left;
+    private property <float> far-edge: root.vertical ? root.data.bottom : root.data.right;
+    private property <length> extent: root.vertical ? root.height : root.width;
+    private property <length> origin: root.reverse ? root.extent - root.far-edge * root.unit : root.near-edge * root.unit;
+    private property <length> span: root.extent - (root.near-edge + root.far-edge) * root.unit;
+    private property <length> guide;
+    private property <bool> guiding;
+    pure function point(p: float) -> length { return root.origin + root.sign * p * root.unit; }
+    pure function snap(p: float) -> float { return round(p * 20) / 20; }
+    function show(at: length, on: bool, operation: string) {
+        root.guide = at; root.guiding = on;
+        root.pending = on ? operation : "";
+        if !on && root.rendered != "" { root.rendered = ""; root.preview(""); }
+    }
+    background: Tokens.control;
+    Rectangle {
+        x: root.vertical ? 0px : root.near-edge * root.unit;
+        y: root.vertical ? root.near-edge * root.unit : 0px;
+        width: root.vertical ? root.width : root.span;
+        height: root.vertical ? root.span : root.height;
+        background: Tokens.base;
+    }
+    // Quarter-inch ticks, numbered in points to match the keyboard editor.
+    for tick in min(500, max(0, floor(root.span / root.unit / 18) + 1)): Rectangle {
+        private property <length> at: root.point(tick * 18);
+        x: root.vertical ? 0px : self.at;
+        y: root.vertical ? self.at : 0px;
+        width: root.vertical ? 5px : 1px; height: root.vertical ? 1px : 5px;
+        background: Tokens.border-strong;
+        if Math.mod(tick, root.scale < 0.7 ? 8 : 4) == 0: Text {
+            x: root.vertical ? 4px : -14px; y: root.vertical ? -7px : 6px;
+            width: root.vertical ? 23px : 28px; height: 14px;
+            text: tick * 18; font-size: 10px; color: Tokens.ink-body;
+            horizontal-alignment: center; accessible-role: none;
+        }
+    }
+    if !root.vertical: TouchArea {
+        clicked => {
+            let pos = root.snap((self.mouse-x - root.origin) / root.unit * root.sign);
+            if pos >= 0 && pos * root.unit <= root.span {
+                root.edit("set|" + pos + "|" + root.kind + "|" + root.leader);
+            }
+        }
+    }
+    for side in 2: Handle {
+        private property <length> at: side == 0 ? root.near-edge * root.unit : root.extent - root.far-edge * root.unit;
+        vertical: root.vertical; margin: true;
+        x: root.vertical ? 0px : self.at - 6px;
+        y: root.vertical ? self.at - 6px : 10px;
+        width: root.vertical ? root.width : 12px; height: root.vertical ? 12px : 8px;
+        shape: root.vertical ? "M0 4 H12 V6 H0 Z" : "M4 0 H8 V10 H4 Z";
+        pure function operation(d: length) -> string {
+            return (root.vertical ? (side == 0 ? "top|" : "bottom|") : (side == 0 ? "left|" : "right|"))
+                + root.snap((side == 0 ? self.at + d : root.extent - self.at - d) / root.unit);
+        }
+        preview(d,on) => { root.show(self.at + d,on,self.operation(d)); }
+        release(d,off) => { if abs(d) >= 1px { root.edit(self.operation(d)); } }
+    }
+    if !root.vertical: Rectangle {
+        for mark[i] in [
+            { name: "first", pos: root.data.start + root.data.first },
+            { name: "hanging", pos: root.data.start },
+            { name: "start", pos: root.data.start },
+            { name: "end", pos: root.span / root.unit - root.data.end }
+        ]: Handle {
+            x: root.point(mark.pos) - 6px;
+            y: i == 0 ? 0px : i == 2 ? 25px : 17px;
+            width: 12px; height: i == 2 ? 6px : 8px;
+            shape: i == 0 ? "M0 0 H12 L6 10 Z" : i == 2 ? "M0 0 H12 V9 H0 Z" : "M0 10 H12 L6 0 Z";
+            pure function operation(d: length) -> string {
+                let pos = mark.pos + root.sign * d / root.unit;
+                return mark.name + "|" + root.snap(i == 3 ? root.span / root.unit - pos : pos);
+            }
+            preview(d,on) => { root.show(root.point(mark.pos)+d,on,self.operation(d)); }
+            release(d,off) => { if abs(d) >= 1px { root.edit(self.operation(d)); } }
+        }
+        for stop in root.data.tabs: Handle {
+            x: root.point(stop.position) - 6px; y: 19px; width: 12px; height: 11px;
+            shape: stop.kind == 4 ? "M5 0 H7 V10 H5 Z" : stop.kind == 3 ? "M5 1 H7 V8 H12 V10 H0 V8 H5 Z M9 4 H11 V6 H9 Z"
+                : stop.kind == 1 ? "M5 1 H7 V8 H12 V10 H0 V8 H5 Z"
+                : (stop.kind == 0) != root.reverse ? "M5 0 H7 V8 H12 V10 H5 Z" : "M5 0 H7 V8 H0 V10 H5 Z";
+            pure function operation(d: length, off: bool) -> string {
+                let pos = root.snap(stop.position + root.sign * d / root.unit);
+                return off || pos < 0 || pos * root.unit > root.span ? "clear|" + stop.position
+                    : "set|" + pos + "|" + stop.kind + "|" + stop.leader + "|" + stop.position;
+            }
+            preview(d,on) => { root.show(root.point(stop.position)+d,on,self.operation(d,false)); }
+            release(d,off) => { if off || abs(d) >= 1px { root.edit(self.operation(d,off)); } }
+        }
+    }
+    if root.guiding: Rectangle {
+        x: root.vertical ? 0px : root.guide; y: root.vertical ? root.guide : 0px;
+        width: root.vertical ? root.reach : 1px; height: root.vertical ? 1px : root.reach;
+        background: Tokens.accent;
+        Text {
+            x: root.vertical ? 32px : 4px; y: root.vertical ? 3px : 32px;
+            text: root.snap((root.guide - root.origin) * root.sign / root.unit) + " pt";
+            color: Tokens.accent-ink; font-size: 12px;
+        }
+    }
+}
+
+export component TabsDialog inherits Rectangle {
+    in property <bool> open;
+    in property <RulerState> data;
+    in property <string> notice;
+    in-out property <int> kind;
+    in-out property <int> leader;
+    callback run(string,string);
+    private property <bool> ar: Tokens.rtl;
+    private property <int> current: -1;
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? root.width - offset - span : offset;
+    }
+    public function start() { root.pick(-1); }
+    function pick(i: int) {
+        root.current = i;
+        if i >= 0 {
+            let stop = root.data.tabs[i];
+            position.value = stop.position + "";
+            root.kind = stop.kind;
+            root.leader = stop.leader;
+        } else { position.value = ""; }
+        position.start();
+    }
+    function apply() {
+        root.run("ruler-edit","set|" + position.value + "|" + root.kind + "|" + root.leader + "|" + (root.current < 0 ? -1 : root.data.tabs[root.current].position));
+        if root.notice == "" { root.pick(-1); }
+    }
+    width: 566px; height: 340px;
+    background: Tokens.popover; border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.run("cancel",""); return accept; }
+            return reject;
+        }
+        title := Text {
+            x: 18px; y: 12px; width: parent.width - 36px; height: 26px;
+            text: root.ar ? "علامات الجدولة والمسافات البادئة والهوامش" : "Tabs, indents and margins";
+            horizontal-alignment: root.ar ? right : left; color: Tokens.ink; font-weight: 600;
+        }
+        position := Length {
+            x: root.place(18px,self.width); y: 45px; width: 140px;
+            label: root.ar ? "الموضع" : "Position"; unit: root.ar ? "نقطة" : "pt";
+            unit-name: root.ar ? "بالنقاط" : "in points"; enabled: root.open;
+            accepted => { root.apply(); }
+            escaped => { root.run("cancel",""); }
+        }
+        Text {
+            x: root.place(170px,self.width); y: 43px; width: 370px; height: 20px;
+            text: (root.ar ? "علامة الجدولة " : "Tab stop ") + (root.current + 1) + " / " + root.data.tabs.length;
+            accessible-live-region: polite; color: Tokens.ink; font-size: 12px;
+        }
+        for action[i] in [
+            root.ar ? "السابق" : "Previous", root.ar ? "التالي" : "Next", root.ar ? "جديد" : "New"
+        ]: IconLabelButton {
+            x: root.place(170px + i * 122px,self.width); y: 65px; size: 30px;
+            icon: AppIcons.check; label: action;
+            enabled: root.open && (i == 2 || (i == 0 ? root.current > 0 : root.current + 1 < root.data.tabs.length));
+            clicked => { root.pick(i == 2 ? -1 : root.current + (i == 0 ? -1 : 1)); }
+        }
+        for alignment[i] in [
+            root.ar ? "البداية" : "Start", root.ar ? "وسط" : "Center", root.ar ? "النهاية" : "End",
+            root.ar ? "عشري" : "Decimal", root.ar ? "خط رأسي" : "Bar"
+        ]: Choice {
+            x: root.place(18px + i * 107px,self.width); y: 112px; width: 100px;
+            enabled: root.open; label: alignment; chosen: root.kind == i; clicked => { root.kind = i; }
+        }
+        for fill-kind[i] in [
+            root.ar ? "بلا تعبئة" : "No leader", root.ar ? "نقاط …" : "Dots …",
+            root.ar ? "شرطات ---" : "Dashes ---", root.ar ? "خط متصل" : "Solid"
+        ]: Choice {
+            x: root.place(18px + i * 134px,self.width); y: 152px; width: 127px;
+            enabled: root.open; label: fill-kind; chosen: root.leader == i; clicked => { root.leader = i; }
+        }
+        for item[i] in [
+            root.ar ? "تطبيق" : "Apply", root.ar ? "مسح" : "Clear", root.ar ? "مسح الكل" : "Clear all"
+        ]: IconLabelButton {
+            x: root.place(18px + i * 150px,self.width); y: 197px; size: 32px; primary: i == 0;
+            icon: i == 0 ? AppIcons.check : AppIcons.close; label: item;
+            enabled: root.open && (i == 0 || (i == 1 ? root.current >= 0 : root.data.tabs.length > 0));
+            clicked => {
+                if i == 0 { root.apply(); }
+                else {
+                    root.run("ruler-edit",i == 1 ? "clear|" + root.data.tabs[root.current].position : "all");
+                    root.pick(-1);
+                }
+            }
+        }
+        Text {
+            x: 18px; y: 235px; width: parent.width - 36px; height: 40px; wrap: word-wrap;
+            color: Tokens.info-ink; font-size: 12px; accessible-live-region: polite;
+            text: root.notice != "" ? root.notice : root.ar ? "اختر التالي لفحص العلامات. تُحفظ الخيارات للنقر على المسطرة." : "Use Next to inspect stops. Your choices also apply to new stops on the ruler.";
+        }
+        for link[i] in [
+            root.ar ? "المسافات البادئة…" : "Indents…", root.ar ? "الهوامش…" : "Margins…", root.ar ? "إغلاق" : "Close"
+        ]: IconLabelButton {
+            x: root.place(18px + i * 195px,self.width); y: 288px; size: 32px;
+            icon: i == 2 ? AppIcons.close : AppIcons.check; label: link; enabled: root.open;
+            clicked => { root.run(i == 0 ? "paragraph" : i == 1 ? "page-setup" : "cancel",""); }
+        }
+    }
+}

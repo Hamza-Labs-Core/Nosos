@@ -420,6 +420,30 @@ mod tests {
     }
 
     #[test]
+    fn ruler_tabs_cross_a_table_in_one_undo_step() {
+        let mut e = document();
+        e.select_document().unwrap();
+        let stops = |editor: &EditorController| {
+            editor
+                .edit
+                .selection_paragraphs()
+                .map(|(_, p)| p.format.tab_stops.clone())
+                .collect::<Vec<_>>()
+        };
+        let before = stops(&e);
+        e.transact(|e| e.ruler_edit("set|72|3|1")).unwrap();
+        let after = stops(&e);
+        assert_eq!(after.len(), 4);
+        assert!(after.iter().all(|tabs| tabs
+            .as_ref()
+            .is_some_and(|t| t.iter().any(|s| s.position == 72.))));
+        assert!(e.edit.undo());
+        assert_eq!(stops(&e), before);
+        assert!(e.edit.redo());
+        assert_eq!(stops(&e), after);
+    }
+
+    #[test]
     fn table_between_paragraphs_is_part_of_the_same_edit() {
         let mut e = document();
         e.select_document().unwrap();

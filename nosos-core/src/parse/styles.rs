@@ -699,7 +699,7 @@ impl<'a> Open<'a> {
             ($($field:ident)*) => { $(f.$field.clone_from(&new.$field);)* };
         }
         take!(align indent spacing auto_spacing line_rule_at_least widow_control
-            contextual_spacing keep keep_lines page_break list level tab_stops frame
+            contextual_spacing keep keep_lines page_break list level tab_clears tab_stops frame
             heading style_id hyphenate indent_set mark para_mark_size para_mark_font);
         // The direction is that of the words.
         f.bidi = had.bidi.or(new.bidi);
