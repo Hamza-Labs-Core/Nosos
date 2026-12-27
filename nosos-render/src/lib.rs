@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
+mod adjust;
+pub use adjust::adjusted;
 mod bitmaps;
 mod vector;
 pub use vector::{vector_picture, vector_size};
@@ -50,6 +52,22 @@ fn paint(c: Color) -> Paint<'static> {
 const OVER: &str = "image budget";
 #[cfg(test)]
 std::thread_local! {static ATTEMPTS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+/// Read the display orientation without transcoding the packaged image.
+pub fn orientation(data: &[u8]) -> Option<image::metadata::Orientation> {
+    use image::{metadata::Orientation, ImageDecoder};
+    if !data.starts_with(&[0xff, 0xd8]) && !data.starts_with(b"\x89PNG") {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(48 << 20);
+    reader.limits(limits);
+    let turn = reader.into_decoder().ok()?.orientation().ok()?;
+    (turn != Orientation::NoTransforms).then_some(turn)
+}
+
 fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     let (w, h) = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
@@ -57,7 +75,8 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .into_dimensions()
         .map_err(|_| "image dimensions")?;
     // A picture that is never decoded takes nothing from the pictures after it.
-    if w > 4096 || h > 4096 {
+    // Allow wide originals without raising the total decoded pixel budget.
+    if w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 4096 * 4096 {
         return Err(OVER);
     }
     let pixels = u64::from(w) * u64::from(h);
@@ -66,14 +85,19 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .with_guessed_format()
         .map_err(|_| "image format")?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
     limits.max_alloc = Some(48 << 20);
     reader.limits(limits);
     #[cfg(test)]
     ATTEMPTS.with(|a| a.set(a.get() + 1));
     let img = match reader.decode() {
-        Ok(img) => img.into_rgba8(),
+        Ok(mut img) => {
+            if let Some(turn) = orientation(data) {
+                img.apply_orientation(turn);
+            }
+            img.into_rgba8()
+        }
         // A sound picture that needs more memory than the decoder may take
         // is content this renderer left out, not a damaged file. It was
         // turned away before any of it was decoded, so it gives back what it
@@ -549,6 +573,38 @@ pub fn render_display(
                     grounds.push((*r, color))
                 }
                 canvas.fill(*r, color)
+            }
+            Item::Drawing(..) => {}
+            Item::Adjusted(r, data, fx) => {
+                if !spend(&mut canvas.budget.bitmaps, r.w * r.h * scale * scale) {
+                    canvas.partial = true;
+                    canvas.placeholder(*r);
+                    continue;
+                }
+                match adjusted(data, fx, *r, scale, &mut remaining) {
+                    Ok((bounds, image)) => {
+                        let transform = Transform::from_row(
+                            scale * bounds.w / image.width() as f32,
+                            0.,
+                            0.,
+                            scale * bounds.h / image.height() as f32,
+                            bounds.x * scale,
+                            bounds.y * scale,
+                        );
+                        canvas.map.draw_pixmap(
+                            0,
+                            0,
+                            image.as_ref(),
+                            &PixmapPaint::default(),
+                            transform,
+                            None,
+                        )
+                    }
+                    Err(e) => {
+                        canvas.partial |= e == OVER;
+                        canvas.placeholder(*r)
+                    }
+                }
             }
             Item::Image(r, Some(data)) => {
                 // A bitmap off the page is never decoded.

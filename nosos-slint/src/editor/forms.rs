@@ -19,6 +19,7 @@ pub(super) fn values(ui: &EditorWindow) -> Option<(SharedString, String)> {
             )
         ),
         "page-setup" => format!("{:?}", ui.get_page_form()),
+        "art" if ui.get_art_form().mode != "compress" => format!("{:?}", ui.get_art_form()),
         "paragraph" => format!("{:?}", ui.get_paragraph_form()),
         "picture-describe" | "author" => ui.get_destination().into(),
         _ => return None,
@@ -81,6 +82,7 @@ impl EditorController {
             let done = match form.0.as_str() {
                 "link-edit" => run("link-save", "".into()),
                 "page-setup" => run("page-setup-save", "".into()),
+                "art" => run("art-apply", "".into()),
                 "paragraph" => run("paragraph-save", "".into()),
                 _ => run("write", ui.get_destination()),
             };

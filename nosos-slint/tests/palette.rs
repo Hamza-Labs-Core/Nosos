@@ -45,7 +45,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 218);
+        assert!(commands.row_count() >= 231);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);
@@ -91,6 +91,8 @@ fn command_ids_index_their_actions_in_both_languages() {
             (215, "Update Table of Contents", "تحديث جدول المحتويات"),
             (216, "Insert Footnote", "إدراج حاشية سفلية"),
             (217, "Edit Footnote", "تحرير الحاشية السفلية"),
+            (218, "Insert chart…", "إدراج مخطط…"),
+            (230, "Select next ink stroke", "تحديد ضربة الحبر التالية"),
         ] {
             let item = commands.row_data(index).unwrap();
             assert_eq!(item.en, en);

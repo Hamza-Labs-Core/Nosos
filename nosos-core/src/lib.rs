@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+pub mod artwork;
 mod drawing;
 pub mod edit;
 mod equation;
@@ -571,6 +572,10 @@ pub enum Side {
 pub(crate) const LONGEST_SIDE: f32 = 1584.;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
+    pub art: Option<Arc<artwork::Artwork>>,
+    pub effects: artwork::Effects,
+    /// Explicitly compressed media may replace its own original part.
+    pub compressed: bool,
     /// Floating drawing origin in page points. Excluded from text flow. For a
     /// picture at a side it is measured from the side and from the top of the
     /// paragraph.
@@ -1073,7 +1078,9 @@ pub enum LinkScheme {
 }
 pub fn classify_link(target: &str) -> LinkScheme {
     let t = target.trim();
-    if t.starts_with(['\\', '/']) && t[1..].starts_with(['\\', '/']) {
+    if t.strip_prefix(['\\', '/'])
+        .is_some_and(|rest| rest.starts_with(['\\', '/']))
+    {
         return LinkScheme::Unc;
     }
     if t.chars().any(char::is_control) || t.contains('\\') {

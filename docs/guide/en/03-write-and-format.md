@@ -291,7 +291,7 @@ A line under the ribbon tells you when an edit is not made:
 
 - Pictures in cells stay in line with the text. Click in one paragraph before inserting a picture. You can resize, describe, replace or delete it.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
-- Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
+- Press <kbd>F2</kbd> on a selected picture to crop it, rotate it or change its frame.
 - Insert new page numbers in a paragraph outside the table.
 - Paragraphs of a cell can't be selected together yet. Change them one at a time.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
@@ -413,3 +413,25 @@ Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and pre
 Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
 
 If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.
+
+## Charts, text boxes and shapes
+
+Press <kbd>Alt+Q</kbd> and choose **Insert chart**, **Insert text box** or **Insert shape**. Use <kbd>Tab</kbd> to move between controls. Choose **Right to left** for Arabic. Press <kbd>Ctrl+Enter</kbd> to apply or <kbd>Esc</kbd> to cancel.
+
+For a column, bar, line, area or pie chart, type the categories on the first line, for example Jan;Feb;Mar. On the next line type Sales;4;8;6. Add a line for each series. Pie charts use the first series.
+
+Type text inside a text box or add a label to a shape. Put a six-digit color such as 174A96 in the border or fill field. Clear the fill field for a transparent shape. A border width of zero removes the line. Select the object to change its width or choose **Object: Square wrap** to put text beside it.
+
+Choose **Select next drawing** and press <kbd>F2</kbd> to edit. A SmartArt diagram uses the drawing saved by Word when available. Edit one line per node, keeping their order. If the labels cannot be matched safely, the layout stays read-only. Save in DOCX to keep the diagram. Text boxes can also be saved in ODT.
+
+## Picture adjustments
+
+Select a picture and press <kbd>F2</kbd>. Drag the crop handles in the preview or enter the percentage to trim from each edge. Set rotation in degrees and brightness or contrast between -100 and 100. Choose grayscale, sepia, washout or duotone and set a border color, width and rounded corners.
+
+**Reset Picture** restores the whole image and removes adjustments. DOCX retains the original bytes. **Compress Pictures** asks before reducing large PNG and JPEG pictures to a longest side of 1,600 pixels. Keep a copy before compressing. After saving, reset cannot recover the discarded resolution.
+
+## Draw on a page
+
+Choose **Draw with pen** or **Highlighter** in the command field. Set the color and width in points, apply and drag on the page. A stroke follows its paragraph as the text moves. **Stroke eraser** removes a stroke you touch. Press <kbd>Esc</kbd> to stop drawing.
+
+Choose **Select next ink stroke**. Use the arrow keys to move it, <kbd>F2</kbd> to change its color and width, or <kbd>Delete</kbd> to remove it. Press <kbd>Ctrl+Z</kbd> to undo. Save as DOCX to keep ink and its picture fallback. The PDF includes the strokes.
