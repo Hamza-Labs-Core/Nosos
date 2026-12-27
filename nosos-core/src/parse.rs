@@ -676,6 +676,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-size" => {
                             f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
                         }
+                        "display" => f.hidden = v == "none",
                         "font-weight" => f.bold = v == "bold",
                         "font-style" => f.italic = v == "italic",
                         "letter-spacing" => {
@@ -1573,6 +1574,10 @@ impl<'a> Reader<'a> {
                     crate::edit::readable_fonts(&mut f, self.fonts.each_ref());
                 }
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
+                "br" if attr(n, "type") == "column" => {
+                    f.column_break = true;
+                    text.push('\n');
+                }
                 "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
                     '\u{c}'
                 } else {
@@ -1958,9 +1963,33 @@ impl<'a> Reader<'a> {
             }
         }
         if f.hidden {
+            // A Word run is skipped before its text leaves are visited.
+            if text.is_empty() {
+                for leaf in n.descendants().skip(1) {
+                    match tag(leaf) {
+                        "t" if self.word => text.push_str(leaf.text().unwrap_or_default()),
+                        "tab" => text.push('\t'),
+                        "br" | "line-break" => text.push('\n'),
+                        _ if !self.word && leaf.is_text() => {
+                            text.push_str(leaf.text().unwrap_or_default())
+                        }
+                        _ => (),
+                    }
+                }
+            }
             let shown =
                 |x: Node<'_>| matches!(tag(x), "t" | "tab" | "sym" | "drawing" | "pict" | "object");
             p.format.undrawn |= !text.is_empty() || n.descendants().any(shown);
+            if !text.is_empty() {
+                self.charge(text.len())?;
+                let hidden = Arc::make_mut(p.format.hidden_text.get_or_insert_default());
+                let at = p.runs.len();
+                if let Some((_, previous)) = hidden.last_mut().filter(|(index, _)| *index == at) {
+                    previous.push_str(&text);
+                } else {
+                    hidden.push((at, text));
+                }
+            }
             return Ok(());
         }
         if !text.is_empty() {
