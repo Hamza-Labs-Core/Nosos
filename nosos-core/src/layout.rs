@@ -4367,6 +4367,7 @@ pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
         4096,
         doc.directed_runs,
         false,
+        false, // AutoFit measures the printed text, regardless of the editor view.
         None,
         doc.default_tab_stop.unwrap_or(36.),
         None,
