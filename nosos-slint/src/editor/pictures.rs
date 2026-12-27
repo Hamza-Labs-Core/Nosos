@@ -2,6 +2,7 @@
 //! Pictures: put in from a file, a drop or the clipboard, then sized, placed,
 //! described and replaced. A picture is chosen when it is all that is
 //! selected.
+mod art;
 use super::*;
 use crate::{
     photo::{self, Photo, Source},
@@ -121,15 +122,24 @@ impl EditorController {
         let Some(sheet) = self.layout.page(page) else {
             return vec![];
         };
-        let mut drawn: Vec<(usize, Rect, &Arc<[u8]>)> = sheet
+        let mut drawn: Vec<(usize, Rect, *const ())> = sheet
             .items
             .iter()
             .enumerate()
             .filter_map(|(i, item)| match item {
-                Item::Image(rect, Some(data)) => Some((i, *rect, data)),
+                Item::Image(rect, Some(data)) | Item::Adjusted(rect, data, _) => {
+                    Some((i, *rect, data.as_ptr().cast()))
+                }
+                Item::Drawing(rect, art) => Some((i, *rect, Arc::as_ptr(art).cast())),
                 _ => None,
             })
             .collect();
+        let identity = |p: &Picture| {
+            p.data
+                .as_ref()
+                .map(|d| d.as_ptr().cast::<()>())
+                .or_else(|| p.art.as_ref().map(|a| Arc::as_ptr(a).cast()))
+        };
         let mut out = vec![];
         for &(block, offset, rect, _) in &sheet.floating {
             let at = (block, None);
@@ -141,13 +151,10 @@ impl EditorController {
             } else {
                 sheet.items.len() + 1
             };
-            if let Some(index) = drawn.iter().position(|(_, r, d)| {
-                *r == rect
-                    && picture
-                        .data
-                        .as_ref()
-                        .is_some_and(|data| Arc::ptr_eq(data, d))
-            }) {
+            if let Some(index) = drawn
+                .iter()
+                .position(|(_, r, d)| *r == rect && identity(picture) == Some(*d))
+            {
                 drawn.remove(index);
             }
             out.push((order, at, offset, rect));
@@ -174,7 +181,9 @@ impl EditorController {
                 if picture.floating.is_some() {
                     continue;
                 }
-                let Some(data) = &picture.data else { continue };
+                let Some(data) = identity(picture) else {
+                    continue;
+                };
                 // One in the text is where its mark is. The others are drawn
                 // in the order of the text.
                 let near = if picture.anchor.is_none() {
@@ -191,7 +200,7 @@ impl EditorController {
                 let found = drawn
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, _, d))| Arc::ptr_eq(d, data))
+                    .filter(|(_, (_, _, d))| *d == data)
                     .min_by(|(_, a), (_, b)| far(&a.1).total_cmp(&far(&b.1)))
                     .map(|(i, _)| i);
                 if let Some(i) = found {
@@ -404,6 +413,7 @@ impl EditorController {
                 let wide = picture.width;
                 (picture.width, picture.height) = self.fitted(at.0, wide, height * wide / width);
                 picture.data = Some(photo.data);
+                picture.compressed = false;
                 let cropped = picture.cropped;
                 self.edit.change_picture(at, offset, picture)?;
                 if cropped {
@@ -768,6 +778,9 @@ impl EditorController {
         cmd: &str,
         arg: &str,
     ) -> Result<bool> {
+        if self.drawing_command(ui, cmd, arg)? {
+            return Ok(true);
+        }
         let dialog = ui.get_dialog();
         match cmd {
             "picture" | "picture-replace" => {

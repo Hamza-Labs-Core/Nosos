@@ -377,6 +377,23 @@ fn draw(
             Item::Highlight(r, color) | Item::Rect(r, color) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid(*color))
             }
+            Item::Drawing(..) => {}
+            Item::Adjusted(r, data, fx) => {
+                if let Ok((b, image)) = nosos_render::adjusted(data, fx, *r, 4., remaining) {
+                    let size = (image.width(), image.height());
+                    canvas.pixels(
+                        &Arc::<[u8]>::from(image.take()),
+                        size,
+                        true,
+                        b.x,
+                        b.y,
+                        b.w,
+                        b.h,
+                    );
+                } else {
+                    outline(canvas, *r)
+                }
+            }
             Item::Image(r, Some(data))
                 if {
                     // Render at 288 dpi, independent of screen zoom.

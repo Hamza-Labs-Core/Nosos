@@ -175,7 +175,10 @@ impl Page {
                     let size = glyphs.first().map_or(12., |g| g.size);
                     (origin[1] - size, origin[1] + size * 0.3)
                 }
-                Item::Rect(r, _) | Item::Image(r, _) => (r.y, r.y + r.h),
+                Item::Rect(r, _)
+                | Item::Drawing(r, _)
+                | Item::Adjusted(r, _, _)
+                | Item::Image(r, _) => (r.y, r.y + r.h),
                 Item::Line(a, b, _) => (a[1].min(b[1]), a[1].max(b[1])),
                 _ => continue,
             };
@@ -299,6 +302,8 @@ pub(super) fn lower(item: &mut Item, down: f32) {
         Item::Glyphs { origin, .. } => origin[1] += down,
         Item::Rect(r, _)
         | Item::Highlight(r, _)
+        | Item::Drawing(r, _)
+        | Item::Adjusted(r, _, _)
         | Item::Image(r, _)
         | Item::Link(r, _)
         | Item::Placeholder(r) => r.y += down,
@@ -327,6 +332,8 @@ pub(super) fn shift(item: &mut Item, right: f32) {
         Item::Glyphs { origin, .. } => origin[0] += right,
         Item::Rect(r, _)
         | Item::Highlight(r, _)
+        | Item::Drawing(r, _)
+        | Item::Adjusted(r, _, _)
         | Item::Image(r, _)
         | Item::Link(r, _)
         | Item::Placeholder(r) => r.x += right,

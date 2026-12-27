@@ -46,6 +46,9 @@ pub enum Item {
     /// One tab decoration regardless of how many dots or dashes are visible.
     Leader(Range<f32>, f32, nosos_text::TabLeader, Color),
     Image(Rect, Option<Arc<[u8]>>),
+    Adjusted(Rect, Arc<[u8]>, Arc<artwork::Effects>),
+    /// Hit target. The following ordinary paths and glyphs paint the object.
+    Drawing(Rect, Arc<artwork::Artwork>),
     Link(Rect, Arc<str>),
     /// A filled and/or stroked vector path (e.g. from VML), in page points.
     Path {
@@ -1970,7 +1973,7 @@ impl<'a> Pager<'a> {
                 // A bitmap keeps its frame so that it is not rescaled. A
                 // placeholder is only as large as its visible part.
                 let frame = if i.data.is_some() { rect } else { visible };
-                self.behind.push(Item::Image(frame, i.data.clone()));
+                self.behind.push(i.item(frame));
             }
         }
         Ok(())
@@ -2003,6 +2006,34 @@ impl<'a> Pager<'a> {
             let mut items = std::mem::take(&mut self.behind);
             items.append(&mut self.page().items);
             self.page().items = items;
+        }
+        if self.pages.len() > self.resume_page
+            && self
+                .page()
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Drawing(..)))
+        {
+            let items = std::mem::take(&mut self.page().items);
+            let mut offsets = Vec::with_capacity(items.len() + 1);
+            for item in items {
+                offsets.push(self.page().items.len());
+                let drawing = match &item {
+                    Item::Drawing(r, art) => Some((*r, art.clone())),
+                    _ => None,
+                };
+                self.page().items.push(item);
+                if let Some((r, art)) = drawing {
+                    self.draw_graphic(&art.graphic(r.w, r.h), r.x, r.y, false)?;
+                }
+            }
+            offsets.push(self.page().items.len());
+            for (_, range) in &mut self.page().repeated {
+                *range = offsets[range.start]..offsets[range.end];
+            }
+            for [_, range] in &mut self.page().aside {
+                *range = offsets[range.start]..offsets[range.end];
+            }
         }
         if let Some(start) = self.page_starts.last_mut() {
             // The last page of a resumed prefix was already finalized.
@@ -2160,13 +2191,10 @@ impl<'a> Pager<'a> {
             }
             if let Some(img) = &run.picture {
                 if drawn {
-                    page.items.push(Item::Image(
-                        Rect {
-                            h: img.height * w / img.width,
-                            ..rect
-                        },
-                        img.data.clone(),
-                    ));
+                    page.items.push(img.item(Rect {
+                        h: img.height * w / img.width,
+                        ..rect
+                    }));
                 }
                 continue;
             }

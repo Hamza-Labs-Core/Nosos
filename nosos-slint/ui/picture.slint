@@ -135,7 +135,7 @@ export component PictureBar inherits Rectangle {
     pure function place(offset: length, span: length) -> length {
         return root.ar ? self.width - offset - span : offset;
     }
-    width: picture.locked ? 420px : 334px; height: 42px;
+    width: picture.locked ? 420px : 398px; height: 42px;
     background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
     drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
     accessible-role: groupbox;
@@ -190,12 +190,15 @@ export component PictureBar inherits Rectangle {
         }
         for tool[i] in [
             {id: "picture-describe", icon: NososIcons.picture-describe},
-            {id: "picture-replace", icon: NososIcons.replace}
+            {id: "picture-replace", icon: NososIcons.replace},
+            {id: "art-open", icon: NososIcons.crop},
+            {id: "compress", icon: NososIcons.picture-inline}
         ]: IconButton {
             x: root.place(232px + i * 32px, self.width); y: 7px; enabled: root.enabled;
             icon: tool.icon;
-            text: root.ar ? ["وصف الصورة","استبدال الصورة"][i] : ["Describe the picture","Replace the picture"][i];
-            clicked => { root.run(tool.id, ""); }
+            text: root.ar ? ["وصف الصورة","استبدال الصورة","تحرير الرسم أو اقتصاص الصورة","ضغط الصور"][i] : ["Describe the picture","Replace the picture","Edit drawing or crop picture","Compress Pictures"][i];
+            accessible-label: self.text;
+            clicked => { root.run(i < 2 ? tool.id : "art-open", i == 2 ? "edit" : i == 3 ? "compress" : ""); }
         }
     }
     if root.picture.locked: Text {

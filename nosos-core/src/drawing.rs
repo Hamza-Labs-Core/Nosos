@@ -157,22 +157,26 @@ pub(crate) fn new(picture: &Picture, relationship: &str, id: u32, strict: bool) 
     } else {
         "inline"
     };
-    format!(
-        "<w:drawing>{}<wp:extent cx=\"{w}\" cy=\"{h}\"/>\
-         <wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/>{}\
-         <wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{alt}\"/>\
-         <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{a}\" noChangeAspect=\"1\"/>\
-         </wp:cNvGraphicFramePr><a:graphic xmlns:a=\"{a}\"><a:graphicData uri=\"{pic}\">\
-         <pic:pic xmlns:pic=\"{pic}\"><pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Picture {id}\"/>\
-         <pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>\
-         <a:blip xmlns:r=\"{r}\" r:embed=\"{relationship}\"/>\
-         <a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm>\
-         <a:off x=\"0\" y=\"0\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm>\
-         <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>\
-         </a:graphicData></a:graphic></wp:{tag}></w:drawing>",
-        container("wp:", &format!(" xmlns:wp=\"{wp}\""), picture),
-        wrap("wp:", picture),
-    )
+    let ink = matches!(
+        picture.art.as_deref(),
+        Some(crate::artwork::Artwork::Ink(_))
+    );
+    let data=picture.art.as_deref().and_then(|art|crate::artwork::graphic_data(art,relationship,w,h,r)).unwrap_or_else(||{
+        let rel=if ink{format!("{relationship}Svg")}else{relationship.to_string()};
+        let fx=&picture.effects;
+        let (blip,crop,frame,rotation)=(fx.blip(),fx.crop_xml(),fx.frame(),fx.rotation);
+        format!(r#"<a:graphicData uri="{pic}"><pic:pic xmlns:pic="{pic}"><pic:nvPicPr><pic:cNvPr id="{id}" name="Picture {id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="{r}" r:embed="{rel}">{blip}</a:blip>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="{rotation}"><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></a:xfrm>{frame}</pic:spPr></pic:pic></a:graphicData>"#)
+    });
+    let open = container("wp:", &format!(r#" xmlns:wp="{wp}""#), picture);
+    let wrap = wrap("wp:", picture);
+    let drawing = format!(
+        r#"<w:drawing>{open}<wp:extent cx="{w}" cy="{h}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}<wp:docPr id="{id}" name="Picture {id}" descr="{alt}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{a}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{a}">{data}</a:graphic></wp:{tag}></w:drawing>"#
+    );
+    if ink {
+        crate::artwork::ink_choice(relationship, r, &drawing)
+    } else {
+        drawing
+    }
 }
 
 fn child<'a, 'i>(n: Node<'a, 'i>, tag: &str) -> Option<Node<'a, 'i>> {

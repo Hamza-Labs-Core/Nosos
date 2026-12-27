@@ -450,3 +450,97 @@ fn floating_picture_moves_by_key_and_reports_position_and_wrap() {
     let current = pictures(editor.borrow().session().document());
     assert_eq!(current[0].anchor, Some([before.x + 1., before.y]));
 }
+
+#[test]
+fn drawing_palette_modal_edit_keyboard_and_ink_announcements() {
+    for rtl in [true, false] {
+        let (ui, editor) = show(EditSession::new_blank(rtl));
+        ui.set_ui_rtl(rtl);
+        for mode in ["chart", "shape", "box"] {
+            send(&ui, "art-open", mode);
+            assert_eq!(ui.get_dialog(), "art");
+            let mut f = ui.get_art_form();
+            f.rtl = rtl;
+            f.words = if mode == "chart" {
+                "أ;ب\nفريق;١;٣"
+            } else {
+                "نص Test"
+            }
+            .into();
+            ui.set_art_form(f);
+            send(&ui, "art-apply", "");
+            assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+            assert!(ui.get_picture().shown);
+            key(&ui, Key::F2);
+            assert!(ui.get_art_form().editing);
+            send(&ui, "cancel", "");
+        }
+        let bytes = write_docx(editor.borrow().session().document()).unwrap();
+        assert_eq!(
+            pictures(EditSession::open(&bytes).unwrap().document()).len(),
+            3
+        );
+        send(&ui, "art-next", "");
+        assert!(ui.get_picture().shown);
+        assert!(!ui.get_notice().is_empty());
+    }
+}
+#[test]
+fn pen_highlighter_eraser_and_arrow_keys_in_both_directions() {
+    use nosos_slint::nosos_core::artwork::Artwork;
+    for rtl in [false, true] {
+        let (ui, editor) = show(EditSession::new_blank(rtl));
+        ui.set_ui_rtl(rtl);
+        for tool in ["pen", "highlighter"] {
+            send(&ui, "art-open", tool);
+            send(&ui, "art-apply", "");
+            assert!(!ui.get_notice().is_empty());
+            send(&ui, "pen-stroke", "0 100 85 130 85 155 90");
+            let pics = pictures(editor.borrow().session().document());
+            assert!(
+                matches!(pics[0].art.as_deref(),Some(Artwork::Ink(strokes)) if strokes[0].highlighter==(tool=="highlighter"))
+            );
+            let bytes = write_docx(editor.borrow().session().document()).unwrap();
+            let doc = EditSession::open(&bytes).unwrap();
+            assert_eq!(pictures(doc.document())[0].art, pics[0].art);
+            send(&ui, "pen-erase", "");
+            send(&ui, "pen-stroke", "0 130 85 131 85");
+            assert!(pictures(editor.borrow().session().document()).is_empty());
+            send(&ui, "undo", "");
+            send(&ui, "art-next", "ink");
+            let before = ui.get_picture();
+            assert!(before.shown && before.floating);
+            key(&ui, Key::RightArrow);
+            assert!((ui.get_picture().x - before.x - 1.).abs() < 0.1);
+            key(&ui, Key::Delete);
+            assert!(pictures(editor.borrow().session().document()).is_empty());
+        }
+    }
+}
+#[test]
+fn picture_effects_reset_and_explicit_compression_confirmation() {
+    let (ui, editor) = show(EditSession::new_blank(false));
+    let file = File::picture("large.png", 2100, 400);
+    send(&ui, "drop", file.path());
+    let picture = || pictures(editor.borrow().session().document()).remove(0);
+    let original = picture().data.unwrap();
+    send(&ui, "art-open", "photo");
+    let mut form = ui.get_art_form();
+    form.crop_start = "20".into();
+    form.brightness = "5".into();
+    form.rounded = true;
+    ui.set_art_form(form);
+    send(&ui, "art-apply", "");
+    assert!(picture().cropped && picture().effects.rounded);
+    assert_eq!(picture().data.as_ref(), Some(&original));
+    send(&ui, "art-reset", "");
+    assert_eq!(picture().effects, Default::default());
+    send(&ui, "art-open", "compress");
+    send(&ui, "cancel", "");
+    assert_eq!(picture().data.as_ref(), Some(&original));
+    send(&ui, "art-open", "compress");
+    send(&ui, "art-apply", "");
+    assert!(picture().data.unwrap().len() < original.len());
+    send(&ui, "undo", "");
+    assert_eq!(picture().data.as_ref(), Some(&original));
+}

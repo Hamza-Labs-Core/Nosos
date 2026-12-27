@@ -11,6 +11,7 @@ import {
 } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 import { LinkDialog, LinkRow } from "link-dialog.slint";
+import { ArtForm, ArtDialog } from "artwork.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
@@ -353,6 +354,10 @@ export component DocumentEditor inherits Rectangle {
     // The picture that is chosen.
     in property <string> equation-description;
     in property <PictureState> picture;
+    in-out property <ArtForm> art-form;
+    in-out property <int> pen-tool;
+    in-out property <color> pen-color: #194991;
+    in-out property <float> pen-size: 2;
     // The table the caret is in.
     in property <TableState> table;
     // Lines under words that may be wrong, and the card about one of them.
@@ -662,7 +667,7 @@ export component DocumentEditor inherits Rectangle {
         if name == "link" || name == "bookmark-go" || name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
             || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
-            || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
+            || name == "art-next" || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
@@ -926,6 +931,19 @@ export component DocumentEditor inherits Rectangle {
         { id: 195, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
         { id: 196, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
         { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 198, ar: "إدراج مخطط…", en: "Insert chart…" },
+        { id: 199, ar: "إدراج مربع نص…", en: "Insert text box…" },
+        { id: 200, ar: "إدراج شكل…", en: "Insert shape…" },
+        { id: 201, ar: "تحرير رسم أو نص SmartArt…", en: "Edit drawing or SmartArt text…" },
+        { id: 202, ar: "اقتصاص الصورة وتدويرها وضبطها…", en: "Crop, rotate and adjust picture…" },
+        { id: 203, ar: "إعادة ضبط الصورة", en: "Reset Picture" },
+        { id: 204, ar: "ضغط الصور…", en: "Compress Pictures…" },
+        { id: 205, ar: "الرسم بالقلم…", en: "Draw with pen…" },
+        { id: 206, ar: "قلم التمييز…", en: "Highlighter…" },
+        { id: 207, ar: "ممحاة الضربات", en: "Stroke eraser" },
+        { id: 208, ar: "إيقاف الرسم", en: "Stop drawing" },
+        { id: 209, ar: "تحديد الرسم التالي", en: "Select next drawing" },
+        { id: 210, ar: "تحديد ضربة الحبر التالية", en: "Select next ink stroke" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1127,6 +1145,19 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-paint", value: "vertical-bands" },
         { id: "table-paint", value: "fixed" },
         { id: "table-paint", value: "autofit" },
+        { id: "art-open", value: "chart" },
+        { id: "art-open", value: "box" },
+        { id: "art-open", value: "shape" },
+        { id: "art-open", value: "edit" },
+        { id: "art-open", value: "photo" },
+        { id: "art-reset", value: "" },
+        { id: "art-open", value: "compress" },
+        { id: "art-open", value: "pen" },
+        { id: "art-open", value: "highlighter" },
+        { id: "pen-erase", value: "" },
+        { id: "pen-stop", value: "" },
+        { id: "art-next", value: "" },
+        { id: "art-next", value: "ink" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1431,6 +1462,20 @@ export component DocumentEditor inherits Rectangle {
                     text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
+                for tool[i] in [
+                    {id:"chart",icon:NososIcons.chart},
+                    {id:"box",icon:NososIcons.text-box},
+                    {id:"shape",icon:NososIcons.shape},
+                    {id:"pen",icon:NososIcons.pen}
+                ]: IconButton {
+                    visible: root.width >= 946px + i * 34px;
+                    x: root.at(912px + i * 34px,self.width); y: 8px;
+                    enabled: !root.update-installing && !root.state.read-only;
+                    icon: tool.icon; checked: i == 3 && root.pen-tool != 0;
+                    text: root.ar ? ["إدراج مخطط","إدراج مربع نص","إدراج شكل","الرسم بالحبر"][i] : ["Insert chart","Insert text box","Insert shape","Draw with ink"][i];
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("art-open",tool.id); }
+                }
                 if root.width >= 922px: IconButton {
                     x: root.at(878px,self.width); y: 8px;
                     enabled: !root.update-installing;
@@ -1609,6 +1654,8 @@ export component DocumentEditor inherits Rectangle {
                         if e.text == Key.Escape && self.preedit-text == "" && root.state.painting {
                             root.dispatch("painter-cancel",""); return accept;
                         }
+                        if e.text == Key.Escape && root.pen-tool != 0 { root.dispatch("pen-stop",""); return accept; }
+                        if e.text == Key.F2 && root.picture.shown { root.dispatch("art-open","edit"); return accept; }
                         if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
                             root.dispatch("picture-leave","");
                             return accept;
@@ -1836,6 +1883,17 @@ export component DocumentEditor inherits Rectangle {
                         private property <bool> over;
                         private property <int> grip;
                         private property <bool> selecting;
+                        private property <string> samples;
+                        out property <string> preview;
+                        private property <int> sample-count;
+                        private property <int> stroke-page;
+                        function sample-point(spot: PageSpot) {
+                            if self.sample-count < 4096 && spot.page == self.stroke-page && spot.inside {
+                                self.samples = self.samples + " " + spot.x + " " + spot.y;
+                                self.preview = self.preview + (self.sample-count == 0 ? "M" : "L") + (self.mouse-x / 1px) + " " + (self.mouse-y / 1px) + " ";
+                                self.sample-count += 1;
+                            }
+                        }
                         // Where the pointer is in the window, also while the
                         // pages move under it.
                         private property <length> at-x;
@@ -1848,9 +1906,24 @@ export component DocumentEditor inherits Rectangle {
                             if root.flush-composition() { root.hit(to.page, to.x, to.y, true); }
                         }
                         x: 0px; y: 0px; width: scroll.content-width; height: scroll.content-height;
-                        mouse-cursor: root.table.drawing ? crosshair : self.grip == 4 ? ew-resize : self.grip == 5 ? ns-resize : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
+                        mouse-cursor: root.pen-tool != 0 || root.table.drawing ? crosshair : self.grip == 4 ? ew-resize : self.grip == 5 ? ns-resize : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
                         pointer-event(e) => {
                             let spot = self.spot(self.mouse-x, self.mouse-y);
+                            if root.pen-tool != 0 && !root.update-installing && !root.state.read-only {
+                                if e.kind == PointerEventKind.down && spot.inside && root.flush-composition() {
+                                    root.focus-editor();
+                                    self.stroke-page = spot.page; self.sample-count = 0;
+                                    self.samples = spot.page + ""; self.preview = ""; self.sample-point(spot);
+                                }
+                                if e.kind == PointerEventKind.up && self.samples != "" {
+                                    self.sample-point(spot);
+                                    root.dispatch("pen-stroke",self.samples);
+                                }
+                                if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                                    self.samples = ""; self.preview = "";
+                                }
+                                return;
+                            }
                             self.over = spot.inside;
                             self.grip = spot.grip;
                             if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
@@ -1889,6 +1962,7 @@ export component DocumentEditor inherits Rectangle {
                         moved => {
                             self.at-x = self.mouse-x + scroll.content-x;
                             self.at-y = self.mouse-y + scroll.content-y;
+                            if self.pressed && root.pen-tool != 0 && self.samples != "" { self.sample-point(self.spot(self.mouse-x,self.mouse-y)); return; }
                             if !self.pressed { self.grip = self.spot(self.mouse-x, self.mouse-y).grip; }
  if !root.update-installing && self.pressed && self.selecting { self.select(); }
                         }
@@ -1906,7 +1980,14 @@ export component DocumentEditor inherits Rectangle {
                             }
                         }
                     }
-                    if root.picture.shown: PictureFrame {
+                    if canvas.preview != "" && root.pen-tool != 0: Path {
+                        x: 0px; y: 0px; width: canvas.width; height: canvas.height;
+                        viewbox-width: canvas.width / 1px; viewbox-height: canvas.height / 1px;
+                        commands: canvas.preview;
+                        stroke: root.pen-tool == 3 ? Tokens.accent : root.pen-tool == 2 ? root.pen-color.with-alpha(0.4) : root.pen-color;
+                        stroke-width: root.pen-size * root.scale * 1px;
+                    }
+                    if root.picture.shown && root.pen-tool == 0: PictureFrame {
                         x: sheet.x + 1px + root.picture.x * root.scale * 1px;
                         y: sheet.y + 1px + root.picture.y * root.scale * 1px;
                         width: root.picture.w * root.scale * 1px; height: root.picture.h * root.scale * 1px;
@@ -1940,7 +2021,12 @@ export component DocumentEditor inherits Rectangle {
                     run(name) => { root.dispatch(name, ""); }
                 }
                 // A question about a link leaves what is typed in its field.
-                if root.picture.shown && (root.dialog == "" || root.dialog == "link"): PictureBar {
+                if root.pen-tool != 0 && root.dialog == "": HorizontalLayout {
+                    x: (parent.width - self.width) / 2; y: parent.height - 48px; height: 36px; width: 360px;
+                    Button { text: root.ar ? "أدوات الرسم" : "Drawing tools"; clicked => { root.dispatch("art-open","pen"); } }
+                    Button { text: root.ar ? "إيقاف الرسم" : "Stop drawing"; clicked => { root.dispatch("pen-stop",""); } }
+                }
+                if root.picture.shown && root.pen-tool == 0 && (root.dialog == "" || root.dialog == "link"): PictureBar {
                     init => { root.width-on = false; if root.unsent == "picture-centimeters" { root.hold("", ""); } }
                     type-on: root.width-on;
                     changed typing => { if self.typing { root.typing-in = "width"; root.width-on = false; } }
@@ -2511,10 +2597,15 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
+    if root.dialog == "art": ArtDialog {
+        y: 40px; height: root.height - 40px; width: root.width;
+        ar: root.ar; form <=> root.art-form; notice: root.notice;
+        run(name,value) => { root.dispatch(name,value); }
+    }
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "art" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

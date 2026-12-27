@@ -17,6 +17,7 @@ use crate::{
     classify_link, Block, Cell, Change, Color, Document, Format, LinkScheme, Paragraph, Picture,
     Result, Run, Script,
 };
+use std::fmt::Write as _;
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Write};
@@ -410,6 +411,9 @@ pub const REVISION_SAVE_ERROR: &str =
     "refusing lossy docx save: tracked changes cannot be preserved";
 
 fn serializable(picture: &Picture, odt: bool) -> bool {
+    if let Some(art) = picture.art.as_deref() {
+        return !picture.locked && !matches!(art, crate::artwork::Artwork::Diagram(_));
+    }
     // ODF frames are locked for editing, including ordinary inline images.
     (!picture.locked || (odt && !picture.cropped && picture.anchor.is_none()))
         && (picture.anchor.is_none() || picture.side.is_some() || picture.floating.is_some())
@@ -567,6 +571,7 @@ struct Numbering<'d> {
     /// The images of the pictures in the text, and how many drawings show them.
     pictures: Vec<std::sync::Arc<[u8]>>,
     drawings: u32,
+    art: Vec<crate::artwork::Part>,
     /// The styles that paragraphs and text can have.
     sheet: styled::Sheet<'d>,
     references: String,
@@ -1051,17 +1056,23 @@ fn write_para_xml(
             )
         }
         if let Some(picture) = &run.picture {
-            // Only pictures that can be written come this far.
-            let known = num
-                .pictures
-                .iter()
-                .position(|d| Some(d) == picture.data.as_ref());
-            let at = known.unwrap_or_else(|| {
-                num.pictures.extend(picture.data.clone());
-                num.pictures.len() - 1
-            });
             num.drawings += 1;
-            let id = format!("rIdPicture{}", at + 1);
+            let id = if picture.art.is_some() {
+                let id = format!("rIdArtwork{}", num.drawings);
+                num.art.extend(picture.art_parts(&id));
+                id
+            } else {
+                // Only pictures that can be written come this far.
+                let known = num
+                    .pictures
+                    .iter()
+                    .position(|d| Some(d) == picture.data.as_ref());
+                let at = known.unwrap_or_else(|| {
+                    num.pictures.extend(picture.data.clone());
+                    num.pictures.len() - 1
+                });
+                format!("rIdPicture{}", at + 1)
+            };
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
             out.push_str("</w:r>");
             if safe_link.is_some() {
@@ -1598,6 +1609,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         odt_styles: doc.odt_origin.as_ref().map(|_| Default::default()),
         pictures: vec![],
         drawings: 0,
+        art: vec![],
     };
     // Pre-reserve every imported numeric numId across the entire document before assigning
     // IDs to newly authored lists so an earlier authored list never steals an imported numId.
@@ -1757,6 +1769,27 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
             i + 1,
             path.trim_start_matches("word/")
         ));
+    }
+    for part in &num.art {
+        let rel = if part.relationship.starts_with("http") {
+            part.relationship.to_owned()
+        } else {
+            format!(
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{}",
+                part.relationship
+            )
+        };
+        let _ = write!(
+            doc_rels,
+            r#"<Relationship Id="{}" Type="{rel}" Target="{}"/>"#,
+            part.id,
+            part.path.trim_start_matches("word/")
+        );
+        let _ = write!(
+            story_types,
+            r#"<Override PartName="/{}" ContentType="{}"/>"#,
+            part.path, part.mime
+        );
     }
     let mut story_parts = Vec::new();
     for (kind, xml, links) in stories {
@@ -1946,6 +1979,9 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     }
     if !images.is_empty() {
         entries.push(("word/_rels/numbering.xml.rels", numbering_rels.as_bytes()));
+    }
+    for part in &num.art {
+        entries.push((&part.path, &part.bytes));
     }
     for (path, _, _, bytes) in &body_images {
         entries.push((path, bytes));

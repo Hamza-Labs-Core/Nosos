@@ -202,11 +202,15 @@ impl Pager<'_> {
                 if self.over_budget() {
                     return Err("layout limit");
                 }
-                let frame = if i.data.is_some() { rect } else { visible };
-                let item = fl.shape.as_ref().map_or_else(
-                    || Item::Image(frame, i.data.clone()),
-                    |shape| shape.item(rect),
-                );
+                let frame = if i.data.is_some() || i.art.is_some() {
+                    rect
+                } else {
+                    visible
+                };
+                let item = fl
+                    .shape
+                    .as_ref()
+                    .map_or_else(|| i.item(frame), |shape| shape.item(rect));
                 self.layers.push(Layer {
                     behind: fl.behind,
                     z: fl.z,
@@ -271,7 +275,7 @@ impl Pager<'_> {
                 Side::Right => self.left + self.width - w,
             };
             let rect = Rect { x, y: top, w, h };
-            self.behind.push(Item::Image(rect, i.data.clone()));
+            self.behind.push(i.item(rect));
             let others: f32 = self.taken(top, h).iter().sum();
             if self.width - others - w - GAP < NARROWEST {
                 self.exclusions.push((top, top + h));

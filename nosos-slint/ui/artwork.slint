@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, TextEdit, LineEdit, CheckBox, ComboBox } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct ArtForm {
+    mode: string, editing: bool, rtl: bool, variant: int, words: string,
+    fill: string, outline: string, weight: string,
+    crop-start: string, crop-end: string, crop-top: string, crop-bottom: string,
+    angle: string, brightness: string, contrast: string, rounded: bool,
+}
+
+component Entry inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> value;
+    spacing: 3px;
+    Text { text: root.label; color: Tokens.ink-body; horizontal-alignment: Tokens.rtl ? right : left; }
+    LineEdit { text <=> root.value; accessible-label: root.label; }
+}
+
+export component ArtDialog inherits FocusScope {
+    in-out property <ArtForm> form;
+    in property <bool> ar;
+    in property <string> notice;
+    callback run(string, string);
+    private property <string> mode: root.form.mode;
+    private property <bool> photo: root.mode == "photo";
+    private property <bool> shape: root.mode == "shape" || root.mode == "box";
+    private property <bool> pen: root.mode == "pen";
+    private property <bool> confirm: root.mode == "compress";
+    private property <string> heading: root.confirm ? (root.ar ? "ضغط الصور" : "Compress Pictures") :
+        root.pen ? (root.ar ? "الرسم بالحبر" : "Draw with ink") :
+        root.photo ? (root.ar ? "اقتصاص الصورة وضبطها" : "Crop and adjust picture") :
+        root.mode == "chart" ? (root.ar ? "المخطط والبيانات" : "Chart and data") :
+        root.mode == "diagram" ? (root.ar ? "نص SmartArt" : "SmartArt text") :
+        root.mode == "box" ? (root.ar ? "مربع نص" : "Text box") : (root.ar ? "شكل" : "Shape");
+    accessible-role: groupbox; accessible-label: root.heading;
+    init => { cancel-button.focus(); }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { root.run("cancel",""); return accept; }
+        if e.modifiers.control && e.text == Key.Return { root.run("art-apply",""); return accept; }
+        return reject;
+    }
+    Rectangle { background: Tokens.scrim; TouchArea { clicked => { root.run("cancel",""); } } }
+    Rectangle {
+        width: min(580px,parent.width); height: min(parent.height, root.confirm ? 206px : root.pen ? 270px : 448px);
+        x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+        background: Tokens.popover; border-radius: 10px;
+        TouchArea {}
+        VerticalLayout {
+            padding: 18px; spacing: 8px;
+            Text { text: root.heading; font-weight: 600; font-size: 17px; color: Tokens.ink; horizontal-alignment: root.ar ? right : left; }
+            if root.confirm: Text {
+                wrap: word-wrap; color: Tokens.ink-body; horizontal-alignment: root.ar ? right : left;
+                text: root.ar ? "تصغير الصور الكبيرة في المستند إلى ١٦٠٠ بكسل. بعد الحفظ لن تعيد إعادة الضبط الدقة الأصلية. هل تريد المتابعة؟" :
+                    "Reduce large pictures in this document to 1,600 pixels? After saving, Reset Picture cannot restore the original resolution.";
+                accessible-role: text; accessible-label: self.text;
+            }
+            if root.mode == "chart": ComboBox {
+                accessible-label: root.ar ? "نوع المخطط" : "Chart type";
+                model: root.ar ? ["أعمدة","أشرطة","خطي","دائري","مساحة"] : ["Column","Bar","Line","Pie","Area"];
+                current-index <=> root.form.variant;
+            }
+            if root.mode == "shape": ComboBox {
+                accessible-label: root.ar ? "الشكل" : "Shape";
+                model: root.ar ? ["مستطيل","مستطيل مستدير","بيضاوي","سهم لليمين","سهم لليسار","وسيلة شرح","خط","نجمة","شريط"] :
+                    ["Rectangle","Rounded rectangle","Ellipse","Right arrow","Left arrow","Callout","Line","Star","Banner"];
+                current-index <=> root.form.variant;
+            }
+            if root.pen: ComboBox {
+                accessible-label: root.ar ? "أداة الرسم" : "Drawing tool";
+                model: root.ar ? ["قلم","قلم تمييز","ممحاة الضربات"] : ["Pen","Highlighter","Stroke eraser"];
+                current-index <=> root.form.variant;
+            }
+            if root.mode == "chart" || root.mode == "diagram": Text {
+                text: root.mode == "chart" ? (root.ar ? "اكتب الفئات أولًا، ثم اسم كل سلسلة وقيمها في سطر. افصل بينها بعلامة ;" :
+                    "Enter categories first, then one series name and its values per line. Separate entries with ;") :
+                    (root.ar ? "سطر لكل عقدة. حافظ على ترتيب الأسطر وعددها." : "One line per node. Keep the same line order and count.");
+                color: Tokens.ink-body; wrap: word-wrap; horizontal-alignment: root.ar ? right : left;
+                accessible-role: text; accessible-label: self.text;
+            }
+            if root.shape || root.mode == "chart" || root.mode == "diagram": TextEdit {
+                text <=> root.form.words; horizontal-alignment: root.form.rtl ? right : left;
+                accessible-label: root.heading; vertical-stretch: 1;
+            }
+            if root.shape || root.mode == "chart": CheckBox {
+                text: root.ar ? "من اليمين إلى اليسار" : "Right to left"; checked <=> root.form.rtl;
+            }
+            if root.photo: HorizontalLayout {
+                spacing: 6px;
+                Entry { label: root.ar ? "يمين ٪" : "Left %"; value <=> root.form.crop-start; }
+                Entry { label: root.ar ? "أعلى ٪" : "Top %"; value <=> root.form.crop-top; }
+                Entry { label: root.ar ? "أسفل ٪" : "Bottom %"; value <=> root.form.crop-bottom; }
+                Entry { label: root.ar ? "يسار ٪" : "Right %"; value <=> root.form.crop-end; }
+            }
+            if root.photo: HorizontalLayout {
+                spacing: 6px;
+                Entry { label: root.ar ? "دوران °" : "Rotation °"; value <=> root.form.angle; }
+                Entry { label: root.ar ? "السطوع ٪" : "Brightness %"; value <=> root.form.brightness; }
+                Entry { label: root.ar ? "التباين ٪" : "Contrast %"; value <=> root.form.contrast; }
+            }
+            if root.photo: ComboBox {
+                accessible-label: root.ar ? "إعادة التلوين" : "Recolor";
+                model: root.ar ? ["الأصل","رمادي","بني داكن","باهت","لونان"] : ["Original","Grayscale","Sepia","Washout","Duotone"];
+                current-index <=> root.form.variant;
+            }
+            if root.photo: CheckBox { text: root.ar ? "زوايا مستديرة" : "Rounded frame"; checked <=> root.form.rounded; }
+            if root.shape || root.photo || root.pen: HorizontalLayout {
+                spacing: 6px;
+                if root.shape: Entry { label: root.ar ? "التعبئة HEX" : "Fill HEX"; value <=> root.form.fill; }
+                Entry { label: root.pen ? (root.ar ? "لون القلم HEX" : "Ink HEX") : (root.ar ? "الحد HEX" : "Border HEX"); value <=> root.form.outline; }
+                Entry { label: root.ar ? "السماكة بالنقاط" : "Width in points"; value <=> root.form.weight; }
+            }
+            Text { text: root.notice; color: Tokens.ink-body; wrap: word-wrap; accessible-role: text; accessible-live-region: polite; accessible-label: self.text; }
+            HorizontalLayout {
+                spacing: 8px;
+                if root.photo: Button { text: root.ar ? "إعادة ضبط الصورة" : "Reset Picture"; clicked => { root.run("art-reset",""); } }
+                cancel-button := Button { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.run("cancel",""); } }
+                Button {
+                    text: root.confirm ? (root.ar ? "ضغط الصور" : "Compress Pictures") : (root.ar ? "تطبيق" : "Apply");
+                    clicked => { root.run("art-apply",""); }
+                }
+            }
+        }
+    }
+}

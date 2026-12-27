@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, StrokeDash, Transform,
 };
+mod adjust;
+pub use adjust::adjusted;
 mod bitmaps;
 mod vector;
 pub use vector::{vector_picture, vector_size};
@@ -525,6 +527,38 @@ pub fn render_display(
                     grounds.push((*r, color))
                 }
                 canvas.fill(*r, color)
+            }
+            Item::Drawing(..) => {}
+            Item::Adjusted(r, data, fx) => {
+                if !spend(&mut canvas.budget.bitmaps, r.w * r.h * scale * scale) {
+                    canvas.partial = true;
+                    canvas.placeholder(*r);
+                    continue;
+                }
+                match adjusted(data, fx, *r, scale, &mut remaining) {
+                    Ok((bounds, image)) => {
+                        let transform = Transform::from_row(
+                            scale * bounds.w / image.width() as f32,
+                            0.,
+                            0.,
+                            scale * bounds.h / image.height() as f32,
+                            bounds.x * scale,
+                            bounds.y * scale,
+                        );
+                        canvas.map.draw_pixmap(
+                            0,
+                            0,
+                            image.as_ref(),
+                            &PixmapPaint::default(),
+                            transform,
+                            None,
+                        )
+                    }
+                    Err(e) => {
+                        canvas.partial |= e == OVER;
+                        canvas.placeholder(*r)
+                    }
+                }
             }
             Item::Image(r, Some(data)) => {
                 // A bitmap off the page is never decoded.

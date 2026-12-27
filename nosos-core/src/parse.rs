@@ -1352,8 +1352,18 @@ impl<'a> Reader<'a> {
                     .split_whitespace()
                     .all(|s| matches!(s, "wps" | "wpg" | "w14" | "w15" | "a" | "v"))
                     && x.descendants().any(|v| {
-                        matches!(tag(v), "blip" | "imagedata" | "tbl" | "br" | "tab" | "sym")
-                            || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
+                        matches!(
+                            tag(v),
+                            "relIds"
+                                | "contentPart"
+                                | "prstGeom"
+                                | "blip"
+                                | "imagedata"
+                                | "tbl"
+                                | "br"
+                                | "tab"
+                                | "sym"
+                        ) || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
                     })
             })
             .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
@@ -1500,6 +1510,9 @@ impl<'a> Reader<'a> {
                 tag(n),
                 "AlternateContent"
                     | "drawing"
+                    | "contentPart"
+                    | "ink"
+                    | "text-box"
                     | "image"
                     | "pict"
                     | "oMath"
@@ -1973,7 +1986,85 @@ impl<'a> Reader<'a> {
                 }
                 "rect" | "ellipse"
                     if self.word || matches!(attr(n, "anchor-type"), "" | "as-char") => {}
-                "drawing" | "image" | "pict" | "rect" | "ellipse" => {
+                "drawing" | "image" | "pict" | "rect" | "ellipse" | "contentPart" | "ink"
+                | "text-box" => {
+                    let rtl = p.format.bidi.unwrap_or_default();
+                    let mut artwork = None;
+                    if self.word {
+                        let source = if tag(n) == "contentPart" {
+                            n.ancestors()
+                                .find(|a| tag(*a) == "AlternateContent")
+                                .unwrap_or(n)
+                        } else {
+                            n
+                        };
+                        for link in source
+                            .descendants()
+                            .filter(|v| matches!(tag(*v), "chart" | "relIds" | "contentPart"))
+                        {
+                            let id = attr(link, if tag(link) == "relIds" { "dm" } else { "id" });
+                            if let Some((url, false)) = self.rels.get(id) {
+                                let path = if url.starts_with('/') {
+                                    url[1..].to_string()
+                                } else {
+                                    format!("{}{url}", self.directory)
+                                };
+                                self.charge(self.parts.get(&path).map_or(0, |b| b.len()))?;
+                            }
+                        }
+                        artwork = crate::artwork::read_art(
+                            source,
+                            &self.rels,
+                            &self.parts,
+                            &self.directory,
+                            rtl,
+                        );
+                        if artwork.is_none() && tag(n) == "contentPart" {
+                            if let Some(fallback) = child(source, "Fallback") {
+                                self.inline(fallback, &f, p)?
+                            }
+                            return Ok(());
+                        }
+                    } else if tag(n) == "text-box" {
+                        let frame = n.parent_element().unwrap_or(n);
+                        let props = self
+                            .styles
+                            .get(attr(frame, "style-name"))
+                            .and_then(|v| child(*v, "graphic-properties"));
+                        let prop = |k: &str| props.map_or("", |v| attr(v, k));
+                        let text = n
+                            .children()
+                            .filter(|v| tag(*v) == "p")
+                            .map(|v| {
+                                v.descendants()
+                                    .filter(|v| v.is_text())
+                                    .filter_map(|v| v.text())
+                                    .collect::<String>()
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let mut shape = crate::artwork::Shape::new(
+                            "textBox",
+                            &text,
+                            prop("writing-mode") == "rl-tb",
+                        );
+                        shape.style.fill = color(prop("fill-color").trim_start_matches('#'));
+                        shape.style.stroke = color(prop("stroke-color").trim_start_matches('#'))
+                            .map(|color| StrokeStyle {
+                                color,
+                                width: length(prop("stroke-width")).unwrap_or(1.),
+                                dash: vec![],
+                            });
+                        artwork = Some((crate::artwork::Artwork::Shape(shape), false));
+                    }
+                    let n = if tag(n) == "contentPart" {
+                        n.ancestors()
+                            .find(|a| tag(*a) == "AlternateContent")
+                            .and_then(|a| a.descendants().find(|v| tag(*v) == "drawing"))
+                            .unwrap_or(n)
+                    } else {
+                        n
+                    };
                     let odt_shape = matches!(tag(n), "rect" | "ellipse");
                     if odt_shape && f.object == 0 {
                         self.object += 1;
@@ -1985,7 +2076,7 @@ impl<'a> Reader<'a> {
                     let has_raster = n
                         .descendants()
                         .any(|x| matches!(tag(x), "blip" | "imagedata"));
-                    if tag(n) == "pict" && !has_raster {
+                    if tag(n) == "pict" && !has_raster && artwork.is_none() {
                         let mut types = std::mem::take(&mut self.shapetypes);
                         let parsed = crate::vml::parse_pict(n, &mut types, &mut |para_node| {
                             let saved_main = self.main;
@@ -2018,7 +2109,8 @@ impl<'a> Reader<'a> {
                     }
                     let mut boxes = false;
                     for boxed in n.descendants().filter(|a| {
-                        tag(*a) == "txbxContent"
+                        artwork.is_none()
+                            && tag(*a) == "txbxContent"
                             && !a
                                 .ancestors()
                                 .skip(1)
@@ -2031,40 +2123,7 @@ impl<'a> Reader<'a> {
                     if boxes {
                         return Ok(());
                     }
-                    let shape = if self.word && !has_raster && child(n, "anchor").is_some() {
-                        n.descendants()
-                            .find(|v| tag(*v) == "wsp")
-                            .and_then(|v| child(v, "spPr"))
-                            .and_then(|props| {
-                                let geometry = attr(child(props, "prstGeom")?, "prst");
-                                if !matches!(geometry, "rect" | "ellipse" | "triangle" | "diamond")
-                                {
-                                    return None;
-                                }
-                                let paint = |v| {
-                                    child(v, "solidFill")
-                                        .and_then(|f| child(f, "srgbClr"))
-                                        .and_then(|c| color(attr(c, "val")))
-                                };
-                                Some(Preset {
-                                    geometry: geometry.into(),
-                                    fill: child(props, "noFill")
-                                        .is_none()
-                                        .then(|| paint(props).unwrap_or([68, 114, 196])),
-                                    stroke: child(props, "ln")
-                                        .filter(|v| child(*v, "noFill").is_none())
-                                        .map(|ln| StrokeStyle {
-                                            color: paint(ln).unwrap_or([0; 3]),
-                                            width: (num(attr(ln, "w")).unwrap_or(12700.) / 12700.)
-                                                .clamp(0.1, 100.),
-                                            dash: vec![],
-                                        }),
-                                })
-                            })
-                    } else {
-                        None
-                    };
-                    let (target, external, w, h) = if shape.is_some() {
+                    let (target, external, w, h) = if artwork.is_some() && self.word {
                         let size = n.descendants().find(|x| tag(*x) == "extent");
                         let dim = |key| size.and_then(|s| num(attr(s, key))).map(|x| x / 12700.);
                         (Arc::<str>::from(""), false, dim("cx"), dim("cy"))
@@ -2140,7 +2199,7 @@ impl<'a> Reader<'a> {
                             .trim_start_matches("./")
                             .to_string()
                     };
-                    let data = if external || path.contains("..") {
+                    let data = if artwork.is_some() || external || path.contains("..") {
                         None
                     } else {
                         self.parts.get(&path).cloned()
@@ -2150,12 +2209,15 @@ impl<'a> Reader<'a> {
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
                     let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
-                    let locked = !(self.word
-                        && self.main
-                        && factor == 1.
-                        && (shape.is_some()
-                            && !n.ancestors().any(|a| tag(a) == "AlternateContent")
-                            || data.is_some() && crate::drawing::plain(n)));
+                    let locked = if let Some((_, locked)) = &artwork {
+                        *locked || self.word && !self.main
+                    } else {
+                        !(self.word
+                            && self.main
+                            && factor == 1.
+                            && data.is_some()
+                            && crate::drawing::plain(n))
+                    };
                     // Text wraps beside a picture in the body, not in a cell.
                     let side = Some(n)
                         .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
@@ -2194,7 +2256,6 @@ impl<'a> Reader<'a> {
                     let (floating, anchor) = if let Some(a) = child(n, "anchor") {
                         let mut pos = anchor.unwrap_or_default();
                         let mut fl = crate::Float {
-                            shape,
                             z: attr(a, "relativeHeight").parse().unwrap_or_default(),
                             behind: matches!(attr(a, "behindDoc"), "true" | "1" | "on"),
                             ..Default::default()
@@ -2375,6 +2436,13 @@ impl<'a> Reader<'a> {
                     let locked =
                         locked && (self.word || floating.is_none() || !odt_shape && data.is_none());
                     picture = Some(Picture {
+                        effects: if artwork.is_none() {
+                            crate::artwork::Effects::parse(n)
+                        } else {
+                            Default::default()
+                        },
+                        art: artwork.map(|(art, _)| Arc::new(art)),
+                        compressed: false,
                         floating,
                         anchor,
                         side: side.map(|(side, _)| side),

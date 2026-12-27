@@ -504,6 +504,8 @@ struct Saver<'a> {
     pictures: HashMap<u32, &'a Picture>,
     /// New images: the relationship, the part and what is in it.
     media: Vec<(String, String, Arc<[u8]>)>,
+    art: Vec<crate::artwork::Part>,
+    replacements: BTreeMap<String, Vec<u8>>,
     /// The last number given to a drawing; zero until one is needed.
     drawing: u32,
     strict: bool,
@@ -2776,7 +2778,24 @@ impl<'a> Saver<'a> {
         if picture.locked {
             return Err("this edit would damage an object in the text");
         }
-        let id = self.image(picture)?;
+        let id = if picture.art.is_some() {
+            let mut number = self.art.len() + 1;
+            loop {
+                let id = format!("rIdArtwork{number}");
+                let parts = picture.art_parts(&id);
+                if parts.iter().all(|p| {
+                    !self.rels.contains_key(&p.id)
+                        && !self.parts.keys().any(|k| k.eq_ignore_ascii_case(&p.path))
+                        && !self.art.iter().any(|a| a.id == p.id)
+                }) {
+                    self.art.extend(parts);
+                    break id;
+                }
+                number += 1;
+            }
+        } else {
+            self.image(picture)?
+        };
         if self.drawing == 0 {
             self.drawing = self
                 .tree
@@ -2793,6 +2812,64 @@ impl<'a> Saver<'a> {
 
     /// The drawing of the source, changed to this picture.
     fn changed_drawing(&mut self, n: Node<'a>, was: &Picture, now: &Picture) -> Result<String> {
+        use crate::artwork::Artwork;
+        if let (Some(Artwork::Diagram(before)), Some(Artwork::Diagram(after))) =
+            (was.art.as_deref(), now.art.as_deref())
+        {
+            self.replacements.extend(after.changes(before, self.parts)?);
+            return Ok(self.slice(n).to_owned());
+        }
+        if now.art.is_some() {
+            return self.new_drawing(now);
+        }
+        if now.compressed && was.data != now.data {
+            let data = now.data.as_deref().ok_or("invalid selection")?;
+            let path = if was.source.starts_with('/') {
+                was.source[1..].to_owned()
+            } else {
+                format!("{}{}", self.directory, was.source)
+            };
+            if let Some(old) = self.parts.get(&path) {
+                if crate::drawing::kind(old) == crate::drawing::kind(data)
+                    && !self.doc.any_paragraph(|p| {
+                        p.runs.iter().any(|r| {
+                            r.picture
+                                .as_ref()
+                                .is_some_and(|p| p.source == was.source && p.data != now.data)
+                        })
+                    })
+                {
+                    self.replacements.insert(path, data.into());
+                    if was.effects == now.effects
+                        && was.width == now.width
+                        && was.height == now.height
+                        && was.anchor == now.anchor
+                        && was.alt == now.alt
+                        && was.floating == now.floating
+                    {
+                        return Ok(self.slice(n).to_owned());
+                    }
+                }
+            }
+        }
+        if was.effects != now.effects {
+            let id = if was.data == now.data {
+                n.descendants()
+                    .find(|v| name(*v) == "blip")
+                    .map(|v| attribute(v, "embed").to_owned())
+                    .ok_or("invalid selection")?
+            } else {
+                self.image(now)?
+            };
+            let number = n
+                .descendants()
+                .find(|v| name(*v) == "docPr")
+                .and_then(|v| attribute(v, "id").parse().ok())
+                .unwrap_or(1);
+            let mut safe = String::new();
+            escape_xml_attr(&id, &mut safe);
+            return Ok(crate::drawing::new(now, &safe, number, self.strict));
+        }
         let id = match was.data == now.data {
             true => None,
             false => Some(self.image(now)?),
@@ -3936,6 +4013,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             .collect(),
         media: vec![],
         drawing: 0,
+        art: vec![],
+        replacements: BTreeMap::new(),
         strict,
         known: links_of(&read),
         kept: vec![],
@@ -4040,6 +4119,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         edits,
         links,
         media,
+        art,
+        replacements,
         known,
         kept,
         abstracts,
@@ -4092,6 +4173,25 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         escape_xml_attr(url, &mut target);
         new_rels.push_str(&target.replace("{}", "%7B%7D"));
         new_rels.push_str("\" TargetMode=\"External\"/>")
+    }
+    changed.extend(replacements);
+    for part in art {
+        let rel = if part.relationship.starts_with("http") {
+            part.relationship.to_owned()
+        } else {
+            format!("{relationships}/{}", part.relationship)
+        };
+        let _ = write!(
+            new_rels,
+            r#"<{{}}Relationship Id="{}" Type="{rel}" Target="/{}"/>"#,
+            part.id, part.path
+        );
+        let _ = write!(
+            new_types,
+            r#"<{{}}Override PartName="/{}" ContentType="{}"/>"#,
+            part.path, part.mime
+        );
+        changed.insert(part.path, part.bytes);
     }
     for (id, part, data) in media {
         let target = match directory.as_str() {

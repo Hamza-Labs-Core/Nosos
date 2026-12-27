@@ -291,6 +291,26 @@ impl Writer {
 
     fn image(&mut self, p: &Picture, out: &mut String) -> Result<()> {
         let mut contour_xml = String::new();
+        let text_box = match p.art.as_deref() {
+            Some(crate::artwork::Artwork::Shape(s)) if &*s.style.geometry == "textBox" => Some(s),
+            _ => None,
+        };
+        let mut box_paint = String::new();
+        if let Some(s) = text_box {
+            let dir = if s.rtl { "rl-tb" } else { "lr-tb" };
+            write!(box_paint, r#" style:writing-mode="{dir}""#).unwrap();
+            if let Some([r, g, b]) = s.style.fill {
+                write!(
+                    box_paint,
+                    r##" draw:fill="solid" draw:fill-color="#{r:02X}{g:02X}{b:02X}""##
+                )
+                .unwrap();
+            }
+            if let Some(line) = &s.style.stroke {
+                let [r, g, b] = line.color;
+                write!(box_paint,r##" draw:stroke="solid" svg:stroke-color="#{r:02X}{g:02X}{b:02X}" svg:stroke-width="{}pt""##,line.width).unwrap();
+            }
+        }
         let frame = if let Some(fl) = &p.floating {
             use crate::{AnchorRef, WrapMode, WrapSide};
             let wrap = match fl.wrap {
@@ -351,16 +371,37 @@ impl Writer {
                     paint.push_str(r#" draw:stroke="none""#)
                 }
             }
-            let style=self.style("graphic",format!(r#"<style:graphic-properties{paint} style:wrap="{wrap}" style:run-through="{layer}" style:wrap-contour="{contour}" style:wrap-contour-mode="{mode}" style:horizontal-rel="{hr}" style:vertical-rel="{vr}" style:horizontal-pos="{hp}" style:vertical-pos="{vp}" fo:margin-top="{t}pt" fo:margin-bottom="{b}pt" fo:margin-left="{l}pt" fo:margin-right="{r}pt"/>"#));
+            let style=self.style("graphic",format!(r#"<style:graphic-properties{paint}{box_paint} style:wrap="{wrap}" style:run-through="{layer}" style:wrap-contour="{contour}" style:wrap-contour-mode="{mode}" style:horizontal-rel="{hr}" style:vertical-rel="{vr}" style:horizontal-pos="{hp}" style:vertical-pos="{vp}" fo:margin-top="{t}pt" fo:margin-bottom="{b}pt" fo:margin-left="{l}pt" fo:margin-right="{r}pt"/>"#));
             let [x, y] = p.anchor.unwrap_or_default();
             let anchor = attr(fl.odt_anchor.as_deref().unwrap_or("paragraph"));
             format!(
                 r#"draw:style-name="{style}" text:anchor-type="{anchor}" draw:z-index="{}" svg:x="{x}pt" svg:y="{y}pt""#,
                 fl.z
             )
+        } else if text_box.is_some() {
+            let style = self.style("graphic", format!("<style:graphic-properties{box_paint}/>"));
+            format!(r#"draw:style-name="{style}" text:anchor-type="as-char""#)
         } else {
             r#"text:anchor-type="as-char""#.to_owned()
         };
+        if let Some(s) = text_box {
+            write!(
+                out,
+                r#"<draw:frame {frame} svg:width="{}pt" svg:height="{}pt"><draw:text-box>"#,
+                p.width, p.height
+            )
+            .unwrap();
+            for para in s.text.split('\n') {
+                write!(out, "<text:p>{}</text:p>", attr(para)).unwrap();
+            }
+            write!(
+                out,
+                "</draw:text-box>{contour_xml}<svg:desc>{}</svg:desc></draw:frame>",
+                attr(&p.alt)
+            )
+            .unwrap();
+            return Ok(());
+        }
         if let Some(shape) = p.floating.as_ref().and_then(|f| f.shape.as_ref()) {
             let tag = match shape.geometry.as_ref() {
                 "rect" => "rect",
