@@ -30,11 +30,25 @@ fn proofs(doc: &Document) -> Vec<(String, Proofing)> {
         .map(|r| (r.text.clone(), proof(&r.format)))
         .collect()
 }
-fn proof(latin: &str, complex: &str, off: bool) -> Proofing {
+
+// ODT represents spaces as text:s elements. A single language span can
+// therefore be read back as several runs, including one for the space.
+fn proof_spans(doc: &Document) -> Vec<(String, Proofing)> {
+    let mut spans: Vec<(String, Proofing)> = Vec::new();
+    for (text, tags) in proofs(doc) {
+        match spans.last_mut() {
+            Some((previous, previous_tags)) if *previous_tags == tags => previous.push_str(&text),
+            _ => spans.push((text, tags)),
+        }
+    }
+    spans
+}
+
+fn proof(latin: &str, complex: &str, east_asia: &str, off: bool) -> Proofing {
     Proofing {
         latin: Some(latin.into()),
         complex: Some(complex.into()),
-        east_asia: Some("en-US".into()),
+        east_asia: Some(east_asia.into()),
         off,
     }
 }
@@ -47,9 +61,12 @@ fn languages_come_from_the_styles_and_stay_in_the_file() {
     );
     let mut edit = EditSession::open(&bytes).unwrap();
     let want = [
-        ("One ".to_owned(), proof("en-US", "ar-SA", false)),
-        ("colour ".to_owned(), proof("en-GB", "ar-SA", false)),
-        ("kode".to_owned(), proof("en-US", "ar-SA", true)),
+        ("One ".to_owned(), proof("en-US", "ar-SA", "en-US", false)),
+        (
+            "colour ".to_owned(),
+            proof("en-GB", "ar-SA", "en-US", false),
+        ),
+        ("kode".to_owned(), proof("en-US", "ar-SA", "en-US", true)),
     ];
     assert_eq!(proofs(edit.document()), want);
 
@@ -91,12 +108,8 @@ fn selected_run_languages_survive_splitting_patch_and_odt_conversion() {
     );
     let mut edit = EditSession::open(&original).unwrap();
     let range = DocRange::new(DocPos::new(0, 1), DocPos::new(0, "Aword نص".len()));
-    let languages = Proofing {
-        latin: Some("en-GB".into()),
-        complex: Some("ar-EG".into()),
-        east_asia: Some("ja-JP".into()),
-        off: false,
-    };
+    let outside = proof("fr-FR", "fa-IR", "ko-KR", false);
+    let languages = proof("en-GB", "ar-EG", "ja-JP", false);
     edit.apply_run_format(
         range,
         &RunFormatPatch {
@@ -105,16 +118,20 @@ fn selected_run_languages_survive_splitting_patch_and_odt_conversion() {
         },
     )
     .unwrap();
-    for bytes in [
-        write_docx(edit.document()).unwrap(),
-        write_odt(edit.document()).unwrap(),
+    let expected = [
+        ("A".to_owned(), outside.clone()),
+        ("word نص".to_owned(), languages),
+        ("Z".to_owned(), outside.clone()),
+    ];
+    assert_eq!(proofs(edit.document()), expected);
+    for (format, bytes) in [
+        ("DOCX", write_docx(edit.document()).unwrap()),
+        ("ODT", write_odt(edit.document()).unwrap()),
     ] {
         let reopened = EditSession::open(&bytes).unwrap();
-        let runs = proofs(reopened.document());
-        assert_eq!(runs[0].1.east_asia.as_deref(), Some("ko-KR"));
-        assert_eq!(runs[1], ("word نص".to_owned(), languages.clone()));
-        assert_eq!(runs.last().unwrap().1.latin.as_deref(), Some("fr-FR"));
+        assert_eq!(reopened.full_text(), "Aword نصZ", "{format}");
+        assert_eq!(proof_spans(reopened.document()), expected, "{format}");
     }
     assert!(edit.undo());
-    assert_eq!(proofs(edit.document()).len(), 1);
+    assert_eq!(proofs(edit.document()), [("Aword نصZ".to_owned(), outside)]);
 }
