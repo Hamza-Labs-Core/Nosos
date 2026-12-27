@@ -61,6 +61,10 @@ impl Source for Paper {
             &Drawn {
                 document,
                 layout: &layout,
+                vectors: RefCell::new(VectorCache {
+                    remaining: 16_000_000,
+                    images: Default::default(),
+                }),
             },
             setup,
             cancel,
@@ -104,7 +108,13 @@ fn mostly_arabic(pages: &[Page]) -> bool {
     arabic > others
 }
 
+type VectorKey = (*const u8, (u32, u32));
+struct VectorCache {
+    remaining: u64,
+    images: std::collections::HashMap<VectorKey, Option<Arc<[u8]>>>,
+}
 struct Drawn<'a> {
+    vectors: RefCell<VectorCache>,
     document: &'a Document,
     layout: &'a DocumentLayout,
 }
@@ -120,7 +130,7 @@ impl Pages for Drawn<'_> {
     }
     fn draw(&self, page: usize, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         match self.layout.page(page) {
-            Some(page) => draw(page, canvas, cancel),
+            Some(page) => draw(page, canvas, cancel, &mut self.vectors.borrow_mut()),
             None => Ok(()),
         }
     }
@@ -208,7 +218,12 @@ fn solid([r, g, b]: Color) -> Paint {
     Paint::Solid([r, g, b, 255])
 }
 
-fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
+fn draw(
+    page: &Page,
+    canvas: &mut Canvas<'_>,
+    cancel: &Cancel,
+    cache: &mut VectorCache,
+) -> Result<()> {
     let mut letters = Letters {
         lines: &page.lines,
         line: 0,
@@ -217,6 +232,10 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         known: None,
     };
     let rule = Stroke::new(0.7);
+    let VectorCache {
+        remaining,
+        images: vectors,
+    } = cache;
     for (index, item) in page.items.iter().enumerate() {
         if index.is_multiple_of(256) {
             cancel.check()?;
@@ -306,7 +325,23 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
             Item::Highlight(r, color) | Item::Rect(r, color) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid(*color))
             }
-            Item::Image(r, Some(data)) if canvas.picture(data, r.x, r.y, r.w, r.h) => {}
+            Item::Image(r, Some(data))
+                if {
+                    // Render at 288 dpi, independent of screen zoom.
+                    if let Some(size) = nosos_render::vector_size(data, r.w * 4., r.h * 4.) {
+                        let key = (data.as_ptr(), size);
+                        let pixels = vectors.entry(key).or_insert_with(|| {
+                            nosos_render::vector_picture(data, size, remaining)
+                                .ok()
+                                .map(|p| Arc::<[u8]>::from(p.take()))
+                        });
+                        pixels
+                            .as_ref()
+                            .is_some_and(|p| canvas.pixels(p, size, true, r.x, r.y, r.w, r.h))
+                    } else {
+                        canvas.picture(data, r.x, r.y, r.w, r.h)
+                    }
+                } => {}
             Item::Image(r, _) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid([220, 224, 230]));
                 let (cross, thin) = (solid([140, 150, 160]), Stroke::new(1.));

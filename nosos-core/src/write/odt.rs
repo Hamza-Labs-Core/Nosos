@@ -1703,4 +1703,36 @@ mod tests {
             assert_eq!(&*image.alt, "A & B");
         }
     }
+
+    #[test]
+    fn vector_part_and_image_reference_survive_odt_save() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>"#;
+        let mut doc = Document::default();
+        let mut p = paragraph("label");
+        p.runs.push(Run {
+            text: "\u{fffc}".into(),
+            format: Format::default(),
+            picture: Some(Picture {
+                data: Some(Arc::from(&svg[..])),
+                width: 20.,
+                height: 20.,
+                alt: "Logo".into(),
+                ..Default::default()
+            }),
+        });
+        doc.blocks.push(Block::Paragraph(Box::new(p)));
+        let first = write_odt(&doc).unwrap();
+        let mut session = EditSession::open(&first).unwrap();
+        session
+            .insert_text(DocPos::new(0, 1), "Z", None, false)
+            .unwrap();
+        let next = write_odt(session.document()).unwrap();
+        for bytes in [first, next] {
+            let parts = package::unpack(&bytes).unwrap();
+            assert_eq!(&*parts["Pictures/Nosos1.svg"], svg);
+            assert!(std::str::from_utf8(&parts["content.xml"])
+                .unwrap()
+                .contains(r#"xlink:href="Pictures/Nosos1.svg""#));
+        }
+    }
 }
