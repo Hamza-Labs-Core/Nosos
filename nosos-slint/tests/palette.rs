@@ -16,16 +16,18 @@ fn bilingual_commands_and_template_copy() {
             .attach(&ui);
         ui.show().unwrap();
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 182);
+        assert!(commands.row_count() >= 194);
         for (id, title) in [
             (145, "Underline \u{b7} None"),
             (175, "Show hidden text"),
             (176, "Bookmarks\u{2026}"),
-            (177, "Text Highlight Color"),
-            (178, "Clear Highlight"),
-            (179, "Increase Indent"),
-            (180, "Decrease Indent"),
-            (181, "New from Template"),
+            (177, "Object: Square wrap"),
+            (188, "Object: Send to back"),
+            (189, "Text Highlight Color"),
+            (190, "Clear Highlight"),
+            (191, "Increase Indent"),
+            (192, "Decrease Indent"),
+            (193, "New from Template"),
         ] {
             assert_eq!(commands.row_data(id).unwrap().en, title);
         }

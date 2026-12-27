@@ -421,7 +421,7 @@ pub const REVISION_SAVE_ERROR: &str =
 fn serializable(picture: &Picture, odt: bool) -> bool {
     // ODF frames are locked for editing, including ordinary inline images.
     (!picture.locked || (odt && !picture.cropped && picture.anchor.is_none()))
-        && (picture.anchor.is_none() || picture.side.is_some())
+        && (picture.anchor.is_none() || picture.side.is_some() || picture.floating.is_some())
         && picture
             .data
             .as_ref()

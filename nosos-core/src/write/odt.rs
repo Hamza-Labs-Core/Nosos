@@ -296,6 +296,86 @@ impl Writer {
     }
 
     fn image(&mut self, p: &Picture, out: &mut String) -> Result<()> {
+        let mut contour_xml = String::new();
+        let frame = if let Some(fl) = &p.floating {
+            use crate::{AnchorRef, WrapMode, WrapSide};
+            let wrap = match fl.wrap {
+                WrapMode::None => "run-through",
+                WrapMode::TopAndBottom => "none",
+                _ => match fl.text {
+                    WrapSide::Both => "parallel",
+                    WrapSide::Left => "left",
+                    WrapSide::Right => "right",
+                    WrapSide::Largest => "dynamic",
+                },
+            };
+            let layer = if fl.behind {
+                "background"
+            } else {
+                "foreground"
+            };
+            let contour = matches!(fl.wrap, WrapMode::Tight | WrapMode::Through);
+            let mode = if fl.wrap == WrapMode::Through {
+                "full"
+            } else {
+                "outside"
+            };
+            let reference = |r| match r {
+                AnchorRef::Page => "page",
+                AnchorRef::Margin => "page-content",
+                AnchorRef::Paragraph => "paragraph",
+            };
+            let (hr, vr) = (reference(fl.horizontal), reference(fl.vertical));
+            let hp = attr(fl.align[0].as_deref().unwrap_or("from-left"));
+            let vp = attr(fl.align[1].as_deref().unwrap_or("from-top"));
+            let [t, r, b, l] = fl.distance;
+            if contour && !fl.polygon.is_empty() {
+                contour_xml.push_str(
+                    r#"<draw:contour-polygon svg:viewBox="0 0 21600 21600" draw:points=""#,
+                );
+                for point in fl.polygon.iter() {
+                    let [x, y] = point.map(|v| (v * 21600.).round() as i64);
+                    write!(contour_xml, "{x},{y} ").unwrap();
+                }
+                contour_xml.push_str(r#""/>"#)
+            }
+            let mut paint = String::new();
+            if let Some(shape) = &fl.shape {
+                if let Some([r, g, b]) = shape.fill {
+                    write!(
+                        paint,
+                        r##" draw:fill="solid" draw:fill-color="#{r:02x}{g:02x}{b:02x}""##
+                    )
+                    .unwrap();
+                } else {
+                    paint.push_str(r#" draw:fill="none""#)
+                }
+                if let Some(stroke) = &shape.stroke {
+                    let [r, g, b] = stroke.color;
+                    write!(paint,r##" draw:stroke="solid" svg:stroke-width="{}pt" svg:stroke-color="#{r:02x}{g:02x}{b:02x}""##,stroke.width).unwrap();
+                } else {
+                    paint.push_str(r#" draw:stroke="none""#)
+                }
+            }
+            let style=self.style("graphic",format!(r#"<style:graphic-properties{paint} style:wrap="{wrap}" style:run-through="{layer}" style:wrap-contour="{contour}" style:wrap-contour-mode="{mode}" style:horizontal-rel="{hr}" style:vertical-rel="{vr}" style:horizontal-pos="{hp}" style:vertical-pos="{vp}" fo:margin-top="{t}pt" fo:margin-bottom="{b}pt" fo:margin-left="{l}pt" fo:margin-right="{r}pt"/>"#));
+            let [x, y] = p.anchor.unwrap_or_default();
+            let anchor = attr(fl.odt_anchor.as_deref().unwrap_or("paragraph"));
+            format!(
+                r#"draw:style-name="{style}" text:anchor-type="{anchor}" draw:z-index="{}" svg:x="{x}pt" svg:y="{y}pt""#,
+                fl.z
+            )
+        } else {
+            r#"text:anchor-type="as-char""#.to_owned()
+        };
+        if let Some(shape) = p.floating.as_ref().and_then(|f| f.shape.as_ref()) {
+            let tag = match shape.geometry.as_ref() {
+                "rect" => "rect",
+                "ellipse" => "ellipse",
+                _ => return Err("an object cannot be saved into this file yet"),
+            };
+            write!(out,r#"<draw:{tag} {frame} svg:width="{}pt" svg:height="{}pt"><svg:desc>{}</svg:desc></draw:{tag}>"#,p.width,p.height,attr(&p.alt)).unwrap();
+            return Ok(());
+        }
         let data = p
             .data
             .as_ref()
@@ -315,7 +395,7 @@ impl Writer {
             self.pictures.insert(path.clone(), data.clone());
             path
         };
-        write!(out,r#"<draw:frame text:anchor-type="as-char" svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/><svg:desc>{}</svg:desc></draw:frame>"#,p.width,p.height,attr(&path),attr(&p.alt)).unwrap();
+        write!(out,r#"<draw:frame {frame} svg:width="{}pt" svg:height="{}pt"><draw:image xlink:href="{}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>{contour_xml}<svg:desc>{}</svg:desc></draw:frame>"#,p.width,p.height,attr(&path),attr(&p.alt)).unwrap();
         Ok(())
     }
 

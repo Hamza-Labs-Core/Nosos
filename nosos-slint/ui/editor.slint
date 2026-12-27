@@ -909,11 +909,23 @@ export component DocumentEditor inherits Rectangle {
         { id: 174, ar: "نص مخفي", en: "Hidden text" },
         { id: 175, ar: "إظهار النص المخفي", en: "Show hidden text" },
         { id: 176, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
-        { id: 177, ar: "لون تمييز النص", en: "Text Highlight Color", keys: "Ctrl+Alt+H" },
-        { id: 178, ar: "مسح تمييز النص", en: "Clear Highlight" },
-        { id: 179, ar: "زيادة المسافة البادئة", en: "Increase Indent", keys: "Ctrl+M" },
-        { id: 180, ar: "إنقاص المسافة البادئة", en: "Decrease Indent", keys: "Ctrl+Shift+M" },
-        { id: 181, ar: "جديد من قالب", en: "New from Template", keys: "Ctrl+Alt+N" },
+        { id: 177, ar: "العنصر: التفاف مربع", en: "Object: Square wrap" },
+        { id: 178, ar: "العنصر: التفاف محكم", en: "Object: Tight wrap" },
+        { id: 179, ar: "العنصر: التفاف عبر العنصر", en: "Object: Through wrap" },
+        { id: 180, ar: "العنصر: أعلى وأسفل", en: "Object: Top and bottom" },
+        { id: 181, ar: "العنصر: خلف النص", en: "Object: Behind text" },
+        { id: 182, ar: "العنصر: أمام النص", en: "Object: In front of text" },
+        { id: 183, ar: "العنصر: تحريك مع النص", en: "Object: Move with text" },
+        { id: 184, ar: "العنصر: تثبيت الموضع في الصفحة", en: "Object: Fix position on page" },
+        { id: 185, ar: "العنصر: إحضار إلى المقدمة", en: "Object: Bring to front" },
+        { id: 186, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
+        { id: 187, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
+        { id: 188, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
+        { id: 189, ar: "لون تمييز النص", en: "Text Highlight Color", keys: "Ctrl+Alt+H" },
+        { id: 190, ar: "مسح تمييز النص", en: "Clear Highlight" },
+        { id: 191, ar: "زيادة المسافة البادئة", en: "Increase Indent", keys: "Ctrl+M" },
+        { id: 192, ar: "إنقاص المسافة البادئة", en: "Decrease Indent", keys: "Ctrl+Shift+M" },
+        { id: 193, ar: "جديد من قالب", en: "New from Template", keys: "Ctrl+Alt+N" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1094,6 +1106,18 @@ export component DocumentEditor inherits Rectangle {
         { id: "hidden", value: "" },
         { id: "show-hidden", value: "" },
         { id: "bookmarks", value: "" },
+        { id: "picture-float", value: "square" },
+        { id: "picture-float", value: "tight" },
+        { id: "picture-float", value: "through" },
+        { id: "picture-float", value: "above" },
+        { id: "picture-float", value: "behind" },
+        { id: "picture-float", value: "over" },
+        { id: "picture-float", value: "follow" },
+        { id: "picture-float", value: "fixed" },
+        { id: "picture-float", value: "front" },
+        { id: "picture-float", value: "forward" },
+        { id: "picture-float", value: "backward" },
+        { id: "picture-float", value: "back" },
         { id: "highlight-colors", value: "" },
         { id: "highlight", value: "none" },
         { id: "indent", value: "" },
@@ -1614,6 +1638,13 @@ export component DocumentEditor inherits Rectangle {
                         let ctrl = e.modifiers.control;
                         let shift = e.modifiers.shift;
                         let extend = shift ? "extend" : "";
+                        if root.picture.shown && root.picture.floating && root.picture.body && !root.picture.locked && !ctrl && !e.modifiers.alt {
+                            let step = shift ? 10 : 1;
+                            if e.text == Key.LeftArrow { root.dispatch("picture-move", "-" + step + ",0"); return accept; }
+                            if e.text == Key.RightArrow { root.dispatch("picture-move", step + ",0"); return accept; }
+                            if e.text == Key.UpArrow { root.dispatch("picture-move", "0,-" + step); return accept; }
+                            if e.text == Key.DownArrow { root.dispatch("picture-move", "0," + step); return accept; }
+                        }
                         let mac = Platform.os == OperatingSystemType.macos;
                         // On a Mac, Option and Shift with an arrow select words.
                         let in-table = root.table.shown && (mac ? ctrl && e.modifiers.alt : shift && e.modifiers.alt && !ctrl);
@@ -1882,6 +1913,9 @@ export component DocumentEditor inherits Rectangle {
                         y: sheet.y + 1px + root.picture.y * root.scale * 1px;
                         width: root.picture.w * root.scale * 1px; height: root.picture.h * root.scale * 1px;
                         locked: root.picture.locked || root.update-installing;
+                        picture: root.picture; zoom: root.scale;
+                        paper-width: sheet.width; paper-height: sheet.height;
+                        reposition(dx, dy) => { root.dispatch("picture-move", dx + "," + dy); }
                         resized(factor) => { root.dispatch("picture-width", root.picture.w * factor + ""); }
                     }
                 }
