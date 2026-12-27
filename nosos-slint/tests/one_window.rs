@@ -628,7 +628,7 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
     assert!(ui.get_state().dirty);
     // From the command field, in both languages.
     let commands = ui.get_commands();
-    let row = commands.iter().find(|c| c.id == 65).unwrap();
+    let row = commands.iter().find(|c| c.id == 64).unwrap();
     assert_eq!(
         (row.en.as_str(), row.ar.as_str()),
         ("New document", "مستند جديد")

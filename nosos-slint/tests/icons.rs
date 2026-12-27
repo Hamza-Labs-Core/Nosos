@@ -536,13 +536,11 @@ fn ribbon_preserves_quick_commands() {
             .collect();
         // Each command ID indexes the matching action in both ribbon states.
         for (index, (id, label)) in after.iter().enumerate() {
-            assert_eq!(*id as usize, index + 1, "{label}");
+            assert_eq!(*id as usize, index, "{label}");
         }
         for (id, label) in before {
             assert!(
-                after
-                    .iter()
-                    .any(|(key, text)| *key == id + 1 && text == label),
+                after.iter().any(|(key, text)| *key == id && text == label),
                 "{label}"
             );
         }
