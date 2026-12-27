@@ -98,3 +98,6 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Esc</kbd> | Close the command field |
 | <kbd>Ctrl+Shift+9</kbd> | Dark page or White page (dark theme only) |
 | <kbd>F6</kbd>, <kbd>Alt+U</kbd> | Go to the update notice, when there is one |
+| <kbd>F9</kbd> | Update selected fields |
+| <kbd>Shift+F9</kbd> | Show field code |
+| <kbd>Alt+F9</kbd> | Protect document |

@@ -1392,3 +1392,57 @@ fn a_long_text_is_saved_in_seconds() {
         assert!(took.as_secs() < 20, "{word}: {took:?}");
     }
 }
+
+#[test]
+fn refresh_complex_and_simple_fields_preserves_unknown_codes_and_bookmarks() {
+    let original = package(
+        r#"<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>Before</w:t></w:r><w:bookmarkStart w:id="7" w:name="City"/><w:r><w:t>Amman</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>
+    <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> FILE</w:instrText></w:r><w:r><w:instrText>NAME </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>stale</w:t></w:r><w:r><w:t>.txt</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+    <w:fldSimple w:instr=" REF City "><w:r><w:t>here</w:t></w:r></w:fldSimple>
+    <w:fldSimple w:instr=" STYLEREF Normal "><w:r><w:t>was</w:t></w:r></w:fldSimple>
+    <w:fldSimple w:instr=" MYSTERY "><w:r><w:t>keep</w:t></w:r></w:fldSimple></w:p>"#,
+        &[],
+    );
+    let mut edit = open(&original);
+    let range = DocRange::new(
+        DocPos::new(1, 0),
+        DocPos::new(1, edit.paragraph_text(1).unwrap().len()),
+    );
+    edit.update_fields(range, "new.docx", false).unwrap();
+    let expected = "new.docxAmmanBeforeAmmankeep";
+    assert_eq!(edit.paragraph_text(1).unwrap(), expected);
+    let saved = write_docx(edit.document()).unwrap();
+    let xml = main_xml(&saved);
+    for code in [" FILE", "NAME ", "REF City", "STYLEREF Normal", "MYSTERY"] {
+        assert!(xml.contains(code), "{xml}");
+    }
+    assert_eq!(open(&saved).paragraph_text(1).unwrap(), expected);
+    assert!(edit.undo());
+    assert_eq!(edit.paragraph_text(1).unwrap(), "stale.txtherewaskeep");
+}
+
+#[test]
+fn read_document_properties_and_insert_a_complex_field_in_existing_word_file() {
+    let mut parts = unzip(&package("<w:p><w:r><w:t>!</w:t></w:r></w:p>", &[]));
+    let core = parts
+        .iter_mut()
+        .find(|(path, _)| path == "docProps/core.xml")
+        .unwrap();
+    core.1 =
+        b"<coreProperties><creator>Ada</creator><title>Report</title></coreProperties>".to_vec();
+    parts.push((
+        "docProps/custom.xml".into(),
+        br#"<Properties><property name="Case ID"><lpwstr>A&amp;B</lpwstr></property></Properties>"#
+            .to_vec(),
+    ));
+    let mut edit = open(&zip(&parts));
+    let mut pos = DocPos::new(0, 0);
+    for code in ["AUTHOR", "TITLE", r#"DOCPROPERTY "Case ID""#] {
+        pos = edit.insert_document_field(pos, code, "", false).unwrap();
+    }
+    let saved = write_docx(edit.document()).unwrap();
+    assert_eq!(open(&saved).paragraph_text(0).unwrap(), "AdaReportA&B!");
+    let xml = main_xml(&saved);
+    assert_eq!(xml.matches("w:fldCharType=\"separate\"").count(), 3);
+    assert!(xml.contains("A&amp;B"));
+}

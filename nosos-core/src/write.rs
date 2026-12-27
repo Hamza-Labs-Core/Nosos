@@ -968,6 +968,16 @@ fn write_para_xml(
             None => {}
         }
         let field = run.format.field.filter(|_| run.picture.is_none());
+        if let Some(code) = run
+            .format
+            .field_code
+            .as_deref()
+            .filter(|_| field.is_none() && run.picture.is_none())
+        {
+            out.push_str("<w:fldSimple w:instr=\"");
+            escape_xml_attr(code, out);
+            out.push_str("\">");
+        }
         if let Some(kind) = field {
             let instr = match kind {
                 crate::PageField::Page => "PAGE",
@@ -1046,7 +1056,7 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
-        if field.is_some() {
+        if field.is_some() || (run.format.field_code.is_some() && run.picture.is_none()) {
             out.push_str("</w:fldSimple>")
         }
         if safe_link.is_some() {

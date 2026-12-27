@@ -214,3 +214,13 @@ A line under the ribbon tells you when an edit is not made:
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
 See [What is not supported yet](10-not-supported-yet.md).
+
+## Insert and update a field
+
+In a paragraph, press **Alt+Q**, choose **Insert field…**, type a code and press **Enter**. Use **DATE** for today, **TIME** for local time, **FILENAME** for the file name, **AUTHOR** for the author or **TITLE** for the title. For a custom property, type `DOCPROPERTY "Case ID"`. Missing properties appear blank.
+
+Select the result or put the caret in it. **F9** updates the selected fields. After Save As, use it to show the new file name. **Shift+F9** opens the first code in a labeled, read-only box. Press **Esc** to return. To change the code, select the whole result and insert a new field. Unrecognized codes keep their saved results.
+
+Arabic and right-to-left text use Arabic month names. Use `DATE \h` for the civil Hijri calendar, which can differ from local moon sightings. **DATE** uses the Gregorian calendar.
+
+Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph, `STYLEREF "Heading 1"` for the closest preceding heading or `IF 3 > 2 "Yes" "No"` to compare two values. Save as DOCX to share the codes and results with Word.

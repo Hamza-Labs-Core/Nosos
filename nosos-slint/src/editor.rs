@@ -456,6 +456,8 @@ fn untitled(arabic: bool) -> &'static str {
 /// What to tell the user about a save, and about what an edit may not do.
 fn explained(message: &str, arabic: bool) -> Option<&'static str> {
     let (ar, en) = match message {
+        "unsupported or unresolved document field" => ("تحقق من رمز الحقل والمرجع.", "Check the field code and its reference."),
+        "no document field" => ("ضع المؤشر في حقل أو حدّد حقلًا.", "Place the caret in a field or select one."),
         "paste options" => (
             "خيارات اللصق في قائمة الأوامر: احتفظ بالتنسيق أو طابقه أو اختر النص فقط.",
             "Paste options in Commands: keep formatting, match destination, or text only.",
@@ -765,8 +767,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         "protected Word only" => ("احفظ بصيغة Word للحفاظ على الحماية.","Save as a Word document to retain protection."),
         "security changed" => ("احفظ لتطبيق الحماية. الاسترداد متوقف مع التشفير وحتى إعادة الفتح بعد تغيير القيود.","Save to apply protection. Recovery is off for encrypted files and until you reopen after changing limits."),
         SIGNED => (
-            "المستند موقّع رقميًا. اضغط F9 لعرض الحالة. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
-            "This document is digitally signed. Press F9 for status. If you edit it, the signature is removed when you save, as Word does.",
+            "المستند موقّع رقميًا. اضغط Alt+F9 لعرض الحالة. إذا عدّلته أُزيل التوقيع عند الحفظ، كما يفعل Word.",
+            "This document is digitally signed. Press Alt+F9 for status. If you edit it, the signature is removed when you save, as Word does.",
         ),
         SIGN_FIRST => (
             "المستند موقّع رقميًا، وأي تعديل يزيل التوقيع عند الحفظ. لم يُطبَّق هذا التعديل: كرّره للمتابعة.",
@@ -4315,6 +4317,54 @@ impl EditorController {
             "link-edit" => self.edit_link(ui)?,
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
+            }
+            "field" => {
+                ui.set_field_instruction("DATE".into());
+                ui.set_dialog("field".into());
+            }
+            "field-code" | "field-update" | "field-insert" => {
+                if self.cursor.cell.is_some() {
+                    return Err("no document field");
+                }
+                if cmd == "field-code" {
+                    let code = self
+                        .edit
+                        .field_code(self.cursor.range)
+                        .ok_or("no document field")?;
+                    ui.set_field_instruction(code.into());
+                    ui.set_dialog("field-code".into());
+                } else {
+                    let ar = ui.get_ui_rtl() || self.run()?.rtl;
+                    let file = self.place().and_then(|p| p.file_name()).map_or_else(
+                        || untitled(ar).to_owned(),
+                        |s| s.to_string_lossy().into_owned(),
+                    );
+                    let insert = cmd == "field-insert";
+                    let result = self.transact(|e| {
+                        e.leave_picture();
+                        if insert {
+                            if !e.cursor.range.is_collapsed() {
+                                e.replace(e.cursor.range, "")?;
+                            }
+                            let pos = e.edit.insert_document_field(
+                                e.cursor.range.focus,
+                                arg,
+                                &file,
+                                ar,
+                            )?;
+                            e.cursor = Cursor::at(pos);
+                        } else {
+                            if e.edit.field_code(e.cursor.range).is_none() {
+                                return Err("no document field");
+                            }
+                            e.cursor.range = e.edit.update_fields(e.cursor.range, &file, ar)?;
+                        }
+                        Ok(())
+                    });
+                    tracing::info!(insert, success = result.is_ok(), "document field operation");
+                    result?;
+                    ui.set_dialog("".into());
+                }
             }
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,

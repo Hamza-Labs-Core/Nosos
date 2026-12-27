@@ -173,6 +173,8 @@ pub struct Format {
     pub stands_in: bool,
     /// Dynamic page field (`PAGE`, `NUMPAGES`) carried by this run.
     pub field: Option<PageField>,
+    /// Word instruction associated with a cached non-pagination result.
+    pub field_code: Option<Arc<str>>,
     /// `true` on the second and later runs of a multi-run page field result so
     /// dynamic evaluation replaces the whole field once without duplicating it.
     pub field_continuation: bool,
@@ -500,6 +502,8 @@ impl Default for Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    /// Core, extended and custom properties, indexed case-insensitively.
+    pub field_properties: std::collections::BTreeMap<String, String>,
     /// The colours the theme of the file offers for text, in the order Word
     /// shows them: ten, then five rows of lighter and darker ones. Empty for a
     /// file without a theme.
@@ -550,6 +554,8 @@ pub struct Document {
     /// The bookmarks of a DOCX body: the name of each and the number of the
     /// paragraph it starts in ([`Format::source`]).
     pub bookmarks: Vec<(Arc<str>, u32)>,
+    /// Original run boundaries (exclusive start, inclusive end) for REF.
+    pub bookmark_runs: std::collections::BTreeMap<String, (u32, u32)>,
     /// The DOCX package this was read from. A save changes the edited
     /// paragraphs in it and keeps everything else as it was.
     pub origin: Option<Origin>,

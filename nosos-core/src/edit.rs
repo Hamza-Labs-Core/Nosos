@@ -14,6 +14,7 @@ mod paste;
 pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
+mod fields;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -3289,6 +3290,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             ..plain
         };
     }
+    f.field_code = None;
     f.complex_field = 0;
     f.symbol = None;
     f.stands_in = false;
@@ -3411,6 +3413,7 @@ fn inherited<const N: usize>(
         .cloned()
         .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
+    f.field_code = None;
     f.complex_field = 0;
     f.symbol = None;
     f.stands_in = false;
@@ -3514,6 +3517,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.control == b.control
         && a.complex_field == b.complex_field
         && a.generated_marker == b.generated_marker
+        && a.field_code == b.field_code
         && a.field == b.field
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
         && a.restyled == b.restyled
