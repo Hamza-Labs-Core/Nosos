@@ -1036,6 +1036,7 @@ fn write_para_xml(
             let instr = match kind {
                 crate::PageField::Page => "PAGE",
                 crate::PageField::NumPages => "NUMPAGES",
+                crate::PageField::SectionPages => "SECTIONPAGES",
             };
             out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));
         }

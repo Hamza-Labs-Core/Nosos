@@ -430,7 +430,7 @@ impl Writer {
             write!(out, "<text:span text:style-name=\"{name}\">").unwrap();
             let field = rf.field.map(|k| match k {
                 crate::PageField::Page => "page-number",
-                crate::PageField::NumPages => "page-count",
+                crate::PageField::NumPages | crate::PageField::SectionPages => "page-count",
             });
             let code = rf
                 .field_code
@@ -839,19 +839,37 @@ impl Writer {
             ("header", &s.headers, &doc.header),
             ("footer", &s.footers, &doc.footer),
         ] {
-            let ps = refs[0]
-                .as_ref()
-                .and_then(|k| doc.running.get(k))
-                .unwrap_or(fallback);
-            if !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
-                write!(master, "<style:{tag}>").unwrap();
-                if tag == "header" {
-                    master.push_str(&mark)
+            for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                if i != 0 && refs[i].is_none() {
+                    continue;
                 }
-                for p in ps {
-                    self.paragraph(doc, p, &mut master, false)?
+                let name = format!("{tag}{suffix}");
+                let default = format!("odt:{name}");
+                let key = refs[i].as_deref().unwrap_or(&default);
+                let ps = doc.running.get(key).unwrap_or(fallback);
+                let blocks = doc.story_blocks(key);
+                if blocks.is_some() || !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
+                    write!(master, "<style:{name}>").unwrap();
+                    if tag == "header" {
+                        master.push_str(&mark)
+                    }
+                    if let Some(blocks) = blocks {
+                        for block in blocks {
+                            match block {
+                                Block::Table(rows) => self.table(doc, rows, &[], &mut master)?,
+                                Block::Paragraph(p) => {
+                                    self.paragraph(doc, p, &mut master, false)?
+                                }
+                                Block::Break => {}
+                            }
+                        }
+                    } else {
+                        for p in ps {
+                            self.paragraph(doc, p, &mut master, false)?
+                        }
+                    }
+                    write!(master, "</style:{name}>").unwrap();
                 }
-                write!(master, "</style:{tag}>").unwrap();
             }
         }
         let [top, right, bottom, left] = s.margins;

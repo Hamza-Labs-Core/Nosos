@@ -3160,6 +3160,7 @@ fn cached_field(format: &Format, result: Option<&str>) -> String {
     let instruction = match format.field {
         None => escaped.as_str(),
         Some(crate::PageField::NumPages) => "NUMPAGES",
+        Some(crate::PageField::SectionPages) => "SECTIONPAGES",
         _ => "PAGE",
     };
     let mut text = String::new();
