@@ -1186,7 +1186,10 @@ fn rtl_letterhead_renders_grid_fills_rules_and_a_logo_on_each_page() {
         let red = rect([170, 0, 34]);
         let gold = rect([255, 204, 0]);
         assert!(red.x > gold.x && (gold.w - 2. * red.w).abs() < 0.1);
-        let pix = nosos_render::render(&page, 2.).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let rendered = nosos_render::render_checked(&page, 2., &cancel).unwrap();
+        assert!(!rendered.partial);
+        let pix = rendered.pixmap;
         let count = |rgb: [u8; 3]| {
             pix.pixels()
                 .iter()
