@@ -115,11 +115,11 @@ export component LinkDialog inherits Rectangle {
         x: 18px; y: 189px; width: parent.width - 36px; height: 146px; clip: true;
         border-radius: 6px; border-width: 1px; background: Tokens.base;
         border-color: list-keys.has-focus ? Tokens.accent : Tokens.border-control;
-        accessible-role: list; accessible-label: root.ar ? "العناوين والإشارات المرجعية" : "Headings and bookmarks";
+        accessible-role: list; accessible-label: root.ar ? "التسميات والعناوين والحواشي والإشارات المرجعية" : "Captions, headings, notes and bookmarks";
         if root.places.length == 0: Text {
             width: parent.width; height: parent.height; wrap: word-wrap;
             text: root.in-margin ? (root.ar ? "تقود الروابط في الترويسة والتذييل إلى عناوين الويب والبريد." : "Links in a header or footer lead to web and mail addresses.") :
-                root.ar ? "لا توجد عناوين ولا إشارات مرجعية في هذا المستند." : "This document has no headings or bookmarks.";
+                root.ar ? "لا توجد وجهات للروابط في هذا المستند." : "This document has no link targets.";
             color: Tokens.ink-body; font-size: 12.5px; horizontal-alignment: center; vertical-alignment: center;
         }
         list-keys := FocusScope {

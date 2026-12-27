@@ -28,6 +28,9 @@ pub struct LinkPlace {
 /// The format without its link, and without the look of one.
 pub(super) fn unlinked(mut f: Format, paragraph: &Format) -> Format {
     f.link = None;
+    if f.reference.take().is_some() {
+        f.field_code = None;
+    }
     // Underlined and in a colour of its own: that is how links look.
     if f.underline && f.color != paragraph.color {
         f.underline = paragraph.underline;
@@ -110,7 +113,7 @@ fn with_link(
     }))
 }
 
-fn paragraphs(doc: &Document) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
+pub(super) fn paragraphs(doc: &Document) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
     doc.blocks.iter().enumerate().flat_map(|(b, block)| {
         let (one, rows) = match block {
             Block::Paragraph(p) => (Some(((b, None), p.as_ref())), None),
@@ -170,12 +173,35 @@ impl EditSession {
         let mut places = vec![];
         let mut marks = vec![];
         let mut starts = std::collections::HashMap::new();
+        let mut note_rows = std::collections::HashMap::new();
         for (at, para) in paragraphs(&self.doc) {
             if para.format.source != 0 {
                 starts.entry(para.format.source).or_insert(at);
             }
             for name in para.format.bookmarks.as_deref().unwrap_or(&[]) {
                 marks.push((name.clone(), at));
+            }
+            if let Some(title) = super::captions::caption_title(para) {
+                places.push(LinkPlace {
+                    title,
+                    at,
+                    level: 0,
+                    name: None,
+                });
+            }
+            for (i, note) in para
+                .runs
+                .iter()
+                .filter(|r| r.format.note.is_some())
+                .enumerate()
+            {
+                note_rows.insert(places.len(), i + 1);
+                places.push(LinkPlace {
+                    title: note.text.clone(),
+                    at,
+                    level: 0,
+                    name: None,
+                });
             }
             if para.format.heading > 0 {
                 let title: String = para
@@ -200,11 +226,18 @@ impl EditSession {
                 marks.push((name.clone(), *at))
             }
         }
-        for place in &mut places {
-            place.name = marks
-                .iter()
-                .find(|(name, at)| *at == place.at && !passing(name))
-                .map(|(name, _)| name.clone());
+        let mut by_place = std::collections::HashMap::new();
+        for (name, at) in &marks {
+            if !passing(name) {
+                by_place
+                    .entry((*at, super::note_index(name)))
+                    .or_insert_with(|| name.clone());
+            }
+        }
+        for (i, place) in places.iter_mut().enumerate() {
+            place.name = by_place
+                .get(&(place.at, note_rows.get(&i).copied()))
+                .cloned();
         }
         marks.sort_by_key(|(_, at)| *at);
         places.extend(
@@ -247,7 +280,7 @@ impl EditSession {
     }
 
     /// A bookmark name for this title that nothing in the document has.
-    fn fresh_name(&self, title: &str) -> Arc<str> {
+    pub(super) fn fresh_name(&self, title: &str) -> Arc<str> {
         let mut base = "_".to_owned();
         for word in title.split(|c: char| c.is_whitespace() || c == '_') {
             let word: String = word.chars().filter(|c| in_name(*c)).collect();
@@ -303,7 +336,19 @@ impl EditSession {
         place: Option<&LinkPlace>,
     ) -> Result<Vec<TextMatch>> {
         self.ensure_editable()?;
-        let named = place.map(|p| p.name.clone().unwrap_or_else(|| self.fresh_name(&p.title)));
+        let note = place.filter(|p| p.level == 0).and_then(|dest| {
+            paragraph_at(&self.doc, dest.at)?
+                .runs
+                .iter()
+                .filter(|r| r.format.note.is_some())
+                .position(|r| r.text == dest.title)
+        });
+        let named = place.map(|p| {
+            p.name.clone().unwrap_or_else(|| match note {
+                Some(i) => self.fresh_name(&format!("NososNote{}", i + 1)),
+                None => self.fresh_name(&p.title),
+            })
+        });
         let link: Option<Arc<str>> = match &named {
             Some(name) => Some(format!("#{name}").into()),
             None => link.map(Into::into),
@@ -312,6 +357,7 @@ impl EditSession {
         let mut word_count = self.word_count;
         let mut fresh: Vec<(ParagraphAt, Paragraph)> = vec![];
         let mut done = vec![];
+        let mut object = pictures::next_object(&self.doc);
         for piece in pieces {
             let para = paragraph_at(&self.doc, piece.at).ok_or("invalid selection")?;
             let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
@@ -348,7 +394,42 @@ impl EditSession {
                 piece.start..piece.end,
                 link.as_ref(),
             )?;
-            if let Some(changed) = changed {
+            if let Some(mut changed) = changed {
+                // The default title is live. Explicit link text stays literal.
+                if let (Some(dest), Some(name)) = (place, named.as_ref()) {
+                    if text == Some(dest.title.as_str())
+                        && crate::Reference::valid(name)
+                        && paragraph_at(&self.doc, dest.at).is_some_and(|p| {
+                            note.is_some()
+                                || p.format.heading > 0
+                                || super::captions::caption_title(p).is_some()
+                                || name.as_ref() == dest.title
+                        })
+                    {
+                        let mut offset = 0;
+                        for run in &mut changed.runs {
+                            let start = offset;
+                            offset += run.text.len();
+                            if start == piece.start
+                                && offset == piece.end
+                                && run.format.control == 0
+                            {
+                                run.format.reference = Some(if note.is_some() {
+                                    crate::Reference::Note(name.clone())
+                                } else {
+                                    crate::Reference::Target(name.clone())
+                                });
+                                run.format.field_code = run
+                                    .format
+                                    .reference
+                                    .as_ref()
+                                    .map(|r| r.instruction().into());
+                                run.format.object = object;
+                                object = object.saturating_add(1);
+                            }
+                        }
+                    }
+                }
                 fresh.push((piece.at, changed));
                 done.push(piece);
             }

@@ -1421,6 +1421,12 @@ impl<'a> Reader<'a> {
                     text = n.text().unwrap_or_default().into();
                     if let ("t", Some((instr, true, emitted, _))) = (tag(n), self.fields.last_mut())
                     {
+                        if !*emitted {
+                            f.reference = crate::Reference::word(instr);
+                            if f.reference.is_some() {
+                                *emitted = true;
+                            }
+                        }
                         if let Some(kind) = page_field_kind(instr) {
                             f.field = Some(kind);
                             if !*emitted {
@@ -1485,6 +1491,19 @@ impl<'a> Reader<'a> {
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
                     return Ok(())
+                }
+                "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
+                    let seq = tag(n) == "sequence";
+                    let name = attr(n, if seq { "name" } else { "ref-name" });
+                    if crate::Reference::valid(name) {
+                        f.reference = Some(if seq {
+                            crate::Reference::Sequence(name.into())
+                        } else if tag(n) == "note-ref" {
+                            crate::Reference::Note(name.into())
+                        } else {
+                            crate::Reference::Target(name.into())
+                        });
+                    }
                 }
                 "date" | "time" | "file-name" | "author-name" | "title" | "user-defined"
                     if !self.word && f.field_code.is_none() && attr(n, "fixed") != "true" =>
@@ -1560,6 +1579,9 @@ impl<'a> Reader<'a> {
                 }
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
+                    if tag(n) == "fldSimple" {
+                        f.reference = crate::Reference::word(attr(n, "instr"));
+                    }
                     let simple_field = (tag(n) == "fldSimple")
                         .then(|| page_field_kind(attr(n, "instr")))
                         .flatten();
@@ -1814,8 +1836,26 @@ impl<'a> Reader<'a> {
             self.charge(text.len())?;
             let mut around = self.fields.iter().rev().map(|field| field.3);
             f.complex_field = around.find(|number| *number != 0).unwrap_or(0);
-            // A page number is kept or deleted whole.
-            if self.word && self.main && f.field.is_some() && f.object == 0 {
+            if !self.word && f.field_code.is_none() {
+                f.field_code = f.reference.as_ref().map(|r| r.instruction().into());
+            }
+            // Unwrapped Word REF results are ordinary editable text. Preserve
+            // their run identity so replacing a result keeps its field marks.
+            let editable_ref = self.word
+                && f.complex_field != 0
+                && f.link.is_none()
+                && matches!(f.reference, Some(crate::Reference::Target(_)));
+            if !editable_ref {
+                if let Some(crate::Reference::Target(name) | crate::Reference::Note(name)) =
+                    &f.reference
+                {
+                    f.link = Some(format!("#{name}").into());
+                }
+            }
+            if ((self.main && self.word && f.field.is_some())
+                || (f.reference.is_some() && !editable_ref))
+                && f.object == 0
+            {
                 self.object += 1;
                 f.object = self.object
             }
@@ -2346,15 +2386,40 @@ impl<'a> Reader<'a> {
                 .filter(|m| {
                     matches!(
                         tag(*m),
-                        "bookmark" | "bookmark-start" | "reference-mark" | "reference-mark-start"
+                        "bookmark"
+                            | "bookmark-start"
+                            | "reference-mark"
+                            | "reference-mark-start"
+                            | "sequence"
                     )
                 })
-                .map(|m| attr(m, "name"))
+                .map(|m| {
+                    attr(
+                        m,
+                        if tag(m) == "sequence" {
+                            "ref-name"
+                        } else {
+                            "name"
+                        },
+                    )
+                })
                 .filter(|s| !s.is_empty())
                 .map(Into::into)
                 .collect();
             if !names.is_empty() {
                 p.format.bookmarks = Some(names.into())
+            }
+        }
+        if !self.word {
+            if let Some(index) = n.ancestors().find(|a| {
+                tag(*a) == "illustration-index" && attr(*a, "name").starts_with("NososFigures_")
+            }) {
+                if let Some(source) = child(index, "illustration-index-source") {
+                    let label = attr(source, "caption-sequence-name");
+                    if crate::Reference::valid(label) {
+                        f.reference = Some(crate::Reference::Figures(label.into()));
+                    }
+                }
             }
         }
         self.fields.clear();
@@ -2366,6 +2431,11 @@ impl<'a> Reader<'a> {
         for (.., number) in std::mem::take(&mut self.fields) {
             for run in p.runs.iter_mut().filter(|_| number != 0) {
                 if run.format.complex_field == number {
+                    // A multi-paragraph Word index has nested fields and its
+                    // own paragraphs. Keep those intact on a local refresh.
+                    if matches!(run.format.reference, Some(crate::Reference::Figures(_))) {
+                        run.format.reference = None;
+                    }
                     run.format.complex_field = 0
                 }
             }
