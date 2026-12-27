@@ -694,7 +694,9 @@ fn embedded_svg_has_the_same_red_fill_on_screen_and_in_pdf() {
         }],
     })));
     let (pages, _) = layout_for_editing(&doc).unwrap();
-    let shown = nosos_render::render(&pages[0], 1.).unwrap();
+    let rendered = nosos_render::render_checked(&pages[0], 1., &AtomicBool::new(false)).unwrap();
+    assert!(!rendered.partial);
+    let shown = rendered.pixmap;
     assert!(shown
         .pixels()
         .iter()
