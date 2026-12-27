@@ -166,6 +166,9 @@ struct Writer {
     names: std::collections::HashMap<(&'static str, String), String>,
     pictures: Parts,
     comments: usize,
+    indexes: usize,
+    source_marks: std::collections::HashMap<u32, Vec<Arc<str>>>,
+    sequences: std::collections::BTreeSet<String>,
     tables: usize,
     page: bool,
 }
@@ -237,6 +240,14 @@ impl Writer {
         body: bool,
     ) -> Result<()> {
         let f = &p.format;
+        let index = p.runs.iter().find_map(|r| match &r.format.reference {
+            Some(crate::Reference::Figures(label)) => Some(label),
+            _ => None,
+        });
+        if let Some(label) = index {
+            self.indexes += 1;
+            write!(out,r#"<text:illustration-index text:name="NososFigures_{}"><text:illustration-index-source text:caption-sequence-name="{}" text:use-caption="true"><text:illustration-index-entry-template text:style-name="Standard"><text:index-entry-text/></text:illustration-index-entry-template></text:illustration-index-source><text:index-body>"#,self.indexes,attr(label)).unwrap();
+        }
         let props = paragraph_properties(f, doc.section.rtl == Some(true));
         let name = self.style("paragraph", props);
         let tag = if f.heading > 0 { "h" } else { "p" };
@@ -245,9 +256,25 @@ impl Writer {
             write!(out, " text:outline-level=\"{}\"", f.heading.min(10)).unwrap()
         }
         out.push('>');
-        for bookmark in f.bookmarks.iter().flat_map(|b| b.iter()) {
-            write!(out, r#"<text:bookmark text:name="{}"/>"#, attr(bookmark)).unwrap();
+        let source_marks = if body {
+            self.source_marks.remove(&f.source).unwrap_or_default()
+        } else {
+            vec![]
+        };
+        for bookmark in f
+            .bookmarks
+            .iter()
+            .flat_map(|b| b.iter())
+            .chain(&source_marks)
+        {
+            write!(
+                out,
+                r#"<text:bookmark-start text:name="{}"/>"#,
+                attr(bookmark)
+            )
+            .unwrap();
         }
+        let mut marker = 0;
         for (i, r) in p.runs.iter().enumerate() {
             let rf = &r.format;
             if rf.generated_marker || rf.field_continuation {
@@ -272,7 +299,16 @@ impl Writer {
                         Some(n) => ("endnote", &doc.endnotes, n),
                         None => ("footnote", &doc.footnotes, id),
                     };
-                    write!(out,r#"<text:note text:note-class="{class}"><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
+                    marker += 1;
+                    let note_id = f
+                        .bookmarks
+                        .iter()
+                        .flat_map(|b| b.iter())
+                        .chain(&source_marks)
+                        .find(|name| crate::edit::note_index(name) == Some(marker))
+                        .map(|name| format!(r#" text:id="{}""#, attr(name)))
+                        .unwrap_or_default();
+                    write!(out,r#"<text:note text:note-class="{class}"{note_id}><text:note-citation>{}</text:note-citation><text:note-body>"#,attr(number)).unwrap();
                     for note in notes
                         .iter()
                         .filter(|n| n.format.note.as_deref() == Some(id))
@@ -310,7 +346,10 @@ impl Writer {
                 crate::PageField::Page => "page-number",
                 crate::PageField::NumPages => "page-count",
             });
-            let code = rf.field_code.as_deref().filter(|_| field.is_none());
+            let code = rf
+                .field_code
+                .as_deref()
+                .filter(|_| field.is_none() && rf.reference.is_none());
             let field = field.or_else(|| {
                 code.map(|c| {
                     match c
@@ -348,7 +387,37 @@ impl Writer {
                 }
                 out.push('>');
             }
-            words(&r.text, out);
+            match &rf.reference {
+                Some(crate::Reference::Sequence(label)) => {
+                    let label = attr(label);
+                    self.sequences.insert(label.clone());
+                    write!(out,r#"<text:sequence text:name="{label}" text:formula="ooow:{label}+1" style:num-format="1">"#).unwrap();
+                    escape_xml_text(&r.text, out);
+                    out.push_str("</text:sequence>");
+                }
+                Some(crate::Reference::Note(name)) if name.starts_with("_NososNote") => {
+                    write!(
+                        out,
+                        r#"<text:note-ref text:ref-name="{}" text:reference-format="text">"#,
+                        attr(name)
+                    )
+                    .unwrap();
+                    escape_xml_text(&r.text, out);
+                    out.push_str("</text:note-ref>");
+                }
+                Some(crate::Reference::Target(name) | crate::Reference::Note(name)) => {
+                    write!(
+                        out,
+                        r#"<text:bookmark-ref text:ref-name="{}" text:reference-format="text">"#,
+                        attr(name)
+                    )
+                    .unwrap();
+                    escape_xml_text(&r.text, out);
+                    out.push_str("</text:bookmark-ref>");
+                }
+                Some(crate::Reference::Figures(_)) => escape_xml_text(&r.text, out),
+                None => words(&r.text, out),
+            }
             if let Some(tag) = field {
                 write!(out, "</text:{tag}>").unwrap()
             }
@@ -360,7 +429,23 @@ impl Writer {
                 return Err(LIMIT);
             }
         }
+        for bookmark in f
+            .bookmarks
+            .iter()
+            .flat_map(|b| b.iter())
+            .chain(&source_marks)
+        {
+            write!(
+                out,
+                r#"<text:bookmark-end text:name="{}"/>"#,
+                attr(bookmark)
+            )
+            .unwrap();
+        }
         write!(out, "</text:{tag}>").unwrap();
+        if index.is_some() {
+            out.push_str("</text:index-body></text:illustration-index>");
+        }
         Ok(())
     }
 
@@ -900,9 +985,28 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
         if old.is_some() && (doc.undrawn || doc.any_paragraph(|p| p.format.undrawn)) {
             return Err("an object cannot be saved into this file yet");
         }
+        for (name, source) in &doc.bookmarks {
+            writer
+                .source_marks
+                .entry(*source)
+                .or_default()
+                .push(name.clone());
+        }
         let body = writer.body(doc)?;
+        let mut declarations = String::new();
+        if !writer.sequences.is_empty() {
+            declarations.push_str("<text:sequence-decls>");
+            for name in &writer.sequences {
+                write!(
+                    declarations,
+                    r#"<text:sequence-decl text:display-outline-level="0" text:name="{name}"/>"#
+                )
+                .unwrap();
+            }
+            declarations.push_str("</text:sequence-decls>");
+        }
         format!(
-            r#"{XML}<office:document-content {NS}>{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{body}</office:text></office:body></office:document-content>"#,
+            r#"{XML}<office:document-content {NS} xmlns:ooow="http://openoffice.org/2004/writer">{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{declarations}{body}</office:text></office:body></office:document-content>"#,
             writer.font_faces(),
             writer.styles,
             list_styles()
