@@ -1,16 +1,33 @@
 // SPDX-License-Identifier: MPL-2.0
 use nosos_slint::EditorWindow;
-use slint::Model;
+use slint::{ComponentHandle, Model};
 
 #[test]
 fn command_ids_index_their_actions_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = EditorWindow::new().unwrap();
+    ui.show().unwrap();
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
+        assert!(commands.row_count() >= 198);
         for (index, command) in commands.iter().enumerate() {
+            assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);
+        }
+        for (index, en, ar) in [
+            (190, "Table: Header row", "الجدول: صف العنوان"),
+            (191, "Table: Total row", "الجدول: صف المجموع"),
+            (192, "Table: Banded rows", "الجدول: صفوف متناوبة"),
+            (193, "Table: First column", "الجدول: العمود الأول"),
+            (194, "Table: Last column", "الجدول: العمود الأخير"),
+            (195, "Table: Banded columns", "الجدول: أعمدة متناوبة"),
+            (196, "Table: Fixed layout", "الجدول: تخطيط ثابت"),
+            (197, "Table: AutoFit", "الجدول: احتواء تلقائي"),
+        ] {
+            let item = commands.row_data(index).unwrap();
+            assert_eq!(item.en, en);
+            assert_eq!(item.ar, ar);
         }
         let typing = commands.row_data(144).unwrap();
         assert_eq!(commands.row_data(145).unwrap().en, "Underline · None");

@@ -759,11 +759,18 @@ impl Writer {
             self.tables
         )
         .unwrap();
+        let optimal = first
+            .and_then(|c| c.origin.fixed_layout)
+            .map(|fixed| format!(r#" style:use-optimal-column-width="{}""#, !fixed))
+            .unwrap_or_default();
         for width in crate::table::widths(rows, |c| c.width).into_iter().take(64) {
-            if let Some(w) = width {
+            if width.is_some() || !optimal.is_empty() {
+                let dimension = width
+                    .map(|w| format!(r#" style:column-width="{w}pt""#))
+                    .unwrap_or_default();
                 let style = self.style(
                     "table-column",
-                    format!(r#"<style:table-column-properties style:column-width="{w}pt"/>"#),
+                    format!(r#"<style:table-column-properties{dimension}{optimal}/>"#),
                 );
                 write!(out, r#"<table:table-column table:style-name="{style}"/>"#).unwrap()
             } else {
