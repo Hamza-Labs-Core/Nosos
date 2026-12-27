@@ -1049,7 +1049,8 @@ fn keyboard_merge_and_named_dimensions() {
             "{label}"
         );
     }
-    for _ in 0..4 {
+    // Wrap to Repeat header rows, then move up four rows to Merge cells.
+    for _ in 0..5 {
         press(&ui, &[], Key::UpArrow);
     }
     press(&ui, &[], Key::Return);

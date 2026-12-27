@@ -740,3 +740,27 @@ fn relationships_shared_by_headers_have_ids_of_their_own() {
     ids.dedup();
     assert_eq!(ids.len(), count, "{rels}");
 }
+
+#[test]
+fn column_changes_are_undoable_and_patch_only_the_requested_section() {
+    let bytes = report();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    edit.set_columns(0..=0, 4, true, true).unwrap();
+    assert!(edit.undo());
+    assert!(!edit.section(0).column_separator);
+    assert!(edit.redo());
+    let saved = save(&edit);
+    let section = &parse(&saved).unwrap().sections[0].1;
+    assert_eq!(section.columns, Some(2));
+    assert_eq!(section.rtl, Some(true));
+    assert!(section.column_separator);
+    assert!(section.column_sizes[0].0 > section.column_sizes[1].0);
+    let last = |b: &[u8]| {
+        part(b, "word/document.xml")
+            .rsplit_once("<w:sectPr")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert_eq!(last(&bytes), last(&saved));
+}
