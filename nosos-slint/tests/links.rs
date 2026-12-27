@@ -482,3 +482,84 @@ fn a_cell_with_a_link_accepts_typing() {
         .full_text()
         .contains("Isee here"));
 }
+
+#[test]
+fn caption_commands_and_link_picker_in_both_languages() {
+    for (ar, label) in [(false, "Figure 1"), (true, "شكل ١")] {
+        let (ui, editor) = show(EditSession::new_blank(ar));
+        ui.set_ui_rtl(ar);
+        ui.invoke_dispatch("caption".into(), "figure-below".into());
+        assert_eq!(ui.get_state().block, 1);
+        assert_eq!(editor.borrow().session().paragraph_text(1).unwrap(), label);
+        ui.invoke_dispatch("block".into(), "0".into());
+        send(&ui, "link-edit");
+        assert_eq!(ui.get_link_places().row_data(0).unwrap().title, label);
+        ui.set_link_place(0);
+        send(&ui, "link-save");
+        assert_eq!(editor.borrow().session().paragraph_text(0).unwrap(), label);
+        ui.invoke_dispatch("figure-list".into(), "figure".into());
+        assert_eq!(editor.borrow().session().paragraph_text(1).unwrap(), label);
+        send(&ui, "references-update");
+        assert!(!ui.get_notice().is_empty());
+    }
+}
+
+#[test]
+fn word_fields_resolve_forward_bookmarks_and_notes() {
+    let body = r#"<w:p><w:fldSimple w:instr=" REF destination \h "><w:r><w:t>old</w:t></w:r></w:fldSimple></w:p>
+ <w:p><w:bookmarkStart w:name="destination" w:id="4"/><w:r><w:t>New title</w:t></w:r><w:bookmarkEnd w:id="4"/></w:p>
+ <w:p><w:r><w:footnoteReference w:id="2"/></w:r></w:p>
+ <w:p/>"#;
+    let mut edit = EditSession::open(&package(body)).unwrap();
+    edit.update_references().unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "New title");
+    let places = edit.link_places();
+    assert!(places.iter().any(|p| p.title == "destination"));
+    let note = places.iter().find(|p| p.title == "[2]").unwrap();
+    edit.set_link(
+        &[nosos_slint::nosos_core::edit::TextMatch {
+            at: (3, None),
+            start: 0,
+            end: 0,
+        }],
+        Some(&note.title),
+        None,
+        Some(note),
+    )
+    .unwrap();
+    let bytes = write_docx(edit.document()).unwrap();
+    let source = part(&bytes, "word/document.xml");
+    assert!(source.contains("NOTEREF _NososNote"), "{source}");
+    let edit = EditSession::open(&bytes).unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "New title");
+    assert_eq!(edit.link_target("_NososNote1"), Some((2, None)));
+}
+
+#[test]
+fn a_default_heading_reference_tracks_edits_but_custom_words_stay_literal() {
+    let mut edit = EditSession::from_document(document(&[("", 0), ("Title", 1), ("", 0)]));
+    let dest = edit.link_places().remove(0);
+    for (block, text) in [(0, "Title"), (2, "here")] {
+        edit.set_link(
+            &[nosos_slint::nosos_core::edit::TextMatch {
+                at: (block, None),
+                start: 0,
+                end: 0,
+            }],
+            Some(text),
+            None,
+            Some(&dest),
+        )
+        .unwrap();
+    }
+    edit.insert_text(
+        nosos_slint::nosos_core::edit::DocPos::new(1, 5),
+        " revised",
+        None,
+        false,
+    )
+    .unwrap();
+    edit.update_references().unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "Title revised");
+    assert_eq!(edit.paragraph_text(2).unwrap(), "here");
+}

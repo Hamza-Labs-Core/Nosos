@@ -584,6 +584,7 @@ impl EditSession {
         format.run = 0;
         format.control = 0;
         format.field = field;
+        format.reference = code.as_deref().and_then(crate::Reference::word);
         format.field_code = code;
         format.field_continuation = false;
         let mut next = para.clone();
