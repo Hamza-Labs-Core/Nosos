@@ -117,11 +117,6 @@ fn letters(doc: &Document) -> String {
 fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     if format.change.is_some() {
         lost.push(Lost::Changes);
-        // The look the reader gives inserted text.
-        if format.change == Some(Change::Insertion) && format.color == Some([0, 115, 78]) {
-            format.color = None;
-            format.underline = false
-        }
         format.change = None
     }
     if format.graphics.take().is_some() {
@@ -130,7 +125,6 @@ fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     format.revision_info = None;
     format.format_revision = None;
     format.original_style = None;
-    format.unmarked = None;
     format.change_author = None;
     format.note = None;
     format.theme = None;

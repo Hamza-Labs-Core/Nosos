@@ -1525,3 +1525,53 @@ fn overlapping_paragraph_and_run_changes_share_a_hit_target() {
     };
     assert_eq!(p.runs[0].format.link.as_deref(), Some("review:0:1"));
 }
+
+#[test]
+fn review_ink_never_replaces_word_run_formatting() {
+    use nosos_core::review::{Review, View};
+    let bytes = package(
+        r#"<w:p><w:del w:id="5" w:author="Reviewer"><w:r><w:rPr><w:color w:val="010203"/></w:rPr><w:delText>ten</w:delText></w:r></w:del><w:ins w:id="6" w:author="Reviewer"><w:r><w:rPr><w:color w:val="00734E"/></w:rPr><w:t>twelve</w:t></w:r></w:ins></w:p>"#,
+        &[],
+    );
+    let mut session = open(&bytes);
+    let runs = |doc: &Document| {
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        p.runs
+            .iter()
+            .map(|r| (r.format.color, r.format.underline, r.format.strike))
+            .collect::<Vec<_>>()
+    };
+    let ink = Some([1, 2, 3]);
+    assert_eq!(
+        runs(session.document()),
+        [(ink, false, false), (Some([0, 115, 78]), false, false)]
+    );
+    let range = select(&session, "twelve");
+    session
+        .apply_run_format(
+            range,
+            &RunFormatPatch {
+                color: Some(ink),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let all = Review::new(session.document(), View::All);
+    let author = Some(all.entries[0].color);
+    assert_eq!(
+        runs(&all.document),
+        [(author, false, true), (author, true, false)]
+    );
+    for view in [View::Original, View::Final, View::Simple] {
+        assert_eq!(
+            runs(&Review::new(session.document(), view).document),
+            [(ink, false, false)]
+        );
+    }
+    let saved = write_docx(session.document()).unwrap();
+    let reopened = parse(&saved).unwrap();
+    assert_eq!(runs(&reopened), [(ink, false, false); 2]);
+    assert_eq!(runs(session.document()), runs(&reopened));
+}

@@ -827,8 +827,7 @@ fn enter_after_a_note_keeps_the_look() {
     assert_eq!(look, (Some([200, 0, 0]), Some(20.)));
 }
 
-/// What Enter takes along: the ground of the text with its color, but not the
-/// look of a tracked change or a link.
+/// Enter carries the text formatting forward and leaves revision and link metadata behind.
 #[test]
 fn enter_takes_the_look_of_the_text_only() {
     let next = |looks: &[Format]| {
@@ -857,7 +856,8 @@ fn enter_takes_the_look_of_the_text_only() {
     };
     let look = next(std::slice::from_ref(&shaded));
     assert_eq!((look.color, look.shade), (white.color, Some([0; 3])));
-    for (color, kept) in [([0, 115, 78], None), ([200, 0, 0], Some([200, 0, 0]))] {
+    // Green and underlining are now document formatting, even on inserted text.
+    for color in [[0, 115, 78], [200, 0, 0]] {
         let inserted = Format {
             change: Some(Change::Insertion),
             color: Some(color),
@@ -866,7 +866,7 @@ fn enter_takes_the_look_of_the_text_only() {
             ..Default::default()
         };
         let look = next(&[inserted]);
-        assert_eq!((look.color, look.underline), (kept, false));
+        assert_eq!((look.color, look.underline), (Some(color), true));
         assert_eq!((look.size, look.change), (Some(20.), None));
     }
     let link = Format {

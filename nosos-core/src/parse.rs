@@ -1828,16 +1828,6 @@ impl<'a> Reader<'a> {
                     f.change = Some(Change::Insertion);
                 }
             }
-            if f.revision_info.is_some() {
-                f.unmarked = Some((f.color, f.underline, f.strike));
-                if f.change == Some(Change::Insertion) {
-                    f.underline = true;
-                    f.color = Some([0, 115, 78]);
-                } else {
-                    f.strike = true;
-                    f.color = Some([180, 40, 40]);
-                }
-            }
             if self.main && self.record_trace {
                 self.trace.leaves.push(TextLeaf {
                     at: n.range().start,

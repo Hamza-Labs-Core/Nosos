@@ -130,7 +130,6 @@ pub struct Format {
     pub revision_info: Option<Arc<review::Info>>,
     pub format_revision: Option<Arc<review::Info>>,
     pub original_style: Option<Arc<Format>>,
-    pub unmarked: Option<(Option<Color>, bool, bool)>,
     /// Author active when this run was typed or inserted, so later author
     /// changes never reattribute earlier edits on save.
     pub change_author: Option<Arc<str>>,

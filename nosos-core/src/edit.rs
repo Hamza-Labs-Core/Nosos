@@ -3341,15 +3341,7 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         }
         return f;
     };
-    let mut f = near.format.clone();
-    if f.change == Some(crate::Change::Insertion) {
-        // The look the reader gives inserted text is not that of the text.
-        // Whether it had a line of its own under it is not known.
-        if f.color == Some([0, 115, 78]) {
-            f.color = paragraph.color
-        }
-        f.underline = paragraph.underline
-    }
+    let f = near.format.clone();
     Format {
         font: f.font,
         western_font: f.western_font,

@@ -100,21 +100,14 @@ impl Review {
                 {
                     return false;
                 }
-                if view != View::All {
-                    if let Some((color, underline, strike)) = f.unmarked {
-                        f.color = color;
-                        f.underline = underline;
-                        f.strike = strike;
-                    }
-                    if view == View::Original && f.format_revision != para {
-                        if let Some(old) = &f.original_style {
-                            *f = (**old).clone();
-                        }
-                    }
-                } else {
+                // Keep revision decorations off the editable and serialized runs.
+                if view == View::All {
                     f.color = Some(entries[index].color);
-                    if !added && !deleted {
-                        f.underline = true;
+                    f.strike |= deleted;
+                    f.underline |= !deleted;
+                } else if view == View::Original && f.format_revision != para {
+                    if let Some(old) = &f.original_style {
+                        *f = (**old).clone();
                     }
                 }
                 if view == View::Simple {
