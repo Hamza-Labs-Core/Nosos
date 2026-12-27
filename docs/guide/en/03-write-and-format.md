@@ -327,3 +327,11 @@ Open **More** and choose **Page setup**. Under **Columns**, choose one, two or t
 Choose **RTL** to start on the right and continue to the left. Choose **This section** to leave surrounding sections alone, then choose **Apply**. Use <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
 
 Click in a column to place the caret. Drag into the next column to select text in reading order. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> to insert a column break. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to move between columns. A page break starts at the first column of the next page.
+
+## Show formatting marks
+
+Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose **Show or hide formatting marks**. Repeat to hide them.
+
+A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.
+
+The marks and hidden text appear only on screen. They stay out of print and PDF. Switching the view leaves your document and its saved formatting unchanged.

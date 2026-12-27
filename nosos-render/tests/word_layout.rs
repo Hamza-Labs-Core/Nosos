@@ -678,7 +678,11 @@ fn columns_paint_in_reading_order_with_a_rule_and_independent_hits() {
         let second = &p.lines[1];
         assert_eq!(first.bounds.x > second.bounds.x, rtl);
         assert!((first.bounds.y - second.bounds.y).abs() < 0.1);
-        let image = nosos_render::render(p, 2.).unwrap();
+        let rendered =
+            nosos_render::render_checked(p, 2., &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        assert!(!rendered.partial);
+        let image = rendered.pixmap;
         let ink = |left: u32, right: u32, top: u32, bottom: u32| {
             (top..bottom)
                 .map(|y| {

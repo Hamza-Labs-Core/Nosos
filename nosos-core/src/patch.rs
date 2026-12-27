@@ -3353,9 +3353,8 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
     ops
 }
 
-/// The same for what a paragraph says of itself, but for its style, its list
-/// and its mark. Callers handle borders and shading with `frame_ops` so
-/// they can retain existing XML or generate new elements as appropriate.
+/// Paragraph properties other than the style, list, frame and mark.
+/// Callers use `frame_ops` separately to preserve untouched border and shading XML.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))

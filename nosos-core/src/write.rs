@@ -135,7 +135,7 @@ pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn shading_xml(c: Color) -> String {
+fn shading_xml(c: Color) -> String {
     format!(
         "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{}\"/>",
         hex_color(c)
@@ -168,7 +168,7 @@ fn painted_shading(c: Color, pattern: Option<&crate::Pattern>) -> String {
     )
 }
 /// The borders and shading of a paragraph, in schema order.
-pub(crate) fn write_frame(frame: &crate::Frame, out: &mut String) {
+fn write_frame(frame: &crate::Frame, out: &mut String) {
     if frame.borders.iter().any(Option::is_some) {
         out.push_str("<w:pBdr>");
         for (tag, i) in [
@@ -1079,7 +1079,11 @@ fn write_para_xml(
                 }
                 '\n' => {
                     flush_seg(&mut seg, out);
-                    out.push_str("<w:br/>");
+                    out.push_str(if run.format.column_break {
+                        r#"<w:br w:type="column"/>"#
+                    } else {
+                        "<w:br/>"
+                    });
                 }
                 '\u{b}' => {
                     flush_seg(&mut seg, out);

@@ -97,6 +97,11 @@ pub struct Format {
     pub cs_italic: Option<bool>,
     pub bold_set: bool,
     pub hidden: bool,
+    /// Hidden source text before a visible run. Kept outside the editable
+    /// stream so it never enters layout, text export or print.
+    pub hidden_text: Option<Arc<Vec<(usize, String)>>>,
+    /// Identifies a Word column break, including legacy runs stored as a newline.
+    pub column_break: bool,
     pub language: Option<&'static str>,
     /// The languages to check the spelling in.
     pub proofing: Option<Arc<Proofing>>,

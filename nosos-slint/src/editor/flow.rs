@@ -351,6 +351,17 @@ impl EditorController {
         }
         let mut waits = false;
         let mut marks = vec![];
+        let mut symbols = vec![];
+        if ui.get_show_formatting() {
+            ui.set_formatting(model(super::formatting::marks(
+                &self.layout,
+                self.edit.document(),
+                self.shown(),
+                ui.get_ui_rtl(),
+            )));
+        } else {
+            ui.set_formatting(ModelRc::default());
+        }
         for page in near.filter(|&page| page != own) {
             let spot = self.flow.spots[page];
             let drawn = self.flow.drawn.iter().find(|d| d.page == page);
@@ -369,7 +380,21 @@ impl EditorController {
                 None => tiles.push(tile),
             }
             self.marks_beside(page, spot, &mut marks);
+            if ui.get_show_formatting() && drawn.is_some() {
+                let scale = self.zoom as f32 * SCALE;
+                for mut mark in super::formatting::marks(
+                    self.body_layout(),
+                    self.body().document(),
+                    page,
+                    ui.get_ui_rtl(),
+                ) {
+                    mark.x = spot.x + 1. + mark.x * scale;
+                    mark.y = spot.y + 1. + mark.y * scale;
+                    symbols.push(mark);
+                }
+            }
         }
+        ui.set_tile_formatting(model(symbols));
         ui.set_tile_marks(model(marks));
         ui.set_drawing(waits || self.flow.unchecked);
     }

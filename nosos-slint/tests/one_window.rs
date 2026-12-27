@@ -655,6 +655,108 @@ fn new_opens_beside_and_the_shortcuts_work_on_an_arabic_keyboard() {
 }
 
 #[test]
+fn formatting_marks_are_a_view_only_keyboard_toggle() {
+    use maktab_kit::print::{preview::Preview, Cancel};
+    use nosos_core::write::write_odt;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let mut arabic = paragraph("أ\tب\nج");
+    arabic.format.bidi = Some(true);
+    let (ui, editor) = edit(document(vec![
+        body("a b\u{a0}c\td"),
+        Block::Paragraph(Box::new(arabic)),
+    ]));
+    ui.invoke_focus_editor();
+    let snapshot = || {
+        let controller = editor.borrow();
+        let session = controller.session();
+        let doc = session.document();
+        let job = nosos_slint::print::to_pdf(doc.clone(), "Marks").unwrap();
+        let pdf = Preview::open(Arc::new(job.pdf)).unwrap();
+        let pixels = pdf.page(0, 1., &Cancel::default()).unwrap().rgba;
+        (
+            session.revision(),
+            session.is_dirty(),
+            write_docx(doc).unwrap(),
+            write_odt(doc).unwrap(),
+            pixels,
+        )
+    };
+    let before = snapshot();
+    assert!(!ui.get_show_formatting());
+    assert_eq!(ui.get_formatting().row_count(), 0);
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    hold_control(&ui, "*");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert!(ui.get_show_formatting());
+    let marks = ui.get_formatting();
+    for (label, rtl) in [
+        ("·", false),
+        ("°", false),
+        ("→", false),
+        ("→", true),
+        ("↵", true),
+        ("¶", true),
+        ("¶", false),
+    ] {
+        assert!(
+            marks.iter().any(|m| m.label == label && m.rtl == rtl),
+            "{label} {rtl}"
+        );
+    }
+    assert_eq!(marks.iter().filter(|m| m.label == "¶").count(), 2);
+    for rtl in [false, true] {
+        let tab = marks
+            .iter()
+            .find(|m| m.label == "→" && m.rtl == rtl)
+            .unwrap();
+        let end = marks
+            .iter()
+            .find(|m| m.rtl == rtl && m.label == if rtl { "↵" } else { "¶" })
+            .unwrap();
+        assert_eq!(end.x < tab.x, rtl);
+    }
+    assert!(before == snapshot());
+    send(&ui, "formatting-marks", "");
+    assert!(!ui.get_show_formatting());
+    assert_eq!(ui.get_formatting().row_count(), 0);
+    assert!(before == snapshot());
+}
+
+#[test]
+fn hidden_text_and_breaks_are_editor_annotations() {
+    i_slint_backend_testing::init_no_event_loop();
+    let mut first = paragraph("left");
+    first.format.hidden_text = Some(Arc::new(vec![(1, "unprinted".into())]));
+    first.format.page_break = true;
+    let mut column = paragraph("\n").runs.remove(0);
+    column.format.column_break = true;
+    first.runs.push(column);
+    first.runs.extend(paragraph("middle\u{b}").runs);
+    first.runs.extend(paragraph("right").runs);
+    let mut doc = document(vec![Block::Paragraph(Box::new(first)), body("next")]);
+    let mut section = doc.section.clone();
+    section.columns = Some(2);
+    doc.sections.push((1, section));
+    let (ui, editor) = edit(doc);
+    assert!(!editor.borrow().session().full_text().contains("unprinted"));
+    send(&ui, "formatting-marks", "");
+    let marks = ui.get_formatting();
+    assert!(marks.iter().any(|m| m.hidden && m.label == "unprinted"));
+    assert_eq!(
+        marks.iter().filter(|m| m.label == "Column break").count(),
+        2
+    );
+    for label in ["Page break", "Section break"] {
+        assert!(marks.iter().any(|m| m.label == label), "{label}");
+    }
+}
+
+#[test]
 fn shifted_shortcuts_work_on_an_arabic_keyboard() {
     i_slint_backend_testing::init_no_event_loop();
     let (ui, editor) = edit(document(vec![body("one")]));
