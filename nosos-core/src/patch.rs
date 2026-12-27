@@ -30,6 +30,7 @@ pub(crate) mod glossary;
 pub(crate) mod odt_review;
 pub(crate) mod pages;
 pub(crate) mod revisions;
+pub mod scholar;
 mod styled;
 mod tables;
 use std::{
@@ -4078,10 +4079,19 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         for (_, paragraphs) in names {
             out.extend(text_of(paragraphs))
         }
+        // The first run of a note is its number, which follows its reference.
+        let body = |p: &Paragraph| {
+            let mut p = p.clone();
+            p.runs.drain(..p.runs.len().min(1));
+            p
+        };
         for p in d.footnotes.iter().filter(|p| !p.format.numbered_note) {
-            out.extend(text_of(std::slice::from_ref(p)));
+            out.extend(text_of(&[body(p)]));
         }
-        for paragraphs in [&d.endnotes, &d.comments, &d.header, &d.footer] {
+        out.push('\u{1}');
+        let endnotes: Vec<_> = d.endnotes.iter().map(body).collect();
+        out.extend(text_of(&endnotes));
+        for paragraphs in [&d.comments, &d.header, &d.footer] {
             out.push('\u{1}');
             out.extend(text_of(paragraphs))
         }

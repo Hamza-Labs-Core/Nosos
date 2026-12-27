@@ -20,7 +20,7 @@ mod numbering;
 mod package;
 mod parse;
 mod patch;
-pub use patch::controls;
+pub use patch::{controls, scholar};
 pub mod plain;
 pub mod properties;
 pub mod review;
@@ -110,7 +110,7 @@ pub struct Format {
     pub ruby: Option<Arc<typography::Ruby>>,
     pub emphasis: Option<typography::Emphasis>,
     pub anchors: Option<Arc<Vec<BookmarkBoundary>>>,
-    /// Read-only formula occupying a single object replacement character.
+    /// An editable formula occupying a single object replacement character.
     pub equation: Option<Arc<Equation>>,
     /// The sign that [`Sign::shown`] is in this text. Any other character in
     /// it is what it is.
@@ -740,6 +740,7 @@ pub enum MarkerAlignment {
 pub struct Section {
     pub line_numbers: Option<LineNumbers>,
     pub direction: table::Turn,
+    pub notes: [scholar::NoteOptions; 2],
     pub first: bool,
     pub even: bool,
     pub headers: [Option<String>; 3],
@@ -844,6 +845,7 @@ impl Default for Section {
         Self {
             line_numbers: None,
             direction: table::Turn::Horizontal,
+            notes: scholar::default_notes(),
             first: false,
             even: false,
             headers: Default::default(),

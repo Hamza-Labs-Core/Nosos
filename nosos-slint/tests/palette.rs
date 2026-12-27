@@ -45,7 +45,7 @@ fn command_ids_index_their_actions_in_both_languages() {
     for arabic in [false, true] {
         ui.set_ui_rtl(arabic);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 267);
+        assert!(commands.row_count() >= 272);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
             assert_eq!(command.id, index as i32, "{}", command.en);

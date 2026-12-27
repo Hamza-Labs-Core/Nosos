@@ -62,6 +62,7 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod research;
 mod review;
 mod ruler;
 mod security;
@@ -831,6 +832,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "أُضيف تعليق للمستند. احفظ وأعد الفتح لقراءته.",
             "Document comment added. Save and reopen to read it.",
         ),
+        "invalid reference or equation"=>("تحقق من المعادلة أو الحقل ومن موضع المؤشر في مستند Word.","Check the expression, entry and insertion point in the Word document."),
+        "invalid bibliography"=>("تحقق من مسار الملف والعناوين ومعرّفات المصادر الفريدة.","Check the file path, titles and unique source tags."),
         "invalid document comment" => ("أدخل تعليقًا قصيرًا.", "Enter a short comment."),
         "wrong password" => (
             "كلمة المرور غير صحيحة. حاول مجددًا.",
@@ -1786,6 +1789,10 @@ impl EditorController {
                 }
                 if cmd == "pane-change" {
                     editor.log_feature("window panes");
+                    return;
+                }
+                if cmd == "math-preview" {
+                    research::preview(&ui, arg == "gallery");
                     return;
                 }
                 if cmd == "ruler-preview" {
@@ -4681,6 +4688,15 @@ impl EditorController {
             }
             "accessibility" => {}
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
+            "research" | "research-action" => {
+                let result = self.research_command(ui, cmd == "research", arg);
+                tracing::info!(
+                    action = arg,
+                    success = result.is_ok(),
+                    "Word reference or equation command"
+                );
+                result?;
+            }
             "controls" | "control-select" | "control-save" | "control-insert" => {
                 self.form_control(ui, cmd)?
             }
@@ -4898,7 +4914,14 @@ impl EditorController {
                 }
                 let ar = ui.get_ui_rtl();
                 if cmd == "references-update" {
-                    self.edit.update_references()?;
+                    if self.edit.document().origin.is_some() && !self.in_margin() {
+                        self.edit.edit_together(|e| {
+                            e.update_references()?;
+                            e.refresh_listings()
+                        })?;
+                    } else {
+                        self.edit.update_references()?;
+                    }
                     if let Ok(text) = self.text() {
                         let mut offset = pos.offset.min(text.len());
                         while !text.is_char_boundary(offset) {

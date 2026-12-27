@@ -152,6 +152,24 @@ pub struct Page {
     repeated: Vec<(Rect, Range<usize>)>,
 }
 impl Page {
+    pub(crate) fn formula(eq: &crate::Equation, arabic: bool) -> Self {
+        let mut items = vec![];
+        let scale = (500. / eq.width).min(94. / eq.height).min(1.6);
+        eq.draw(&mut items, 6., 6. + eq.axis * scale, scale, [20, 20, 20]);
+        Self {
+            width: 12. + eq.width * scale,
+            height: 12. + eq.height * scale,
+            items,
+            text: eq.speech(arabic).into(),
+            lines: vec![],
+            floating: vec![],
+            aside: Default::default(),
+            repeated: vec![],
+            truncated: false,
+            truncation: TruncationKind::None,
+            undrawn: false,
+        }
+    }
     /// Paint-only table heading. Ignore pointer input inside this rectangle.
     pub fn repeated_header(&self) -> Option<Rect> {
         self.repeated.first().map(|r| r.0)
@@ -2171,6 +2189,8 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
+        // How far the vertical alignment moves the end of the body down.
+        let mut lowered = 0.;
         if self.pages.len() > self.resume_page {
             let index = self.page_starts.last().map_or(0, |ps| ps.section_idx);
             let alignment = section_at(self.doc, index).2.vertical;
@@ -2219,6 +2239,7 @@ impl<'a> Pager<'a> {
                     }
                     _ => 0.,
                 };
+                lowered = shift(last);
                 for layer in &mut self.layers {
                     let dy = shift(layer.hit.3);
                     layer.hit.3 += dy;
@@ -2262,7 +2283,10 @@ impl<'a> Pager<'a> {
             }
         }
         for (note, para, x, y) in std::mem::take(&mut self.pending) {
-            let (top, _, width) = self.note_positions[&x.to_bits()];
+            let (mut top, _, width) = self.note_positions[&x.to_bits()];
+            if self.section.notes[0].position == "beneathText" {
+                top = top.min(self.y.max(self.deepest) + lowered + 6.);
+            }
             if y == 0. {
                 let rtl = para
                     .format
@@ -3272,6 +3296,9 @@ impl<'a> Pager<'a> {
         let clipped = self.clipped;
         for g in &row.line.glyphs {
             if let Some(id) = &para.runs[g.span.ok_or("missing span")?].format.note {
+                if id.starts_with("end:") {
+                    continue;
+                }
                 if let Some((id, found)) = self.notes.remove_entry(&**id) {
                     for (i, note) in found.iter().enumerate() {
                         let note = *note;
@@ -5157,6 +5184,25 @@ impl DocumentLayout {
                 .map_or_else(|| (i + 1).to_string(), str::to_owned);
             notes.entry(key).or_default().push(p);
         }
+        let mut ending = std::collections::BTreeMap::<usize, Vec<&str>>::new();
+        if !doc.endnotes.is_empty() {
+            for ((block, _), p) in crate::edit::links::paragraphs(doc) {
+                let index = doc.sections.partition_point(|(end, _)| *end <= block);
+                let at = if section_at(doc, index).2.notes[1].position == "sectEnd" {
+                    index
+                } else {
+                    doc.sections.len()
+                };
+                for id in p
+                    .runs
+                    .iter()
+                    .filter_map(|r| r.format.note.as_deref())
+                    .filter(|id| id.starts_with("end:"))
+                {
+                    ending.entry(at).or_default().push(id);
+                }
+            }
+        }
         // A footnote can move its reference to the next page. Keep its reservation
         // in the same pass, without copying a growing set of IDs at every boundary.
         let stop_after_page = if notes.is_empty() {
@@ -5322,6 +5368,13 @@ impl DocumentLayout {
                     }
                 }
                 pager.block = None;
+                for id in ending.remove(&sec_idx).unwrap_or_default() {
+                    if let Some(group) = pager.notes.remove(id) {
+                        for (i, note) in group.iter().enumerate() {
+                            pager.paragraph(note, around(i, |j| group.get(j).copied()))?;
+                        }
+                    }
+                }
             }
             for group in std::mem::take(&mut pager.notes).into_values() {
                 for (i, note) in group.iter().enumerate() {
