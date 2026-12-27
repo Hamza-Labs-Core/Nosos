@@ -1245,6 +1245,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 Rectangle { y: 50px; height: 1px; background: root.p.divider; }
                 if !root.thumbs: ListView {
+                    accessible-role: list; accessible-label: root.ar ? "مخطط المستند" : "Outline";
                     y: 61px; x: 10px; width: 204px; height: parent.height - 71px;
                     for entry[i] in root.outline: Rectangle {
                         height: 46px; width: 204px; border-radius: 6px;
@@ -1262,7 +1263,8 @@ export component DocumentEditor inherits Rectangle {
                             height: parent.height - 4px;
                             horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
                         }
-                        accessible-role: button;
+                        accessible-role: list-item;
+                        accessible-item-index: i; accessible-item-selectable: true; accessible-item-selected: self.current;
                         accessible-label: row-label.text + (entry.level > 0 ? (root.ar ? "، مستوى " : ", level ") + entry.level : "");
                         accessible-action-default => { root.dispatch("block",entry.block + ""); }
                         border-width: row-focus.has-focus || root.drop-row == i ? 2px : 0px;
