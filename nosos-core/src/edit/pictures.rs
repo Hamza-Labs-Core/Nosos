@@ -157,6 +157,14 @@ impl EditSession {
         if old.locked {
             return Err(PICTURE_LOCKED);
         }
+        if old.floating.as_ref().is_some_and(|fl| fl.shape.is_some())
+            && (picture.floating.is_none() || picture.data.is_some())
+        {
+            return Err(PICTURE_LOCKED);
+        }
+        if picture.anchor.is_none() {
+            picture.floating = None
+        }
         if *old == picture {
             return Ok(());
         }
@@ -180,6 +188,44 @@ impl EditSession {
             pos += run.text.len()
         }
         self.put_paragraphs(vec![(at, para)], self.text_bytes, self.word_count);
+        Ok(())
+    }
+
+    /// Assign consecutive stacking indices to the drawings of one layer in
+    /// paint order. All affected paragraphs belong to the same undo record.
+    pub fn order_pictures(&mut self, order: &[(usize, usize)]) -> Result<()> {
+        self.ensure_editable()?;
+        let mut changes = std::collections::BTreeMap::new();
+        for (index, &(block, offset)) in order.iter().enumerate() {
+            let at = (block, None);
+            let old = self.picture_at(at, offset).ok_or(NO_PICTURE_HERE)?;
+            if old.locked {
+                return Err(PICTURE_LOCKED);
+            }
+            let mut picture = old.clone();
+            let fl = picture.floating.as_mut().ok_or(NO_PICTURE_HERE)?;
+            if fl.z == index as u32 {
+                continue;
+            }
+            Arc::make_mut(fl).z = index as u32;
+            let source = paragraph_at(&self.doc, at).ok_or(NO_PICTURE_HERE)?;
+            let paragraph = changes.entry(at).or_insert_with(|| source.clone());
+            let mut pos = 0;
+            for run in &mut paragraph.runs {
+                if pos == offset && run.picture.is_some() {
+                    run.picture = Some(picture);
+                    break;
+                }
+                pos += run.text.len()
+            }
+        }
+        if !changes.is_empty() {
+            self.put_paragraphs(
+                changes.into_iter().collect(),
+                self.text_bytes,
+                self.word_count,
+            )
+        }
         Ok(())
     }
 
@@ -310,6 +356,68 @@ mod tests {
         let s = reopened(&s);
         assert_eq!(s.paragraph_text(0).unwrap(), "a\u{fffc}b");
         assert_eq!(pictures(&s)[0].side, None);
+    }
+
+    #[test]
+    fn floating_positions_and_layers_survive_edits_and_both_formats() {
+        use crate::{AnchorRef, Float, WrapMode, WrapSide};
+        let mut s = session();
+        let mut first = picture(1);
+        first.anchor = Some([90., 120.]);
+        first.floating = Some(Arc::new(Float {
+            horizontal: AnchorRef::Page,
+            vertical: AnchorRef::Page,
+            wrap: WrapMode::Square,
+            distance: [1., 2., 3., 4.],
+            text: WrapSide::Largest,
+            z: 7,
+            ..Default::default()
+        }));
+        s.insert_picture(DocPos::new(0, 1), first).unwrap();
+        let mut s = reopened(&s);
+        let mut next = pictures(&s).remove(0);
+        assert_eq!(next.floating.as_ref().unwrap().distance, [1., 2., 3., 4.]);
+        next.anchor = Some([105., 130.]);
+        let fl = Arc::make_mut(next.floating.as_mut().unwrap());
+        fl.z = 12;
+        fl.wrap = WrapMode::TopAndBottom;
+        s.change_picture((0, None), 1, next).unwrap();
+        for bytes in [
+            write_docx(s.document()).unwrap(),
+            crate::write::write_odt(s.document()).unwrap(),
+        ] {
+            let opened = EditSession::open(&bytes).unwrap();
+            let found = pictures(&opened).remove(0);
+            let fl = found.floating.unwrap();
+            assert_eq!(found.anchor, Some([105., 130.]));
+            assert_eq!(
+                (fl.wrap, fl.z, fl.vertical),
+                (WrapMode::TopAndBottom, 12, AnchorRef::Page)
+            );
+        }
+    }
+
+    #[test]
+    fn layer_changes_form_one_history_entry() {
+        let mut s = session();
+        for i in 1..=2 {
+            let mut p = picture(i);
+            p.anchor = Some([10., 20.]);
+            p.floating = Some(Arc::new(crate::Float::default()));
+            s.insert_picture(DocPos::new(0, 1), p).unwrap();
+        }
+        s.order_pictures(&[(0, 4), (0, 1)]).unwrap();
+        let order = |s: &EditSession| {
+            pictures(s)
+                .iter()
+                .map(|p| p.floating.as_ref().unwrap().z)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(order(&s), [1, 0]);
+        assert!(s.undo());
+        assert_eq!(order(&s), [0, 0]);
+        assert!(s.redo());
+        assert_eq!(order(&s), [1, 0]);
     }
 
     #[test]

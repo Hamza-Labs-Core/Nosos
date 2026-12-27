@@ -135,6 +135,8 @@ const EDITOR_EN: &[&str] = &[
     "Thumbnails",
     "Inspector",
     "Formatting marks",
+    "Comments",
+    "Track Changes",
     "Zoom out",
     "Zoom in",
 ];
@@ -171,6 +173,8 @@ const EDITOR_AR: &[&str] = &[
     "الصفحات",
     "تنسيق",
     "علامات التنسيق",
+    "التعليقات",
+    "تعقّب التغييرات",
     "تصغير العرض",
     "تكبير العرض",
 ];
@@ -455,11 +459,15 @@ fn directional_icons_mirror_in_arabic_only() {
     let list = drawn(ui.window(), "Bulleted list");
     let bold = drawn(ui.window(), "Bold");
     let marks = drawn(ui.window(), "Formatting marks");
+    let comments = drawn(ui.window(), "Comments");
+    let tracking = drawn(ui.window(), "Track Changes");
     ui.set_ui_rtl(true);
     assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
     assert_eq!(drawn(ui.window(), "غامق"), bold);
     assert_ne!(drawn(ui.window(), "علامات التنسيق"), marks);
+    assert_ne!(drawn(ui.window(), "التعليقات"), comments);
+    assert_ne!(drawn(ui.window(), "تعقّب التغييرات"), tracking);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
     let redo = drawn(ui.window(), "Redo");
@@ -679,6 +687,25 @@ fn ribbon_preserves_quick_commands() {
                 "Hidden text",
                 "Show hidden text",
                 "Bookmarks…",
+                "Object: Square wrap",
+                "Object: Tight wrap",
+                "Object: Through wrap",
+                "Object: Top and bottom",
+                "Object: Behind text",
+                "Object: In front of text",
+                "Object: Move with text",
+                "Object: Fix position on page",
+                "Object: Bring to front",
+                "Object: Bring forward",
+                "Object: Send backward",
+                "Object: Send to back",
+                "Add Comment",
+                "Comments",
+                "Track Changes",
+                "Accept Change",
+                "Reject Change",
+                "Accept All Changes",
+                "Reject All Changes",
             ]
         );
     }

@@ -29,12 +29,13 @@ fn editor_actions_match_their_palette_rows() {
         .collect();
     assert_eq!(ids.len(), commands.len());
     assert_eq!(
-        &commands[173..184],
+        &commands[173..177],
+        &["change-case", "hidden", "show-hidden", "bookmarks",]
+    );
+    assert_eq!(&commands[177..189], &["picture-float"; 12]);
+    assert_eq!(
+        &commands[189..196],
         &[
-            "change-case",
-            "hidden",
-            "show-hidden",
-            "bookmarks",
             "new-comment",
             "comments",
             "track-changes",

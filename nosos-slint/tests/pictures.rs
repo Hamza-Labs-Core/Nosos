@@ -429,3 +429,24 @@ fn a_picture_is_chosen_in_the_system_window() {
     assert_eq!(count(), 2); // Body pictures are untouched.
     assert_eq!(ui.get_notice(), "");
 }
+
+#[test]
+fn floating_picture_moves_by_key_and_reports_position_and_wrap() {
+    let doc = document(vec![text(&"Read here. ".repeat(90))]);
+    let (ui, editor) = show(EditSession::from_document(doc));
+    let file = File::picture("move.png", 60, 40);
+    send(&ui, "drop", file.path());
+    send(&ui, "picture-float", "square");
+    assert_eq!(ui.get_notice(), "Square wrap");
+    send(&ui, "picture-float", "fixed");
+    let before = ui.get_picture();
+    assert!(before.shown && before.floating);
+    key(&ui, Key::RightArrow);
+    assert_eq!(ui.get_picture().x, before.x + 1.);
+    send(&ui, "picture-move", "13,17");
+    let current = pictures(editor.borrow().session().document());
+    assert_eq!(current[0].anchor, Some([before.x + 14., before.y + 17.]));
+    send(&ui, "undo", "");
+    let current = pictures(editor.borrow().session().document());
+    assert_eq!(current[0].anchor, Some([before.x + 1., before.y]));
+}
