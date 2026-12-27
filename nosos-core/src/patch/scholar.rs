@@ -261,10 +261,11 @@ impl EditSession {
         let bytes = crate::write::write_docx(self.document())?;
         let parts = unpack(&bytes)?;
         let path = main_part(&parts)?.unwrap_or_else(|| "word/document.xml".into());
-        let tree = xml(parts.get(&path).ok_or(BAD)?)?;
+        let (part_name, data) = parts.get_key_value(&path).ok_or(BAD)?;
+        let tree = xml(data)?;
         let mut pkg = Package {
             parts: &parts,
-            path: &path,
+            path: part_name,
             root: tree.root_element(),
             bytes: &bytes,
             changed: Changes::new(),
