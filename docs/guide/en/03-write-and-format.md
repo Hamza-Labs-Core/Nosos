@@ -174,6 +174,16 @@ Put the caret in a cell or select several cells. Press <kbd>F4</kbd> or choose *
 - Choose a line kind and ink, then an edge or **All edges**. To remove a single edge by keyboard, choose **Erase mode** and the edge. Choose a line kind to resume drawing.
 - **Pencil** and **Eraser** act on the edge nearest your next click inside a cell. Press <kbd>Esc</kbd> to cancel before clicking.
 
+### Merge, split and resize cells
+
+Select a rectangle and press <kbd>F4</kbd>. Use the arrows to choose **Merge cells** and press <kbd>Enter</kbd>. The text stays in reading order, one paragraph after another. To divide any cell, choose **Split cells**, enter the row count, press <kbd>Enter</kbd>, enter the column count and press <kbd>Enter</kbd> again. The text stays in the first cell.
+
+Drag a vertical divider or the bottom edge of a row. In a right-to-left table, drag left to widen the column on the right. Press <kbd>Esc</kbd> to cancel or <kbd>Ctrl+Z</kbd> to undo the completed drag.
+
+For precise sizes, press <kbd>F4</kbd> and choose **Column width**, **Height at least** or **Exact height**. Type the value in points and press <kbd>Enter</kbd>. **Table margins** sets the default padding on all four sides. **Cell margins** overrides it for the selection.
+
+Use **Fit to content** or **Fit to page** for the whole table. **Equal columns** and **Equal rows** distribute the selection, or the whole table from a single cell. Choose **Keep row together** to move a row to the next page if needed. A row taller than a page can still split. Choose **Allow row split** to turn this off.
+
 ## Start a new page
 
 Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.

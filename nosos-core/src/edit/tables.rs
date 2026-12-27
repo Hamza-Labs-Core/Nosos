@@ -454,3 +454,293 @@ fn landed(range: Range<usize>, to: usize) -> Range<usize> {
     };
     start..start + range.len()
 }
+
+impl EditSession {
+    fn table_grid(&self, block: usize) -> Result<(Vec<f32>, f32)> {
+        let rows = self.rows_at(block)?;
+        let first = rows.iter().flatten().next().ok_or(NO_TABLE)?;
+        let page = self
+            .doc
+            .sections
+            .iter()
+            .find(|(end, _)| block < *end)
+            .map_or(&self.doc.section, |(_, s)| s);
+        let room =
+            (page.width - page.margins[1] - page.margins[3] - first.table_indent.max(0.)).max(1.);
+        let total = first
+            .table_width
+            .unwrap_or(room * first.table_fraction.unwrap_or(1.));
+        let widths = table::widths(rows, |c| c.width);
+        let fallback = total / widths.len().max(1) as f32;
+        Ok((
+            widths.into_iter().map(|v| v.unwrap_or(fallback)).collect(),
+            room,
+        ))
+    }
+
+    /// Fold complete cells into the leading cell, keeping paragraph order.
+    pub fn merge_cells(
+        &mut self,
+        block: usize,
+        down: Range<usize>,
+        wide: Range<usize>,
+    ) -> Result<()> {
+        let rows = self.rows_at(block)?;
+        let (grid, _) = self.table_grid(block)?;
+        if down.is_empty() || wide.is_empty() || down.end > rows.len() || wide.end > grid.len() {
+            return Err(TOO_LARGE);
+        }
+        let mut ranges = vec![];
+        for i in down.clone() {
+            let row = &rows[i];
+            let start = table::cell_at(row, wide.start).ok_or(UNEVEN)?;
+            let end = table::cell_at(row, wide.end - 1).ok_or(UNEVEN)? + 1;
+            if row[start].column != wide.start
+                || row[end - 1].column + row[end - 1].span.max(1) != wide.end
+                || row[start..end].iter().any(|c| {
+                    (i == down.start && c.continuation)
+                        || i + c.rows.max(1) > down.end
+                        || !c.origin.nested.is_empty()
+                })
+            {
+                return Err(UNEVEN);
+            }
+            ranges.push(start..end);
+        }
+        self.change_table(block, |rows| {
+            let mut text = vec![];
+            let first = ranges[0].start;
+            for (i, range) in down.clone().zip(ranges) {
+                let row = &mut rows[i];
+                let at = range.start;
+                let mut cells = row.drain(range).collect::<Vec<_>>();
+                let mut root = cells.remove(0);
+                let empty = (i != down.start).then(|| table::like(&root, false));
+                for (j, cell) in std::iter::once(&mut root)
+                    .chain(cells.iter_mut())
+                    .enumerate()
+                {
+                    let covered = cell.continuation;
+                    for mut p in cell.paragraphs.drain(..) {
+                        if covered && !says(&p) {
+                            continue;
+                        }
+                        if i != down.start || j != 0 {
+                            p.format.source = 0;
+                        }
+                        text.push(p);
+                    }
+                }
+                if let Some(blank) = empty {
+                    root = blank;
+                }
+                root.span = wide.len();
+                root.continuation = i != down.start;
+                row.insert(at, root);
+            }
+            rows[down.start][first].paragraphs = text;
+            table::relink(rows);
+            table::apply_grid(rows, &grid);
+            table::resolve(rows);
+        })
+    }
+
+    /// Refine the grid at the far edges of the cell. Neighbors span the
+    /// additional tracks, so only the requested cell gains editable parts.
+    pub fn split_cell(
+        &mut self,
+        block: usize,
+        top: usize,
+        left: usize,
+        height: usize,
+        width: usize,
+    ) -> Result<()> {
+        let rows = self.rows_at(block)?;
+        let cell = rows
+            .get(top)
+            .and_then(|r| table::cell_at(r, left).map(|j| &r[j]))
+            .ok_or(UNEVEN)?;
+        if cell.continuation
+            || cell.column != left
+            || !table::even(rows)
+            || !(1..=500).contains(&height)
+            || !(1..=MOST_COLUMNS).contains(&width)
+        {
+            return Err(TOO_LARGE);
+        }
+        let (mut grid, _) = self.table_grid(block)?;
+        let old_h = cell.rows.max(1);
+        let old_w = cell.span.max(1);
+        let h = height.max(old_h);
+        let w = width.max(old_w);
+        let dx = w - old_w;
+        let dy = h - old_h;
+        if top + old_h > rows.len()
+            || grid.len() + dx > MOST_COLUMNS
+            || (rows.len() + dy) * (grid.len() + dx) > MOST_CELLS
+        {
+            return Err(TOO_LARGE);
+        }
+        for row in &rows[top..top + old_h] {
+            let c = &row[table::cell_at(row, left).ok_or(UNEVEN)?];
+            if c.column != left || c.span.max(1) != old_w {
+                return Err(UNEVEN);
+            }
+        }
+        let last = left + old_w - 1;
+        let unit = grid[last] / (dx + 1) as f32;
+        grid.splice(last..=last, std::iter::repeat_n(unit, dx + 1));
+        self.change_table(block, |rows| {
+            for c in rows.iter_mut().flatten() {
+                if c.column > last {
+                    c.column += dx;
+                } else if c.column + c.span.max(1) > last {
+                    c.span = c.span.max(1) + dx;
+                }
+            }
+            let bottom = top + old_h;
+            let extra: Vec<Vec<Cell>> = (0..dy)
+                .map(|_| {
+                    rows[bottom - 1]
+                        .iter()
+                        .map(|c| {
+                            let mut next = table::like(c, true);
+                            next.continuation = true;
+                            next
+                        })
+                        .collect()
+                })
+                .collect();
+            rows.splice(bottom..bottom, extra);
+            for (i, row) in rows[top..top + h].iter_mut().enumerate() {
+                let at = table::cell_at(row, left).unwrap();
+                let mut first = row.remove(at);
+                first.continuation = i > 0 && i * height / h == (i - 1) * height / h;
+                for j in (1..width).rev() {
+                    let mut part = table::like(&first, false);
+                    part.column = left + j * w / width;
+                    part.span = (j + 1) * w / width - j * w / width;
+                    part.continuation = first.continuation;
+                    row.insert(at, part);
+                }
+                first.span = w / width;
+                row.insert(at, first);
+            }
+            table::relink(rows);
+            table::apply_grid(rows, &grid);
+            table::resolve(rows);
+        })
+    }
+
+    /// Apply one sizing command to logical grid coordinates in reading order.
+    pub fn size_cells(
+        &mut self,
+        block: usize,
+        down: Range<usize>,
+        wide: Range<usize>,
+        action: table::Sizing,
+    ) -> Result<()> {
+        use table::Sizing::*;
+        let (mut grid, room) = self.table_grid(block)?;
+        let rows = self.rows_at(block)?;
+        if down.is_empty() || wide.is_empty() || down.end > rows.len() || wide.end > grid.len() {
+            return Err(TOO_LARGE);
+        }
+        let mut set_grid = true;
+        match action {
+            Divider(v) if v.is_finite() => {
+                let j = wide.start;
+                let mut delta = v.max(1. - grid[j]);
+                if j + 1 < grid.len() {
+                    delta = delta.min(grid[j + 1] - 1.);
+                    grid[j + 1] -= delta;
+                } else {
+                    delta = delta.min((room - grid.iter().sum::<f32>()).max(0.));
+                }
+                grid[j] += delta;
+            }
+            Width(v) if (1.0..=2000.).contains(&v) => grid[wide.clone()].fill(v),
+            Columns => {
+                let mean = grid[wide.clone()].iter().sum::<f32>() / wide.len() as f32;
+                grid[wide.clone()].fill(mean);
+            }
+            Page => {
+                let ratio = room / grid.iter().sum::<f32>();
+                for v in &mut grid {
+                    *v *= ratio;
+                }
+            }
+            Content => {
+                grid.fill(12.);
+                for cell in rows.iter().flatten() {
+                    let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                    let text = cell
+                        .paragraphs
+                        .iter()
+                        .map(|p| {
+                            crate::layout::content_width(&self.doc, p).unwrap_or_else(|| {
+                                p.runs
+                                    .iter()
+                                    .map(|r| {
+                                        r.text.chars().count() as f32
+                                            * r.format.size.unwrap_or(11.)
+                                            * 0.55
+                                    })
+                                    .sum::<f32>()
+                            })
+                        })
+                        .fold(0., f32::max);
+                    let span = cell.span.max(1);
+                    let need = (text + pad[1] + pad[3] + 2.) / span as f32;
+                    for v in &mut grid[cell.column..cell.column + span] {
+                        *v = v.max(need);
+                    }
+                }
+                let ratio = (room / grid.iter().sum::<f32>()).min(1.);
+                for v in &mut grid {
+                    *v *= ratio;
+                }
+            }
+            Height(v, _) if (1.0..=2000.).contains(&v) => set_grid = false,
+            CellMargin(v) | TableMargin(v) if (0.0..=200.).contains(&v) => set_grid = false,
+            Keep(_) | Rows => set_grid = false,
+            _ => return Err(TOO_LARGE),
+        }
+        self.change_table(block, |rows| {
+            if set_grid {
+                table::apply_grid(rows, &grid);
+                return;
+            }
+            let equal = rows[down.clone()]
+                .iter()
+                .flatten()
+                .map(|c| c.row_height.map_or(20., |h| h.0))
+                .fold(1., f32::max);
+            for (i, row) in rows.iter_mut().enumerate() {
+                for c in row {
+                    if let TableMargin(v) = action {
+                        c.origin.table_margins = Some([v; 4]);
+                        if !c.origin.custom_margins {
+                            c.cell_margins = Some([v; 4]);
+                        }
+                    }
+                    if !down.contains(&i) {
+                        continue;
+                    }
+                    match action {
+                        Height(v, exact) => c.row_height = Some((v, exact)),
+                        Rows => c.row_height = Some((equal, true)),
+                        Keep(v) => c.origin.keep = v,
+                        CellMargin(v)
+                            if c.column < wide.end && c.column + c.span.max(1) > wide.start =>
+                        {
+                            c.origin.custom_margins = true;
+                            c.cell_margins = Some([v; 4]);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        })
+    }
+}

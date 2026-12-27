@@ -228,7 +228,7 @@ impl<'a> Saver<'a> {
 
     fn set_header(&mut self, row: Node<'a>, moves: [isize; 2]) -> Result<()> {
         if let Some(pr) = find(row, "trPr") {
-            let text = self.row_properties(pr, moves, true, |_| true);
+            let text = self.row_properties(pr, moves, true, None, |_| true);
             self.edits.push((pr.range(), text));
         } else {
             let pos = own_parts(row, "tc").next().ok_or(UNSAFE)?.range().start;
@@ -327,12 +327,37 @@ impl<'a> Saver<'a> {
             let number = new[i][0].origin.row;
             let model = find(*node, "trPr");
             let add_header = new[i][0].header_row && !repeats(*node);
+            let current = &new[i][0];
+            let dimensions = (old[0].row_height != current.row_height
+                || old[0].origin.keep != current.origin.keep)
+                .then(|| crate::write::row_dimensions(current));
+            let fresh = || {
+                format!(
+                    "<w:trPr>{}{}</w:trPr>",
+                    dimensions.as_deref().unwrap_or_default(),
+                    if add_header { "<w:tblHeader/>" } else { "" }
+                )
+            };
             if *own {
-                if add_header {
+                if dimensions.is_some() {
+                    if let Some(pr) = model {
+                        let text = self.row_properties(
+                            pr,
+                            moves,
+                            add_header,
+                            dimensions.as_deref(),
+                            |_| true,
+                        );
+                        self.edits.push((pr.range(), text));
+                    } else {
+                        let at = own_parts(*node, "tc").next().ok_or(UNSAFE)?.range().start;
+                        self.edits.push((at..at, fresh()));
+                    }
+                } else if add_header {
                     self.set_header(*node, moves)?;
                 } else if moves != [0, 0] {
                     if let Some(pr) = model {
-                        let text = self.row_properties(pr, moves, false, |_| true);
+                        let text = self.row_properties(pr, moves, false, None, |_| true);
                         self.edits.push((pr.range(), text))
                     }
                 }
@@ -358,11 +383,14 @@ impl<'a> Saver<'a> {
                     }
                 }
                 if let Some(pr) = model {
-                    text += &self.row_properties(pr, moves, add_header, |tag| {
-                        !OWN.contains(&tag) && tag != "trPrChange" && (heads || tag != "tblHeader")
-                    })
-                } else if add_header {
-                    text += "<w:trPr><w:tblHeader/></w:trPr>";
+                    text +=
+                        &self.row_properties(pr, moves, add_header, dimensions.as_deref(), |tag| {
+                            !OWN.contains(&tag)
+                                && tag != "trPrChange"
+                                && (heads || tag != "tblHeader")
+                        })
+                } else if add_header || dimensions.is_some() {
+                    text += &fresh();
                 }
                 for cell in cells {
                     text += &self.cell_out(cell)?
@@ -632,6 +660,15 @@ impl<'a> Saver<'a> {
         if old.origin.dress.fill != new.origin.dress.fill {
             put("shd", new.origin.dress.fill.map(crate::write::cell_fill));
         }
+        if new.origin.custom_margins
+            && (!old.origin.custom_margins || old.cell_margins != new.cell_margins)
+        {
+            put(
+                "tcMar",
+                new.cell_margins
+                    .map(|m| crate::write::margin_xml("tcMar", m)),
+            );
+        }
         if old.origin.turn != new.origin.turn {
             put("textDirection", crate::write::cell_turn(new));
         }
@@ -655,7 +692,7 @@ impl<'a> Saver<'a> {
             (true, _) => Some(false),
             (_, true) => Some(true),
             // The first of cells that only it is left of.
-            _ => merge.filter(|first| *first),
+            _ => merge.filter(|first| *first && old.rows <= 1),
         };
         if merge != wanted {
             put(
@@ -690,12 +727,22 @@ impl<'a> Saver<'a> {
         pr: Node<'a>,
         more: [isize; 2],
         add_header: bool,
+        mut dimensions: Option<&str>,
         keep: impl Fn(&str) -> bool,
     ) -> String {
         let mut kids = String::new();
         let mut pending = add_header;
         for kid in pr.children().filter(|k| k.is_element()) {
             let tag = name(kid);
+            if dimensions.is_some() && matches!(tag, "cantSplit" | "trHeight") {
+                continue;
+            }
+            if matches!(
+                tag,
+                "tblHeader" | "tblCellSpacing" | "jc" | "hidden" | "ins" | "del" | "trPrChange"
+            ) {
+                kids += dimensions.take().unwrap_or_default();
+            }
             if pending
                 && matches!(
                     tag,
@@ -728,6 +775,7 @@ impl<'a> Saver<'a> {
                 }
             }
         }
+        kids += dimensions.unwrap_or_default();
         if pending {
             kids += "<w:tblHeader/>";
         }
@@ -748,7 +796,16 @@ impl<'a> Saver<'a> {
         let style_changed = gallery != before.and_then(|c| c.origin.gallery);
         let rtl = after.is_some_and(|c| c.mirrored);
         let direction_changed = rtl != before.is_some_and(|c| c.mirrored);
-        if style_changed || direction_changed {
+        let margins = after.and_then(|c| c.origin.table_margins);
+        let changed = margins != before.and_then(|c| c.origin.table_margins);
+        let resize = width(new) != width(read);
+        if style_changed || direction_changed || changed || resize {
+            let mut mar = margins
+                .filter(|_| changed)
+                .map(|m| crate::write::margin_xml("tblCellMar", m));
+            let mut size = resize
+                .then(|| width_xml("tblW", width(new), None))
+                .flatten();
             let tags = gallery
                 .filter(|_| style_changed)
                 .map(crate::write::gallery_tags);
@@ -761,6 +818,9 @@ impl<'a> Saver<'a> {
                 .filter(Node::is_element)
             {
                 let tag = name(n);
+                if changed && tag == "tblCellMar" || resize && tag == "tblW" {
+                    continue;
+                }
                 if style_changed && matches!(tag, "tblStyle" | "tblLook" | "shd")
                     || direction_changed && tag == "bidiVisual"
                 {
@@ -770,15 +830,26 @@ impl<'a> Saver<'a> {
                     kids += "<w:bidiVisual/>";
                     bidi = false;
                 }
+                if !matches!(
+                    tag,
+                    "tblStyle"
+                        | "tblpPr"
+                        | "tblOverlap"
+                        | "bidiVisual"
+                        | "tblStyleRowBandSize"
+                        | "tblStyleColBandSize"
+                ) {
+                    kids += &size.take().unwrap_or_default();
+                }
+                if matches!(
+                    tag,
+                    "tblLook" | "tblCaption" | "tblDescription" | "tblPrChange"
+                ) {
+                    kids += &mar.take().unwrap_or_default();
+                }
                 if matches!(tag, "tblCaption" | "tblDescription" | "tblPrChange") {
                     if let Some(text) = look.take() {
                         kids += &text;
-                    }
-                }
-                if tag == "tblW" && width(new) != width(read) {
-                    if let Some(text) = width_xml("tblW", width(new), None) {
-                        kids += &text;
-                        continue;
                     }
                 }
                 kids += self.slice(n);
@@ -786,6 +857,8 @@ impl<'a> Saver<'a> {
             if bidi {
                 kids += "<w:bidiVisual/>";
             }
+            kids += &size.unwrap_or_default();
+            kids += &mar.unwrap_or_default();
             if let Some(text) = look {
                 kids += &text;
             }
@@ -793,11 +866,6 @@ impl<'a> Saver<'a> {
             let range = head.map_or(at..at, |h| h.range());
             self.edits
                 .push((range, format!("<w:tblPr>{kids}</w:tblPr>")));
-        } else if let Some(now) = width(new).filter(|now| Some(*now) != width(read)) {
-            let own = head.and_then(|h| find(h, "tblW"));
-            if let Some((own, text)) = own.zip(width_xml("tblW", Some(now), None)) {
-                self.edits.push((own.range(), text))
-            }
         }
         let (was, now) = (widths(read, |c| c.width), widths(new, |c| c.width));
         if was == now {

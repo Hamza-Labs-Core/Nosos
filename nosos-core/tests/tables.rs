@@ -989,3 +989,81 @@ fn formatting_the_outer_table_preserves_inner_cell_formatting() {
             .any(|item| matches!(item, Item::Rect(_, [176, 221, 238]))));
     }
 }
+
+#[test]
+fn rectangle_and_subdivision_survive_word_and_history() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.merge_cells(0, 0..2, 0..2).unwrap();
+    assert_eq!(texts(e.document())[0], "a1/b1/a2/b2+|c1");
+    assert!(e.undo());
+    assert_eq!(texts(e.document())[0], "a1|b1|c1");
+    assert!(e.redo());
+    let bytes = write_docx(e.document()).unwrap();
+    let mut e = EditSession::open(&bytes).unwrap();
+    assert_eq!(rows(e.document())[0][0].rows, 2);
+    assert_eq!(text(&rows(e.document())[0][0]), "a1/b1/a2/b2");
+    e.split_cell(0, 0, 0, 2, 2).unwrap();
+    assert!(!rows(e.document())[1][0].continuation);
+    e.split_cell(0, 2, 1, 2, 3).unwrap();
+    let r = rows(e.document());
+    assert_eq!(columns(r), 5);
+    assert_eq!(r[0][1].span, 3);
+    assert!(r[3][0].continuation);
+    for action in [
+        Content,
+        Page,
+        Columns,
+        Rows,
+        Width(55.),
+        Height(32., true),
+        Keep(true),
+        TableMargin(6.),
+        CellMargin(2.),
+    ] {
+        e.size_cells(0, 2..3, 1..2, action).unwrap();
+    }
+    let bytes = write_docx(e.document()).unwrap();
+    assert_eq!(main_xml(&bytes).matches("<w:gridCol ").count(), 5);
+    let e = EditSession::open(&bytes).unwrap();
+    let r = rows(e.document());
+    assert_eq!(r[2][1].width, Some(55.));
+    assert_eq!(r[2][1].row_height, Some((32., true)));
+    assert!(r[2][1].origin.keep);
+    assert_eq!(r[2][1].cell_margins, Some([2.; 4]));
+    assert_eq!(r[0][0].cell_margins, Some([6.; 4]));
+}
+
+#[test]
+fn fitting_preserves_ratios_and_distributing_equalizes_the_selection() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.size_cells(0, 0..1, 0..1, Width(200.)).unwrap();
+    e.size_cells(0, 0..1, 0..1, Page).unwrap();
+    let r = rows(e.document());
+    assert_eq!(r[0][0].width, Some(234.));
+    assert_eq!(r[0][0].table_width, Some(468.));
+    e.size_cells(0, 0..1, 0..3, Columns).unwrap();
+    assert!(rows(e.document())[0].iter().all(|c| c.width == Some(156.)));
+    e.size_cells(0, 0..1, 0..1, Content).unwrap();
+    assert!(rows(e.document())[0][0].table_width.unwrap() < 468.);
+    e.size_cells(0, 0..1, 0..1, Height(35., false)).unwrap();
+    e.size_cells(0, 0..2, 0..1, Rows).unwrap();
+    assert_eq!(rows(e.document())[1][0].row_height, Some((35., true)));
+}
+
+#[test]
+fn odt_covered_cells_recover_the_rectangular_span() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.merge_cells(0, 0..2, 0..2).unwrap();
+    e.size_cells(0, 0..1, 0..2, Height(42., false)).unwrap();
+    e.size_cells(0, 0..1, 0..2, CellMargin(3.)).unwrap();
+    let bytes = nosos_core::write::write_odt(e.document()).unwrap();
+    let doc = nosos_core::parse(&bytes).unwrap();
+    let r = rows(&doc);
+    assert_eq!((r[0][0].rows, r[1][0].span), (2, 2));
+    assert_eq!(r[0][0].row_height, Some((42., false)));
+    assert_eq!(r[0][0].cell_margins, Some([3.; 4]));
+    assert!(r[0][0].origin.keep);
+}

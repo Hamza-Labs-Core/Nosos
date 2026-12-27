@@ -286,3 +286,26 @@ fn odf_revision_markers() {
     assert_eq!(p.runs[1].format.change, Some(Change::Insertion));
     assert_eq!(layout(&d).unwrap()[0].text.trim(), "oldnew");
 }
+
+#[test]
+fn kept_rows_move_whole_unless_taller_than_a_page() {
+    ensure_fonts();
+    let line = "<w:p><w:r><w:t>kept</w:t></w:r></w:p>";
+    for count in [10, 100] {
+        let body = format!(
+            r#"<w:tbl><w:tr><w:trPr><w:trHeight w:val="6800" w:hRule="exact"/></w:trPr><w:tc><w:p/></w:tc></w:tr><w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+            line.repeat(count)
+        );
+        let pages = layout(&parse(&doc(&body)).unwrap()).unwrap();
+        if count == 10 {
+            assert_eq!(pages[1].text.matches("kept").count(), 10);
+        }
+        assert_eq!(
+            pages
+                .iter()
+                .map(|p| p.text.matches("kept").count())
+                .sum::<usize>(),
+            count
+        );
+    }
+}

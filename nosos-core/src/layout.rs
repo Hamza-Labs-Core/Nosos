@@ -3071,11 +3071,16 @@ impl<'a> Pager<'a> {
                             .any(|r| r.format.field == Some(PageField::Page))
                     })
                 });
+            let mut whole = 0f32;
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
             for (column, (cell, x, w)) in row_boxes(cells, self.left, self.width).enumerate() {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
+                if first.origin.keep {
+                    whole =
+                        whole.max(pad[0] + pad[2] + left.iter().map(|r| r.height()).sum::<f32>());
+                }
                 parts.push(Part {
                     x,
                     w,
@@ -3131,13 +3136,20 @@ impl<'a> Pager<'a> {
                 }
                 need += over;
                 let left = row_height.map(|(rh, exact)| ((rh - row_used).max(1.), exact));
-                let fixed = left.filter(|(_, exact)| *exact && first_part && single);
+                let fixed = left.filter(|(_, exact)| *exact && first_part);
                 if let Some((rh, _)) = fixed {
                     need = rh
                 } else if let Some((rh, _)) = left.filter(|_| single) {
                     need = need.max(rh)
                 } else if let Some((rh, _)) = left.filter(|_| first_part) {
                     need = need.max(rh.min(self.bottom - self.top))
+                }
+                if first_part
+                    && first.origin.keep
+                    && whole + over + under <= self.bottom - self.top
+                    && fixed.is_none()
+                {
+                    need = need.max(whole + over + under);
                 }
                 let before_tbl_page = self.pages.len();
                 if parts.iter_mut().any(|p| {
@@ -4014,4 +4026,27 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
     engine.ensure_all(doc)?;
     let lines = engine.all_lines();
     Ok((engine.pages, lines))
+}
+
+/// Measure the paragraph with the same fonts, tabs and script shaping as the page.
+pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
+    let rows = lines(
+        p,
+        32000.,
+        doc.section.rtl,
+        [0.; 2],
+        4096,
+        doc.directed_runs,
+        false,
+        None,
+        doc.default_tab_stop.unwrap_or(36.),
+        None,
+        &[],
+    )
+    .ok()?;
+    Some(
+        rows.iter().map(|r| r.line.width).fold(0., f32::max)
+            + p.format.indent[0].max(0.)
+            + p.format.indent[1].max(0.),
+    )
 }

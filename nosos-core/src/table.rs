@@ -85,6 +85,11 @@ pub(crate) struct CellDress {
 /// the source, from one. Zero is for a table that the source does not have.
 #[derive(Clone, Debug, Default)]
 pub struct CellOrigin {
+    pub keep: bool,
+    /// Individual column widths hidden under a spanning cell.
+    pub(crate) tracks: Vec<f32>,
+    pub table_margins: Option<[f32; 4]>,
+    pub custom_margins: bool,
     pub vertical: Vertical,
     pub turn: Turn,
     pub gallery: Option<Gallery>,
@@ -262,7 +267,7 @@ pub(crate) fn other_parts(rows: &Rows) -> Vec<(usize, usize, Vec<&'static str>)>
 
 /// Count again which cells are merged with those under them. What went on from
 /// a cell that is gone stands for itself.
-fn relink(rows: &mut Rows) {
+pub(crate) fn relink(rows: &mut Rows) {
     let mut roots: HashMap<usize, (usize, usize)> = HashMap::new();
     let mut last: HashMap<usize, (usize, usize)> = HashMap::new();
     for i in 0..rows.len() {
@@ -306,6 +311,13 @@ pub(crate) fn widths(rows: &[Vec<Cell>], width: fn(&Cell) -> Option<f32>) -> Vec
     for cell in cells {
         let Some(all) = width(cell) else { continue };
         let of = cell.column..cell.column + cell.span.max(1);
+        let tracks = &cell.origin.tracks;
+        if tracks.len() == of.len() && (tracks.iter().sum::<f32>() - all).abs() < 0.06 {
+            for (v, w) in out[of].iter_mut().zip(tracks) {
+                v.get_or_insert(*w);
+            }
+            continue;
+        }
         let known: f32 = out[of.clone()].iter().flatten().sum();
         let open = out[of.clone()].iter().filter(|w| w.is_none()).count();
         for w in out[of].iter_mut().filter(|w| w.is_none()) {
@@ -322,7 +334,7 @@ fn across_of(all: &[Option<f32>], of: Range<usize>, own: Option<f32>) -> Option<
 }
 
 /// Whether all rows stand in the same columns from the first to the last.
-fn even(rows: &[Vec<Cell>]) -> bool {
+pub(crate) fn even(rows: &[Vec<Cell>]) -> bool {
     let all = columns(rows);
     let end = |c: &Cell| c.column + c.span.max(1);
     let full = |row: &Vec<Cell>| {
@@ -333,7 +345,7 @@ fn even(rows: &[Vec<Cell>]) -> bool {
 
 /// An empty cell that looks like `cell`. It has the first paragraph of that,
 /// for its format alone.
-fn like(cell: &Cell, new_row: bool) -> Cell {
+pub(crate) fn like(cell: &Cell, new_row: bool) -> Cell {
     let first = cell.paragraphs.first();
     let mut format = first.map_or_else(Default::default, |p| p.format.clone());
     // A save writes the style of a paragraph the file does not have, and what
@@ -837,5 +849,37 @@ impl Vertical {
             Self::Center => spare * 0.5,
             Self::Bottom => spare,
         }
+    }
+}
+
+/// Dimensions are in typographic points.
+#[derive(Clone, Copy, Debug)]
+pub enum Sizing {
+    Divider(f32),
+    Width(f32),
+    Height(f32, bool),
+    Keep(bool),
+    TableMargin(f32),
+    CellMargin(f32),
+    Content,
+    Page,
+    Columns,
+    Rows,
+}
+
+pub(crate) fn apply_grid(rows: &mut Rows, grid: &[f32]) {
+    let total = grid.iter().sum();
+    for c in rows.iter_mut().flatten() {
+        let tracks = &grid[c.column..c.column + c.span.max(1)];
+        c.origin.tracks = if tracks.len() > 1 {
+            tracks.to_vec()
+        } else {
+            vec![]
+        };
+        c.width = Some(tracks.iter().sum());
+        c.relative_width = None;
+        c.table_width = Some(total);
+        c.table_fraction = None;
+        c.auto_width = false;
     }
 }

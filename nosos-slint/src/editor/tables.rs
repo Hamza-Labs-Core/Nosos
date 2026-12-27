@@ -51,8 +51,19 @@ struct Area {
     wide: Range<usize>,
 }
 
-/// Rows or columns that the pointer holds.
+/// A divider in logical grid coordinates, with its starting bounds on the page.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Resize {
+    block: usize,
+    index: usize,
+    vertical: bool,
+    mirrored: bool,
+    guide: Rect,
+    delta: f32,
+}
+/// Rows, columns or a divider held by the pointer.
 struct Moving {
+    resize: Option<Resize>,
     rows: bool,
     /// Where they were taken: the page and the place on it.
     at: (usize, f32, f32),
@@ -79,6 +90,7 @@ enum Grip {
     Row(usize, usize),
     Column(usize, usize),
     /// It takes the selected rows or columns, to drag them.
+    Resize(Resize),
     Chosen,
 }
 
@@ -617,6 +629,57 @@ impl EditorController {
             Border, BorderStyle,
         };
         let block = area.block;
+        if let Some(spec) = arg.strip_prefix("size-") {
+            use nosos_core::table::Sizing::*;
+            let (key, value) = spec.split_once('=').unwrap_or((spec, ""));
+            let number = || {
+                value
+                    .trim()
+                    .chars()
+                    .map(western)
+                    .collect::<String>()
+                    .replace(['٫', ','], ".")
+                    .parse::<f32>()
+                    .map_err(|_| BAD_COUNT)
+            };
+            let at = (area.down.start, area.wide.start);
+            match key {
+                "merge" => self.edit.merge_cells(block, area.down, area.wide)?,
+                "split" => {
+                    let (h, w) = size(value)?;
+                    self.edit.split_cell(block, at.0, at.1, h, w)?;
+                }
+                _ => {
+                    let action = match key {
+                        "content" => Content,
+                        "page" => Page,
+                        "columns" => Columns,
+                        "rows" => Rows,
+                        "keep" => Keep(true),
+                        "allow" => Keep(false),
+                        "width" => Width(number()?),
+                        "exact" | "minimum" => Height(number()?, key == "exact"),
+                        "table" => TableMargin(number()?),
+                        "cell" => CellMargin(number()?),
+                        _ => return Err(BAD_COUNT),
+                    };
+                    let all = self.edit.table(block).ok_or(NOT_IN_TABLE)?;
+                    let down = if key == "rows" && area.down.len() == 1 {
+                        0..all.len()
+                    } else {
+                        area.down
+                    };
+                    let wide = if key == "columns" && area.wide.len() == 1 {
+                        0..columns(all)
+                    } else {
+                        area.wide
+                    };
+                    self.edit.size_cells(block, down, wide, action)?;
+                }
+            }
+            ui.set_dialog("".into());
+            return self.enter_cell(block, at);
+        }
         let mut gallery = self
             .edit
             .table(block)
@@ -943,6 +1006,48 @@ impl EditorController {
             };
             let (left, right) = grid.sides();
             let (top, bottom) = (grid.rows[0].1, grid.rows[grid.rows.len() - 1].2);
+            if self.can_edit() && grid.holds_x(x) && (top..=bottom + 2.).contains(&y) {
+                let block = src.block;
+                let mirrored = self.mirrored(block);
+                for &(index, start, end) in &grid.rows {
+                    if (end - y).abs() <= 2. {
+                        return Some(Grip::Resize(Resize {
+                            block,
+                            index,
+                            vertical: false,
+                            mirrored,
+                            guide: Rect {
+                                x: left,
+                                y: end,
+                                w: right - left,
+                                h: end - start,
+                            },
+                            delta: 0.,
+                        }));
+                    }
+                }
+                if let Some(row) = grid.row(y).and_then(|i| self.edit.table(block)?.get(i)) {
+                    for c in row {
+                        let edge = c.column + c.span.max(1);
+                        if let Some(&at) = grid.edges.get(&edge).filter(|at| (**at - x).abs() <= 2.)
+                        {
+                            return Some(Grip::Resize(Resize {
+                                block,
+                                index: edge - 1,
+                                vertical: true,
+                                mirrored,
+                                guide: Rect {
+                                    x: at,
+                                    y: top,
+                                    w: 1.,
+                                    h: bottom - top,
+                                },
+                                delta: 0.,
+                            }));
+                        }
+                    }
+                }
+            }
             let beside = !grid.holds_x(x) && (left - BESIDE..=right + BESIDE).contains(&x);
             // A press on text is for the text.
             let text = |y: f32, x: Option<f32>| {
@@ -979,6 +1084,13 @@ impl EditorController {
             Some(Grip::Row(..)) => 1,
             Some(Grip::Column(..)) => 2,
             Some(Grip::Chosen) => 3,
+            Some(Grip::Resize(r)) => {
+                if r.vertical {
+                    4
+                } else {
+                    5
+                }
+            }
             None => 0,
         }
     }
@@ -1052,8 +1164,33 @@ impl EditorController {
         self.tables.moving = None;
         let (block, row, column, kind) = match self.grip(page, x, y) {
             None => return Ok(false),
+            Some(Grip::Resize(r)) => {
+                self.must_edit()?;
+                let target = if r.vertical {
+                    (
+                        self.grid(page, r.block).and_then(|g| g.row(y)).unwrap_or(0),
+                        r.index,
+                    )
+                } else {
+                    (
+                        r.index,
+                        self.edit.table(r.block).ok_or(NOT_IN_TABLE)?[r.index][0].column,
+                    )
+                };
+                self.enter_cell(r.block, target)?;
+                self.tables.moving = Some(Moving {
+                    resize: Some(r),
+                    rows: !r.vertical,
+                    at: (page, x, y),
+                    dragged: false,
+                    to: None,
+                    line: None,
+                });
+                return Ok(true);
+            }
             Some(Grip::Chosen) => {
                 self.tables.moving = Some(Moving {
+                    resize: None,
                     rows: self.cursor.cells.is_some_and(|c| c.kind == Kind::Rows),
                     at: (page, x, y),
                     dragged: false,
@@ -1084,7 +1221,20 @@ impl EditorController {
         let (from, px, py) = moving.at;
         if moving.dragged || page != from || (x - px).hypot(y - py) >= DRAG {
             moving.dragged = true;
-            (moving.to, moving.line) = self.drop_line(moving.rows, page, x, y);
+            if let Some(r) = &mut moving.resize {
+                let mut line = r.guide;
+                if r.vertical {
+                    line.x += x - px;
+                    r.delta = if r.mirrored { px - x } else { x - px };
+                } else {
+                    line.y += y - py;
+                    line.h = 1.;
+                    r.delta = y - py;
+                }
+                moving.line = Some((from, line));
+            } else {
+                (moving.to, moving.line) = self.drop_line(moving.rows, page, x, y);
+            }
         }
         self.tables.moving = Some(moving)
     }
@@ -1156,6 +1306,24 @@ impl EditorController {
         let Some(moving) = self.tables.moving.take().filter(|_| !cancel) else {
             return Ok(());
         };
+        if let Some(r) = moving.resize {
+            if !moving.dragged || r.delta == 0. {
+                return Ok(());
+            }
+            use nosos_core::table::Sizing;
+            let range = r.index..r.index + 1;
+            return if r.vertical {
+                self.edit
+                    .size_cells(r.block, 0..1, range, Sizing::Divider(r.delta))
+            } else {
+                self.edit.size_cells(
+                    r.block,
+                    range,
+                    0..1,
+                    Sizing::Height((r.guide.h + r.delta).clamp(1., 2000.), true),
+                )
+            };
+        }
         if !moving.dragged {
             let (page, x, y) = moving.at;
             self.cursor.cells = None;
@@ -1184,6 +1352,7 @@ impl EditorController {
             .next()
             .and_then(|c| c.origin.gallery)
             .unwrap_or_default();
+        state.keep = table[area.down.start][0].origin.keep;
         state.first = gallery.first;
         state.header = gallery.header;
         state.total = gallery.total;
@@ -1225,6 +1394,21 @@ impl EditorController {
                     format!("{}، جدول داخلي، الصف {row}، العمود {col}", state.place)
                 } else {
                     format!("{}, inner table, row {row}, column {col}", state.place)
+                }
+                .into();
+            }
+            let cell = &table[r][c];
+            if cell.span > 1 || cell.rows > 1 {
+                state.place = if arabic {
+                    format!(
+                        "{}، خلية مدمجة، {} في {}",
+                        state.place, cell.rows, cell.span
+                    )
+                } else {
+                    format!(
+                        "{}, merged cell, {} by {}",
+                        state.place, cell.rows, cell.span
+                    )
                 }
                 .into();
             }
