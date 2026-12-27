@@ -863,6 +863,17 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
         if before.len() != after.len() {
             return None;
         }
+        // A hidden span has no editable leaves. Keep the unchanged
+        // paragraph verbatim instead of pairing visible text with it.
+        if a.format.hidden_text.is_some() {
+            return (a.format.hidden_text == b.format.hidden_text
+                && before.iter().zip(&after).all(|(one, two)| {
+                    one.text == two.text
+                        && one.picture == two.picture
+                        && crate::edit::formats_match(&one.format, &two.format)
+                }))
+            .then_some(());
+        }
         let mut leaves = node
             .descendants()
             .filter(|n| {
@@ -1201,6 +1212,21 @@ mod tests {
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
         pack(parts).unwrap()
+    }
+
+    #[test]
+    fn hidden_spans_remain_in_the_original_package() {
+        let bytes = fixture(
+            r#"<text:p>left<text:span text:style-name="Hidden">inside</text:span>right</text:p>"#,
+            r#"<office:styles><style:style style:name="Hidden" style:family="text"><style:text-properties text:display="none"/></style:style></office:styles>"#,
+        );
+        let edit = EditSession::open(&bytes).unwrap();
+        assert_eq!(edit.full_text(), "leftright");
+        let saved = write_odt(edit.document()).unwrap();
+        assert_eq!(
+            package::unpack(&bytes).unwrap()["content.xml"],
+            package::unpack(&saved).unwrap()["content.xml"]
+        );
     }
 
     #[test]
