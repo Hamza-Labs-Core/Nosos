@@ -1363,19 +1363,20 @@ impl<'a> Reader<'a> {
         }
     }
     fn branch<'b>(&mut self, n: Node<'b>) -> Option<Node<'b>> {
-        let choice = n
-            .children()
-            .filter(|x| tag(*x) == "Choice")
-            .find(|x| {
-                attr(*x, "Requires")
-                    .split_whitespace()
-                    .all(|s| matches!(s, "wps" | "wpg" | "w14" | "w15" | "a" | "v"))
-                    && x.descendants().any(|v| {
+        let choice =
+            n.children()
+                .filter(|x| tag(*x) == "Choice")
+                .find(|x| {
+                    attr(*x, "Requires").split_whitespace().all(|s| {
+                        matches!(s, "wps" | "wpg" | "w14" | "w15" | "wpi" | "a14" | "a" | "v")
+                    }) && x.descendants().any(|v| {
                         matches!(
                             tag(v),
                             "relIds"
                                 | "contentPart"
                                 | "prstGeom"
+                                | "custGeom"
+                                | "ink"
                                 | "blip"
                                 | "imagedata"
                                 | "tbl"
@@ -1384,8 +1385,8 @@ impl<'a> Reader<'a> {
                                 | "sym"
                         ) || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
                     })
-            })
-            .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
+                })
+                .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
         if choice.is_none() {
             self.note_undrawn(classify_undrawn(n));
         }
@@ -2023,8 +2024,8 @@ impl<'a> Reader<'a> {
                         {
                             let id = attr(link, if tag(link) == "relIds" { "dm" } else { "id" });
                             if let Some((url, false)) = self.rels.get(id) {
-                                let path = if url.starts_with('/') {
-                                    url[1..].to_string()
+                                let path = if let Some(absolute) = url.strip_prefix('/') {
+                                    absolute.to_string()
                                 } else {
                                     format!("{}{url}", self.directory)
                                 };
@@ -2038,6 +2039,20 @@ impl<'a> Reader<'a> {
                             &self.directory,
                             rtl,
                         );
+                        if artwork.is_none()
+                            && tag(n) == "drawing"
+                            && n.descendants()
+                                .any(|v| matches!(tag(v), "contentPart" | "relIds"))
+                        {
+                            if let Some(fallback) = n
+                                .ancestors()
+                                .find(|a| tag(*a) == "Choice")
+                                .and_then(|c| child(c.parent_element()?, "Fallback"))
+                            {
+                                self.inline(fallback, &f, p)?;
+                                return Ok(());
+                            }
+                        }
                         if artwork.is_none() && tag(n) == "contentPart" {
                             if let Some(fallback) = child(source, "Fallback") {
                                 self.inline(fallback, &f, p)?
@@ -2051,17 +2066,31 @@ impl<'a> Reader<'a> {
                             .get(attr(frame, "style-name"))
                             .and_then(|v| child(*v, "graphic-properties"));
                         let prop = |k: &str| props.map_or("", |v| attr(v, k));
-                        let text = n
-                            .children()
-                            .filter(|v| tag(*v) == "p")
-                            .map(|v| {
-                                v.descendants()
-                                    .filter(|v| v.is_text())
-                                    .filter_map(|v| v.text())
-                                    .collect::<String>()
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
+                        let mut text = String::new();
+                        for (i, para) in n.children().filter(|v| tag(*v) == "p").enumerate() {
+                            if i > 0 {
+                                text.push('\n');
+                            }
+                            for node in para.descendants() {
+                                if node.is_text() {
+                                    text.push_str(node.text().unwrap_or_default());
+                                } else {
+                                    match tag(node) {
+                                        "tab" => text.push('\t'),
+                                        "line-break" => text.push('\n'),
+                                        "s" => {
+                                            let count = attr(node, "c")
+                                                .parse::<usize>()
+                                                .unwrap_or(1)
+                                                .min(256);
+                                            self.charge(count)?;
+                                            text.extend(std::iter::repeat_n(' ', count));
+                                        }
+                                        _ => (),
+                                    }
+                                }
+                            }
+                        }
                         let mut shape = crate::artwork::Shape::new(
                             "textBox",
                             &text,

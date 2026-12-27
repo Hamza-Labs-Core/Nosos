@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Pictures made ready for a document: read, turned the right way up and, when
-//! they are far larger than any page needs, made smaller.
+//! Picture import validates the source without changing its resolution.
+//! Only the explicit Compress Pictures command downsamples embedded files.
 use image::{
     codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
 };
 use nosos_core::{edit::NOT_A_PICTURE, Result};
 use std::{io::Cursor, path::Path, sync::Arc};
 
-/// The longer side of the largest picture put in a document: a full page at
-/// 220 pixels an inch, as Word keeps them.
+/// Above this size, prepare the picture outside the UI thread.
 const LONGEST: u32 = 2400;
 /// The largest file read. A photo of a good camera is a fifth of it.
 const LARGEST: u64 = 128 << 20;
@@ -32,7 +31,7 @@ pub(crate) enum Source {
 #[derive(Clone, Debug)]
 pub(crate) struct Photo {
     pub data: Arc<[u8]>,
-    /// Its size in pixels as it was, before it was made smaller.
+    /// Size in pixels when displayed in its original orientation.
     pub width: u32,
     pub height: u32,
 }
@@ -105,10 +104,7 @@ pub(crate) fn prepare(bytes: Vec<u8>) -> Result<Photo> {
         return Err(TOO_LARGE);
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let plain = turn == Orientation::NoTransforms
-        && width.max(height) <= LONGEST
-        // This kind has no compression.
-        && (format != Bmp || bytes.len() < 1 << 20);
+    let plain = turn == Orientation::NoTransforms;
     // All of it is decoded in any case: a damaged picture is refused here and
     // not found out on the page.
     let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
@@ -123,17 +119,12 @@ pub(crate) fn prepare(bytes: Vec<u8>) -> Result<Photo> {
     written(image, if format == Jpeg { Jpeg } else { Png })
 }
 
-/// The picture written as a file, no larger than a page needs.
+/// Encode clipboard pixels or a photo whose EXIF orientation was applied.
 fn written(image: DynamicImage, format: ImageFormat) -> Result<Photo> {
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return Err(NOT_A_PICTURE);
     }
-    let image = if width.max(height) > LONGEST {
-        image.resize(LONGEST, LONGEST, image::imageops::FilterType::Triangle)
-    } else {
-        image
-    };
     let mut out = Cursor::new(vec![]);
     if format == ImageFormat::Jpeg {
         let encoder = JpegEncoder::new_with_quality(&mut out, 90);
@@ -196,11 +187,13 @@ mod tests {
     }
 
     #[test]
-    fn a_large_one_is_made_smaller_and_keeps_its_shape() {
-        let photo = prepare(png(4800, 1200)).unwrap();
+    fn large_png_bytes_are_preserved_until_compression_is_confirmed() {
+        let original = png(4800, 1200);
+        let photo = prepare(original.clone()).unwrap();
+        assert_eq!(photo.data.as_ref(), original.as_slice());
         assert_eq!((photo.width, photo.height), (4800, 1200));
         let now = image::load_from_memory(&photo.data).unwrap();
-        assert_eq!((now.width(), now.height()), (2400, 600));
+        assert_eq!((now.width(), now.height()), (4800, 1200));
     }
 
     #[test]

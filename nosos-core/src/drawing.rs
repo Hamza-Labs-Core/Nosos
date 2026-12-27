@@ -173,7 +173,7 @@ pub(crate) fn new(picture: &Picture, relationship: &str, id: u32, strict: bool) 
         r#"<w:drawing>{open}<wp:extent cx="{w}" cy="{h}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}<wp:docPr id="{id}" name="Picture {id}" descr="{alt}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="{a}" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="{a}">{data}</a:graphic></wp:{tag}></w:drawing>"#
     );
     if ink {
-        crate::artwork::ink_choice(relationship, r, &drawing)
+        crate::artwork::ink_choice(relationship, r, &drawing, &data, w, h)
     } else {
         drawing
     }
@@ -300,7 +300,10 @@ pub(crate) fn changed(
     let extent = child(holder, "extent")?;
     let about = child(holder, "docPr")?;
     let graphic = child(holder, "graphic")?;
-    let picture = only(graphic, "pic").or_else(|| only(graphic, "wsp"))?;
+    let picture = only(graphic, "pic")
+        .or_else(|| only(graphic, "wsp"))
+        .or_else(|| only(graphic, "relIds"))
+        .or_else(|| only(graphic, "chart"))?;
     let mut edits = vec![];
     if (was.width, was.height) != (now.width, now.height) {
         let mut sizes = vec![extent];

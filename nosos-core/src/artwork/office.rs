@@ -3,7 +3,7 @@ use super::*;
 use std::fmt::Write as _;
 const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
 const CHART: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
-const INK: &str = "http://schemas.microsoft.com/office/2007/relationships/ink";
+const INK: &str = "customXml";
 pub(crate) struct Part {
     pub id: String,
     pub path: String,
@@ -116,9 +116,15 @@ pub(crate) fn graphic_data(art: &Artwork, id: &str, w: i64, h: i64, r: &str) -> 
         _ => None,
     }
 }
-pub(crate) fn ink_choice(id: &str, r: &str, fallback: &str) -> String {
+/// Keep both branches in the same paragraph-relative frame. See MS-ODRAWXML
+/// sections 2.1.4 (customXml relationship) and 2.2.7.6 (Word drawing).
+pub(crate) fn ink_choice(id: &str, r: &str, fallback: &str, data: &str, w: i64, h: i64) -> String {
+    let reference = format!(
+        r#"<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingInk"><w14:contentPart xmlns:r="{r}" r:id="{id}"><w14:xfrm><a:off x="0" y="0"/><a:ext cx="{w}" cy="{h}"/></w14:xfrm></w14:contentPart></a:graphicData>"#
+    );
+    let primary = fallback.replacen(data, &reference, 1);
     format!(
-        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><mc:Choice Requires="w14"><w14:contentPart xmlns:r="{r}" r:id="{id}"/></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><mc:Choice Requires="w14">{primary}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
     )
 }
 impl Chart {
@@ -214,8 +220,9 @@ impl Picture {
             }],
             Some(Artwork::Ink(strokes)) => {
                 let (w, h) = (self.width, self.height);
-                let mut ink =
-                    String::from(r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions>"##);
+                let mut ink = String::from(
+                    r##"<ink xmlns="http://www.w3.org/2003/InkML"><definitions><context xml:id="ctx"><inkSource xml:id="pen"><traceFormat><channel name="X" type="decimal" units="pt"/><channel name="Y" type="decimal" units="pt"/></traceFormat></inkSource></context>"##,
+                );
                 let mut svg = format!(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">"#
                 );
@@ -224,9 +231,9 @@ impl Picture {
                     let opacity = if s.highlighter { 0.4 } else { 1. };
                     let _ = write!(
                         ink,
-                        r##"<brush xml:id="b{i}"><brushProperty name="color" value="#{color}"/><brushProperty name="width" value="{}" units="pt"/><brushProperty name="transparency" value="{}"/></brush>"##,
+                        r##"<brush xml:id="b{i}"><brushProperty name="color" value="#{color}"/><brushProperty name="width" value="{0}" units="pt"/><brushProperty name="height" value="{0}" units="pt"/><brushProperty name="transparency" value="{1}"/></brush>"##,
                         s.width,
-                        1. - opacity
+                        if s.highlighter { 153 } else { 0 }
                     );
                     let _ = write!(
                         svg,
@@ -240,7 +247,7 @@ impl Picture {
                 }
                 ink.push_str("</definitions>");
                 for (i, s) in strokes.iter().enumerate() {
-                    let _ = write!(ink, r##"<trace brushRef="#b{i}">"##);
+                    let _ = write!(ink, r##"<trace contextRef="#ctx" brushRef="#b{i}">"##);
                     for (k, [x, y]) in s.points.iter().enumerate() {
                         if k > 0 {
                             ink.push(',')

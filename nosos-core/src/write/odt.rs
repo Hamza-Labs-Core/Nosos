@@ -419,7 +419,9 @@ impl Writer {
             )
             .unwrap();
             for para in s.text.split('\n') {
-                write!(out, "<text:p>{}</text:p>", attr(para)).unwrap();
+                out.push_str("<text:p>");
+                words(para, out);
+                out.push_str("</text:p>");
             }
             write!(
                 out,

@@ -2819,15 +2819,20 @@ impl<'a> Saver<'a> {
             (was.art.as_deref(), now.art.as_deref())
         {
             self.replacements.extend(after.changes(before, self.parts)?);
-            return Ok(self.slice(n).to_owned());
-        }
-        if now.art.is_some() {
+            if (was.width, was.height, was.anchor, &was.floating, was.side)
+                == (now.width, now.height, now.anchor, &now.floating, now.side)
+            {
+                return Ok(self.slice(n).to_owned());
+            }
+        } else if now.art.is_some()
+            && (now.art != was.art || matches!(now.art.as_deref(), Some(Artwork::Ink(_))))
+        {
             return self.new_drawing(now);
         }
         if now.compressed && was.data != now.data {
             let data = now.data.as_deref().ok_or("invalid selection")?;
-            let path = if was.source.starts_with('/') {
-                was.source[1..].to_owned()
+            let path = if let Some(absolute) = was.source.strip_prefix('/') {
+                absolute.to_owned()
             } else {
                 format!("{}{}", self.directory, was.source)
             };

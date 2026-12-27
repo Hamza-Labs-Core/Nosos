@@ -560,7 +560,19 @@ impl EditorController {
         self.change(|editor, picture| {
             let width = width.max(LEAST);
             let height = picture.height * width / picture.width.max(0.1);
-            (picture.width, picture.height) = editor.fitted(block, width, height);
+            let (w, h) = editor.fitted(block, width, height);
+            if let Some(nosos_core::artwork::Artwork::Ink(strokes)) =
+                picture.art.as_mut().map(std::sync::Arc::make_mut)
+            {
+                let scale = w / picture.width.max(0.1);
+                for stroke in strokes {
+                    stroke.width = (stroke.width * scale).clamp(0.3, 96.);
+                    for point in &mut stroke.points {
+                        *point = point.map(|v| v * scale);
+                    }
+                }
+            }
+            (picture.width, picture.height) = (w, h);
         })
     }
 

@@ -192,10 +192,15 @@ fn traces(root: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
         let brush = brushes
             .get(attr(trace, "brushRef").trim_start_matches('#'))
             .or_else(|| brushes.values().next());
-        let prop = |key: &str| {
-            brush
-                .and_then(|b| b.children().find(|n| attr(*n, "name") == key))
-                .map_or("", |p| attr(p, "value"))
+        let property =
+            |key: &str| brush.and_then(|b| b.children().find(|n| attr(*n, "name") == key));
+        let prop = |key: &str| property(key).map_or("", |p| attr(p, "value"));
+        let unit = match property("width").map(|p| attr(p, "units")) {
+            Some("mm") => 72. / 25.4,
+            Some("cm") => 72. / 2.54,
+            Some("in") => 72.,
+            Some("px") => 0.75,
+            _ => 1.,
         };
         let mut points = vec![];
         let mut previous = [0., 0.];
@@ -218,6 +223,9 @@ fn traces(root: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
                 };
                 point[axis] = previous[axis] + delta[axis];
             }
+            if point.iter().any(|x| !x.is_finite() || x.abs() > 1e12) {
+                return None;
+            }
             previous = point;
             points.push(point);
         }
@@ -225,7 +233,9 @@ fn traces(root: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
             strokes.push(Ink {
                 points,
                 color: rgb(prop("color")).unwrap_or([0; 3]),
-                width: number(prop("width")).unwrap_or(2.).clamp(0.3, 96.),
+                width: number(prop("width"))
+                    .map_or(2., |w| w * unit)
+                    .clamp(0.3, 96.),
                 highlighter: number(prop("transparency")).unwrap_or(0.) > 0.
                     || flag(prop("highlighter")),
             })
@@ -255,6 +265,7 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
                 || flag(attr(v, "rtl"))
                 || v.has_tag_name("dir") && flag(attr(v, "val"))
         });
+    let mut editable = true;
     let labels: Vec<_> = root
         .descendants()
         .filter(|v| {
@@ -262,10 +273,18 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
                 && !matches!(attr(*v, "type"), "doc" | "pres" | "parTrans" | "sibTrans")
         })
         .filter_map(|p| {
-            let t = find(p, "t")?
-                .descendants()
-                .find(|v| v.has_tag_name("t") && v.text().is_some())?;
-            Some((t.range().start, t.text()?.to_owned()))
+            // A dgm:t container may contain whitespace before the first a:p.
+            // Only a:t leaves map to editable byte ranges.
+            let mut runs = p.descendants().filter(|v| {
+                v.has_tag_name("t") && !v.children().any(|n| n.is_element()) && v.text().is_some()
+            });
+            let first = runs.next()?;
+            let mut label = first.text()?.to_owned();
+            for run in runs {
+                editable = false;
+                label.push_str(run.text()?);
+            }
+            Some((first.range().start, label))
         })
         .take(256)
         .collect();
@@ -282,8 +301,8 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
                 .map(|v| attr(v, "Target"))
                 .filter(|t| !t.contains("..") && !t.contains(':'))
             {
-                cached = if target.starts_with('/') {
-                    target[1..].into()
+                cached = if let Some(absolute) = target.strip_prefix('/') {
+                    absolute.into()
                 } else {
                     format!("{dir}/{target}")
                 };
@@ -292,7 +311,9 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
     }
     let mut nodes = vec![];
     let mut sources = vec![];
-    let mut editable = true;
+    if !cached.starts_with(&format!("{dir}/")) || cached == path || !cached.ends_with(".xml") {
+        cached.clear();
+    }
     if let Some(tree) = parts.get(&cached).and_then(|b| xml(b).ok()) {
         let mut positions = vec![];
         let mut data = vec![];
@@ -320,7 +341,13 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
             let s = shape(sp, rtl);
             let mut matches = labels.iter().filter(|(_, t)| t == &s.text);
             let source = matches.next().map_or(0, |v| v.0);
-            let pos = find(sp, "t").map_or(0, |t| t.range().start);
+            let mut runs = sp
+                .descendants()
+                .filter(|v| v.has_tag_name("t") && v.text().is_some());
+            let pos = runs.next().map_or(0, |t| t.range().start);
+            if runs.next().is_some() {
+                editable = false;
+            }
             if !s.text.is_empty()
                 && (source == 0 || pos == 0 || matches.next().is_some() || data.contains(&source))
             {
@@ -366,6 +393,70 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
     })
 }
 
+/// A freehand DrawingML fallback can have multiple open subpaths. Keep the
+/// source locked since it may also be the fallback for a richer Word object.
+fn freehand(sp: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
+    let props = find(sp, "spPr")?;
+    let pen = stroke(props)?;
+    let no_fill = props.children().any(|v| v.has_tag_name("noFill"));
+    let mut strokes = Vec::<Ink>::new();
+    let mut budget = 65536usize;
+    for path in find(props, "pathLst")?
+        .children()
+        .filter(|v| v.has_tag_name("path"))
+    {
+        if !no_fill && attr(path, "fill") != "none" {
+            return None;
+        }
+        let sx = w / number(attr(path, "w")).filter(|v| *v > 0.)?;
+        let sy = h / number(attr(path, "h")).filter(|v| *v > 0.)?;
+        let point = |pt| {
+            let x = number(attr(pt, "x"))? * sx;
+            let y = number(attr(pt, "y"))? * sy;
+            (x.abs() < 100000. && y.abs() < 100000.).then_some([x, y])
+        };
+        for cmd in path.children().filter(|v| v.is_element()) {
+            let mut pts = cmd.children().filter(|v| v.has_tag_name("pt"));
+            let a = point(pts.next()?)?;
+            budget = budget.checked_sub(1)?;
+            match cmd.tag_name().name() {
+                "moveTo" if strokes.len() < 1024 => strokes.push(Ink {
+                    points: vec![a],
+                    width: pen.width,
+                    color: pen.color,
+                    highlighter: false,
+                }),
+                "lnTo" => strokes.last_mut()?.points.push(a),
+                "cubicBezTo" | "quadBezTo" => {
+                    let points = &mut strokes.last_mut()?.points;
+                    let start = *points.last()?;
+                    let b = point(pts.next()?)?;
+                    let end = if cmd.has_tag_name("cubicBezTo") {
+                        Some(point(pts.next()?)?)
+                    } else {
+                        None
+                    };
+                    budget = budget.checked_sub(11)?;
+                    for i in 1..=12 {
+                        let t = i as f32 / 12.;
+                        let u = 1. - t;
+                        points.push([0, 1].map(|j| match end {
+                            Some(c) => {
+                                u * u * u * start[j]
+                                    + 3. * u * t * (u * a[j] + t * b[j])
+                                    + t * t * t * c[j]
+                            }
+                            None => u * u * start[j] + 2. * u * t * a[j] + t * t * b[j],
+                        }));
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+    (!strokes.is_empty()).then_some(strokes)
+}
+
 pub(crate) fn read_art(
     n: Node<'_>,
     rels: &HashMap<String, (Arc<str>, bool)>,
@@ -373,8 +464,17 @@ pub(crate) fn read_art(
     dir: &str,
     rtl: bool,
 ) -> Option<(Artwork, bool)> {
+    let (w, h) = find(n, "extent").map_or((240., 120.), |e| {
+        (
+            number(attr(e, "cx")).unwrap_or(1.) / 12700.,
+            number(attr(e, "cy")).unwrap_or(1.) / 12700.,
+        )
+    });
     if let Some(sp) = find(n, "wsp").filter(|_| find(n, "extent").is_some()) {
         find(sp, "spPr")?;
+        if let Some(ink) = freehand(sp, w, h) {
+            return Some((Artwork::Ink(ink), true));
+        }
         let complex = find(sp, "custGeom").is_some() || find(n, "wgp").is_some();
         return Some((Artwork::Shape(shape(sp, rtl)), complex));
     }
@@ -385,12 +485,6 @@ pub(crate) fn read_art(
         )
     })?;
     let name = node.tag_name().name();
-    let (w, h) = find(n, "extent").map_or((240., 120.), |e| {
-        (
-            number(attr(e, "cx")).unwrap_or(1.) / 12700.,
-            number(attr(e, "cy")).unwrap_or(1.) / 12700.,
-        )
-    });
     if name == "ink" {
         return Some((Artwork::Ink(traces(node, w, h)?), true));
     }
@@ -398,8 +492,8 @@ pub(crate) fn read_art(
     if *external || target.contains("..") || target.len() > 512 {
         return None;
     }
-    let path = if target.starts_with('/') {
-        target[1..].into()
+    let path = if let Some(absolute) = target.strip_prefix('/') {
+        absolute.into()
     } else {
         format!("{dir}{target}")
     };
@@ -410,12 +504,14 @@ pub(crate) fn read_art(
             Artwork::Chart(Chart::parse(root)?),
             find(root, "externalData").is_some() || find(root, "numRef").is_some(),
         )),
-        "relIds" => {
+        "relIds" if root.has_tag_name("dataModel") => {
             let d = diagram(parts, &path, root, rtl)?;
             let locked = !d.editable;
             Some((Artwork::Diagram(d), locked))
         }
-        "contentPart" => Some((Artwork::Ink(traces(root, w, h)?), false)),
+        "contentPart" if root.has_tag_name("ink") => {
+            Some((Artwork::Ink(traces(root, w, h)?), false))
+        }
         _ => None,
     }
 }

@@ -59,7 +59,8 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .into_dimensions()
         .map_err(|_| "image dimensions")?;
     // A picture that is never decoded takes nothing from the pictures after it.
-    if w > 4096 || h > 4096 {
+    // Allow wide originals without raising the total decoded pixel budget.
+    if w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 4096 * 4096 {
         return Err(OVER);
     }
     let pixels = u64::from(w) * u64::from(h);
@@ -68,8 +69,8 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
         .with_guessed_format()
         .map_err(|_| "image format")?;
     let mut limits = image::Limits::default();
-    limits.max_image_width = Some(4096);
-    limits.max_image_height = Some(4096);
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
     limits.max_alloc = Some(48 << 20);
     reader.limits(limits);
     #[cfg(test)]

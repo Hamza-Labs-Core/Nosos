@@ -64,7 +64,7 @@ fn shapes_and_text_box_round_trip() {
         "ribbon",
         "rect",
     ] {
-        let art = Artwork::Shape(Shape::new(geometry, "عنوان & <text>\nمرحبا", true));
+        let art = Artwork::Shape(Shape::new(geometry, "عنوان  & <text>\nمرحبا", true));
         let s = with(art.picture(155., 90.));
         let mut next = round(&s);
         assert_eq!(first(&next).art, first(&s).art);
@@ -131,6 +131,14 @@ fn ink_has_alternate_picture_and_paragraph_anchor() {
         let s = with(p);
         let parts = unpack(&save(&s)).unwrap();
         assert!(parts.keys().any(|k| k.ends_with(".svg")));
+        let main = std::str::from_utf8(&parts["word/document.xml"]).unwrap();
+        assert!(main.contains("wordprocessingInk") && main.contains("w14:contentPart"));
+        assert_eq!(main.matches("<wp:anchor ").count(), 2);
+        assert!(std::str::from_utf8(&parts["word/_rels/document.xml.rels"])
+            .unwrap()
+            .contains("relationships/customXml"));
+        assert!(parts.iter().any(|(k, v)| k.starts_with("word/ink/")
+            && std::str::from_utf8(v).unwrap().contains("contextRef")));
         assert!(parts.keys().any(|k| k.starts_with("word/ink/")));
         let mut s2 = round(&s);
         assert_eq!(first(&s2).art, first(&s).art);
@@ -147,7 +155,7 @@ fn smartart_uses_cache_or_rtl_layout_and_edits_only_the_node_text() {
         let parts = unpack(&base).unwrap();
         let main=std::str::from_utf8(&parts["word/document.xml"]).unwrap().replace("<w:body>",r#"<w:body><w:p><w:r><w:drawing xmlns:wp="wp" xmlns:dgm="diag" xmlns:a="a"><wp:inline><wp:extent cx="3810000" cy="1270000"/><wp:docPr id="7" name="Team"/><a:graphic><a:graphicData><dgm:relIds r:dm="diagram"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#);
         let rels=std::str::from_utf8(&parts["word/_rels/document.xml.rels"]).unwrap().replace("</Relationships>",r#"<Relationship Id="diagram" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="diagrams/data1.xml"/></Relationships>"#);
-        let data = r#"<dgm:dataModel xmlns:dgm="diag" xmlns:a="a" dir="rtl"><dgm:ptLst><dgm:pt modelId="1"><dgm:t><a:p><a:r><a:t>فريق</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="2"><dgm:t><a:p><a:r><a:t>Sales</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>"#;
+        let data = r#"<dgm:dataModel xmlns:dgm="diag" xmlns:a="a" dir="rtl"><dgm:ptLst><dgm:pt modelId="1"><dgm:t>  <a:p><a:r><a:t>فريق</a:t></a:r></a:p></dgm:t></dgm:pt><dgm:pt modelId="2"><dgm:t><a:p><a:r><a:t>Sales</a:t></a:r></a:p></dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>"#;
         let drawing = r#"<dsp:drawing xmlns:dsp="draw" xmlns:a="a"><dsp:sp><dsp:spPr><a:xfrm><a:off x="100" y="20"/><a:ext cx="100" cy="50"/></a:xfrm><a:prstGeom prst="ellipse"/></dsp:spPr><dsp:txBody><a:p><a:r><a:t>فريق</a:t></a:r></a:p></dsp:txBody></dsp:sp></dsp:drawing>"#;
         let mut files = std::collections::BTreeMap::from([
             ("word/document.xml".into(), main.into_bytes()),
@@ -226,4 +234,29 @@ fn linked_chart_keeps_custom_content_on_adjacent_edits() {
         unpack(&save(&doc)).unwrap()[path].as_ref(),
         complex.as_slice()
     );
+}
+
+#[test]
+fn drawingml_ink_fallback_uses_path_coordinates_and_pen_color() {
+    let xml = r#"<drawing><extent cx="1270000" cy="635000"/><wsp><spPr>
+        <custGeom><pathLst><path w="1000" h="500" fill="none">
+        <moveTo><pt x="10" y="20"/></moveTo><lnTo><pt x="500" y="450"/></lnTo>
+        <cubicBezTo><pt x="600" y="350"/><pt x="700" y="80"/><pt x="900" y="100"/></cubicBezTo>
+        </path></pathLst></custGeom><noFill/><ln w="25400"><solidFill><srgbClr val="FA8120"/></solidFill></ln>
+        </spPr></wsp></drawing>"#;
+    let tree = roxmltree::Document::parse(xml).unwrap();
+    let (Artwork::Ink(strokes), true) = read_art(
+        tree.root_element(),
+        &Default::default(),
+        &Default::default(),
+        "",
+        false,
+    )
+    .unwrap() else {
+        panic!("expected a preserved ink fallback")
+    };
+    assert_eq!(strokes[0].width, 2.);
+    assert_eq!(strokes[0].color, [250, 129, 32]);
+    assert_eq!(strokes[0].points.first(), Some(&[1., 2.]));
+    assert_eq!(strokes[0].points.last(), Some(&[90., 10.]));
 }
