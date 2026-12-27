@@ -203,6 +203,7 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 ## Insert a picture
 
 - Click **Insert picture** in the **More** row and choose a PNG, JPEG, GIF or BMP file. You can also drop the file on the page, or copy a picture and press <kbd>Ctrl+V</kbd>.
+- Embedded SVG, EMF, EMF+ and WMF pictures appear on the page, in print and in PDF files. If a picture is damaged or too complex, you may see a box instead. Press <kbd>Shift+F7</kbd> to find pictures missing a description and add one for screen readers.
 - Click a picture to select it. A bar opens over the page.
 - Drag a corner to size it, or type the width in centimeters in the bar. The picture keeps its shape.
 - **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.

@@ -17,6 +17,14 @@ pub(crate) fn kind(data: &[u8]) -> Option<(&'static str, &'static str)> {
         [0xff, 0xd8, 0xff, ..] => ("jpeg", "image/jpeg"),
         [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => ("gif", "image/gif"),
         [b'B', b'M', _, _, _, _, 0, 0, 0, 0, ..] => ("bmp", "image/bmp"),
+        [0xd7, 0xcd, 0xc6, 0x9a, ..] | [1 | 2, 0, 9, 0, ..] => ("wmf", "image/x-wmf"),
+        _ if data.get(40..44) == Some(b" EMF") => ("emf", "image/x-emf"),
+        _ if data[..data.len().min(1024)]
+            .windows(4)
+            .any(|w| w == b"<svg") =>
+        {
+            ("svg", "image/svg+xml")
+        }
         _ => return None,
     })
 }

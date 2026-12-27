@@ -1821,7 +1821,27 @@ impl<'a> Reader<'a> {
                             .map(|k| attr(b, k))
                             .find(|s| !s.is_empty())
                             .unwrap_or("");
-                        let (url, ext) = self.rels.get(id).cloned().unwrap_or_default();
+                        // Prefer the embedded Office SVG. Keep the original drawing and
+                        // both relationships in the package, including its compatibility PNG.
+                        let vector = b
+                            .descendants()
+                            .find(|x| tag(*x) == "svgBlip")
+                            .and_then(|x| self.rels.get(attr(x, "embed")))
+                            .filter(|(url, external)| {
+                                if *external || url.len() > 512 || url.contains("..") {
+                                    return false;
+                                }
+                                let path = if url.starts_with('/') {
+                                    url.trim_start_matches('/').to_owned()
+                                } else {
+                                    format!("{}{url}", self.directory)
+                                };
+                                self.parts.get(&path).is_some_and(|bytes| !bytes.is_empty())
+                            });
+                        let (url, ext) = vector
+                            .or_else(|| self.rels.get(id))
+                            .cloned()
+                            .unwrap_or_default();
                         let size = n.descendants().find(|x| tag(*x) == "extent");
                         let dim = |k| size.and_then(|s| num(attr(s, k))).map(|x| x / 12700.);
                         (url, ext, dim("cx"), dim("cy"))
@@ -1870,13 +1890,20 @@ impl<'a> Reader<'a> {
                         .and_then(crate::drawing::side);
                     let alt = if !self.word {
                         n.parent_element()
-                            .and_then(|a| child(a, "desc"))
+                            .and_then(|a| child(a, "desc").or_else(|| child(a, "title")))
                             .and_then(|n| n.text())
                             .unwrap_or("")
                     } else {
                         n.descendants()
                             .find(|x| tag(*x) == "docPr")
-                            .map_or("", |x| attr(x, "descr"))
+                            .map_or("", |x| {
+                                let desc = attr(x, "descr");
+                                if desc.trim().is_empty() {
+                                    attr(x, "title")
+                                } else {
+                                    desc
+                                }
+                            })
                     };
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
