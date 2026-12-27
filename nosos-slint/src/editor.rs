@@ -2761,8 +2761,7 @@ impl EditorController {
         if self
             .layout
             .page(page)
-            .and_then(|p| p.repeated_header())
-            .is_some_and(|r| r.contains(x, y))
+            .is_some_and(|p| p.in_repeated_header(x, y))
         {
             return Ok(());
         }
@@ -2792,7 +2791,7 @@ impl EditorController {
             } else {
                 0.
             };
-            dx.hypot(dy)
+            dx.hypot(dy) + self.line(s).column_distance(x)
         };
         // A drag that began in a table stays in it.
         let block = self.cursor.range.focus.block;
@@ -2969,6 +2968,7 @@ impl EditorController {
         let across = across.unwrap_or_else(|| self.line(&src).bounds.x + self.caret_x());
         if let Some(target) = self.line_beyond(row, across, forward) {
             let next = self.body_line(target).ok_or("no editable line")?;
+            let across = across + self.line(&next).column.2 - self.line(&src).column.2;
             self.go_near(target, across - self.line(&next).bounds.x, extend)?;
             self.cursor.across = Some(across);
         } else if cmd == "down"
@@ -4338,6 +4338,9 @@ impl EditorController {
             "tables" => self.table_command(ui, cmd, arg)?,
             _ if cmd == "table" || cmd.starts_with("table-") => self.table_command(ui, cmd, arg)?,
             "all" if self.all_in_table()? => {}
+            "column-break" if self.cursor.cell.is_none() && !self.in_margin() => {
+                self.replace_input(range, "\u{b}", false)?
+            }
             "break" => {
                 self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
                 self.typing = None;
@@ -4520,6 +4523,49 @@ impl EditorController {
                         return Err(LINK_REFUSED);
                     }
                 }
+            }
+            "column-down" | "column-up" => {
+                let down = cmd == "column-down";
+                let here = self.current().ok_or("no editable line")?;
+                let src = self.body_line(here).ok_or("no editable line")?;
+                let column = self.line(&src).column;
+                let mut next = here;
+                let step = |(p, i)| {
+                    if down {
+                        self.layout.next_line(p, i)
+                    } else {
+                        self.layout.prev_line(p, i)
+                    }
+                };
+                while let Some(at) = step(next) {
+                    let line = self.body_line(at).ok_or("no editable line")?;
+                    next = at;
+                    if at.0 != here.0 || self.line(&line).column != column {
+                        break;
+                    }
+                }
+                let line = self.body_line(next).ok_or("no editable line")?;
+                let goal = self.line(&line).column;
+                if down && next.0 == here.0 && goal == column {
+                    return Ok(());
+                }
+                while let Some(i) = next.1.checked_sub(1) {
+                    let Some(prev) = self.body_line((next.0, i)) else {
+                        break;
+                    };
+                    if self.line(&prev).column != goal {
+                        break;
+                    }
+                    next.1 = i;
+                }
+                let line = self.body_line(next).ok_or("no editable line")?;
+                self.go(
+                    next.0,
+                    next.1,
+                    self.line(&line).line.range.start,
+                    None,
+                    arg == "extend",
+                )?;
             }
             "page"
                 if arg.parse::<usize>().is_ok_and(|page| {
@@ -4872,6 +4918,8 @@ impl EditorController {
         state.x = row.bounds.x + self.caret_x();
         state.y = row.bounds.y;
         state.caret_height = row.bounds.h;
+        state.column_number = row.column.0 as i32 + 1;
+        state.column_count = row.column.1 as i32;
         state.bold = run.bold;
         state.italic = run.italic;
         state.underline = run.underline;

@@ -64,6 +64,7 @@ pub fn story_layout(
         even: false,
         headers: Default::default(),
         footers: Default::default(),
+        columns: None,
         ..section.clone()
     };
     let tall = section.height;
@@ -161,6 +162,37 @@ pub(super) fn lower(item: &mut Item, down: f32) {
                         a[1] += down;
                         b[1] += down;
                         c[1] += down
+                    }
+                    PathCommand::Close => {}
+                }
+            }
+        }
+    }
+}
+pub(super) fn shift(item: &mut Item, right: f32) {
+    match item {
+        Item::Glyphs { origin, .. } => origin[0] += right,
+        Item::Rect(r, _)
+        | Item::Highlight(r, _)
+        | Item::Image(r, _)
+        | Item::Link(r, _)
+        | Item::Placeholder(r) => r.x += right,
+        Item::Line(a, b, _) | Item::TextLine(a, b, _) => {
+            a[0] += right;
+            b[0] += right
+        }
+        Item::Leader(x, _, ..) => {
+            x.start += right;
+            x.end += right
+        }
+        Item::Path { commands, .. } => {
+            for command in commands {
+                match command {
+                    PathCommand::MoveTo(a) | PathCommand::LineTo(a) => a[0] += right,
+                    PathCommand::CubicTo(a, b, c) => {
+                        a[0] += right;
+                        b[0] += right;
+                        c[0] += right
                     }
                     PathCommand::Close => {}
                 }

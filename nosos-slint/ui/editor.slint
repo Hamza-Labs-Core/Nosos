@@ -26,7 +26,7 @@ import { TableState, TablePanel, TableBar, TableFormatPanel } from "tables.slint
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
     page: int, pages: int, words: int, block: int, zoom: int, version: int,
-    w: float, h: float, x: float, y: float, caret-height: float,
+    w: float, h: float, x: float, y: float, caret-height: float, column-number: int, column-count: int,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
     // How far the text is above the line, or below 0 under it, in points.
@@ -1396,10 +1396,10 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
-                    accessible-description: root.equation-description != "" ? root.equation-description : root.picture.shown ? (root.picture.description != "" ? root.picture.description :
+                    accessible-description: (root.state.column-count > 1 ? (root.ar ? "العمود " + root.state.column-number + " من " + root.state.column-count + "، " : "Column " + root.state.column-number + " of " + root.state.column-count + ", ") : "") + (root.equation-description != "" ? root.equation-description : root.picture.shown ? (root.picture.description != "" ? root.picture.description :
                         (root.ar ? "صورة بلا وصف" : "Picture without a description")) :
                         root.state.list == "" ? root.table.place :
-                        root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level;
+                        root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level);
                     accessible-action-set-selection-offsets(anchor, caret) => {
                         if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
                     }
@@ -1471,6 +1471,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.RightArrow { root.dispatch(mac && ctrl ? "line-right" : ctrl || (mac && e.modifiers.alt) ? "word-right" : "right",extend); }
                         else if e.text == Key.UpArrow { root.dispatch(mac && ctrl ? "document-start" : "up",extend); }
                         else if e.text == Key.DownArrow { root.dispatch(mac && ctrl ? "document-end" : "down",extend); }
+                        else if root.state.column-count > 1 && (e.text == Key.PageUp || e.text == Key.PageDown) { root.dispatch(e.text == Key.PageDown ? "column-down" : "column-up",extend); }
                         else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
@@ -1481,7 +1482,7 @@ export component DocumentEditor inherits Rectangle {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
                         }
                         else if e.text == Key.Tab || e.text == Key.Backtab { root.dispatch(shift || e.text == Key.Backtab ? "previous" : "next",""); }
-                        else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
+                        else if e.text == Key.Return { root.dispatch(ctrl && shift && !root.table.shown && !root.margin.shown ? "column-break" : ctrl ? "break" : "enter",""); }
                         // By words with Ctrl, on a Mac with Option, as in the text boxes.
                         // A key that is held does not go past what it selected.
                         else if e.text == Key.Backspace { root.dispatch("backspace",((mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : "") + (e.repeat ? " held" : "")); }

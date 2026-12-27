@@ -54,6 +54,67 @@ fn outside(url: &str) -> bool {
         || url.starts_with('/')
         || url.split('/').any(|part| part == "..")
 }
+fn read_columns(s: &mut Section, n: Node<'_>, word: bool) {
+    s.columns = Some(
+        attr(n, if word { "num" } else { "column-count" })
+            .parse::<u16>()
+            .unwrap_or(1)
+            .clamp(1, 45),
+    );
+    s.column_gap = if word {
+        num(attr(n, "space")).map(|g| g / 20.)
+    } else {
+        length(attr(n, "column-gap"))
+    };
+    s.column_separator = if word {
+        !attr(n, "sep").is_empty() && on(attr(n, "sep"))
+    } else {
+        child(n, "column-sep").is_some_and(|v| attr(v, "style") != "none")
+    };
+    s.column_sizes.clear();
+    if word && on(attr(n, "equalWidth")) {
+        return;
+    }
+
+    for c in n
+        .children()
+        .filter(|x| tag(*x) == if word { "col" } else { "column" })
+        .take(45)
+    {
+        let (w, g) = if word {
+            (
+                num(attr(c, "w")).unwrap_or(0.) / 20.,
+                num(attr(c, "space")).unwrap_or(0.) / 20.,
+            )
+        } else {
+            let indent = length(attr(c, "start-indent")).unwrap_or(0.);
+            if let Some(last) = s.column_sizes.last_mut() {
+                last.1 += indent;
+            }
+
+            (
+                num(attr(c, "rel-width").trim_end_matches('*')).unwrap_or(1.),
+                length(attr(c, "end-indent")).unwrap_or(0.),
+            )
+        };
+        s.column_sizes.push((w.max(0.), g.max(0.)));
+    }
+    if s.column_sizes.len() > 1 {
+        s.columns = Some(s.column_sizes.len() as u16);
+        if !word {
+            let total: f32 = s.column_sizes.iter().map(|v| v.0).sum();
+            let available = s.width
+                - s.margins[1]
+                - s.margins[3]
+                - s.column_sizes.iter().map(|v| v.1).sum::<f32>();
+            for size in &mut s.column_sizes {
+                size.0 = (size.0 * available / total.max(1.)).max(1.);
+            }
+        }
+    } else {
+        s.column_sizes.clear();
+    }
+}
 fn on(s: &str) -> bool {
     !matches!(s, "false" | "0" | "off" | "none")
 }
@@ -1148,11 +1209,7 @@ impl<'a> Reader<'a> {
                     && n.parent_element()
                         .is_some_and(|p| tag(p) == "page-layout-properties") =>
             {
-                section.columns = attr(n, "column-count")
-                    .parse::<u16>()
-                    .ok()
-                    .map(|x| x.clamp(1, 45));
-                section.column_gap = length(attr(n, "column-gap"));
+                read_columns(section, n, false);
             }
             "pgSz" | "page-layout-properties" | "pgMar" => {
                 if matches!(attr(n, "writing-mode"), "rl-tb" | "lr-tb" | "rl" | "lr") {
@@ -1520,7 +1577,9 @@ impl<'a> Reader<'a> {
                     crate::edit::readable_fonts(&mut f, self.fonts.each_ref());
                 }
                 "s" => text = " ".repeat(attr(n, "c").parse::<usize>().unwrap_or(1).min(256)),
-                "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "page" {
+                "br" | "line-break" | "cr" => text.push(if attr(n, "type") == "column" {
+                    '\u{b}'
+                } else if attr(n, "type") == "page" {
                     '\u{c}'
                 } else {
                     '\n'
@@ -2285,8 +2344,7 @@ impl<'a> Reader<'a> {
     }
     fn metadata_section(&mut self, n: Node<'_>) {
         if let Some(cols) = child(n, "cols") {
-            self.doc.section.columns = attr(cols, "num").parse().ok();
-            self.doc.section.column_gap = num(attr(cols, "space")).map(|x| x / 20.);
+            read_columns(&mut self.doc.section, cols, true);
         }
         self.doc.section.rtl = child(n, "bidi").map(|v| on(attr(v, "val")));
         for c in n.children().filter(|x| matches!(tag(*x), "pgSz" | "pgMar")) {
@@ -3011,11 +3069,14 @@ impl<'a> Reader<'a> {
                         if before > self.doc.sections.last().map_or(0, |(end, _)| *end) {
                             self.doc.sections.push((before, outer.clone()));
                         }
-                        self.doc.section.columns = attr(cols, "column-count")
-                            .parse::<u16>()
-                            .ok()
-                            .map(|n| n.clamp(1, 45));
-                        self.doc.section.column_gap = length(attr(cols, "column-gap"));
+                        read_columns(&mut self.doc.section, cols, false);
+                        if let Some(props) = cols.parent_element() {
+                            match attr(props, "writing-mode") {
+                                "rl-tb" | "rl" => self.doc.section.rtl = Some(true),
+                                "lr-tb" | "lr" => self.doc.section.rtl = Some(false),
+                                _ => (),
+                            }
+                        }
                         self.doc.section.continuous = true;
                         self.body(x)?;
                         let inner = std::mem::replace(&mut self.doc.section, outer);

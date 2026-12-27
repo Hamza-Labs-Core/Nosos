@@ -282,6 +282,42 @@ impl EditSession {
         }
         Ok(())
     }
+    /// Apply a column preset (1–3 equal, 4 narrow left, 5 narrow right,
+    /// or zero to retain the imported widths) as one undoable change.
+    pub fn set_columns(
+        &mut self,
+        sections: std::ops::RangeInclusive<usize>,
+        preset: u8,
+        separator: bool,
+        rtl: bool,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        if *sections.start() >= now.count() || preset > 5 || sections.is_empty() {
+            return Err("invalid section");
+        }
+        for i in sections.take_while(|&i| i <= self.doc.sections.len()) {
+            let s = now.get_mut(i);
+            s.rtl = Some(rtl);
+            s.column_separator = separator;
+            if preset != 0 {
+                s.columns = Some(if preset > 3 { 2 } else { preset.into() });
+                s.column_sizes.clear();
+                s.column_gap = Some(36.);
+                if preset > 3 {
+                    let unit = ((s.width - s.margins[1] - s.margins[3] - 36.) / 3.).max(1.);
+                    let first = if (preset == 4) != rtl {
+                        unit
+                    } else {
+                        unit * 2.
+                    };
+                    s.column_sizes = vec![(first, 36.), (unit * 3. - first, 0.)];
+                }
+            }
+        }
+        self.change_pages(now);
+        Ok(())
+    }
     /// Set the paper and the margins of some sections.
     pub fn set_page_setup(
         &mut self,
