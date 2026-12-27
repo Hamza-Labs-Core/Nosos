@@ -501,6 +501,7 @@ pub(super) fn same(a: &Section, b: &Section) -> bool {
     a.first == b.first
         && a.even == b.even
         && a.rtl == b.rtl
+        && a.same_columns(b)
         && a.continuous == b.continuous
         && refs(a) == refs(b)
         && same_size(a, b)
@@ -567,6 +568,9 @@ fn section_xml(
                 )),
             )
         }
+    }
+    if !have.same_columns(want) || source.is_none() {
+        put("cols", want.columns_xml(p));
     }
     if have.continuous != want.continuous {
         put(
@@ -1058,6 +1062,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         let alike = set.is_empty()
             && old.first == want.first
             && old.rtl == want.rtl
+            && old.same_columns(want)
             && old.continuous == want.continuous
             && same_size(old, want)
             && same_margins(old, want);

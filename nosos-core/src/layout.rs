@@ -51,11 +51,21 @@ pub enum Item {
 }
 #[derive(Debug, PartialEq)]
 pub struct TextLine {
+    /// Reading-order index, count, left edge and width of the body column.
+    pub column: (usize, usize, f32, f32),
     pub bounds: Rect,
     pub line: Line,
     pub start: usize,
 }
 impl TextLine {
+    pub fn column_distance(&self, x: f32) -> f32 {
+        let (_, count, left, width) = self.column;
+        if count < 2 {
+            0.
+        } else {
+            (left - x).max(x - left - width).max(0.)
+        }
+    }
     /// The letters stand on this line of the page.
     pub fn baseline(&self) -> f32 {
         self.bounds.y + baseline(&self.line, self.bounds.h)
@@ -92,17 +102,23 @@ pub struct Page {
     /// The items that draw the header (first) and the footer: those behind
     /// the text, and the others.
     aside: [[Range<usize>; 2]; 2],
-    // Only a table continued from the previous page can have a copy here.
-    repeated: Option<(Rect, Range<usize>)>,
+    // Paint-only copies at the start of pages or columns.
+    repeated: Vec<(Rect, Range<usize>)>,
 }
 impl Page {
     /// Paint-only table heading. Ignore pointer input inside this rectangle.
     pub fn repeated_header(&self) -> Option<Rect> {
-        self.repeated.as_ref().map(|r| r.0)
+        self.repeated.first().map(|r| r.0)
     }
     /// These items have no corresponding editable text lines.
     pub fn repeated_items(&self) -> Range<usize> {
-        self.repeated.as_ref().map_or(0..0, |r| r.1.clone())
+        self.repeated.first().map_or(0..0, |r| r.1.clone())
+    }
+    pub fn in_repeated_header(&self, x: f32, y: f32) -> bool {
+        self.repeated.iter().any(|(b, _)| b.contains(x, y))
+    }
+    pub fn repeated_item(&self, index: usize) -> bool {
+        self.repeated.iter().any(|(_, r)| r.contains(&index))
     }
     pub fn hit(&self, x: f32, y: f32) -> nosos_text::Caret {
         // The row comes first: a point below the last line belongs to that
@@ -114,8 +130,9 @@ impl Page {
         self.lines
             .iter()
             .min_by(|a, b| {
-                down(a.bounds)
-                    .total_cmp(&down(b.bounds))
+                a.column_distance(x)
+                    .total_cmp(&b.column_distance(x))
+                    .then(down(a.bounds).total_cmp(&down(b.bounds)))
                     .then(across(a.bounds).total_cmp(&across(b.bounds)))
             })
             .map_or(
@@ -157,6 +174,7 @@ impl Page {
 #[derive(Clone)]
 struct OwnedRow {
     page_break: bool,
+    column_break: bool,
     final_line: bool,
     line: Line,
     text: String,
@@ -1111,6 +1129,7 @@ fn lines_with(
         .collect();
     let mut out: Vec<OwnedRow> = vec![];
     let mut page_break = false;
+    let mut column_break = false;
     // What the pictures at the sides take from each line, beyond the indents.
     let taken: Vec<[f32; 2]> = beside
         .iter()
@@ -1125,12 +1144,39 @@ fn lines_with(
         })
         .collect();
     let narrower: Vec<f32> = taken.iter().map(|[l, r]| l + r).collect();
-    let lines = nosos_text::layout_beside(&text, &spans, options, &rel_tabs, &narrower).map_err(
-        |error| match error {
+    let normalized;
+    let input = if text.contains('\u{b}') {
+        normalized = text.replace('\u{b}', "\u{c}");
+        &normalized
+    } else {
+        &text
+    };
+    let mut lines = nosos_text::layout_beside(input, &spans, options, &rel_tabs, &narrower)
+        .map_err(|error| match error {
             nosos_text::Error::Font => "no fonts registered",
             _ => "paragraph limit",
-        },
-    )?;
+        })?;
+    // A trailing column break leaves an editable empty line at the
+    // top of the next column, with its own paragraph-relative caret.
+    if text.ends_with('\u{b}') && lines.len() < max_lines {
+        if let Some(last) = lines
+            .last()
+            .filter(|l| l.range.end == text.len() && !l.truncated)
+        {
+            let mut blank = last.clone();
+            blank.range = text.len()..text.len();
+            blank.glyphs.clear();
+            blank.leaders.clear();
+            blank.width = 0.;
+            blank.kashidas = 0;
+            blank.carets = vec![nosos_text::Caret {
+                x: 0.,
+                byte: text.len(),
+                affinity: nosos_text::Affinity::Downstream,
+            }];
+            lines.push(blank);
+        }
+    }
     for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
@@ -1212,10 +1258,30 @@ fn lines_with(
             }
         }
         let ends = text[line.range.clone()].ends_with('\u{c}');
-        if ends {
+        let next_column = text[line.range.clone()].ends_with('\u{b}');
+        if ends || next_column {
             line.range.end -= 1;
             line.glyphs.retain(|g| g.byte < line.range.end);
-            line.carets.retain(|c| c.byte <= line.range.end)
+            // Selection walks visual caret pairs. A break can be the
+            // leftmost cluster in RTL, so removing only its end would
+            // pair every remaining caret with the wrong neighbour.
+            if let Some(index) = line
+                .carets
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| pair.iter().any(|c| c.byte > line.range.end))
+            {
+                let at = index * 2;
+                line.carets.drain(at..at + 2);
+                if line.carets.is_empty() {
+                    line.carets.push(nosos_text::Caret {
+                        x: 0.,
+                        byte: line.range.end,
+                        affinity: nosos_text::Affinity::Downstream,
+                    });
+                }
+            }
         }
         let (final_line, row_text) = (
             line.range.end == text.len(),
@@ -1239,6 +1305,7 @@ fn lines_with(
             }
         }
         out.push(OwnedRow {
+            column_break,
             page_break,
             final_line,
             text: row_text,
@@ -1255,6 +1322,7 @@ fn lines_with(
             space: [0.; 2],
         });
         page_break = ends;
+        column_break = next_column;
     }
     Ok(out)
 }
@@ -1375,6 +1443,10 @@ pub struct BodyLine {
 }
 
 struct Pager<'a> {
+    columns: Vec<(f32, f32)>,
+    column: usize,
+    deepest: f32,
+    body_bottom: f32,
     editing: bool,
     block: Option<usize>,
     pages: Vec<Page>,
@@ -1418,7 +1490,7 @@ struct Pager<'a> {
     /// and its colour.
     boxes: Vec<Boxed>,
     cell: Option<([f32; 2], Option<Color>)>,
-    pending: Vec<(OwnedRow, &'a Paragraph, f32)>,
+    pending: Vec<(OwnedRow, &'a Paragraph, f32, f32)>,
     /// Vertical `[top, bottom]` exclusion bands on the current page from `topAndBottom` wrapped graphics.
     exclusions: Vec<(f32, f32)>,
     /// The pictures at the sides of this page, and what they take from the
@@ -1638,6 +1710,9 @@ impl<'a> Pager<'a> {
     }
     /// Room outside the text column on the physical left and right.
     fn bleed(&self) -> [f32; 2] {
+        if self.columns.len() > 1 {
+            return [0.; 2];
+        }
         [
             self.left,
             (self.section.width - self.left - self.width).max(0.),
@@ -1720,12 +1795,12 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
-        for (note, para, y) in std::mem::take(&mut self.pending) {
-            self.draw(note, para, self.left, y)?;
+        for (note, para, x, y) in std::mem::take(&mut self.pending) {
+            self.draw(note, para, x, y)?;
         }
         if !self.behind.is_empty() {
             let moved = self.behind.len();
-            if let Some((_, range)) = &mut self.page().repeated {
+            for (_, range) in &mut self.page().repeated {
                 range.start += moved;
                 range.end += moved;
             }
@@ -1757,6 +1832,7 @@ impl<'a> Pager<'a> {
     fn draw(&mut self, row: OwnedRow, para: &Paragraph, x: f32, y: f32) -> Result<()> {
         let OwnedRow {
             page_break: _,
+            column_break: _,
             final_line,
             line,
             text,
@@ -1833,6 +1909,7 @@ impl<'a> Pager<'a> {
             );
         }
         let mut drawable = drawable.into_iter();
+        let column = (self.column, self.columns.len(), self.left, self.width);
         let page = self.page();
         let start = page.text.len();
         page.text.push_str(&text);
@@ -1943,6 +2020,7 @@ impl<'a> Pager<'a> {
             word_box(&mut page.items, r, b)
         }
         page.lines.push(TextLine {
+            column,
             bounds: Rect {
                 x,
                 y,
@@ -1960,11 +2038,11 @@ impl<'a> Pager<'a> {
     /// the page and the rectangles of the line above in the same row.
     fn fill_cells(
         &mut self,
-        filled: &mut (usize, Vec<usize>),
+        filled: &mut ((usize, usize), Vec<usize>),
         cells: impl Iterator<Item = (f32, f32, Option<Color>)>,
         h: f32,
     ) {
-        let (y, number) = (self.y, self.pages.len());
+        let (y, number) = (self.y, (self.pages.len(), self.column));
         let items = &mut self.page().items;
         let mut fills: Vec<(Rect, Color)> = vec![];
         for (x, w, color) in cells {
@@ -2164,7 +2242,172 @@ impl<'a> Pager<'a> {
         Ok(rows)
     }
 
+    /// Balance a short run of text before a continuous transition. Treat
+    /// widow pairs as indivisible and leave explicit or complex flow alone.
+    fn balance(&mut self, blocks: &[Block]) -> Result<()> {
+        if self.columns.len() < 2 || !self.section.column_sizes.is_empty() || blocks.len() > 1024 {
+            return Ok(());
+        }
+        let mut heights = Vec::new();
+        let mut total = 0.;
+        let capacity = (self.bottom - self.top) * self.columns.len() as f32;
+        for (i, b) in blocks.iter().enumerate() {
+            let Block::Paragraph(p) = b else {
+                return Ok(());
+            };
+            if p.format.page_break
+                || p.format.break_after
+                || p.format.keep
+                || p.format.graphics.is_some()
+                || p.runs.iter().any(|r| {
+                    r.text.contains('\u{b}') || r.picture.is_some() || r.format.note.is_some()
+                })
+            {
+                return Ok(());
+            }
+            let rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
+            let around = self.neighbours(self.block.unwrap_or(0) + i);
+            let spaces = self.spaces();
+            let before = spaces.above(p, around[0]);
+            let after = spaces.below(p, around[1]);
+            let mut at = 0;
+            while at < rows.len() {
+                let remaining = rows.len() - at;
+                let n = if p.format.keep_lines {
+                    remaining
+                } else if p.format.widow_control.unwrap_or(true) && (at == 0 || remaining == 2) {
+                    if remaining <= 3 {
+                        remaining
+                    } else {
+                        2
+                    }
+                } else {
+                    1
+                };
+                let mut h = rows[at..at + n].iter().map(|r| r.h).sum::<f32>();
+                if at == 0 {
+                    h += before;
+                }
+                at += n;
+                if at == rows.len() {
+                    h += after;
+                }
+                total += h;
+                if total > capacity {
+                    return Ok(());
+                }
+                heights.push(h);
+            }
+        }
+        if heights.len() < 2 {
+            return Ok(());
+        }
+        let mut low = total / self.columns.len() as f32;
+        let mut high = self.bottom - self.top;
+        for _ in 0..16 {
+            let mid = (low + high) * 0.5;
+            let mut used = 0.;
+            let mut count = 1;
+            for &h in &heights {
+                if h > mid {
+                    count = self.columns.len() + 1;
+                    break;
+                }
+                if used + h > mid {
+                    count += 1;
+                    used = 0.;
+                }
+                used += h;
+            }
+            if count > self.columns.len() {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        self.bottom = self.bottom.min(self.top + high + 0.01);
+        Ok(())
+    }
+    fn begin_columns(&mut self) {
+        let s = self.section;
+        let count = usize::from(s.columns.unwrap_or(1).clamp(1, 45));
+        let full = self.width;
+        let explicit = s.column_sizes.len() == count;
+        let gap = |i: usize| {
+            if i + 1 == count {
+                0.
+            } else if explicit {
+                s.column_sizes[i].1
+            } else {
+                s.column_gap.unwrap_or(36.)
+            }
+            .max(0.)
+        };
+        let gaps = (0..count).map(gap).sum::<f32>();
+        let scale = (full * 0.9 / gaps.max(0.01)).min(1.);
+        let available = full - gaps * scale;
+        let weight = |i: usize| {
+            if explicit {
+                s.column_sizes[i].0.max(0.1)
+            } else {
+                1.
+            }
+        };
+        let total = (0..count).map(weight).sum::<f32>();
+        let rtl = s.rtl.or(self.doc.section.rtl).unwrap_or(false);
+        let mut edge = self.left + if rtl { full } else { 0. };
+        self.columns.clear();
+        for i in 0..count {
+            let w = available * weight(i) / total;
+            self.columns.push((if rtl { edge - w } else { edge }, w));
+            edge += if rtl { -1. } else { 1. } * (w + gap(i) * scale);
+        }
+        self.column = 0;
+        (self.left, self.width) = self.columns[0];
+        self.deepest = self.y;
+        self.top = self.y;
+        self.body_bottom = self.bottom;
+    }
+    fn end_columns(&mut self, continuous: bool) {
+        if self.columns.len() > 1 {
+            self.y = self.deepest.max(self.y);
+            if self.section.column_separator {
+                let bottom = if continuous {
+                    self.y.min(self.body_bottom)
+                } else {
+                    self.body_bottom
+                };
+                let page = self.pages.last_mut().expect("body page");
+                for pair in self.columns.windows(2) {
+                    let [(a, w), (b, v)] = [pair[0], pair[1]];
+                    let x = if a < b {
+                        (a + w + b) * 0.5
+                    } else {
+                        (b + v + a) * 0.5
+                    };
+                    page.items
+                        .push(Item::Line([x, self.top], [x, bottom], [0; 3]));
+                }
+            }
+        }
+        self.columns.clear();
+    }
+    fn advance_column(&mut self) -> Result<()> {
+        if self.column + 1 >= self.columns.len() {
+            return self.new_page();
+        }
+        self.deepest = self.deepest.max(self.y);
+        self.column += 1;
+        (self.left, self.width) = self.columns[self.column];
+        self.y = self.top;
+        self.kept = None;
+        self.exclusions.clear();
+        self.bands.clear();
+        self.boxes.clear();
+        Ok(())
+    }
     fn new_page(&mut self) -> Result<()> {
+        self.end_columns(false);
         if !self.pages.is_empty() {
             self.finish()?;
         }
@@ -2172,6 +2415,9 @@ impl<'a> Pager<'a> {
             return Err("page limit");
         }
         let s = self.section;
+        self.left = s.margins[3];
+        self.width = validate_section(s)?;
+        self.column = 0;
         self.pages.push(Page {
             truncated: false,
             truncation: TruncationKind::None,
@@ -2182,7 +2428,7 @@ impl<'a> Pager<'a> {
             lines: vec![],
             text: String::new(),
             aside: Default::default(),
-            repeated: None,
+            repeated: vec![],
         });
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
@@ -2384,6 +2630,7 @@ impl<'a> Pager<'a> {
             self.page().aside[usize::from(!header)] = [first[0]..last[0], first[1]..last[1]];
         }
         self.y = self.top;
+        self.begin_columns();
         Ok(())
     }
     fn reserve_notes(&mut self, row: &OwnedRow, para: &Paragraph) -> Result<()> {
@@ -2461,14 +2708,23 @@ impl<'a> Pager<'a> {
         let mut y = self.bottom + 6.;
         for (note, note_para) in content {
             let h = least(&note) + (note.h - least(&note)) * part;
-            self.pending.push((note, note_para, y));
+            self.pending.push((note, note_para, self.left, y));
             y += h
         }
         Ok(true)
     }
     fn room(&mut self, h: f32) -> Result<()> {
-        if self.y + h > self.bottom && self.y > self.top {
-            self.new_page()?;
+        if self.y + h > self.bottom
+            && (self.y > self.top
+                || self.top + h > self.bottom
+                    && self.top > self.section.margins[0]
+                    && self.placed
+                    && self.section.continuous)
+        {
+            self.advance_column()?;
+            if self.column != 0 {
+                return Ok(());
+            }
             self.suppress_before = true;
             if let Some(ps) = self.page_starts.last_mut() {
                 ps.suppress_before = true;
@@ -2698,7 +2954,7 @@ impl<'a> Pager<'a> {
     fn paragraph(&mut self, p: &Paragraph, around: Around<'_>) -> Result<()> {
         self.in_clean_block_start = true;
         self.before_applied = false;
-        if p.format.page_break && self.y > self.top {
+        if p.format.page_break && (self.y > self.top || self.column > 0) {
             self.new_page()?;
             self.maybe_stop_at_clean_page()?;
         }
@@ -2756,6 +3012,7 @@ impl<'a> Pager<'a> {
                 self.maybe_stop_at_clean_page()?;
             }
         }
+        let before_column = self.column;
         let pages_before_space = self.pages.len();
         let para_top = self.y;
         self.y += before;
@@ -2798,13 +3055,18 @@ impl<'a> Pager<'a> {
                 enclose(&mut rows, p, around, spaces);
             }
         }
-        let n = rows.len();
+        let mut n = rows.len();
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
         let mut anchored_placed = false;
+        let mut shaped_width = rows.peek().map_or(self.width, |r| r.column_width);
         while let Some(mut row) = rows.next() {
+            if row.column_break {
+                self.in_clean_block_start = false;
+                self.advance_column()?;
+            }
             let mut h = row.h;
-            if widow && (i == 0 || i + 2 == n) {
+            if widow && (i == 0 || i + 2 == n) && !rows.peek().is_some_and(|r| r.column_break) {
                 h += rows.peek().map_or(0., |r| r.h)
             }
             let before_row_page = self.pages.len();
@@ -2830,11 +3092,12 @@ impl<'a> Pager<'a> {
             if !anchored_placed {
                 self.in_clean_block_start = false;
                 self.block_floats([p])?;
-                let anchor_y = if self.pages.len() == pages_before_space {
-                    para_top
-                } else {
-                    self.y
-                };
+                let anchor_y =
+                    if self.pages.len() == pages_before_space && self.column == before_column {
+                        para_top
+                    } else {
+                        self.y
+                    };
                 self.place_anchored_graphics(p, anchor_y)?;
                 anchored_placed = true;
                 // Re-check exclusions so text of the same paragraph clears any
@@ -2854,6 +3117,46 @@ impl<'a> Pager<'a> {
                         rows = it;
                     }
                 }
+            }
+            // A continuation in an unequal column must start at the
+            // first unplaced byte, even when its new line count differs.
+            if (shaped_width - self.width).abs() > 0.01
+                && !has_page_field
+                && !p
+                    .runs
+                    .iter()
+                    .any(|r| r.picture.is_some() || r.format.field.is_some())
+            {
+                let offset = row.line.range.start;
+                let mut tail = p.clone();
+                let mut skip = offset;
+                for r in &mut tail.runs {
+                    let take = skip.min(r.text.len());
+                    r.text.drain(..take);
+                    skip -= take;
+                }
+                if offset > 0 {
+                    tail.format.indent[2] = 0.;
+                }
+                let mut rest = self.flow(&tail, self.width, self.bleed(), usize::MAX)?;
+                enclose(&mut rest, p, around, spaces);
+                for r in &mut rest {
+                    r.line.range.start += offset;
+                    r.line.range.end += offset;
+                    for g in &mut r.line.glyphs {
+                        g.byte += offset;
+                    }
+                    for c in &mut r.line.carets {
+                        c.byte += offset;
+                    }
+                }
+                n = i + rest.len();
+                let mut it = rest.into_iter().peekable();
+                if let Some(first) = it.next() {
+                    row = first;
+                    rows = it;
+                }
+                shaped_width = self.width;
             }
             self.reserve_notes(&row, p)?;
             let y = self.y;
@@ -3205,7 +3508,7 @@ impl<'a> Pager<'a> {
         let mut header_height = 0.;
         let mut header_glyphs = 0;
         let mut header_points = 0;
-        let mut table_page = self.pages.len();
+        let mut table_page = (self.pages.len(), self.column);
         for (ri, cells) in rows.iter().enumerate() {
             let Some(first) = cells.first() else { continue };
             self.budget += cells.len() * 4;
@@ -3221,10 +3524,13 @@ impl<'a> Pager<'a> {
                             .any(|r| r.format.field == Some(PageField::Page))
                     })
                 });
+            // Keep split rows and repeated headings within the narrowest
+            // column they can occupy.
+            let table_width = self.columns.iter().map(|v| v.1).fold(self.width, f32::min);
             let mut whole = 0f32;
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
-            for (column, (cell, x, w)) in row_boxes(cells, self.left, self.width).enumerate() {
+            for (column, (cell, x, w)) in row_boxes(cells, self.left, table_width).enumerate() {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
                 if first.origin.keep {
@@ -3262,7 +3568,7 @@ impl<'a> Pager<'a> {
             };
             let row_height = first.row_height;
             let mut first_part = true;
-            let mut filled = (0, vec![]);
+            let mut filled = ((0, 0), vec![]);
             let mut row_used = 0f32;
             // Each round draws what fits on one page.
             loop {
@@ -3294,6 +3600,7 @@ impl<'a> Pager<'a> {
                 } else if let Some((rh, _)) = left.filter(|_| first_part) {
                     need = need.max(rh.min(self.bottom - self.top))
                 }
+                let old_left = self.left;
                 if first_part
                     && first.origin.keep
                     && whole + over + under <= self.bottom - self.top
@@ -3316,6 +3623,9 @@ impl<'a> Pager<'a> {
                 self.crowded(glyphs)?;
                 self.clear_exclusions(need)?;
                 self.room(need)?;
+                for part in &mut parts {
+                    part.x += self.left - old_left;
+                }
                 if ri == 0 && first_part && self.pages.len() != before_tbl_page {
                     self.maybe_stop_at_clean_page()?;
                 }
@@ -3352,7 +3662,10 @@ impl<'a> Pager<'a> {
                 // Decide only after forced breaks, exclusions and footnotes.
                 // Never start another page to make a copy fit. The next
                 // fragment must still be able to consume its first line.
-                if table_page != self.pages.len() && ri >= heads && !header.is_empty() {
+                if table_page != (self.pages.len(), self.column)
+                    && ri >= heads
+                    && !header.is_empty()
+                {
                     let bottom = self.y + header_height;
                     let required = bottom + need + if single { under } else { 0. };
                     if required <= self.bottom
@@ -3371,17 +3684,18 @@ impl<'a> Pager<'a> {
                         let page = self.page();
                         let start = page.items.len();
                         page.items.extend(header.iter().cloned().map(|mut item| {
+                            story::shift(&mut item, bounds.x);
                             story::lower(&mut item, bounds.y - header_top.unwrap_or(bounds.y));
                             item
                         }));
-                        page.repeated = Some((bounds, start..page.items.len()));
+                        page.repeated.push((bounds, start..page.items.len()));
                         self.y = bottom;
                         self.page_glyphs += header_glyphs;
                         self.budget += header.len() + header_glyphs;
                         self.points += header_points;
                     }
                 }
-                table_page = self.pages.len();
+                table_page = (self.pages.len(), self.column);
                 let items_start = self.page().items.len();
                 let y = self.y;
                 // Fill the cells evenly, each with its own rows, for as long
@@ -3523,7 +3837,9 @@ impl<'a> Pager<'a> {
                 if ri < heads && heads < rows.len() {
                     if header_height + h < self.section.height {
                         let offset = *header_top.get_or_insert(y) + header_height - y;
+                        let left = self.left;
                         for mut item in self.page().items[items_start..].iter().cloned() {
+                            story::shift(&mut item, -left);
                             match &item {
                                 Item::Glyphs { glyphs, .. } => header_glyphs += glyphs.len(),
                                 Item::Path { commands, .. } => header_points += commands.len(),
@@ -3995,6 +4311,10 @@ impl DocumentLayout {
             .min(num_sections.saturating_sub(1));
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
+            columns: vec![],
+            column: 0,
+            deepest: 0.,
+            body_bottom: 0.,
             editing: self.editing,
             block: Some(self.frontier.block_idx),
             pages: std::mem::take(&mut self.pages),
@@ -4065,6 +4385,7 @@ impl DocumentLayout {
                 }
                 let width = validate_section(s)?;
                 let [_top, _right, bottom, left] = s.margins;
+                pager.end_columns(s.continuous);
                 pager.section = s;
                 pager.section_idx = sec_idx;
                 pager.width = width;
@@ -4081,10 +4402,14 @@ impl DocumentLayout {
                         ps.skip_first_before = resume_skip_before;
                     }
                 } else if s.continuous && !pager.pages.is_empty() {
-                    pager.bottom = s.height - bottom;
+                    pager.bottom = (s.height - bottom).min(pager.body_bottom);
+                    pager.begin_columns();
                 } else {
                     pager.first_page = pager.pages.len();
                     pager.new_page()?;
+                }
+                if sec_idx + 1 < num_sections && section_at(doc, sec_idx + 1).2.continuous {
+                    pager.balance(doc.blocks.get(start..end).ok_or("invalid section")?)?;
                 }
                 for (index, block) in doc
                     .blocks
@@ -4129,6 +4454,7 @@ impl DocumentLayout {
             for (i, note) in doc.comments.iter().enumerate() {
                 pager.paragraph(note, around(i, |i| doc.comments.get(i)))?
             }
+            pager.end_columns(false);
             pager.finish()
         })();
 

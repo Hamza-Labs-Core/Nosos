@@ -660,3 +660,105 @@ fn cells_align_inside_the_finished_row_and_turn_the_glyphs() {
             .any(|item| matches!(item,Item::Glyphs{turn,..} if *turn==t)));
     }
 }
+
+#[test]
+fn columns_paint_in_reading_order_with_a_rule_and_independent_hits() {
+    for rtl in [false, true] {
+        let direction = if rtl { "<w:bidi/>" } else { "" };
+        let bytes = docx(&format!(
+            r#"<w:p><w:r><w:t>MMMMMMMM</w:t><w:br w:type="column"/><w:t>I</w:t></w:r></w:p>
+<w:sectPr><w:cols w:num="2" w:sep="true"/>{direction}</w:sectPr>"#
+        ));
+        let doc = parse(&bytes).unwrap();
+        let pages = layout(&doc).unwrap();
+        assert_eq!(pages.len(), 1);
+        let p = &pages[0];
+        assert_eq!(p.lines.len(), 2);
+        let first = &p.lines[0];
+        let second = &p.lines[1];
+        assert_eq!(first.bounds.x > second.bounds.x, rtl);
+        assert!((first.bounds.y - second.bounds.y).abs() < 0.1);
+        let rendered =
+            nosos_render::render_checked(p, 2., &std::sync::atomic::AtomicBool::new(false))
+                .unwrap();
+        assert!(!rendered.partial);
+        let image = rendered.pixmap;
+        let ink = |left: u32, right: u32, top: u32, bottom: u32| {
+            (top..bottom)
+                .map(|y| {
+                    (left..right)
+                        .filter(|&x| image.pixel(x, y).unwrap().red() < 240)
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        let left = ink(100, 580, 100, 190);
+        let right = ink(644, 1124, 100, 190);
+        assert!(left > 0 && right > 0);
+        assert_eq!(right > left, rtl);
+        assert!(ink(609, 615, 300, 600) > 100);
+        for line in &p.lines {
+            let b = line.bounds;
+            let hit = p.hit(b.x + b.w * 0.5, b.y + b.h * 0.5);
+            assert!((line.start..=line.start + line.line.range.len()).contains(&hit.byte));
+        }
+        let selected = p.selection(0..p.text.len());
+        for line in &p.lines {
+            assert!(
+                selected.iter().any(|r| r.x >= line.column.2 - 0.01
+                    && r.x < line.column.2 + line.column.3
+                    && r.w > 0.),
+                "missing selection in column {:?}, rtl={rtl}",
+                line.column
+            );
+        }
+    }
+}
+
+#[test]
+fn natural_overflow_visits_each_column_before_the_next_page() {
+    for rtl in [false, true] {
+        let body = "<w:p><w:r><w:t>Words</w:t></w:r></w:p>".repeat(40);
+        let bytes = docx(&format!(
+            r#"{body}<w:sectPr><w:pgSz w:w="12240" w:h="3600"/><w:cols w:num="2"/><w:bidi w:val="{rtl}"/></w:sectPr>"#
+        ));
+        let doc = parse(&bytes).unwrap();
+        let (pages, source) = nosos_core::layout_for_editing(&doc).unwrap();
+        assert!(pages.len() > 1);
+        assert_eq!(source.len(), 40);
+        let first = &pages[0].lines;
+        let last = first.last().unwrap();
+        assert_eq!(last.column.0, 1);
+        assert_eq!(first[0].bounds.x > last.bounds.x, rtl);
+        assert_eq!(pages[1].lines[0].column.0, 0);
+    }
+}
+
+#[test]
+fn unequal_rtl_columns_wrap_then_a_page_break_resets_the_flow() {
+    let bytes = docx(
+        r#"<w:p><w:r><w:t>A</w:t><w:br w:type="column"/><w:t>B</w:t></w:r></w:p>
+<w:p><w:r><w:br w:type="page"/><w:t>C</w:t></w:r></w:p>
+<w:sectPr><w:cols w:equalWidth="0"><w:col w:w="3000" w:space="480"/><w:col w:w="6600" w:space="0"/></w:cols><w:bidi/></w:sectPr>"#,
+    );
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].lines[0].column, (0, 2, 408., 150.));
+    assert_eq!(pages[0].lines[1].column, (1, 2, 54., 330.));
+    assert_eq!(pages[1].lines[0].column, (0, 2, 408., 150.));
+}
+
+#[test]
+fn continuous_transition_balances_short_text_above_full_width_paragraph() {
+    let bytes = docx(
+        r#"<w:p><w:r><w:t>one</w:t></w:r></w:p><w:p><w:r><w:t>two</w:t></w:r></w:p>
+<w:p><w:r><w:t>three</w:t></w:r></w:p><w:p><w:pPr><w:sectPr><w:cols w:num="2"/></w:sectPr></w:pPr><w:r><w:t>four</w:t></w:r></w:p>
+<w:p><w:r><w:t>below</w:t></w:r></w:p><w:sectPr><w:type w:val="continuous"/></w:sectPr>"#,
+    );
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    assert_eq!(pages.len(), 1);
+    let lines = &pages[0].lines;
+    assert_eq!(lines[2].column.0, 1);
+    assert_eq!(lines[4].column.1, 1);
+    assert!(lines[4].bounds.y > lines[1].bounds.y);
+}
