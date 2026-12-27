@@ -577,3 +577,40 @@ fn the_word_for_automatic_space_follows_the_language() {
     assert_eq!((&*ui.get_dialog(), &*ui.get_notice()), ("", ""));
     assert_eq!(editor.borrow().session().revision(), revision);
 }
+
+#[test]
+fn line_settings_accept_keyboard_and_accessibility_actions() {
+    for rtl in [false, true] {
+        let (ui, editor) = show(EditSession::new_blank(rtl), rtl);
+        send(&ui, "text", "representation");
+        send(&ui, "line-settings", "");
+        assert_eq!(ui.get_dialog(), "line-settings");
+        choose(
+            &ui,
+            if rtl {
+                "ترقيم متصل"
+            } else {
+                "Continuous"
+            },
+        );
+        choose(
+            &ui,
+            if rtl {
+                "واصلة تلقائية"
+            } else {
+                "Automatic hyphenation"
+            },
+        );
+        let mut form = ui.get_line_form();
+        form.first = "٤".into();
+        form.interval = "2".into();
+        ui.set_line_form(form);
+        press(&ui, Key::Return);
+        assert_eq!(ui.get_dialog(), "", "{}", ui.get_notice());
+        let editor = editor.borrow();
+        let doc = editor.session().document();
+        let numbers = doc.section.line_numbers.unwrap();
+        assert_eq!((numbers.start, numbers.count_by), (3, 2));
+        assert_eq!(doc.hyphenation.automatic, Some(true));
+    }
+}

@@ -14,7 +14,7 @@ import { LinkDialog, LinkRow } from "link-dialog.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
-import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
+import { MarginState, MarginShade, MarginBar, LineForm, LineDialog, PageForm, PageDialog } from "pages.slint";
 import { TypingForm, TypingPair, TypingDialog } from "typing.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
@@ -360,6 +360,7 @@ export component DocumentEditor inherits Rectangle {
     in property <SpellingState> spelling;
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
+    in-out property <LineForm> line-form;
     in-out property <PageForm> page-form <=> page-dialog.form;
     in-out property <TypingForm> typing-form <=> typing-dialog.form;
     in-out property <[TypingPair]> typing-pairs <=> typing-dialog.pairs;
@@ -726,206 +727,208 @@ export component DocumentEditor inherits Rectangle {
         return root.ar ? root.width - offset - span : offset;
     }
     // Every command of the editor, for the palette, in both languages. The
-    // row of each is its `id`; `actions` says what the row runs.
+    // IDs start at one. Each command runs the action at index id - 1.
     out property <[PaletteItem]> commands: [
-        { id: 0, ar: "حفظ", en: "Save", keys: "Ctrl+S" },
-        { id: 1, ar: "تصدير…", en: "Export…" },
-        { id: 2, ar: "تراجع", en: "Undo", keys: "Ctrl+Z" },
-        { id: 3, ar: "إعادة", en: "Redo", keys: "Ctrl+Y" },
-        { id: 4, ar: "قص", en: "Cut", keys: "Ctrl+X" },
-        { id: 5, ar: "نسخ", en: "Copy", keys: "Ctrl+C" },
-        { id: 6, ar: "لصق", en: "Paste", keys: "Ctrl+V" },
-        { id: 7, ar: "تحديد الكل", en: "Select all", keys: "Ctrl+A" },
-        { id: 8, ar: "غامق", en: "Bold", keys: "Ctrl+B" },
-        { id: 9, ar: "مائل", en: "Italic", keys: "Ctrl+I" },
-        { id: 10, ar: "تسطير", en: "Underline", keys: "Ctrl+U" },
-        { id: 11, ar: "يتوسطه خط", en: "Strikethrough" },
-        { id: 12, ar: "نمط الفقرة: عادي", en: "Paragraph style: Normal", keys: "Ctrl+Alt+0" },
-        { id: 13, ar: "نمط الفقرة: عنوان 1", en: "Paragraph style: Heading 1", keys: "Ctrl+Alt+1" },
-        { id: 14, ar: "نمط الفقرة: عنوان 2", en: "Paragraph style: Heading 2", keys: "Ctrl+Alt+2" },
-        { id: 15, ar: "نمط الفقرة: عنوان 3", en: "Paragraph style: Heading 3", keys: "Ctrl+Alt+3" },
-        { id: 16, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4", keys: "Ctrl+Alt+4" },
-        { id: 17, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5", keys: "Ctrl+Alt+5" },
-        { id: 18, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6", keys: "Ctrl+Alt+6" },
-        { id: 19, ar: "محاذاة إلى البداية", en: "Align start", keys: root.state.rtl ? "Ctrl+R" : "Ctrl+L" },
-        { id: 20, ar: "توسيط", en: "Center", keys: "Ctrl+E" },
-        { id: 21, ar: "محاذاة إلى النهاية", en: "Align end", keys: root.state.rtl ? "Ctrl+L" : "Ctrl+R" },
-        { id: 22, ar: "ضبط النص", en: "Justify", keys: "Ctrl+J" },
-        { id: 23, ar: "اتجاه الفقرة: من اليمين إلى اليسار", en: "Paragraph direction: right to left" },
-        { id: 24, ar: "اتجاه الفقرة: من اليسار إلى اليمين", en: "Paragraph direction: left to right" },
-        { id: 25, ar: "قائمة نقطية", en: "Bulleted list" },
-        { id: 26, ar: "قائمة مرقمة", en: "Numbered list" },
-        { id: 27, ar: "إدراج جدول", en: "Insert table" },
-        { id: 28, ar: "فاصل صفحة", en: "Page break", keys: "Ctrl+Enter" },
-        { id: 29, ar: "إظهار المخطط أو إخفاؤه", en: "Show or hide the outline" },
-        { id: 30, ar: "الصفحات المصغرة", en: "Page thumbnails" },
-        { id: 31, ar: "إظهار لوحة التنسيق أو إخفاؤها", en: "Show or hide the format panel" },
-        { id: 32, ar: "تكبير العرض", en: "Zoom in" },
-        { id: 33, ar: "تصغير العرض", en: "Zoom out" },
-        { id: 34, ar: root.dark ? "المظهر الفاتح" : "المظهر الداكن", en: root.dark ? "Light theme" : "Dark theme" },
-        { id: 35, ar: "English · التبديل إلى الإنجليزية", en: "العربية · Switch to Arabic" },
-        { id: 36, ar: "فتح مكتب", en: "Open Maktab" },
-        { id: 37, ar: "فتح جداول", en: "Open Jadawel" },
-        { id: 38, ar: "فتح شرائح", en: "Open Shara2e7" },
-        { id: 39, ar: "فتح وثائق", en: "Open Wathaeq" },
-        { id: 40, ar: "فتح رسوم", en: "Open Rosoom" },
-        { id: 41, ar: "فتح بريد", en: "Open Bareed" },
-        { id: 42, ar: "تصغير النافذة", en: "Minimize window" },
-        { id: 43, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
-        { id: 44, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
-        { id: 45, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
-        { id: 46, ar: "اسم المؤلف في التغييرات المتعقّبة…", en: "Author name for tracked changes…" },
-        { id: 47, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
-        { id: 48, ar: "فتح مستند…", en: "Open a document…", keys: "Ctrl+O" },
-        { id: 49, ar: "بحث في المستند…", en: "Find in document…", keys: "Ctrl+F" },
-        { id: 50, ar: "النتيجة التالية", en: "Next match", keys: "F3" },
-        { id: 51, ar: "النتيجة السابقة", en: "Previous match", keys: "Shift+Enter" },
-        { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
-        { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
-        { id: 54, ar: "حول نصوص", en: "About Nosos" },
-        { id: 55, ar: "استبدال…", en: "Replace…", keys: "Ctrl+H" },
-        { id: 56, ar: "إضافة رابط أو تعديله…", en: "Add or edit a link…", keys: "Ctrl+K" },
-        { id: 57, ar: "إزالة الرابط", en: "Remove link" },
-        { id: 58, ar: "إدراج صورة…", en: "Insert a picture…" },
-        { id: 59, ar: "الصورة: في السطر", en: "Picture: in line with text" },
-        { id: 60, ar: "الصورة: يسارًا والنص بجانبها", en: "Picture: left, text beside it" },
-        { id: 61, ar: "الصورة: يمينًا والنص بجانبها", en: "Picture: right, text beside it" },
-        { id: 62, ar: "الصورة: وصفها…", en: "Picture: description…" },
-        { id: 63, ar: "الصورة: استبدالها…", en: "Picture: replace…" },
-        { id: 64, ar: "مستند جديد", en: "New document", keys: "Ctrl+N" },
-        { id: 65, ar: "الترويسة", en: "Header" },
-        { id: 66, ar: "التذييل", en: "Footer" },
-        { id: 67, ar: "إدراج رقم الصفحة", en: "Insert the page number" },
-        { id: 68, ar: "إدراج عدد الصفحات", en: "Insert the number of pages" },
-        { id: 69, ar: "أرقام الصفحات: عربية أو غربية", en: "Page numbers: Arabic or Western digits" },
-        { id: 70, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
-        { id: 71, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
-        { id: 72, ar: "إعداد الصفحة…", en: "Page setup…" },
-        { id: 73, ar: "التدقيق الإملائي", en: "Check spelling" },
-        { id: 74, ar: "تسطير الأخطاء الإملائية أو إيقافه", en: "Turn the lines under misspelled words on or off" },
-        { id: 75, ar: "مرتفع", en: "Superscript", keys: "Ctrl+Shift+=" },
-        { id: 76, ar: "منخفض", en: "Subscript", keys: "Ctrl+=" },
-        { id: 77, ar: "أحرف لاتينية كبيرة", en: "All capitals", keys: "Ctrl+Shift+A" },
-        { id: 78, ar: "أحرف لاتينية كبيرة مصغّرة", en: "Small capitals", keys: "Ctrl+Shift+K" },
-        { id: 79, ar: "صفحات متجاورة", en: "Pages side by side" },
-        { id: 80, ar: "بداية المستند", en: "Start of the document", keys: "Ctrl+Home" },
-        { id: 81, ar: "نهاية المستند", en: "End of the document", keys: "Ctrl+End" },
-        { id: 82, ar: "إدراج رمز…", en: "Insert a symbol…" },
-        { id: 83, ar: "محرف من رمزه الرقمي، أو العكس", en: "Character from its code, or the code", keys: "Alt+X" },
-        { id: 84, ar: "رفع النص نقطة واحدة", en: "Raise text by 1 pt" },
-        { id: 85, ar: "خفض النص نقطة واحدة", en: "Lower text by 1 pt" },
-        { id: 86, ar: "إعادة النص إلى السطر", en: "Put text back on the line" },
-        { id: 87, ar: "إعدادات الفقرة…", en: "Paragraph settings…" },
-        { id: 88, ar: "الخط…", en: "Font…", keys: "Ctrl+D" },
-        { id: 89, ar: "لون النص…", en: "Text color…" },
-        { id: 90, ar: "تكبير الخط نقطة واحدة", en: "Larger text by 1 pt", keys: "Ctrl+]" },
-        { id: 91, ar: "تصغير الخط نقطة واحدة", en: "Smaller text by 1 pt", keys: "Ctrl+[" },
-        { id: 92, ar: "الأنماط…", en: "Styles…", keys: "Ctrl+Alt+Shift+S" },
-        { id: 93, ar: "مسح التنسيق", en: "Clear formatting" },
-        { id: 94, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
-        { id: 95, ar: "الجدول: إضافة صف فوق", en: "Table: add a row above" },
-        { id: 96, ar: "الجدول: إضافة صف تحت", en: "Table: add a row below" },
-        { id: 97, ar: "الجدول: إضافة عمود يسارًا", en: "Table: add a column to the left" },
-        { id: 98, ar: "الجدول: إضافة عمود يمينًا", en: "Table: add a column to the right" },
-        { id: 99, ar: "الجدول: حذف الصف", en: "Table: delete the row" },
-        { id: 100, ar: "الجدول: حذف العمود", en: "Table: delete the column" },
-        { id: 101, ar: "الجدول: حذف الجدول", en: "Table: delete the table" },
-        { id: 102, ar: "الجدول: نقل الصف لأعلى", en: "Table: move the row up", keys: "Alt+Shift+Up" },
-        { id: 103, ar: "الجدول: نقل الصف لأسفل", en: "Table: move the row down", keys: "Alt+Shift+Down" },
-        { id: 104, ar: "الجدول: نقل العمود يسارًا", en: "Table: move the column left", keys: "Alt+Shift+Left" },
-        { id: 105, ar: "الجدول: نقل العمود يمينًا", en: "Table: move the column right", keys: "Alt+Shift+Right" },
-        { id: 106, ar: "الجدول: تحديد الخلية", en: "Table: select the cell" },
-        { id: 107, ar: "الجدول: تحديد الصف", en: "Table: select the row", keys: "Alt+Shift+Home" },
-        { id: 108, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
-        { id: 109, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
-        { id: 110, ar: "مستويات القائمة والترقيم…", en: "List levels and numbering…", keys: "F8" },
-        { id: 111, ar: "لصق كنص فقط", en: "Paste as plain text", keys: "Ctrl+Alt+V" },
-        { id: 112, ar: "لصق ومطابقة التنسيق", en: "Paste and match destination" },
-        { id: 113, ar: "خيارات اللصق: الاحتفاظ بالتنسيق", en: "Paste options: keep source formatting" },
-        { id: 114, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
-        { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
-        { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
-        { id: 117, ar: "فحص إمكانية الوصول", en: "Check accessibility", keys: "Shift+F7" },
-        { id: 118, ar: "إدراج حقل…", en: "Insert field…" },
-        { id: 119, ar: "تحديث الحقول المحددة", en: "Update selected fields", keys: "F9" },
-        { id: 120, ar: "عرض رمز الحقل", en: "Show field code", keys: "Shift+F9" },
-        { id: 121, ar: "إدراج تسمية شكل أعلى العنصر", en: "Insert figure caption above" },
-        { id: 122, ar: "إدراج تسمية شكل أسفل العنصر", en: "Insert figure caption below" },
-        { id: 123, ar: "إدراج تسمية جدول أعلى العنصر", en: "Insert table caption above" },
-        { id: 124, ar: "إدراج تسمية جدول أسفل العنصر", en: "Insert table caption below" },
-        { id: 125, ar: "إدراج قائمة الأشكال", en: "Insert list of figures" },
-        { id: 126, ar: "إدراج قائمة الجداول", en: "Insert list of tables" },
-        { id: 127, ar: "إدراج إحالة مرجعية…", en: "Insert cross-reference…" },
-        { id: 128, ar: "تحديث التسميات والإحالات والقوائم", en: "Update captions, references and lists" },
-        { id: 129, ar: "انتقال إلى…", en: "Go to…", keys: "Ctrl+G" },
-        { id: 130, ar: "نقل الفصل لأعلى", en: "Move chapter up" },
-        { id: 131, ar: "نقل الفصل لأسفل", en: "Move chapter down" },
-        { id: 132, ar: "رفع مستوى العنوان", en: "Raise heading level" },
-        { id: 133, ar: "خفض مستوى العنوان", en: "Lower heading level" },
-        { id: 134, ar: "مراجعة التغييرات المتعقّبة…", en: "Review tracked changes…" },
-        { id: 135, ar: "تعبئة النماذج وإدراج الحقول", en: "Fill forms and insert fields" },
-        { id: 136, ar: "نسخ التنسيق", en: "Format Painter" },
-        { id: 137, ar: "تثبيت ناسخ التنسيق", en: "Lock Format Painter" },
-        { id: 138, ar: "نسخ تنسيق النص", en: "Copy Formatting", keys: "Ctrl+Shift+C" },
-        { id: 139, ar: "تطبيق التنسيق المنسوخ", en: "Apply Formatting", keys: "Ctrl+Shift+V" },
-        { id: 140, ar: "مسح تنسيق الأحرف", en: "Clear Character Formatting", keys: "Ctrl+Space" },
-        { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
-        { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
-        { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
-        { id: 144, ar: "التصحيح التلقائي وخيارات الكتابة…", en: "AutoCorrect and typing options…" },
-        { id: 145, ar: "التسطير · بلا تسطير", en: "Underline · None" },
-        { id: 146, ar: "التسطير · مفرد", en: "Underline · Single" },
-        { id: 147, ar: "التسطير · مزدوج", en: "Underline · Double" },
-        { id: 148, ar: "التسطير · منقّط", en: "Underline · Dotted" },
-        { id: 149, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
-        { id: 150, ar: "التسطير · متموّج", en: "Underline · Wavy" },
-        { id: 151, ar: "التسطير · سميك", en: "Underline · Thick" },
-        { id: 152, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
-        { id: 153, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
-        { id: 154, ar: "لون التسطير · أسود", en: "Underline color · Black" },
-        { id: 155, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
-        { id: 156, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
-        { id: 157, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
-        { id: 158, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
-        { id: 159, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
-        { id: 160, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
-        { id: 161, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
-        { id: 162, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
-        { id: 163, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
-        { id: 164, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
-        { id: 165, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
-        { id: 166, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
-        { id: 167, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
-        { id: 168, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
-        { id: 169, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
-        { id: 170, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
-        { id: 171, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
-        { id: 172, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
-        { id: 173, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
-        { id: 174, ar: "نص مخفي", en: "Hidden text" },
-        { id: 175, ar: "إظهار النص المخفي", en: "Show hidden text" },
-        { id: 176, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
-        { id: 177, ar: "العنصر: التفاف مربع", en: "Object: Square wrap" },
-        { id: 178, ar: "العنصر: التفاف محكم", en: "Object: Tight wrap" },
-        { id: 179, ar: "العنصر: التفاف عبر العنصر", en: "Object: Through wrap" },
-        { id: 180, ar: "العنصر: أعلى وأسفل", en: "Object: Top and bottom" },
-        { id: 181, ar: "العنصر: خلف النص", en: "Object: Behind text" },
-        { id: 182, ar: "العنصر: أمام النص", en: "Object: In front of text" },
-        { id: 183, ar: "العنصر: تحريك مع النص", en: "Object: Move with text" },
-        { id: 184, ar: "العنصر: تثبيت الموضع في الصفحة", en: "Object: Fix position on page" },
-        { id: 185, ar: "العنصر: إحضار إلى المقدمة", en: "Object: Bring to front" },
-        { id: 186, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
-        { id: 187, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
-        { id: 188, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
-        { id: 189, ar: "تحديد النص ذي التنسيق المماثل", en: "Select Similar Formatting" },
-        { id: 190, ar: "الجدول: صف العنوان", en: "Table: Header row" },
-        { id: 191, ar: "الجدول: صف المجموع", en: "Table: Total row" },
-        { id: 192, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
-        { id: 193, ar: "الجدول: العمود الأول", en: "Table: First column" },
-        { id: 194, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
-        { id: 195, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
-        { id: 196, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
-        { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 1, ar: "حفظ", en: "Save", keys: "Ctrl+S" },
+        { id: 2, ar: "تصدير…", en: "Export…" },
+        { id: 3, ar: "تراجع", en: "Undo", keys: "Ctrl+Z" },
+        { id: 4, ar: "إعادة", en: "Redo", keys: "Ctrl+Y" },
+        { id: 5, ar: "قص", en: "Cut", keys: "Ctrl+X" },
+        { id: 6, ar: "نسخ", en: "Copy", keys: "Ctrl+C" },
+        { id: 7, ar: "لصق", en: "Paste", keys: "Ctrl+V" },
+        { id: 8, ar: "تحديد الكل", en: "Select all", keys: "Ctrl+A" },
+        { id: 9, ar: "غامق", en: "Bold", keys: "Ctrl+B" },
+        { id: 10, ar: "مائل", en: "Italic", keys: "Ctrl+I" },
+        { id: 11, ar: "تسطير", en: "Underline", keys: "Ctrl+U" },
+        { id: 12, ar: "يتوسطه خط", en: "Strikethrough" },
+        { id: 13, ar: "نمط الفقرة: عادي", en: "Paragraph style: Normal", keys: "Ctrl+Alt+0" },
+        { id: 14, ar: "نمط الفقرة: عنوان 1", en: "Paragraph style: Heading 1", keys: "Ctrl+Alt+1" },
+        { id: 15, ar: "نمط الفقرة: عنوان 2", en: "Paragraph style: Heading 2", keys: "Ctrl+Alt+2" },
+        { id: 16, ar: "نمط الفقرة: عنوان 3", en: "Paragraph style: Heading 3", keys: "Ctrl+Alt+3" },
+        { id: 17, ar: "نمط الفقرة: عنوان 4", en: "Paragraph style: Heading 4", keys: "Ctrl+Alt+4" },
+        { id: 18, ar: "نمط الفقرة: عنوان 5", en: "Paragraph style: Heading 5", keys: "Ctrl+Alt+5" },
+        { id: 19, ar: "نمط الفقرة: عنوان 6", en: "Paragraph style: Heading 6", keys: "Ctrl+Alt+6" },
+        { id: 20, ar: "محاذاة إلى البداية", en: "Align start", keys: root.state.rtl ? "Ctrl+R" : "Ctrl+L" },
+        { id: 21, ar: "توسيط", en: "Center", keys: "Ctrl+E" },
+        { id: 22, ar: "محاذاة إلى النهاية", en: "Align end", keys: root.state.rtl ? "Ctrl+L" : "Ctrl+R" },
+        { id: 23, ar: "ضبط النص", en: "Justify", keys: "Ctrl+J" },
+        { id: 24, ar: "اتجاه الفقرة: من اليمين إلى اليسار", en: "Paragraph direction: right to left" },
+        { id: 25, ar: "اتجاه الفقرة: من اليسار إلى اليمين", en: "Paragraph direction: left to right" },
+        { id: 26, ar: "قائمة نقطية", en: "Bulleted list" },
+        { id: 27, ar: "قائمة مرقمة", en: "Numbered list" },
+        { id: 28, ar: "إدراج جدول", en: "Insert table" },
+        { id: 29, ar: "فاصل صفحة", en: "Page break", keys: "Ctrl+Enter" },
+        { id: 30, ar: "إظهار المخطط أو إخفاؤه", en: "Show or hide the outline" },
+        { id: 31, ar: "الصفحات المصغرة", en: "Page thumbnails" },
+        { id: 32, ar: "إظهار لوحة التنسيق أو إخفاؤها", en: "Show or hide the format panel" },
+        { id: 33, ar: "تكبير العرض", en: "Zoom in" },
+        { id: 34, ar: "تصغير العرض", en: "Zoom out" },
+        { id: 35, ar: root.dark ? "المظهر الفاتح" : "المظهر الداكن", en: root.dark ? "Light theme" : "Dark theme" },
+        { id: 36, ar: "English · التبديل إلى الإنجليزية", en: "العربية · Switch to Arabic" },
+        { id: 37, ar: "فتح مكتب", en: "Open Maktab" },
+        { id: 38, ar: "فتح جداول", en: "Open Jadawel" },
+        { id: 39, ar: "فتح شرائح", en: "Open Shara2e7" },
+        { id: 40, ar: "فتح وثائق", en: "Open Wathaeq" },
+        { id: 41, ar: "فتح رسوم", en: "Open Rosoom" },
+        { id: 42, ar: "فتح بريد", en: "Open Bareed" },
+        { id: 43, ar: "تصغير النافذة", en: "Minimize window" },
+        { id: 44, ar: root.maximized ? "استعادة النافذة" : "تكبير النافذة", en: root.maximized ? "Restore window" : "Maximize window" },
+        { id: 45, ar: "إغلاق", en: "Close", keys: "Alt+F4" },
+        { id: 46, ar: "حفظ باسم…", en: "Save as…", keys: "Ctrl+Shift+S" },
+        { id: 47, ar: "اسم المؤلف في التغييرات المتعقّبة…", en: "Author name for tracked changes…" },
+        { id: 48, ar: Tokens.rtl ? KitText.check-for-updates : "التحقق من وجود تحديثات", en: Tokens.rtl ? "Check for updates" : KitText.check-for-updates },
+        { id: 49, ar: "فتح مستند…", en: "Open a document…", keys: "Ctrl+O" },
+        { id: 50, ar: "بحث في المستند…", en: "Find in document…", keys: "Ctrl+F" },
+        { id: 51, ar: "النتيجة التالية", en: "Next match", keys: "F3" },
+        { id: 52, ar: "النتيجة السابقة", en: "Previous match", keys: "Shift+Enter" },
+        { id: 53, ar: "ملاءمة العرض", en: "Fit width" },
+        { id: 54, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
+        { id: 55, ar: "حول نصوص", en: "About Nosos" },
+        { id: 56, ar: "استبدال…", en: "Replace…", keys: "Ctrl+H" },
+        { id: 57, ar: "إضافة رابط أو تعديله…", en: "Add or edit a link…", keys: "Ctrl+K" },
+        { id: 58, ar: "إزالة الرابط", en: "Remove link" },
+        { id: 59, ar: "إدراج صورة…", en: "Insert a picture…" },
+        { id: 60, ar: "الصورة: في السطر", en: "Picture: in line with text" },
+        { id: 61, ar: "الصورة: يسارًا والنص بجانبها", en: "Picture: left, text beside it" },
+        { id: 62, ar: "الصورة: يمينًا والنص بجانبها", en: "Picture: right, text beside it" },
+        { id: 63, ar: "الصورة: وصفها…", en: "Picture: description…" },
+        { id: 64, ar: "الصورة: استبدالها…", en: "Picture: replace…" },
+        { id: 65, ar: "مستند جديد", en: "New document", keys: "Ctrl+N" },
+        { id: 66, ar: "الترويسة", en: "Header" },
+        { id: 67, ar: "التذييل", en: "Footer" },
+        { id: 68, ar: "إدراج رقم الصفحة", en: "Insert the page number" },
+        { id: 69, ar: "إدراج عدد الصفحات", en: "Insert the number of pages" },
+        { id: 70, ar: "أرقام الصفحات: عربية أو غربية", en: "Page numbers: Arabic or Western digits" },
+        { id: 71, ar: "ترويسة أولى مختلفة", en: "Different first page header" },
+        { id: 72, ar: "ترويسات زوجية مختلفة", en: "Different even page headers" },
+        { id: 73, ar: "إعداد الصفحة…", en: "Page setup…" },
+        { id: 74, ar: "التدقيق الإملائي", en: "Check spelling" },
+        { id: 75, ar: "تسطير الأخطاء الإملائية أو إيقافه", en: "Turn the lines under misspelled words on or off" },
+        { id: 76, ar: "مرتفع", en: "Superscript", keys: "Ctrl+Shift+=" },
+        { id: 77, ar: "منخفض", en: "Subscript", keys: "Ctrl+=" },
+        { id: 78, ar: "أحرف لاتينية كبيرة", en: "All capitals", keys: "Ctrl+Shift+A" },
+        { id: 79, ar: "أحرف لاتينية كبيرة مصغّرة", en: "Small capitals", keys: "Ctrl+Shift+K" },
+        { id: 80, ar: "صفحات متجاورة", en: "Pages side by side" },
+        { id: 81, ar: "بداية المستند", en: "Start of the document", keys: "Ctrl+Home" },
+        { id: 82, ar: "نهاية المستند", en: "End of the document", keys: "Ctrl+End" },
+        { id: 83, ar: "إدراج رمز…", en: "Insert a symbol…" },
+        { id: 84, ar: "محرف من رمزه الرقمي، أو العكس", en: "Character from its code, or the code", keys: "Alt+X" },
+        { id: 85, ar: "رفع النص نقطة واحدة", en: "Raise text by 1 pt" },
+        { id: 86, ar: "خفض النص نقطة واحدة", en: "Lower text by 1 pt" },
+        { id: 87, ar: "إعادة النص إلى السطر", en: "Put text back on the line" },
+        { id: 88, ar: "إعدادات الفقرة…", en: "Paragraph settings…" },
+        { id: 89, ar: "الخط…", en: "Font…", keys: "Ctrl+D" },
+        { id: 90, ar: "لون النص…", en: "Text color…" },
+        { id: 91, ar: "تكبير الخط نقطة واحدة", en: "Larger text by 1 pt", keys: "Ctrl+]" },
+        { id: 92, ar: "تصغير الخط نقطة واحدة", en: "Smaller text by 1 pt", keys: "Ctrl+[" },
+        { id: 93, ar: "الأنماط…", en: "Styles…", keys: "Ctrl+Alt+Shift+S" },
+        { id: 94, ar: "مسح التنسيق", en: "Clear formatting" },
+        { id: 95, ar: "طباعة أو حفظ بصيغة PDF…", en: "Print or save as PDF…", keys: "Ctrl+P" },
+        { id: 96, ar: "الجدول: إضافة صف فوق", en: "Table: add a row above" },
+        { id: 97, ar: "الجدول: إضافة صف تحت", en: "Table: add a row below" },
+        { id: 98, ar: "الجدول: إضافة عمود يسارًا", en: "Table: add a column to the left" },
+        { id: 99, ar: "الجدول: إضافة عمود يمينًا", en: "Table: add a column to the right" },
+        { id: 100, ar: "الجدول: حذف الصف", en: "Table: delete the row" },
+        { id: 101, ar: "الجدول: حذف العمود", en: "Table: delete the column" },
+        { id: 102, ar: "الجدول: حذف الجدول", en: "Table: delete the table" },
+        { id: 103, ar: "الجدول: نقل الصف لأعلى", en: "Table: move the row up", keys: "Alt+Shift+Up" },
+        { id: 104, ar: "الجدول: نقل الصف لأسفل", en: "Table: move the row down", keys: "Alt+Shift+Down" },
+        { id: 105, ar: "الجدول: نقل العمود يسارًا", en: "Table: move the column left", keys: "Alt+Shift+Left" },
+        { id: 106, ar: "الجدول: نقل العمود يمينًا", en: "Table: move the column right", keys: "Alt+Shift+Right" },
+        { id: 107, ar: "الجدول: تحديد الخلية", en: "Table: select the cell" },
+        { id: 108, ar: "الجدول: تحديد الصف", en: "Table: select the row", keys: "Alt+Shift+Home" },
+        { id: 109, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
+        { id: 110, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
+        { id: 111, ar: "مستويات القائمة والترقيم…", en: "List levels and numbering…", keys: "F8" },
+        { id: 112, ar: "لصق كنص فقط", en: "Paste as plain text", keys: "Ctrl+Alt+V" },
+        { id: 113, ar: "لصق ومطابقة التنسيق", en: "Paste and match destination" },
+        { id: 114, ar: "خيارات اللصق: الاحتفاظ بالتنسيق", en: "Paste options: keep source formatting" },
+        { id: 115, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
+        { id: 116, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
+        { id: 117, ar: "دمج المراسلات…", en: "Mail merge…" },
+        { id: 118, ar: "فحص إمكانية الوصول", en: "Check accessibility", keys: "Shift+F7" },
+        { id: 119, ar: "إدراج حقل…", en: "Insert field…" },
+        { id: 120, ar: "تحديث الحقول المحددة", en: "Update selected fields", keys: "F9" },
+        { id: 121, ar: "عرض رمز الحقل", en: "Show field code", keys: "Shift+F9" },
+        { id: 122, ar: "إدراج تسمية شكل أعلى العنصر", en: "Insert figure caption above" },
+        { id: 123, ar: "إدراج تسمية شكل أسفل العنصر", en: "Insert figure caption below" },
+        { id: 124, ar: "إدراج تسمية جدول أعلى العنصر", en: "Insert table caption above" },
+        { id: 125, ar: "إدراج تسمية جدول أسفل العنصر", en: "Insert table caption below" },
+        { id: 126, ar: "إدراج قائمة الأشكال", en: "Insert list of figures" },
+        { id: 127, ar: "إدراج قائمة الجداول", en: "Insert list of tables" },
+        { id: 128, ar: "إدراج إحالة مرجعية…", en: "Insert cross-reference…" },
+        { id: 129, ar: "تحديث التسميات والإحالات والقوائم", en: "Update captions, references and lists" },
+        { id: 130, ar: "انتقال إلى…", en: "Go to…", keys: "Ctrl+G" },
+        { id: 131, ar: "نقل الفصل لأعلى", en: "Move chapter up" },
+        { id: 132, ar: "نقل الفصل لأسفل", en: "Move chapter down" },
+        { id: 133, ar: "رفع مستوى العنوان", en: "Raise heading level" },
+        { id: 134, ar: "خفض مستوى العنوان", en: "Lower heading level" },
+        { id: 135, ar: "مراجعة التغييرات المتعقّبة…", en: "Review tracked changes…" },
+        { id: 136, ar: "تعبئة النماذج وإدراج الحقول", en: "Fill forms and insert fields" },
+        { id: 137, ar: "نسخ التنسيق", en: "Format Painter" },
+        { id: 138, ar: "تثبيت ناسخ التنسيق", en: "Lock Format Painter" },
+        { id: 139, ar: "نسخ تنسيق النص", en: "Copy Formatting", keys: "Ctrl+Shift+C" },
+        { id: 140, ar: "تطبيق التنسيق المنسوخ", en: "Apply Formatting", keys: "Ctrl+Shift+V" },
+        { id: 141, ar: "مسح تنسيق الأحرف", en: "Clear Character Formatting", keys: "Ctrl+Space" },
+        { id: 142, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
+        { id: 143, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
+        { id: 144, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
+        { id: 145, ar: "التصحيح التلقائي وخيارات الكتابة…", en: "AutoCorrect and typing options…" },
+        { id: 146, ar: "التسطير · بلا تسطير", en: "Underline · None" },
+        { id: 147, ar: "التسطير · مفرد", en: "Underline · Single" },
+        { id: 148, ar: "التسطير · مزدوج", en: "Underline · Double" },
+        { id: 149, ar: "التسطير · منقّط", en: "Underline · Dotted" },
+        { id: 150, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
+        { id: 151, ar: "التسطير · متموّج", en: "Underline · Wavy" },
+        { id: 152, ar: "التسطير · سميك", en: "Underline · Thick" },
+        { id: 153, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
+        { id: 154, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
+        { id: 155, ar: "لون التسطير · أسود", en: "Underline color · Black" },
+        { id: 156, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
+        { id: 157, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
+        { id: 158, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
+        { id: 159, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
+        { id: 160, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
+        { id: 161, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
+        { id: 162, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
+        { id: 163, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
+        { id: 164, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
+        { id: 165, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
+        { id: 166, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
+        { id: 167, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
+        { id: 168, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
+        { id: 169, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
+        { id: 170, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
+        { id: 171, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
+        { id: 172, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
+        { id: 173, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
+        { id: 174, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
+        { id: 175, ar: "نص مخفي", en: "Hidden text" },
+        { id: 176, ar: "إظهار النص المخفي", en: "Show hidden text" },
+        { id: 177, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
+        { id: 178, ar: "العنصر: التفاف مربع", en: "Object: Square wrap" },
+        { id: 179, ar: "العنصر: التفاف محكم", en: "Object: Tight wrap" },
+        { id: 180, ar: "العنصر: التفاف عبر العنصر", en: "Object: Through wrap" },
+        { id: 181, ar: "العنصر: أعلى وأسفل", en: "Object: Top and bottom" },
+        { id: 182, ar: "العنصر: خلف النص", en: "Object: Behind text" },
+        { id: 183, ar: "العنصر: أمام النص", en: "Object: In front of text" },
+        { id: 184, ar: "العنصر: تحريك مع النص", en: "Object: Move with text" },
+        { id: 185, ar: "العنصر: تثبيت الموضع في الصفحة", en: "Object: Fix position on page" },
+        { id: 186, ar: "العنصر: إحضار إلى المقدمة", en: "Object: Bring to front" },
+        { id: 187, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
+        { id: 188, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
+        { id: 189, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
+        { id: 190, ar: "تحديد النص ذي التنسيق المماثل", en: "Select Similar Formatting" },
+        { id: 191, ar: "الجدول: صف العنوان", en: "Table: Header row" },
+        { id: 192, ar: "الجدول: صف المجموع", en: "Table: Total row" },
+        { id: 193, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
+        { id: 194, ar: "الجدول: العمود الأول", en: "Table: First column" },
+        { id: 195, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
+        { id: 196, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
+        { id: 197, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
+        { id: 198, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 199, ar: "أرقام الأسطر والوصل التلقائي…", en: "Line numbers and hyphenation…" },
+        { id: 200, ar: "إدراج واصلة اختيارية", en: "Insert optional hyphen", keys: "Ctrl+-" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1127,6 +1130,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-paint", value: "vertical-bands" },
         { id: "table-paint", value: "fixed" },
         { id: "table-paint", value: "autofit" },
+        { id: "line-settings", value: "" },
+        { id: "text", value: "\u{ad}" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1151,7 +1156,7 @@ export component DocumentEditor inherits Rectangle {
                 root.chrome(action);
             }
         }
-        command(i) => { root.dispatch(root.actions[i].id, root.actions[i].value); }
+        command(i) => { if i > 0 && i <= root.actions.length { root.dispatch(root.actions[i - 1].id, root.actions[i - 1].value); } }
         launch(index) => { if !root.update-installing { root.launch(index); } }
         filter(items, query) => { return root.filter-commands(items, query); }
         order(items, query) => { return root.order-commands(items, query); }
@@ -1431,6 +1436,14 @@ export component DocumentEditor inherits Rectangle {
                     text: root.ar ? ["الترويسة والتذييل","إدراج رقم الصفحة","إعداد الصفحة"][i] : ["Header and footer","Insert page number","Page setup"][i];
                     clicked => { root.dispatch(tool.id,""); }
                 }
+                if root.width >= 958px: IconButton {
+                    x: root.at(914px,self.width); y: 8px;
+                    enabled: !root.update-installing && !root.state.read-only;
+                    icon: NososIcons.line-numbers;
+                    text: root.ar ? "أرقام الأسطر والوصل التلقائي" : "Line numbers and hyphenation";
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("line-settings",""); }
+                }
                 if root.width >= 922px: IconButton {
                     x: root.at(878px,self.width); y: 8px;
                     enabled: !root.update-installing;
@@ -1655,6 +1668,7 @@ export component DocumentEditor inherits Rectangle {
                         else if ctrl && shift && !e.modifiers.alt && (e.text == "8" || e.text == "*" || e.text == "٨") {
                             if !e.repeat { root.dispatch("formatting-marks",""); }
                         }
+                        else if ctrl && !shift && !e.modifiers.alt && e.text == "-" { root.dispatch("text","\u{ad}"); }
                         else if root.table.shown && e.text == Key.F4 && !e.modifiers.alt { root.dispatch("table-format",""); }
                         else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
                         else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
@@ -2215,9 +2229,9 @@ export component DocumentEditor inherits Rectangle {
                             before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: 14px; y: 579px; width: 215px; height: 30px; rtl: root.ar;
                             hint: root.ar ? "العرض الأفقي" : "Horizontal scale";
-                            choices: root.ar ? ["50٪", "75٪", "90٪", "100٪", "110٪", "125٪", "150٪", "200٪"] : ["50%", "75%", "90%", "100%", "110%", "125%", "150%", "200%"];
+                            choices: root.ar ? ["50٪", "75٪", "90٪", "100٪", "110٪", "125٪", "150٪", "200٪", "300٪", "400٪", "500٪", "600٪"] : ["50%", "75%", "90%", "100%", "110%", "125%", "150%", "200%", "300%", "400%", "500%", "600%"];
                             value: root.state.text-scale + "%";
-                            picked(i,v) => { root.dispatch("text-scale",["50", "75", "90", "100", "110", "125", "150", "200"][i]); }
+                            picked(i,v) => { root.dispatch("text-scale",["50", "75", "90", "100", "110", "125", "150", "200", "300", "400", "500", "600"][i]); }
                         }
                         Caption { x: 14px; y: 614px; width: 215px; height: 17px; text: root.ar ? "تقنين الأحرف بدءًا من" : "Kerning from"; }
                         Pick {
@@ -2366,7 +2380,7 @@ export component DocumentEditor inherits Rectangle {
         }
         Rectangle { background: Tokens.scrim; TouchArea { clicked => { root.dispatch("cancel",""); } } }
         gallery := Rectangle {
-            width: 480px; height: 386px;
+            width: 480px; height: 456px;
             x: (parent.width - self.width) / 2; y: max(0px, (parent.height - self.height) / 2);
             background: Tokens.popover; border-radius: 10px;
             function apply(command: string, value: string) {
@@ -2428,8 +2442,24 @@ export component DocumentEditor inherits Rectangle {
                 color: root.p.primary; single-line: true; text: "◆"; horizontal-alignment: center;
                 accepted => { gallery.apply("list-bullet",self.text); }
             }
+            for caption[i] in (root.ar ? ["بداية العلامة","وسط العلامة","نهاية العلامة"] : ["Marker at start","Center marker","Marker at end"]): Action {
+                x: 12px + (root.ar ? 2 - i : i) * 153px; y: 338px; width: 150px; height: 30px; p: root.p;
+                label: caption;
+                clicked => { gallery.apply("list-align",["start","center","end"][i]); }
+            }
             Action {
-                x: 170px; y: 342px; width: 140px; height: 30px; p: root.p;
+                x: gallery.column(0); y: 372px; width: 226px; height: 30px; p: root.p;
+                label: root.ar ? "عرض العلامة بالنسبة المئوية" : "Set marker width (%)";
+                clicked => { gallery.apply("list-scale",marker-scale.text); }
+            }
+            marker-scale := Field {
+                x: gallery.column(1) + 56px; y: 372px; width: 114px; height: 30px;
+                accessible-role: text-input; accessible-label: root.ar ? "عرض العلامة بالنسبة المئوية" : "Marker width in percent";
+                color: root.p.primary; single-line: true; text: "100"; horizontal-alignment: center;
+                accepted => { gallery.apply("list-scale",self.text); }
+            }
+            Action {
+                x: 170px; y: 413px; width: 140px; height: 30px; p: root.p;
                 label: root.ar ? "إلغاء" : "Cancel";
                 clicked => { root.dispatch("cancel",""); }
             }
@@ -2514,7 +2544,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "line-settings" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2683,6 +2713,17 @@ export component DocumentEditor inherits Rectangle {
             manage(cmd) => { root.dispatch(cmd,""); }
             save => { root.dispatch(self.managing ? "bookmark-add" : "link-save",""); }
             remove => { root.dispatch(self.managing ? "bookmark-delete" : "link-remove",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    if root.dialog == "line-settings": Rectangle {
+        y: 40px; height: root.height - 40px; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        LineDialog {
+            x: (parent.width - self.width)/2; y: max(4px, (parent.height - self.height)/2);
+            form <=> root.line-form;
+            notice: root.notice;
+            save => { root.dispatch("line-settings-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

@@ -42,6 +42,10 @@ impl Formatting {
             && a.list == b.list
             && a.keep == b.keep
             && a.keep_lines == b.keep_lines
+            && a.suppress_line_numbers == b.suppress_line_numbers
+            && a.suppress_auto_hyphens == b.suppress_auto_hyphens
+            && a.auto_space_de == b.auto_space_de
+            && a.auto_space_dn == b.auto_space_dn
             && a.page_break == b.page_break
             && a.widow_control.unwrap_or(true) == b.widow_control.unwrap_or(true)
     }
@@ -84,6 +88,10 @@ fn paint_paragraph(p: &mut Paragraph, source: &Format) {
     f.line_rule_at_least = source.line_rule_at_least;
     f.keep = source.keep;
     f.keep_lines = source.keep_lines;
+    f.suppress_line_numbers = source.suppress_line_numbers;
+    f.suppress_auto_hyphens = source.suppress_auto_hyphens;
+    f.auto_space_de = source.auto_space_de;
+    f.auto_space_dn = source.auto_space_dn;
     f.page_break = source.page_break;
     f.widow_control = source.widow_control;
     f.frame.clone_from(&source.frame);

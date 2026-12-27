@@ -215,7 +215,7 @@ impl EditorController {
         Ok(found)
     }
 
-    fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
+    pub(super) fn apply_to_paragraphs(&mut self, patch: &ParaFormatPatch) -> Result<()> {
         if self.multiple() {
             return self.apply_pieces(|edit, range| {
                 edit.apply_paragraph_format(range.anchor.block, range.focus.block, patch)

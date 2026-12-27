@@ -171,12 +171,12 @@ impl Pager<'_> {
                 let (x, w) = match fl.horizontal {
                     AnchorRef::Page => (0., self.section.width),
                     AnchorRef::Margin => (l, self.section.width - l - r),
-                    AnchorRef::Paragraph => (self.left, self.width),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.left, self.width),
                 };
                 let (y, h) = match fl.vertical {
                     AnchorRef::Page => (0., self.section.height),
                     AnchorRef::Margin => (t, self.section.height - t - b),
-                    AnchorRef::Paragraph => (self.y, self.bottom - self.y),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.y, self.bottom - self.y),
                 };
                 let [dx, dy] = i.anchor.unwrap_or_default();
                 let dx = aligned(fl.align[0].as_deref(), dx, w - i.width);
@@ -216,6 +216,13 @@ impl Pager<'_> {
                 self.in_clean_block_start = false;
                 let top = rect.y - fl.distance[0];
                 let bottom = rect.y + rect.h + fl.distance[2];
+                if matches!(
+                    fl.wrap,
+                    WrapMode::TopAndBottom | WrapMode::Square | WrapMode::Tight
+                ) && self.legacy_wrap(p, fl.vertical, dy, bottom)
+                {
+                    continue;
+                }
                 match fl.wrap {
                     WrapMode::None => (),
                     WrapMode::TopAndBottom => self.exclusions.push((top, bottom)),

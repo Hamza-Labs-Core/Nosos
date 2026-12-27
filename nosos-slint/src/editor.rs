@@ -3495,6 +3495,12 @@ impl EditorController {
                 "list-headings" => ListEdit::Headings,
                 "list-bullet" => ListEdit::Bullet(arg),
                 "list-continue" => ListEdit::Continue,
+                "list-scale" => ListEdit::MarkerScale(arg.parse().map_err(|_| "invalid spacing")?),
+                "list-align" => ListEdit::MarkerAlignment(match arg {
+                    "center" => nosos_core::MarkerAlignment::Center,
+                    "end" => nosos_core::MarkerAlignment::End,
+                    _ => nosos_core::MarkerAlignment::Start,
+                }),
                 "list-restart" => {
                     let digits: String = arg
                         .trim()

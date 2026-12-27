@@ -502,6 +502,7 @@ pub(super) fn same(a: &Section, b: &Section) -> bool {
         && a.even == b.even
         && a.rtl == b.rtl
         && a.same_columns(b)
+        && a.line_numbers == b.line_numbers
         && a.continuous == b.continuous
         && refs(a) == refs(b)
         && same_size(a, b)
@@ -568,6 +569,9 @@ fn section_xml(
                 )),
             )
         }
+    }
+    if have.line_numbers != want.line_numbers || source.is_none() {
+        put("lnNumType", want.line_numbers.map(|n| n.xml(p)));
     }
     if !have.same_columns(want) || source.is_none() {
         put("cols", want.columns_xml(p));
@@ -670,6 +674,156 @@ fn slot_type(kind: &str) -> usize {
         "even" => 2,
         _ => 0,
     }
+}
+
+/// Change only the requested settings. Unknown compatibility switches and
+/// vendor settings with the same element name must survive an edit.
+fn line_settings(data: &[u8], read: &Document, doc: &Document) -> Result<String> {
+    use nosos_text::CharacterSpacing;
+    let raw = with_prefix(data)?;
+    let tree = xml(raw.as_bytes())?;
+    let root = tree.root_element();
+    let ns = root.tag_name().namespace().ok_or(UNSAFE)?;
+    let mut order = BEFORE_EVEN.to_vec();
+    order.extend([
+        "evenAndOddHeaders",
+        "bookFoldRevPrinting",
+        "bookFoldPrinting",
+        "bookFoldPrintingSheets",
+        "drawingGridHorizontalSpacing",
+        "drawingGridVerticalSpacing",
+        "displayHorizontalDrawingGridEvery",
+        "displayVerticalDrawingGridEvery",
+        "doNotUseMarginsForDrawingGridOrigin",
+        "drawingGridHorizontalOrigin",
+        "drawingGridVerticalOrigin",
+        "doNotShadeFormData",
+        "noPunctuationKerning",
+        "characterSpacingControl",
+        "printTwoOnOne",
+        "strictFirstAndLastChars",
+        "noLineBreaksAfter",
+        "noLineBreaksBefore",
+        "savePreviewPicture",
+        "doNotValidateAgainstSchema",
+        "saveInvalidXml",
+        "ignoreMixedContent",
+        "alwaysShowPlaceholderText",
+        "doNotDemarcateInvalidXml",
+        "saveXmlDataOnly",
+        "useXSLTWhenSaving",
+        "saveThroughXslt",
+        "showXMLTags",
+        "alwaysMergeEmptyNamespace",
+        "updateFields",
+        "hdrShapeDefaults",
+        "footnotePr",
+        "endnotePr",
+        "compat",
+    ]);
+    let (old, new) = (read.hyphenation, doc.hyphenation);
+    let mut ops = vec![];
+    if old.automatic != new.automatic {
+        ops.push(new.automatic.map_or(Op::Remove("autoHyphenation"), |v| {
+            Op::toggle("autoHyphenation", v)
+        }));
+    }
+    for (tag, from, to) in [
+        (
+            "consecutiveHyphenLimit",
+            old.limit.map(u32::from),
+            new.limit.map(u32::from),
+        ),
+        ("hyphenationZone", old.zone, new.zone),
+    ] {
+        if from != to {
+            ops.push(to.map_or(Op::Remove(tag), |v| Op::val(tag, &v.to_string())));
+        }
+    }
+    let (a, b) = (read.compat, doc.compat);
+    if a.character_spacing != b.character_spacing {
+        let tag = "characterSpacingControl";
+        ops.push(b.character_spacing.map_or(Op::Remove(tag), |v| {
+            Op::val(
+                tag,
+                match v {
+                    CharacterSpacing::Natural => "doNotCompress",
+                    CharacterSpacing::Punctuation => "compressPunctuation",
+                    CharacterSpacing::PunctuationAndKana => "compressPunctuationAndJapaneseKana",
+                },
+            )
+        }));
+    }
+    let compat = find(root, "compat");
+    let mut flags = vec![];
+    for (tag, from, to) in [
+        (
+            "ulTrailSpace",
+            a.underline_trailing_spaces,
+            b.underline_trailing_spaces,
+        ),
+        (
+            "doNotExpandShiftReturn",
+            a.do_not_expand_shift_return,
+            b.do_not_expand_shift_return,
+        ),
+        (
+            "balanceSingleByteDoubleByteWidth",
+            a.balance_widths,
+            b.balance_widths,
+        ),
+        (
+            "shapeLayoutLikeWW8",
+            a.shape_layout_like_ww8,
+            b.shape_layout_like_ww8,
+        ),
+    ] {
+        if from != to {
+            flags.push(Op::toggle(tag, to));
+        }
+    }
+    if !flags.is_empty() || a.mode != b.mode {
+        let mut fragment = property_list(
+            &raw,
+            ns,
+            compat,
+            "compat",
+            &[
+                "ulTrailSpace",
+                "doNotExpandShiftReturn",
+                "balanceSingleByteDoubleByteWidth",
+                "shapeLayoutLikeWW8",
+                "compatSetting",
+            ],
+            flags,
+        );
+        if a.mode != b.mode {
+            let mode=b.mode.map_or_else(String::new,|n| format!(r#"<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="{n}"/>"#));
+            let existing = compat.and_then(|c| {
+                c.children().find(|n| {
+                    name(*n) == "compatSetting" && attribute(*n, "name") == "compatibilityMode"
+                })
+            });
+            if let Some(n) = existing {
+                fragment = fragment.replacen(&raw[n.range()], &mode, 1);
+            } else if fragment.is_empty() {
+                fragment = format!("<w:compat>{mode}</w:compat>");
+            } else {
+                let end = end_tag(&fragment);
+                if let Some(pos) = fragment.rfind(&end) {
+                    fragment.insert_str(pos, &mode);
+                } else {
+                    fragment = start_tag(&fragment) + &mode + &end;
+                }
+            }
+        }
+        ops.push(Op::Put("compat", fragment));
+    }
+    let mut body = property_list(&raw, ns, Some(root), "settings", &order, ops);
+    if body.is_empty() {
+        body = format!(r#"<w:settings xmlns:w="{ns}"/>"#);
+    }
+    Ok(splice(&raw, vec![(root.range(), body)]))
 }
 
 /// The settings with the one for different even pages turned on or off.
@@ -1141,30 +1295,30 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         }
         changed.insert(path.clone(), main.into_bytes());
     }
-    if doc.section.even != read.section.even {
-        let part = "word/settings.xml";
-        match parts.get(part) {
-            Some(data) => {
-                changed.insert(
-                    part.into(),
-                    even_pages(data, doc.section.even)?.into_bytes(),
-                );
-            }
-            None => {
-                let text = format!(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
-                     <w:settings xmlns:w=\"{namespace}\"><w:evenAndOddHeaders/></w:settings>"
-                );
-                changed.insert(part.into(), text.into_bytes());
-                let _ = write!(
+    let lines = doc.hyphenation != read.hyphenation || doc.compat != read.compat;
+    if doc.section.even != read.section.even || lines {
+        let existing = settings_part(&parts);
+        let part = existing.map_or("word/settings.xml", |(path, _)| path.as_str());
+        let blank = format!(r#"<w:settings xmlns:w="{namespace}"/>"#);
+        let mut data = existing
+            .map_or(blank.as_bytes(), |(_, d)| d.as_ref())
+            .to_vec();
+        if doc.section.even != read.section.even {
+            data = even_pages(&data, doc.section.even)?.into_bytes();
+        }
+        if lines {
+            data = line_settings(&data, &read, doc)?.into_bytes();
+        }
+        changed.insert(part.into(), data);
+        if existing.is_none() {
+            let _ = write!(
                     new_rels,
                     "<{{}}Relationship Id=\"rIdNososSettings\" Type=\"{kinds}/settings\" Target=\"/{part}\"/>"
                 );
-                let _ = write!(
+            let _ = write!(
                     new_types,
                     "<{{}}Override PartName=\"/{part}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>"
                 );
-            }
         }
     }
     if !new_rels.is_empty() {
@@ -1201,6 +1355,8 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         .map(|(_, s)| s)
         .chain([&reopened.section]);
     if outline(&reopened, false, &known) != text
+        || reopened.hyphenation != doc.hyphenation
+        || reopened.compat != doc.compat
         || reopened.sections.len() != doc.sections.len()
         || sections_now.zip(sections()).any(|(a, b)| !same(a, b))
         || shown(&reopened) != shown(doc)

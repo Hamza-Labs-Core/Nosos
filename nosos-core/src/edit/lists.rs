@@ -59,6 +59,8 @@ pub enum ListEdit<'a> {
     Style(&'a str),
     Bullet(&'a str),
     Restart(usize),
+    MarkerScale(u16),
+    MarkerAlignment(crate::MarkerAlignment),
     Continue,
     Headings,
 }
@@ -123,11 +125,19 @@ impl EditSession {
 
     /// Format a range as one undo step. Restart and Continue operate on
     /// the contiguous sequence starting at the first selected item.
-    pub fn edit_list(&mut self, first: usize, mut last: usize, edit: ListEdit<'_>) -> Result<()> {
+    pub fn edit_list(
+        &mut self,
+        mut first: usize,
+        mut last: usize,
+        edit: ListEdit<'_>,
+    ) -> Result<()> {
         self.ensure_editable()?;
         if first > last || last >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
+        // Format the level throughout this numbering instance. Keep unrelated
+        // paragraphs and nested levels in the same counter sequence.
+        let mut marker_list = None;
         let range = &self.doc.blocks[first..=last];
         let list = match edit {
             ListEdit::Typed(prefix) => {
@@ -193,6 +203,30 @@ impl EditSession {
                     return Ok(());
                 }
                 Arc::default()
+            }
+            ListEdit::MarkerScale(_) | ListEdit::MarkerAlignment(_) => {
+                let Block::Paragraph(p) = &range[0] else {
+                    return Err("invalid selection");
+                };
+                let id = p.format.list.clone();
+                let mut definition = self
+                    .doc
+                    .lists
+                    .get(&id)
+                    .cloned()
+                    .ok_or("invalid selection")?;
+                let level = &mut definition.levels[p.format.level.min(8)];
+                match edit {
+                    ListEdit::MarkerScale(value) => level.text_scale = Some(value.clamp(1, 600)),
+                    ListEdit::MarkerAlignment(value) => level.alignment = value,
+                    _ => unreachable!(),
+                }
+                let owns = |b: &Block| matches!(b,Block::Paragraph(q) if q.format.list==id);
+                first = self.doc.blocks.iter().position(owns).unwrap_or(first);
+                last = self.doc.blocks.iter().rposition(owns).unwrap_or(last);
+                marker_list = Some(id);
+                definition.counter = Arc::default();
+                self.new_list(definition)
             }
             ListEdit::Restart(_) | ListEdit::Continue => {
                 let Block::Paragraph(p) = &range[0] else {
@@ -292,6 +326,12 @@ impl EditSession {
             let Block::Paragraph(para) = block else {
                 continue;
             };
+            if marker_list
+                .as_ref()
+                .is_some_and(|id| para.format.list != *id)
+            {
+                continue;
+            }
             if let ListEdit::Typed(prefix) = edit {
                 cut_graphics(para, 0..prefix.len(), 0, false);
                 delete_in_paragraph(para, 0, prefix.len(), Vec::new());
@@ -329,7 +369,9 @@ impl EditSession {
             let indent = styles
                 .get(&list)
                 .map(|s| s.levels[para.format.level.min(8)].indent);
-            if let Some([left, _, hanging]) = indent {
+            if marker_list.is_some() {
+                // Keep any direct paragraph indents when only the label changes.
+            } else if let Some([left, _, hanging]) = indent {
                 // A single-level imported definition can lack indents for
                 // its deeper levels. Write direct indents for those items.
                 let moved = matches!(edit, ListEdit::Indent | ListEdit::Outdent);
@@ -363,6 +405,9 @@ impl EditSession {
         let markers = relabel_list_markers(self.doc_mut(), &lists, first..last + 1);
         for block in &mut self.doc_mut().blocks[first..=last] {
             if let Block::Paragraph(para) = block {
+                if marker_list.is_some() && para.format.list != list {
+                    continue;
+                }
                 if matches!(edit, ListEdit::Headings) && para.format.heading == 0 {
                     continue;
                 }

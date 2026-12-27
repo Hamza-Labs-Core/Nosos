@@ -680,6 +680,7 @@ fn write_list_level(ilvl: usize, level: &crate::ListLevel, pictures: &[&str], ou
     let [style, suffix] =
         <[String; 2]>::try_from(rebuilt(&level.before_text, &BEFORE_TEXT)).unwrap_or_default();
     let mut after = rebuilt(&level.after_text, &AFTER_TEXT);
+    crate::numbering::marker_properties(level, &mut after);
     let picture = std::mem::take(&mut after[0]);
     out.push_str(&format!(
         "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{}\"/><w:numFmt w:val=\"",
@@ -781,6 +782,9 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
         "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
+    if let Some(numbers) = s.line_numbers {
+        out.push_str(&numbers.xml("w"));
+    }
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
@@ -828,6 +832,12 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
             f.level.min(8)
         ));
     }
+    if let Some(on) = f.suppress_line_numbers {
+        ppr.push_str(&format!(
+            r#"<w:suppressLineNumbers w:val="{}"/>"#,
+            u8::from(on)
+        ));
+    }
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
     }
@@ -854,8 +864,17 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         }
         ppr.push_str("</w:tabs>");
     }
-    if f.hyphenate {
-        ppr.push_str(r#"<w:suppressAutoHyphens w:val="0"/>"#)
+    for (tag, value) in [
+        (
+            "suppressAutoHyphens",
+            f.suppress_auto_hyphens.or(f.hyphenate.then_some(false)),
+        ),
+        ("autoSpaceDE", f.auto_space_de),
+        ("autoSpaceDN", f.auto_space_dn),
+    ] {
+        if let Some(on) = value {
+            ppr.push_str(&format!(r#"<w:{tag} w:val="{}"/>"#, u8::from(on)));
+        }
     }
     if let Some(bidi) = f.bidi {
         ppr.push_str(if bidi {
@@ -1561,14 +1580,18 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
         .running
         .keys()
         .all(|part| doc.stories.contains_key(part))
-        && doc
-            .sections
-            .iter()
-            .map(|(_, s)| s)
-            .chain([&doc.section])
-            .any(own)
+        && (doc.compat != Default::default()
+            || doc.hyphenation != Default::default()
+            || doc
+                .sections
+                .iter()
+                .map(|(_, s)| s)
+                .chain([&doc.section])
+                .any(own))
     {
         let mut text = doc.clone();
+        text.compat = Default::default();
+        text.hyphenation = Default::default();
         text.running.clear();
         text.stories.clear();
         for s in text

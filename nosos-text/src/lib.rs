@@ -49,7 +49,9 @@ pub enum Affinity {
 use hyphenation::{Hyphenator, Language, Load, Standard};
 pub use rustybuzz::ttf_parser;
 use rustybuzz::{Direction, Face, ShapePlan, UnicodeBuffer};
-use std::{collections::HashSet, ops::Range, sync::LazyLock};
+#[cfg(feature = "bundled-fonts")]
+use std::sync::LazyLock;
+use std::{collections::HashSet, ops::Range};
 use unicode_bidi::{BidiInfo, Level};
 
 /// Clamp `byte_offset` to the nearest valid extended Unicode grapheme cluster boundary at or
@@ -288,6 +290,15 @@ pub struct Span {
     pub range: Range<usize>,
     pub style: Style,
 }
+/// East Asian punctuation compression (Word's characterSpacingControl).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CharacterSpacing {
+    #[default]
+    Natural,
+    Punctuation,
+    PunctuationAndKana,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub kashida: bool,
@@ -304,6 +315,16 @@ pub struct Options {
     pub justify: bool,
     pub eastern_digits: bool,
     pub hyphenate: bool,
+    /// Maximum residual width to leave before moving a whole word, in points.
+    pub hyphenation_zone: f32,
+    /// Zero allows any number of successive automatic breaks.
+    pub consecutive_hyphen_limit: u16,
+    pub auto_space_de: bool,
+    pub auto_space_dn: bool,
+    pub character_spacing: CharacterSpacing,
+    pub balance_widths: bool,
+    pub expand_shift_return: bool,
+    pub retain_trailing_spaces: bool,
     /// The source records a direction for every run, as DOCX does with
     /// `w:rtl`. A run without it that holds no right-to-left letter is then
     /// a left-to-right unit inside a right-to-left paragraph. Leave it off
@@ -328,6 +349,14 @@ impl Default for Options {
             justify: false,
             eastern_digits: false,
             hyphenate: false,
+            hyphenation_zone: 0.,
+            consecutive_hyphen_limit: 0,
+            auto_space_de: false,
+            auto_space_dn: false,
+            character_spacing: CharacterSpacing::default(),
+            balance_widths: false,
+            expand_shift_return: false,
+            retain_trailing_spaces: false,
             directed_runs: false,
         }
     }
@@ -555,7 +584,68 @@ fn digit(c: char, base: u32) -> char {
         c
     }
 }
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30ff | 0x3100..=0x312f | 0x3400..=0x9fff |
+        0xac00..=0xd7af | 0xf900..=0xfaff | 0x20000..=0x323af)
+}
+
 impl Paragraph<'_> {
+    /// The gap belongs to the boundary, so it disappears at a line break.
+    fn boundary(&self, a: Unit, b: Unit) -> f32 {
+        let opts = self.options;
+        if !(opts.auto_space_de || opts.auto_space_dn)
+            || a.style.object_width != 0.
+            || b.style.object_width != 0.
+        {
+            return 0.;
+        }
+        let first = |v: Unit| self.text[v.start..v.end].chars().next().unwrap();
+        let (x, y) = (first(a), first(b));
+        let (east, other) = if is_cjk(x) {
+            (a, y)
+        } else if is_cjk(y) {
+            (b, x)
+        } else {
+            return 0.;
+        };
+        if (opts.auto_space_de
+            && other.is_alphabetic()
+            && (other as u32 <= 0x024f || matches!(other as u32, 0x1e00..=0x1eff)))
+            || (opts.auto_space_dn && other.is_ascii_digit())
+        {
+            east.style.size * 0.25
+        } else {
+            0.
+        }
+    }
+
+    fn adjusted_width(&self, unit: Unit, own: f32, em: f32) -> f32 {
+        let opts = self.options;
+        if own == 0.
+            || (!opts.balance_widths && opts.character_spacing == CharacterSpacing::Natural)
+        {
+            return own;
+        }
+        let ch = self.text[unit.start..unit.end].chars().next().unwrap();
+        if opts.balance_widths
+            && matches!(ch, ' ' | '\u{3000}')
+            && unit.font.try_face().is_some_and(|f| f.is_monospaced())
+        {
+            return if ch == ' ' { em / 2. } else { em };
+        }
+        if opts.character_spacing != CharacterSpacing::Natural
+            && "、。，．：；！？「」『』【】（）〈〉《》".contains(ch)
+        {
+            own.min(em / 2.)
+        } else if opts.character_spacing == CharacterSpacing::PunctuationAndKana
+            && matches!(ch,'ぁ'..='ゖ'|'ァ'..='ヺ')
+        {
+            own * 0.9
+        } else {
+            own
+        }
+    }
+
     /// The language of one unit: its own span's, else the paragraph's.
     fn language(&self, u: &Unit) -> Option<&'static str> {
         u.style.language.or(self.options.language)
@@ -610,7 +700,10 @@ impl Paragraph<'_> {
         line.range = first.start..last.end;
         let visible_end = first.start
             + self.text[line.range.clone()]
-                .trim_end_matches([' ', '\n', '\r', '\u{c}'])
+                .trim_end_matches(|c| {
+                    matches!(c, '\n' | '\r' | '\u{c}')
+                        || (c == ' ' && !self.options.retain_trailing_spaces)
+                })
                 .len();
         let mut runs: Vec<Range<usize>> = vec![];
         for (i, u) in units.iter().enumerate() {
@@ -739,6 +832,7 @@ impl Paragraph<'_> {
                     // The gap comes once, after the marks of the letter: they
                     // are placed from where it ends.
                     let own = (pos.x_advance as f32 * scale * width_factor).max(0.);
+                    let own = self.adjusted_width(part[i], own, u.style.size * fit * width_factor);
                     letter += own;
                     let hyphen = hyphen && byte == last.start;
                     let ends = infos.get(at + 1).is_none_or(|n| n.cluster != info.cluster);
@@ -748,7 +842,10 @@ impl Paragraph<'_> {
                         0.
                     };
                     if whole > 0. {
-                        own + self.gap(&part[i]).max(-whole)
+                        let space = units
+                            .get(runs[index].start + i + 1)
+                            .map_or(0., |next| self.boundary(part[i], *next));
+                        own + self.gap(&part[i]).max(-whole) + space
                     } else {
                         own
                     }
@@ -1100,9 +1197,77 @@ fn ltr_runs(text: &str, spans: &[Span]) -> Vec<Range<usize>> {
     }
     out
 }
-static ENGLISH: LazyLock<Option<Standard>> =
-    LazyLock::new(|| Standard::from_embedded(Language::EnglishUS).ok());
-/// Lay out one paragraph. Spans are sorted, non-overlapping and use source byte offsets.
+/// Normalize a proofing tag without keeping document strings in the registry.
+pub fn hyphen_language(tag: &str) -> &'static str {
+    let code = tag.to_ascii_lowercase().replace('_', "-");
+    let primary = code.split('-').next().unwrap_or_default();
+    match code.as_str() {
+        "en-gb" => "en-gb",
+        _ => match primary {
+            "en" => "en-us",
+            "de" => "de-1996",
+            "el" => "el-monoton",
+            _ => Language::try_from_code(primary).map_or("und", |lang| lang.code()),
+        },
+    }
+}
+
+fn arabic_letter(c: char) -> bool {
+    matches!(c as u32, 0x600..=0x6ff | 0x750..=0x77f | 0x870..=0x8ff | 0xfb50..=0xfdff |
+        0xfe70..=0xfeff | 0x10ec0..=0x10eff | 0x1ee00..=0x1eeff)
+}
+
+fn dictionary_breaks(p: &Paragraph<'_>, breaks: &mut [u8]) {
+    // The finite set of embedded dictionaries is loaded only as encountered.
+    thread_local! {
+        static DICTS: std::cell::RefCell<std::collections::HashMap<Language,Option<Standard>>> = Default::default();
+    }
+    DICTS.with_borrow_mut(|dicts| {
+        let mut at = 0;
+        for (i, w) in p.text.unicode_word_indices() {
+            if w.len() > 160 || w.contains('\u{ad}') || w.chars().any(arabic_letter) {
+                continue;
+            }
+            while at + 1 < p.units.len() && p.units[at].end <= i {
+                at += 1;
+            }
+            let code = p.language(&p.units[at]).unwrap_or("en-us");
+            let Some(lang) = Language::try_from_code(code)
+                .or_else(|| Language::try_from_code(hyphen_language(code)))
+            else {
+                continue;
+            };
+            let dict = dicts
+                .entry(lang)
+                .or_insert_with(|| Standard::from_embedded(lang).ok());
+            if let Some(dict) = dict {
+                for j in dict.hyphenate(w).breaks {
+                    if j > 0 && j < w.len() && w.is_char_boundary(j) {
+                        breaks[i + j] = 3;
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn dash_width(u: Unit) -> f32 {
+    let Some(face) = u.font.try_face() else {
+        return u.style.size;
+    };
+    let advance = face
+        .glyph_index('-')
+        .and_then(|id| face.glyph_hor_advance(id))
+        .unwrap_or_default();
+    f32::from(advance)
+        * u.style.size
+        * fitted(&u.style, u.font).0
+        * u.scale
+        * f32::from(u.style.text_scale.unwrap_or(100).clamp(1, 600))
+        / (100. * f32::from(face.units_per_em()))
+        + u.style.letter_spacing.max(0.)
+}
+
 pub fn layout(text: &str, spans: &[Span], options: Options) -> Result<Vec<Line>, Error> {
     layout_with_tabs(text, spans, options, &[])
 }
@@ -1354,16 +1519,30 @@ pub fn layout_beside(
         }
     }
     if options.hyphenate {
-        if let Some(dict) = ENGLISH.as_ref() {
-            for (i, w) in text.unicode_word_indices() {
-                if w.is_ascii() && w.len() <= 80 {
-                    for j in dict.hyphenate(w).breaks {
-                        breaks[i + j] = 3
-                    }
-                }
-            }
+        dictionary_breaks(&p, &mut breaks);
+    }
+    // Only a selected discretionary break draws a dash. Never select one
+    // adjacent to Arabic, even when the source contains a soft hyphen.
+    for (i, u) in units.iter().enumerate() {
+        if text[u.start..u.end].ends_with('\u{ad}') && i + 1 < units.len() {
+            let adjacent = &text[units[i.saturating_sub(1)].start..units[i + 1].end];
+            breaks[u.end] = if adjacent.chars().any(arabic_letter) {
+                0
+            } else {
+                4
+            };
         }
     }
+    let gaps: Vec<_> = units
+        .windows(2)
+        .map(|pair| p.boundary(pair[0], pair[1]))
+        .collect();
+    let mut consecutive = 0u16;
+    tracing::trace!(
+        units = units.len(),
+        automatic = options.hyphenate,
+        "breaking paragraph"
+    );
     let mut lines = vec![];
     let mut start = 0;
     while start < p.units.len() {
@@ -1376,6 +1555,8 @@ pub fn layout_beside(
         };
         let mut end = start;
         let mut best = start;
+        let mut last_word_end = None;
+        let mut chosen_dash = false;
         let mut width = 0.;
         while end < units.len() {
             let u = units[end];
@@ -1443,7 +1624,7 @@ pub fn layout_beside(
             let advance = units[end].tab_advance.unwrap_or(widths[u.start]);
             if end > start
                 && !text[u.start..u.end].starts_with([' ', '\n', '\r', '\u{c}'])
-                && width + advance > available + 0.001
+                && width + advance - gaps.get(end).copied().unwrap_or(0.) > available + 0.001
             {
                 if best > start {
                     end = best
@@ -1456,16 +1637,29 @@ pub fn layout_beside(
             if b == 2 {
                 break;
             }
-            // A break inside a word shows a hyphen, which needs its room.
-            let hyphen = b == 3 || text[u.start..u.end].ends_with('\u{ad}');
-            if b != 0 && (!hyphen || width + u.style.size * 0.4 <= available) {
-                best = end
+            if b == 1 {
+                last_word_end = Some(width);
+                best = end;
+                chosen_dash = false;
+            } else if b == 3 || b == 4 {
+                let allowed = b == 4
+                    || ((options.consecutive_hyphen_limit == 0
+                        || consecutive < options.consecutive_hyphen_limit)
+                        && last_word_end.is_none_or(|w| available - w > options.hyphenation_zone));
+                if allowed && width + dash_width(u) <= available {
+                    best = end;
+                    chosen_dash = true;
+                }
             }
         }
         let last = units[end - 1];
         let b = breaks[last.end];
-        let hyphen =
-            end < units.len() && (b == 3 || text[last.start..last.end].ends_with('\u{ad}'));
+        let hyphen = end < units.len() && end == best && chosen_dash;
+        consecutive = if hyphen {
+            consecutive.saturating_add(1)
+        } else {
+            0
+        };
         let mut line = p.shape(start..end, &empty, hyphen);
         let units = &p.units;
         if end < units.len() && lines.len() + 1 == options.max_lines {
@@ -1525,7 +1719,8 @@ pub fn layout_beside(
             lines.push(line);
             break;
         }
-        if options.justify && b != 2 && !text[line.range.clone()].contains('\t') {
+        let manual = options.expand_shift_return && text[last.start..last.end].ends_with('\n');
+        if options.justify && (b != 2 || manual) && !text[line.range.clone()].contains('\t') {
             p.justify(start..end, &mut line, hyphen, available)
         }
         lines.push(line);

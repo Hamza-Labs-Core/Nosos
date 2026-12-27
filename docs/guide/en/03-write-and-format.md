@@ -47,7 +47,7 @@ Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the comm
 
 - Choose **Underline** for a single, double, dotted, dashed, wavy or thick line. **Words only** skips spaces. **Underline color** sets the line separately. **Automatic** follows the text color.
 - **Letter spacing** uses points. Positive values expand text and negative values condense it. Arabic letters stay joined. Expansion uses kashida at suitable joins or adds room between words.
-- **Horizontal scale** changes the width of letters. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
+- **Horizontal scale** changes the width of letters from 50% to 600%. Arabic letters stay joined and the height of the letters stays the same. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
 - **Hidden text** hides the selection. **Show hidden text** reveals it on screen with a dotted line. It stays in the file and is omitted from print and PDF. Copy skips hidden text while it is concealed. To cut a selection that includes it, reveal the text first.
 
 ## Change case
@@ -99,6 +99,18 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 - For clauses like **1.** and **1.1.**, choose **Outline**, then indent the subclauses. To number existing headings by their level, select the section and choose **Number selected headings**. Body text stays unchanged.
 - In the first item of a new sequence, enter a number in **Restart at** and press <kbd>Enter</kbd>. **Continue previous list** resumes the previous numbered list. The change includes following items up to a break or a shallower level.
 - Use <kbd>Tab</kbd> to move between controls, <kbd>Enter</kbd> to choose and <kbd>Esc</kbd> to close. Undo reverses the whole change.
+
+- Use **Marker at start**, **Center marker** or **Marker at end** to place the number in the hanging indent. The start is on the right in a right-to-left paragraph. Enter a percentage in **Marker width in percent** to change the whole level without stretching the item text.
+
+## Number lines and hyphenate words
+
+Press <kbd>Alt+Q</kbd> and choose **Line numbers and hyphenation**. Move with <kbd>Tab</kbd>, choose with <kbd>Space</kbd> and press <kbd>Enter</kbd> in a number field to apply. Press <kbd>Esc</kbd> to cancel.
+
+- Choose **Continuous**, **Each page** or **Each section**. Set the first number and the interval. A count of 5 displays every fifth number. Leave **Distance from text** blank for automatic spacing.
+- Apply numbering to the document or this section. Numbers appear on the left in left-to-right sections and on the right in right-to-left sections, including in PDF. **Suppress line numbers** skips the selected paragraphs.
+- Turn on **Automatic hyphenation** to use the proofing language of each word. A larger **Hyphenation zone** leaves more room at the line end before splitting a word. Set a limit on consecutive hyphenated lines, or enter 0 for no limit.
+- You can skip a section or the selected paragraphs. Press <kbd>Ctrl+-</kbd> to insert an optional hyphen where a word can break. It appears only at a line break. Arabic words are never hyphenated.
+- Nosos follows Word settings for spacing between East Asian characters, Latin letters and digits, trailing underlines, and wrapping near floating objects. Saving a DOCX keeps these settings.
 
 ## Use the styles of the document
 

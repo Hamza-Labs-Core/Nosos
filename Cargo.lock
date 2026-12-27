@@ -3513,6 +3513,7 @@ dependencies = [
  "nosos-text",
  "quick-xml 0.41.0",
  "roxmltree",
+ "tracing",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -3576,6 +3577,7 @@ dependencies = [
  "fontdb",
  "hyphenation",
  "rustybuzz",
+ "tracing",
  "unicode-bidi",
  "unicode-joining-type",
  "unicode-linebreak",
