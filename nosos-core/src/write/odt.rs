@@ -118,7 +118,7 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
             f.cs_italic.unwrap_or(f.italic),
             "italic",
         ),
-        ("style:text-underline-style", f.underline, "solid"),
+        ("text:display", f.hidden, "none"),
         (
             "style:text-line-through-style",
             f.strike || f.double_strike,
@@ -137,6 +137,37 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
     ] {
         if on {
             write!(s, " {key}=\"{value}\"").unwrap()
+        }
+    }
+    if f.letter_spacing != 0. {
+        write!(s, r#" fo:letter-spacing="{}pt""#, f.letter_spacing).unwrap();
+    }
+    if let Some(n) = f.text_scale {
+        write!(s, r#" style:text-scale="{n}%""#).unwrap();
+    }
+    if let Some(k) = f.kern {
+        write!(s,r#" style:letter-kerning="{}" xmlns:nosos="urn:nosos:typography" nosos:kern-half-points="{k}""#,k!=0).unwrap();
+    }
+    if f.underline {
+        let kind = f.underline_kind.as_deref().unwrap_or("single");
+        let style = match kind {
+            "wave" | "wavyDouble" => "wave",
+            "dash" => "dash",
+            "dotted" => "dotted",
+            "dashLong" => "long-dash",
+            "dotDash" => "dot-dash",
+            "dotDotDash" => "dot-dot-dash",
+            _ => "solid",
+        };
+        write!(s, r#" style:text-underline-style="{style}""#).unwrap();
+        s.push_str(match kind {
+            "double" | "wavyDouble" => r#" style:text-underline-type="double""#,
+            "words" => r#" style:text-underline-mode="skip-white-space""#,
+            "thick" => r#" style:text-underline-width="bold""#,
+            _ => "",
+        });
+        if let Some(c) = f.underline_color {
+            write!(s, " style:text-underline-color=\"#{}\"", hex_color(c)).unwrap();
         }
     }
     for (key, color) in [
@@ -914,17 +945,6 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
         let after = normalized(b);
         if before.len() != after.len() {
             return None;
-        }
-        // A hidden span has no editable leaves. Keep the unchanged
-        // paragraph verbatim instead of pairing visible text with it.
-        if a.format.hidden_text.is_some() {
-            return (a.format.hidden_text == b.format.hidden_text
-                && before.iter().zip(&after).all(|(one, two)| {
-                    one.text == two.text
-                        && one.picture == two.picture
-                        && crate::edit::formats_match(&one.format, &two.format)
-                }))
-            .then_some(());
         }
         let mut leaves = node
             .descendants()
