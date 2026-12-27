@@ -253,7 +253,7 @@ export component TitleBar inherits Rectangle {
 
     /// A command as a row of the File menu.
     pure function entry(id: int) -> FileCommand {
-        return { id: root.commands[id].id, ar: root.commands[id].ar, en: root.commands[id].en, keys: root.commands[id].keys, enabled: true };
+        return { id: id, ar: root.commands[id].ar, en: root.commands[id].en, keys: root.commands[id].keys, enabled: true };
     }
 
     /// Open the command palette with an empty query (the field and Alt+Q).
@@ -345,7 +345,7 @@ export component TitleBar inherits Rectangle {
             enabled: root.commands.length > 64;
             icon: EditIcons.new;
             text: Tokens.rtl ? "مستند جديد" : "New document";
-            clicked => { root.command(root.commands[64].id); }
+            clicked => { root.command(64); }
         }
         if root.show-save: IconButton {
             bar-ink: under.bar-ink;
