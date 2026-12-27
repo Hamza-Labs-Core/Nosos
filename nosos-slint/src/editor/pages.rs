@@ -75,7 +75,8 @@ struct Open {
     /// The pages of the body, with the header as it is now.
     layout: DocumentLayout,
     cursor: Cursor,
-    history: HashMap<u64, Cursor>,
+    history: HashMap<u64, selection::Snapshot>,
+    pieces: selection::Pieces,
     page: usize,
     at: StoryAt,
     name: String,
@@ -344,6 +345,7 @@ impl EditorController {
             layout: std::mem::replace(&mut self.layout, layout),
             cursor: std::mem::take(&mut self.cursor),
             history: std::mem::take(&mut self.history),
+            pieces: std::mem::take(&mut self.pieces),
             page,
             at,
             name,
@@ -375,6 +377,7 @@ impl EditorController {
             layout,
             cursor,
             history,
+            pieces,
             page,
             at,
             name,
@@ -384,6 +387,7 @@ impl EditorController {
         let own = std::mem::replace(&mut self.edit, body);
         let own_layout = std::mem::replace(&mut self.layout, layout);
         let own_cursor = std::mem::replace(&mut self.cursor, cursor);
+        let own_pieces = std::mem::replace(&mut self.pieces, pieces);
         let own_history = std::mem::replace(&mut self.history, history);
         self.turned();
         if own.is_dirty() {
@@ -396,6 +400,7 @@ impl EditorController {
                     layout: std::mem::replace(&mut self.layout, own_layout),
                     cursor: std::mem::replace(&mut self.cursor, own_cursor),
                     history: std::mem::replace(&mut self.history, own_history),
+                    pieces: std::mem::replace(&mut self.pieces, own_pieces),
                     page,
                     at,
                     name,

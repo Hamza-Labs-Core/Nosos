@@ -586,6 +586,111 @@ pub(super) struct Last {
     blocks: Vec<Block>,
 }
 impl EditorController {
+    /// Build a fresh fragment. Never put the original package (which can
+    /// contain unselected text, headers and comments) on the clipboard.
+    pub(super) fn fragment(&self, cut: bool) -> Result<Document> {
+        let mut doc = Document::default();
+        let mut previous = None;
+        for piece in self.pieces().iter() {
+            let p = self.selected_paragraph(piece.at)?;
+            let (p, bytes) = selection(p, piece.bytes.clone(), self.show_hidden, cut)?;
+            if cut && (p.format.undrawn || p.format.graphics.is_some()) {
+                return Err(tables::NOT_CUT);
+            }
+            let mut selected = Paragraph {
+                format: p.format.clone(),
+                runs: Vec::new(),
+            };
+            let mut offset = 0;
+            for run in &p.runs {
+                let lo = bytes.start.saturating_sub(offset);
+                let hi = bytes.end.saturating_sub(offset).min(run.text.len());
+                offset += run.text.len();
+                if lo >= hi {
+                    continue;
+                }
+                if cut
+                    && (run.format.note.is_some()
+                        || run.picture.as_ref().is_some_and(|pic| pic.data.is_none())
+                        || run.picture.is_none()
+                            && (run.format.object != 0 && run.format.field.is_none()
+                                || run.text.contains('\u{fffc}')))
+                {
+                    return Err(tables::NOT_CUT);
+                }
+                let mut part = run.clone();
+                part.text = run.text.get(lo..hi).ok_or("invalid selection")?.into();
+                selected.runs.push(part);
+            }
+            let (b, cell) = piece.at;
+            if let Some((r, c, _)) = cell {
+                if previous.map(|(block, _, _)| block) != Some(b) {
+                    doc.blocks.push(Block::Table(Vec::new()));
+                }
+                let Some(Block::Table(rows)) = doc.blocks.last_mut() else {
+                    return Err("invalid selection");
+                };
+                if previous.map(|(block, row, _)| (block, row)) != Some((b, r)) {
+                    rows.push(vec![]);
+                }
+                let row = rows.last_mut().ok_or("invalid selection")?;
+                if previous != Some((b, r, c)) {
+                    let source = &self.edit.table(b).ok_or("invalid selection")?[r][c];
+                    row.push(Cell {
+                        column: row.len(),
+                        mirrored: source.mirrored,
+                        span: 1,
+                        ..Default::default()
+                    });
+                }
+                row.last_mut()
+                    .ok_or("invalid selection")?
+                    .paragraphs
+                    .push(selected);
+                previous = Some((b, r, c));
+            } else {
+                doc.blocks.push(Block::Paragraph(Box::new(selected)));
+                previous = None;
+            }
+        }
+        Ok(doc)
+    }
+
+    pub(super) fn copy_pieces(&mut self, cut: bool) -> Result<()> {
+        let doc = self.fragment(cut)?;
+        if doc.blocks.is_empty() {
+            return Ok(());
+        }
+        let mut html = String::new();
+        for block in &doc.blocks {
+            match block {
+                Block::Paragraph(p) => {
+                    paragraph_html(&mut html, self.edit.document(), p, 0..usize::MAX)
+                }
+                Block::Table(rows) => html.push_str(&table_html(self.edit.document(), rows)),
+                Block::Break => {}
+            }
+        }
+        let text = plain(&doc.blocks);
+        // Arboard exposes HTML and Unicode together. Keep a portable DOCX
+        // fragment inside the HTML for readers that support it.
+        if let Ok(bytes) = write_docx(&doc) {
+            if html.len() + bytes.len().saturating_mul(4) / 3 + 64 < LIMIT {
+                let _ = write!(html, "<!--nosos-docx:{}-->", STANDARD.encode(bytes));
+            }
+        }
+        if cut {
+            if html.len() > LIMIT {
+                return Err(tables::NOT_CUT);
+            }
+            return self
+                .clipboard()?
+                .set_html(html, Some(text))
+                .map_err(|_| "clipboard write failed");
+        }
+        self.write_clip(&html, &text)
+    }
+
     pub(super) fn write_clip(&mut self, html: &str, text: &str) -> Result<()> {
         let board = self.clipboard()?;
         if html.len() <= LIMIT && board.set_html(html, Some(text)).is_ok() {
