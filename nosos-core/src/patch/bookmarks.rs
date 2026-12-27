@@ -37,6 +37,22 @@ pub(crate) fn sync(
 ) -> Result<String> {
     let before = old.map(|(d, _)| index(d)).unwrap_or_default();
     let after = index(doc);
+    // The table patcher carries a boundary out of a deleted cell when
+    // its partner survives. The paragraph model then has just one end.
+    // Leave that pair in the patched XML. Explicit removal drops both
+    // ends, and replacing a range creates a point (start == None).
+    let changed = |key: &str| {
+        let was = before.get(key);
+        let now = after.get(key);
+        was != now
+            && !matches!(
+                (was.map(Vec::as_slice), now.map(Vec::as_slice)),
+                (
+                    Some([(_, _, Some(true)), (_, _, Some(false))]),
+                    Some([(_, _, Some(_))])
+                )
+            )
+    };
     if before == after {
         return Ok(raw);
     }
@@ -71,7 +87,7 @@ pub(crate) fn sync(
                 let id = attribute(n, "id");
                 highest = highest.max(id.parse::<u64>().unwrap_or_default());
                 let key = attribute(n, "name");
-                if before.contains_key(key) && before.get(key) != after.get(key) {
+                if before.contains_key(key) && changed(key) {
                     removed.insert(id);
                     edits.push((n.range(), String::new()));
                 }
@@ -88,7 +104,7 @@ pub(crate) fn sync(
     }
     let mut by_para: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
     for (key, points) in &after {
-        if before.get(key) == Some(points) {
+        if !changed(key) {
             continue;
         }
         let mut begin = String::new();

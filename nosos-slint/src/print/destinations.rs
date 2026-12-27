@@ -65,6 +65,22 @@ fn find(data: &[u8], key: &[u8]) -> Option<usize> {
     data.windows(key.len()).position(|s| s == key)
 }
 
+/// PDF delimiters separate tokens even when the writer omits whitespace.
+/// Return the byte range of the key and the following value prefix.
+fn pair(data: &[u8], key: &[u8], value: &[u8]) -> Option<std::ops::Range<usize>> {
+    // In particular, /Subtype precedes the /S action key.
+    data.windows(key.len())
+        .enumerate()
+        .find_map(|(start, bytes)| {
+            if bytes != key {
+                return None;
+            }
+            let rest = data[start + key.len()..].trim_ascii_start();
+            rest.starts_with(value)
+                .then_some(start..data.len() - rest.len() + value.len())
+        })
+}
+
 /// Krilla emits a classic cross-reference table, one flat page tree and
 /// indirect link annotations. Keep every object offset and length unchanged.
 pub(super) fn resolve(pdf: &mut [u8], targets: &Targets) -> bool {
@@ -113,8 +129,8 @@ fn actions(pdf: &[u8], targets: &Targets) -> Option<Changes> {
     for pair in objects.windows(2) {
         let obj = pdf.get(pair[0]..pair[1])?;
         let head = &obj[..obj.len().min(128)];
-        if find(head, b"/Type /Pages").is_some() {
-            let kids = &obj[find(obj, b"/Kids [")? + 7..];
+        if pair(head, b"/Type", b"/Pages").is_some() {
+            let kids = &obj[pair(obj, b"/Kids", b"[")?.end..];
             let kids = std::str::from_utf8(&kids[..find(kids, b"]")?]).ok()?;
             let mut words = kids.split_whitespace();
             while let Some(id) = words.next() {
@@ -123,19 +139,21 @@ fn actions(pdf: &[u8], targets: &Targets) -> Option<Changes> {
                     return None;
                 }
             }
-        } else if find(head, b"/Type /Annot").is_some() {
+        } else if pair(head, b"/Type", b"/Annot").is_some() {
             annotations.push((pair[0], obj));
         }
     }
     let lookup: HashMap<_, _> = targets.values().map(|t| (t.marker.as_str(), t)).collect();
     let mut changes = vec![];
     for (base, obj) in annotations {
-        let Some(start) = find(obj, b"/S /URI") else {
+        let Some(action_type) = pair(obj, b"/S", b"/URI") else {
             continue;
         };
-        let Some(uri) = find(&obj[start..], b"/URI (").map(|i| start + i + 6) else {
+        let Some(address) = pair(&obj[action_type.end..], b"/URI", b"(") else {
             continue;
         };
+        let start = action_type.start;
+        let uri = action_type.end + address.end;
         let end = uri + find(&obj[uri..], b")")?;
         let Some(target) = std::str::from_utf8(&obj[uri..end])
             .ok()
@@ -157,4 +175,42 @@ fn actions(pdf: &[u8], targets: &Targets) -> Option<Changes> {
         return None;
     }
     Some(changes)
+}
+
+#[test]
+fn compact_and_spaced_actions_keep_object_offsets() {
+    let marker = "https://NOSOS.INVALID/internal-destination/00000000000000000000";
+    let targets = Targets::from([(
+        "#Here".into(),
+        Target {
+            marker: marker.into(),
+            sheet: 0,
+            y: 123.,
+        },
+    )]);
+    for gap in ["", " "] {
+        let mut pdf = String::from("%PDF-1.7\n");
+        let mut entries = String::from("0000000000 65535 f\r\n");
+        for (i, body) in [
+            format!("/Type{gap}/Pages/Kids{gap}[2 0 R]"),
+            format!("/Type{gap}/Page"),
+            format!("/Type{gap}/Annot/Subtype{gap}/Link/A<</S{gap}/URI/URI{gap}({marker})>>"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            entries.push_str(&format!("{:010} 00000 n\r\n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj<<{body}>>endobj\n", i + 1));
+        }
+        let xref = pdf.len();
+        pdf.push_str(&format!(
+            "xref\n0 4\n{entries}trailer\n<<>>\nstartxref\n{xref}\n%%EOF"
+        ));
+        let mut bytes = pdf.into_bytes();
+        assert!(resolve(&mut bytes, &targets));
+        assert!(bytes[xref..].starts_with(b"xref"));
+        assert!(String::from_utf8(bytes)
+            .unwrap()
+            .contains("/S /GoTo /D [2 0 R /XYZ null 123.00 null]"));
+    }
 }
