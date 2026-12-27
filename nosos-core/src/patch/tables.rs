@@ -645,7 +645,8 @@ impl<'a> Saver<'a> {
             put("shd", new.origin.dress.fill.map(crate::write::cell_fill));
         }
         if new.origin.custom_margins
-            && (!old.origin.custom_margins || old.cell_margins != new.cell_margins)
+            && (!old.origin.custom_margins
+                || old.origin.direct_padding != new.origin.direct_padding)
         {
             put(
                 "tcMar",
@@ -777,13 +778,19 @@ impl<'a> Saver<'a> {
         let before = read.iter().flatten().next();
         let after = new.iter().flatten().next();
         let gallery = after.and_then(|c| c.origin.gallery);
-        let style_changed = gallery != before.and_then(|c| c.origin.gallery);
+        let style_changed =
+            gallery.map(|g| g.palette) != before.and_then(|c| c.origin.gallery).map(|g| g.palette);
+        let options = after.map(|c| c.origin.options());
+        let look_changed = options != before.map(|c| c.origin.options());
+        let layout = after.and_then(|c| c.origin.fixed_layout);
+        let layout_changed = layout != before.and_then(|c| c.origin.fixed_layout);
         let rtl = after.is_some_and(|c| c.mirrored);
         let direction_changed = rtl != before.is_some_and(|c| c.mirrored);
         let margins = after.and_then(|c| c.origin.table_margins);
         let changed = margins != before.and_then(|c| c.origin.table_margins);
         let resize = width(new) != width(read);
-        if style_changed || direction_changed || changed || resize {
+        if style_changed || look_changed || layout_changed || direction_changed || changed || resize
+        {
             let mut mar = margins
                 .filter(|_| changed)
                 .map(|m| crate::write::margin_xml("tblCellMar", m));
@@ -795,17 +802,24 @@ impl<'a> Saver<'a> {
                 .map(crate::write::gallery_tags);
             let mut kids = tags.as_ref().map_or_else(String::new, |t| t[0].clone());
             let mut bidi = direction_changed && rtl;
-            let mut look = tags.map(|[_, look]| look);
-            for n in head
-                .into_iter()
-                .flat_map(|h| h.children())
-                .filter(Node::is_element)
-            {
+            let mut look = options
+                .filter(|_| look_changed || style_changed)
+                .map(|g| crate::write::gallery_tags(g)[1].clone());
+            let mut mode = layout
+                .filter(|_| layout_changed)
+                .map(crate::write::layout_xml);
+            for n in head.into_iter().flat_map(|h| h.children()) {
+                if !n.is_element() {
+                    kids += self.slice(n);
+                    continue;
+                }
                 let tag = name(n);
                 if changed && tag == "tblCellMar" || resize && tag == "tblW" {
                     continue;
                 }
-                if style_changed && matches!(tag, "tblStyle" | "tblLook" | "shd")
+                if layout_changed && tag == "tblLayout"
+                    || look_changed && tag == "tblLook"
+                    || style_changed && matches!(tag, "tblStyle" | "tblLook" | "shd")
                     || direction_changed && tag == "bidiVisual"
                 {
                     continue;
@@ -827,6 +841,12 @@ impl<'a> Saver<'a> {
                 }
                 if matches!(
                     tag,
+                    "tblCellMar" | "tblLook" | "tblCaption" | "tblDescription" | "tblPrChange"
+                ) {
+                    kids += &mode.take().unwrap_or_default();
+                }
+                if matches!(
+                    tag,
                     "tblLook" | "tblCaption" | "tblDescription" | "tblPrChange"
                 ) {
                     kids += &mar.take().unwrap_or_default();
@@ -842,14 +862,20 @@ impl<'a> Saver<'a> {
                 kids += "<w:bidiVisual/>";
             }
             kids += &size.unwrap_or_default();
+            kids += &mode.unwrap_or_default();
             kids += &mar.unwrap_or_default();
             if let Some(text) = look {
                 kids += &text;
             }
             let at = table.range().start + element_head(self.slice(table));
             let range = head.map_or(at..at, |h| h.range());
-            self.edits
-                .push((range, format!("<w:tblPr>{kids}</w:tblPr>")));
+            let replacement = if let Some(h) = head {
+                let raw = self.slice(h);
+                format!("{}{kids}{}", start_tag(raw), end_tag(raw))
+            } else {
+                format!("<w:tblPr>{kids}</w:tblPr>")
+            };
+            self.edits.push((range, replacement));
         }
         let (was, now) = (widths(read, |c| c.width), widths(new, |c| c.width));
         if was == now {

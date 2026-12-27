@@ -222,7 +222,8 @@ Put the caret in a cell or select several cells. Press <kbd>F4</kbd> or choose *
 
 Place the caret in the last row you want to repeat, starting from the top of the table. Press <kbd>F4</kbd> and choose **Repeat header rows**. To stop repeating from a row onward, choose it again in that row. Merged rows stay together. Edit the original rows to update every copy on screen, in print and in PDF. If the header leaves no room for body text, it is skipped on that page.
 
-- Choose **Ocean**, **Sage** or **Sand** for the whole table. Reopen the panel to toggle the header, total, banded rows or first column. **Right to left** puts the first column on the right. DOCX keeps the Word table style. ODT saves the visible colours of the cells.
+- Choose **Ocean**, **Sage** or **Sand**, or keep the imported table style. Toggle **Header row**, **Total row**, **First column**, **Last column**, **Banded rows** and **Banded columns** in the panel or the command palette. The style determines which options have a visible effect. In a right-to-left table the first column is on the right.
+- Choose **Fixed layout** to keep column widths when text changes. Choose **AutoFit** to give long words more room within the table and page. Undo reverses one choice at a time. DOCX keeps the table style. ODT saves the visible cell colours.
 - Choose a fill, one of nine positions, or a text direction. **Horizontal** restores ordinary text.
 - Choose a line kind and ink, then an edge or **All edges**. To remove a single edge by keyboard, choose **Erase mode** and the edge. Choose a line kind to resume drawing.
 - **Pencil** and **Eraser** act on the edge nearest your next click inside a cell. Press <kbd>Esc</kbd> to cancel before clicking.

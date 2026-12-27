@@ -257,8 +257,93 @@ fn turn_line(
     }
 }
 
+/// Resolve one grid for all rows. Measure unbreakable spans with the page
+/// shaper, retaining nonbreaking spaces and formatting across run boundaries.
+fn table_tracks<'a>(
+    doc: &Document,
+    rows: &'a [Vec<Cell>],
+    width: f32,
+    mut text: &'a [Paragraph],
+) -> Vec<f32> {
+    let Some(first) = rows.iter().flatten().next() else {
+        return vec![];
+    };
+    let Some(fixed) = first.origin.fixed_layout else {
+        return vec![];
+    };
+    let avail = (width - first.table_indent.max(0.)).max(1.);
+    let widths = crate::table::widths(rows, |c| c.width);
+    let relative = crate::table::widths(rows, |c| c.relative_width);
+    let count = widths.len().max(1) as f32;
+    let preferred = first
+        .table_width
+        .or_else(|| first.table_fraction.map(|f| f * avail));
+    let grid = widths
+        .iter()
+        .copied()
+        .sum::<Option<f32>>()
+        .filter(|w| *w > 0.);
+    let mut total = preferred.or(grid).unwrap_or(avail).clamp(1., avail);
+    let mut tracks: Vec<_> = widths
+        .into_iter()
+        .zip(relative)
+        .map(|(w, r)| r.map(|v| v * total).or(w).unwrap_or(total / count).max(1.))
+        .collect();
+    let sum = tracks.iter().sum::<f32>().max(1.);
+    for w in &mut tracks {
+        *w *= total / sum;
+    }
+    if fixed {
+        return tracks;
+    }
+    let mut minimum = vec![1f32; tracks.len()];
+    for c in rows.iter().flatten() {
+        let paragraphs = c.take_text(&mut text);
+        if c.continuation {
+            continue;
+        }
+        let pad = c.cell_margins.unwrap_or([3., 5., 3., 5.]);
+        let mut need = 0f32;
+        for p in paragraphs {
+            let mut words = p.clone();
+            for r in &mut words.runs {
+                r.text = r.text.replace([' ', '\t', '\u{200b}'], "\n");
+            }
+            need = need.max(content_width(doc, &words).unwrap_or(0.));
+        }
+        let span = c.column..c.column + c.span.max(1);
+        let extra = (need + pad[1] + pad[3] - minimum[span.clone()].iter().sum::<f32>()).max(0.)
+            / span.len() as f32;
+        for m in &mut minimum[span] {
+            *m += extra;
+        }
+    }
+    let required = minimum.iter().sum::<f32>();
+    if preferred.is_none() {
+        total = total.max(required.min(avail));
+    }
+    let spare = tracks
+        .iter()
+        .zip(&minimum)
+        .map(|(w, m)| (w - m).max(0.))
+        .sum::<f32>();
+    for (w, m) in tracks.iter_mut().zip(minimum) {
+        *w = if required >= total {
+            m * total / required
+        } else {
+            m + (*w - m).max(0.) * (total - required) / spare.max(f32::EPSILON)
+        };
+    }
+    tracks
+}
+
 /// Both levels use the same width, indent and direction rules.
-fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Cell, f32, f32)> {
+fn row_boxes<'a, 'b>(
+    cells: &'a [Cell],
+    left: f32,
+    width: f32,
+    tracks: &'b [f32],
+) -> impl Iterator<Item = (&'a Cell, f32, f32)> + use<'a, 'b> {
     use crate::table::RowGap;
     let first = &cells[0];
     let [before, after] = first.origin.gaps.as_deref().copied().unwrap_or_default();
@@ -309,10 +394,18 @@ fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Ce
 
     let mut x = tbl_left;
     if before.span > 0 {
-        x += table * natural(before) / total;
+        x += tracks.get(..before.span).map_or_else(
+            || table * natural(before) / total,
+            |s| s.iter().sum::<f32>(),
+        );
     }
     cells.iter().map(move |cell| {
-        let w = table * natural(measure(cell)) / total;
+        let w = tracks
+            .get(cell.column..cell.column + cell.span.max(1))
+            .map_or_else(
+                || table * natural(measure(cell)) / total,
+                |s| s.iter().sum(),
+            );
         let start = if cell.mirrored {
             left + width - (x - left) - w
         } else {
@@ -3440,9 +3533,10 @@ impl<'a> Pager<'a> {
         };
         for (mut ps, grid) in cell.content(text) {
             if let Some(rows) = grid {
+                let tracks = table_tracks(self.doc, rows, width, ps);
                 for cells in rows.iter().filter(|r| !r.is_empty()) {
                     let mut columns = vec![];
-                    for (child, x, w) in row_boxes(cells, 0., width.max(1.)) {
+                    for (child, x, w) in row_boxes(cells, 0., width.max(1.), &tracks) {
                         let pad = child.cell_margins.unwrap_or([3., 5., 3., 5.]);
                         let here = child.take_text(&mut ps);
                         let lines =
@@ -3682,6 +3776,8 @@ impl<'a> Pager<'a> {
         self.before_applied = false;
         self.skip_next_before = false;
         self.below_bands();
+        let table_width = self.columns.iter().map(|v| v.1).fold(self.width, f32::min);
+        let tracks = table_tracks(self.doc, rows, table_width, &[]);
         let heads = crate::table::header_rows(rows);
         let mut header = Vec::<Item>::new();
         let mut header_top = None;
@@ -3706,11 +3802,12 @@ impl<'a> Pager<'a> {
                 });
             // Keep split rows and repeated headings within the narrowest
             // column they can occupy.
-            let table_width = self.columns.iter().map(|v| v.1).fold(self.width, f32::min);
             let mut whole = 0f32;
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
-            for (column, (cell, x, w)) in row_boxes(cells, self.left, table_width).enumerate() {
+            for (column, (cell, x, w)) in
+                row_boxes(cells, self.left, table_width, &tracks).enumerate()
+            {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
                 if first.origin.keep {
