@@ -6,6 +6,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 
 | Keys | Action |
 |---|---|
+| <kbd>Ctrl+Shift+R</kbd> | Show or hide both rulers |
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |

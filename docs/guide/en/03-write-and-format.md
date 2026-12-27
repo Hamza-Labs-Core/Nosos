@@ -348,6 +348,14 @@ Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Waterma
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
 
+## Section breaks and numbering
+
+Place the cursor in the first paragraph of the new section. Open **More**, choose **Page setup**, then **From here on**. Under **Section start**, choose **Next page**, **Continuous**, **Odd page** or **Even page**. A continuous section shares the page. Odd and even starts can leave a blank page for binding.
+
+To change a section, click inside it and choose **This section**. Change the paper, orientation, margins, columns or **Vertical alignment**. To join it to the preceding section, choose **Remove break**. Choose **Apply**. Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
+
+Choose a style under **Section numbering**. For example, use Roman numerals for the contents, then enter 1 in **Start at** in the next section. Leave the box empty to continue numbering.
+
 ## Columns
 
 Open **More** and choose **Page setup**. Under **Columns**, choose one, two or three equal columns. **Left** makes the left column narrower. **Right** makes the right column narrower. Select **Line between** to draw a vertical rule.
@@ -375,3 +383,13 @@ At the start of a paragraph, type a hyphen or an asterisk and a space for bullet
 Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.
 
 Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.
+
+## Rulers and tab stops
+
+Press <kbd>Ctrl+Shift+R</kbd> to show or hide the rulers. The numbers are points. Zero is at the right margin for right-to-left text. Start follows the text direction.
+
+Drag a margin at the edge of the white strip. The upper triangle sets the first line. The lower start triangle moves the other lines, and the small block below it moves them together. The opposite triangle sets the end indent. Follow the guide and release to apply. Press <kbd>Ctrl+Z</kbd> to undo one drag.
+
+Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
+
+Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
