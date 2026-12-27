@@ -34,6 +34,7 @@
 | --- | --- |
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
+| <kbd>Shift+F3</kbd> | تبديل حالة الأحرف عند إغلاق البحث |
 | <kbd>Ctrl+U</kbd> | تسطير |
 | <kbd>Ctrl+D</kbd>، <kbd>Ctrl+Shift+F</kbd> | اختيار الخط |
 | <kbd>Ctrl+Alt+Shift+S</kbd> | اختيار نمط |

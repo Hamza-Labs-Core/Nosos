@@ -225,6 +225,7 @@ impl Cursor {
 }
 
 pub struct EditorController {
+    show_hidden: bool,
     edit: EditSession,
     source: Option<PathBuf>,
     legacy_source: bool,
@@ -872,7 +873,10 @@ fn doc_exceeds_page_limit(doc: &Document) -> bool {
 }
 
 fn init_layout(doc: &Document) -> Result<DocumentLayout> {
-    let mut layout = DocumentLayout::new(doc, true)?;
+    init_visible(doc, false)
+}
+fn init_visible(doc: &Document, show_hidden: bool) -> Result<DocumentLayout> {
+    let mut layout = DocumentLayout::with_hidden(doc, true, show_hidden)?;
     // Publish an exact page count and look at the entire file before enabling
     // edits. One that is too long stops early, and is shown read-only.
     layout.ensure_all(doc)?;
@@ -897,6 +901,7 @@ impl EditorController {
         };
         let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
+            show_hidden: false,
             edit,
             source,
             legacy_source: false,
@@ -1436,6 +1441,7 @@ impl EditorController {
         self.security = security::Security::default();
         self.edit = edit;
         self.layout = layout;
+        self.show_hidden = false;
         self.found = None;
         self.outline_dirty = true;
         self.cursor = Cursor::default();
@@ -3072,6 +3078,11 @@ impl EditorController {
                     if prev.bold != run.format.bold
                         || prev.italic != run.format.italic
                         || prev.underline != run.format.underline
+                        || prev.underline_kind != run.format.underline_kind
+                        || prev.underline_color != run.format.underline_color
+                        || prev.text_scale != run.format.text_scale
+                        || prev.kern != run.format.kern
+                        || prev.letter_spacing != run.format.letter_spacing
                         || prev.strike != run.format.strike
                         || prev.double_strike != run.format.double_strike
                         || prev.script != run.format.script
@@ -3450,6 +3461,42 @@ impl EditorController {
         match cmd {
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
+            "underline-style" => {
+                run.underline = Some(arg != "none");
+                run.underline_kind = Some(match arg {
+                    "none" | "single" => None,
+                    "double" | "dotted" | "dash" | "wave" | "thick" | "words" => Some(arg.into()),
+                    _ => return Err("unknown command"),
+                });
+            }
+            "underline-color" => {
+                run.underline = Some(true);
+                run.underline_color = Some(if arg == "auto" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("unknown command")?)
+                });
+            }
+            "letter-spacing" => {
+                run.letter_spacing = Some(
+                    arg.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("invalid spacing")?,
+                )
+            }
+            "text-scale" => run.text_scale = Some(arg.parse().map_err(|_| "invalid spacing")?),
+            "kerning" => {
+                run.kern = Some(
+                    (arg.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                        .ok_or("invalid spacing")?
+                        * 2.)
+                        .round() as u16,
+                )
+            }
+            "hidden" => run.hidden = Some(!f.hidden),
             "underline" => run.underline = Some(!f.underline),
             "strike" => run.strike = Some(!(f.strike || f.double_strike)),
             "superscript" | "subscript" => {
@@ -4210,6 +4257,28 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "show-hidden" => self.toggle_hidden()?,
+            "change-case" => {
+                use nosos_core::edit::ChangeCase;
+                let mode = match arg {
+                    "cycle" | "" => ChangeCase::Cycle,
+                    "sentence" => ChangeCase::Sentence,
+                    "lower" => ChangeCase::Lower,
+                    "upper" => ChangeCase::Upper,
+                    "words" => ChangeCase::Words,
+                    "toggle" => ChangeCase::Toggle,
+                    _ => return Err("unknown command"),
+                };
+                if self.has_cells() {
+                    self.in_chosen_cells(|cell, all| {
+                        cell.change_case(all, None, mode).map(|_| ())
+                    })?;
+                } else {
+                    self.cursor.range = self.edit.change_case(range, self.cursor.cell, mode)?;
+                }
+                self.typing = None;
+            }
+
             "refresh" => {
                 if ui.get_dialog().is_empty() {
                     self.security.pending = None;
@@ -4879,6 +4948,22 @@ impl EditorController {
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
         state.raised = run.raised;
+        state.underline_kind = if run.underline {
+            run.underline_kind.as_deref().unwrap_or("single")
+        } else {
+            "none"
+        }
+        .into();
+        state.underline_ink = run
+            .underline_color
+            .map(inks::digits)
+            .unwrap_or_default()
+            .into();
+        state.letter_spacing = run.letter_spacing;
+        state.text_scale = i32::from(run.text_scale.unwrap_or(100));
+        state.kern = run.kern.map_or(-1., |k| f32::from(k) / 2.);
+        state.hidden_text = run.hidden;
+        state.show_hidden = self.show_hidden;
         [state.raised_mixed, state.font_mixed, state.size_mixed, _] = self.differences(0);
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;

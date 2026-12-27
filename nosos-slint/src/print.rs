@@ -241,8 +241,10 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                 } else {
                     letters.of(*origin, glyphs)
                 };
-                let pieces = glyphs.chunk_by(|a, b| a.slant == b.slant);
+                let pieces =
+                    glyphs.chunk_by(|a, b| a.slant == b.slant && a.width_factor == b.width_factor);
                 for piece in pieces {
+                    let factor = piece[0].width_factor;
                     let drawn: Vec<Glyph> = piece
                         .iter()
                         .filter_map(|g| {
@@ -251,9 +253,9 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                                 id: g.id,
                                 // Superscript, small capitals and the like.
                                 size: g.size * g.fit,
-                                x: origin[0] + g.x,
+                                x: origin[0] + g.x / factor,
                                 y: origin[1] + g.y,
-                                advance: g.advance,
+                                advance: g.advance / factor,
                                 start: row.map_or(usize::MAX, |row| place(row, g.byte)),
                             })
                         })
@@ -264,14 +266,22 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                         let lean = nosos_text::SLANT;
                         canvas.push_transform([1., 0., -lean, 1., lean * origin[1], 0.]);
                     }
+                    if factor != 1. {
+                        canvas.push_transform([factor, 0., 0., 1., origin[0] * (1. - factor), 0.]);
+                    }
                     canvas.text(&page.text, &drawn, &letters.clusters, &solid(*color));
                     for g in piece.iter().filter(|g| g.font.heavy()) {
                         let size = g.size * g.fit;
-                        if let Some(path) = letter(g, [origin[0] + g.x, origin[1] + g.y], size) {
+                        if let Some(path) =
+                            letter(g, [origin[0] + g.x / factor, origin[1] + g.y], size)
+                        {
                             // As on screen: a line along the edge, for bold
                             // letters of a font without them.
                             canvas.stroke(&path, &solid(*color), &Stroke::new(size / 28.))
                         }
+                    }
+                    if factor != 1. {
+                        canvas.pop();
                     }
                     if slant {
                         canvas.pop();

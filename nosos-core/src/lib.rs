@@ -124,6 +124,11 @@ pub struct Format {
     pub italic: bool,
     pub underline: bool,
     pub underline_kind: Option<Arc<str>>,
+    pub underline_color: Option<Color>,
+    /// Percentage of nominal width. None uses the font's natural width.
+    pub text_scale: Option<u16>,
+    /// Minimum font size in half points for pair kerning. Zero disables it.
+    pub kern: Option<u16>,
     pub strike: bool,
     /// Struck through with two lines (`w:dstrike`), in place of one.
     pub double_strike: bool,

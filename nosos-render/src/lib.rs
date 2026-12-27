@@ -447,9 +447,15 @@ pub fn render_display(
                         continue;
                     }
                     let transform = match turn {
-                        Turn::Horizontal => Transform::from_row(k, 0., k * lean, -k, x, y),
-                        Turn::Down => Transform::from_row(0., k, k, k * lean, x, y),
-                        Turn::Up => Transform::from_row(0., -k, -k, -k * lean, x, y),
+                        Turn::Horizontal => {
+                            Transform::from_row(k * g.width_factor, 0., k * lean, -k, x, y)
+                        }
+                        Turn::Down => {
+                            Transform::from_row(0., k * g.width_factor, k, k * lean, x, y)
+                        }
+                        Turn::Up => {
+                            Transform::from_row(0., -k * g.width_factor, -k, -k * lean, x, y)
+                        }
                     };
                     canvas
                         .map

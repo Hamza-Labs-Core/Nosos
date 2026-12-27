@@ -111,6 +111,22 @@ pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String, ends: &mut Str
     ends.push_str(&format!("<w:bookmarkEnd w:id=\"{id}\"/>"));
 }
 
+pub(crate) fn underline_xml(f: &Format) -> String {
+    let mut xml = String::from("<w:u w:val=\"");
+    escape_xml_attr(
+        if f.underline {
+            f.underline_kind.as_deref().unwrap_or("single")
+        } else {
+            "none"
+        },
+        &mut xml,
+    );
+    if let Some(c) = f.underline_color {
+        xml.push_str(&format!("\" w:color=\"{}", hex_color(c)));
+    }
+    xml.push_str("\"/>");
+    xml
+}
 fn hex_color(c: Color) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
@@ -269,6 +285,12 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
             (f.letter_spacing * 20.).round() as i64
         ));
     }
+    if let Some(width) = f.text_scale {
+        inner.push_str(&format!(r#"<w:w w:val="{width}"/>"#));
+    }
+    if let Some(kern) = f.kern {
+        inner.push_str(&format!(r#"<w:kern w:val="{kern}"/>"#));
+    }
     if f.raised != 0. {
         inner.push_str(&format!(
             "<w:position w:val=\"{}\"/>",
@@ -289,9 +311,7 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
         }
     }
     if f.underline {
-        inner.push_str("<w:u w:val=\"");
-        escape_xml_attr(f.underline_kind.as_deref().unwrap_or("single"), &mut inner);
-        inner.push_str("\"/>");
+        inner.push_str(&underline_xml(f));
     }
     if let Some(shade) = f
         .shade

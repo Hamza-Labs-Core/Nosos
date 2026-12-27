@@ -407,6 +407,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "u" => {
                 f.underline = on(v);
+                f.underline_color = color(attr(prop, "color"));
                 f.underline_kind = (f.underline && !matches!(v, "" | "single")).then(|| v.into());
             }
             "strike" => f.strike = on(v) && !toggle.is_some_and(|base| base.strike),
@@ -425,6 +426,14 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     f.raised = (x / 2.).clamp(-200., 200.)
                 }
             }
+            "w" => {
+                f.text_scale = v
+                    .trim_end_matches('%')
+                    .parse::<u16>()
+                    .ok()
+                    .map(|s| s.clamp(1, 600))
+            }
+            "kern" => f.kern = v.parse().ok(),
             "vanish" => f.hidden = on(v) && !toggle.is_some_and(|base| base.hidden),
             "sz" => f.size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
             "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
@@ -673,9 +682,29 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                                 .map(|x| -x / 100.)
                                 .or_else(|| length(v))
                         }
+                        "display" => f.hidden = v == "none",
+                        "text-scale" => {
+                            f.text_scale = v
+                                .trim_end_matches('%')
+                                .parse::<u16>()
+                                .ok()
+                                .map(|s| s.clamp(1, 600))
+                        }
+                        "letter-kerning" => {
+                            f.kern = Some(if on(v) {
+                                attr(prop, "kern-half-points").parse().unwrap_or(1)
+                            } else {
+                                0
+                            })
+                        }
+                        "text-underline-color" => f.underline_color = color(v),
                         "text-underline-style" => {
                             f.underline = on(v);
                             let kind = match (v, attr(prop, "text-underline-type")) {
+                                _ if attr(prop, "text-underline-mode") == "skip-white-space" => {
+                                    "words"
+                                }
+                                _ if attr(prop, "text-underline-width") == "bold" => "thick",
                                 ("wave", "double") => "wavyDouble",
                                 (_, "double") => "double",
                                 ("wave", _) => "wave",
@@ -1903,12 +1932,6 @@ impl<'a> Reader<'a> {
                 }
                 _ => (),
             }
-        }
-        if f.hidden {
-            let shown =
-                |x: Node<'_>| matches!(tag(x), "t" | "tab" | "sym" | "drawing" | "pict" | "object");
-            p.format.undrawn |= !text.is_empty() || n.descendants().any(shown);
-            return Ok(());
         }
         if !text.is_empty() {
             self.charge(text.len())?;

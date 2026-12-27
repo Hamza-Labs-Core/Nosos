@@ -351,3 +351,61 @@ fn exported_text_says_what_is_above_and_below() {
     let markdown = export_text(&doc, ExportFormat::Markdown).unwrap();
     assert!(markdown.contains("m<sup>2</sup>~~old~~"), "{markdown}");
 }
+
+#[test]
+fn underlines_hidden_runs_and_width_survive_both_formats() {
+    for kind in [
+        "single", "double", "dotted", "dash", "wave", "thick", "words",
+    ] {
+        let props = format!(
+            r#"<w:spacing w:val="25"/><w:w w:val="125"/><w:kern w:val="24"/><w:u w:val="{kind}" w:color="1257A3"/>"#
+        );
+        let body = format!(
+            "<w:p>{}{}</w:p>",
+            run(&props, "AV word"),
+            run("<w:vanish/>", "SECRET")
+        );
+        let doc = parse(&docx(&body)).unwrap();
+        for bytes in [
+            write_docx(&doc).unwrap(),
+            nosos_core::write::write_odt(&doc).unwrap(),
+        ] {
+            let saved = parse(&bytes).unwrap();
+            let Block::Paragraph(p) = &saved.blocks[0] else {
+                panic!()
+            };
+            let f = &p.runs[0].format;
+            assert_eq!(f.underline_kind.as_deref().unwrap_or("single"), kind);
+            assert_eq!(f.underline_color, Some([18, 87, 163]));
+            assert_eq!(
+                (f.letter_spacing, f.text_scale, f.kern),
+                (1.25, Some(125), Some(24))
+            );
+            assert!(p.runs.iter().any(|r| r.format.hidden && r.text == "SECRET"));
+            let page = layout(&saved).unwrap().remove(0);
+            assert!(!page.text.contains("SECRET"));
+            let strokes = page
+                .items
+                .iter()
+                .filter(|i| matches!(i, Item::TextLine(_, _, [18, 87, 163])))
+                .count();
+            assert!(
+                if kind == "single" {
+                    strokes == 1
+                } else {
+                    strokes > 1
+                },
+                "{kind}: {strokes}"
+            );
+            assert_eq!(pieces(&page)[0].1[0].width_factor, 1.25);
+            let mut reveal = nosos_core::DocumentLayout::with_hidden(&saved, true, true).unwrap();
+            reveal.ensure_all(&saved).unwrap();
+            let shown = &reveal.pages()[0];
+            assert!(shown.text.contains("SECRET"));
+            assert!(shown
+                .items
+                .iter()
+                .any(|i| matches!(i,Item::TextLine(_,_,ink) if *ink!=[18,87,163])));
+        }
+    }
+}

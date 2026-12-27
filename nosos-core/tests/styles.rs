@@ -623,7 +623,9 @@ fn clearing_takes_what_is_not_on_the_page_too() {
         assert!(!seen.contains(gone), "{gone} in {xml}");
     }
     let runs = &paragraphs(again.document())[0].runs;
-    assert!(runs.len() == 1 && !runs[0].format.bold, "{xml}");
+    assert_eq!(runs.len(), 2, "{xml}");
+    assert!(!runs[0].format.bold);
+    assert!(runs[1].format.hidden && runs[1].format.bold);
 }
 
 #[test]

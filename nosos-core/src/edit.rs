@@ -34,7 +34,7 @@ pub use paragraphs::{Indents, Pitch, LINES, MAX_INDENT, MAX_SPACE};
 pub use pictures::{
     MAX_ONE_PICTURE, MAX_PICTURE_BYTES, NOT_A_PICTURE, NO_PICTURE_HERE, PICTURE_LOCKED,
 };
-pub use replace::{ParagraphAt, TextMatch};
+pub use replace::{ChangeCase, ParagraphAt, TextMatch};
 pub use tables::UNEVEN;
 
 /// Floating pictures used to keep a document out of the editor. They no longer
@@ -118,6 +118,13 @@ pub struct RunFormatPatch {
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
+    pub underline_kind: Option<Option<Arc<str>>>,
+    pub underline_color: Option<Option<Color>>,
+    pub text_scale: Option<u16>,
+    pub kern: Option<u16>,
+    pub hidden: Option<bool>,
+    pub letter_spacing: Option<f32>,
+
     /// One line through the text. It takes the place of two.
     pub strike: Option<bool>,
     pub script: Option<Script>,
@@ -151,6 +158,12 @@ impl RunFormatPatch {
         self.bold.is_none()
             && self.italic.is_none()
             && self.underline.is_none()
+            && self.underline_kind.is_none()
+            && self.underline_color.is_none()
+            && self.text_scale.is_none()
+            && self.kern.is_none()
+            && self.hidden.is_none()
+            && self.letter_spacing.is_none()
             && self.strike.is_none()
             && self.script.is_none()
             && self.raised.is_none()
@@ -179,6 +192,24 @@ impl RunFormatPatch {
         if let Some(i) = self.italic {
             f.italic = i;
             f.cs_italic = Some(i);
+        }
+        if let Some(kind) = &self.underline_kind {
+            f.underline_kind.clone_from(kind);
+        }
+        if let Some(color) = self.underline_color {
+            f.underline_color = color;
+        }
+        if let Some(scale) = self.text_scale {
+            f.text_scale = Some(scale.clamp(1, 600));
+        }
+        if let Some(kern) = self.kern {
+            f.kern = Some(kern);
+        }
+        if let Some(hidden) = self.hidden {
+            f.hidden = hidden;
+        }
+        if let Some(gap) = self.letter_spacing.filter(|g| g.is_finite()) {
+            f.letter_spacing = (gap.clamp(-100., 100.) * 20.).round() / 20.;
         }
         if let Some(u) = self.underline {
             f.underline = u;
@@ -3470,6 +3501,11 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         italic: f.italic,
         underline: f.underline,
         underline_kind: f.underline_kind,
+        underline_color: f.underline_color,
+        text_scale: f.text_scale,
+        kern: f.kern,
+        hidden: f.hidden,
+
         strike: f.strike,
         double_strike: f.double_strike,
         script: f.script,
@@ -3601,6 +3637,9 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.cs_italic == b.cs_italic
         && a.underline == b.underline
         && a.underline_kind == b.underline_kind
+        && a.underline_color == b.underline_color
+        && a.text_scale == b.text_scale
+        && a.kern == b.kern
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script

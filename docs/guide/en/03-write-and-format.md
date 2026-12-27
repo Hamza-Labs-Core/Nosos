@@ -28,6 +28,19 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is.
 - For the font, the size and the color, see the next three sections.
 
+## Underlining and character spacing
+
+Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the commands.
+
+- Choose **Underline** for a single, double, dotted, dashed, wavy or thick line. **Words only** skips spaces. **Underline color** sets the line separately. **Automatic** follows the text color.
+- **Letter spacing** uses points. Positive values expand text and negative values condense it. Arabic letters stay joined. Expansion uses kashida at suitable joins or adds room between words.
+- **Horizontal scale** changes the width of letters. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
+- **Hidden text** hides the selection. **Show hidden text** reveals it on screen with a dotted line. It stays in the file and is omitted from print and PDF.
+
+## Change case
+
+Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle through word capitals, uppercase and lowercase when Find is closed. In **Change case**, choose **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** or **tOGGLE cASE**. Arabic stays unchanged. Press <kbd>Ctrl+Z</kbd> once to undo the change.
+
 ## Choose a font
 
 1. Click the font box, or press <kbd>Ctrl+D</kbd>. The list has every font of the computer, each name written in its own font. The ones you chose last are on top.

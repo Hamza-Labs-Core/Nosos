@@ -89,7 +89,11 @@ impl EditSession {
                 let len: usize = para.runs.iter().map(|r| r.text.len()).sum();
                 let part = selected(para, block, from, to);
                 if caret || part.start <= marker && part.end == len {
-                    for run in para.runs.iter_mut().filter(|r| takes_style(&r.format)) {
+                    for run in para
+                        .runs
+                        .iter_mut()
+                        .filter(|r| takes_style(&r.format) && !(caret && r.format.hidden))
+                    {
                         open.restyle_text(&para.format, "", &mut run.format)?
                     }
                     return open.clear_paragraph(para, lists);
