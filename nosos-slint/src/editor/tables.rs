@@ -486,7 +486,7 @@ impl EditorController {
                 return Err(NOT_CUT);
             }
         }
-        self.copy()?;
+        self.copy(true)?;
         self.erase_cells(true)
     }
 
@@ -509,9 +509,8 @@ impl EditorController {
         Ok(())
     }
 
-    /// The text of the selected cells, with a tab between two of them, as
-    /// spreadsheets take it.
-    pub(super) fn cells_html(&self) -> Option<String> {
+    /// Keep the same grid for both clipboard formats.
+    pub(super) fn selected_rows(&self) -> Option<Vec<Vec<Cell>>> {
         let area = self.chosen_area()?;
         let rows = self.edit.table(area.block)?;
         let selected: Vec<Vec<Cell>> = rows[area.down.clone()]
@@ -523,16 +522,14 @@ impl EditorController {
                     .collect()
             })
             .collect();
-        Some(clipboard::table_html(self.edit.document(), &selected))
+        Some(selected)
     }
     pub(super) fn paste_origin(&self) -> Option<(usize, usize)> {
         self.chosen_cells()
             .and_then(|(_, cells)| cells.first().copied())
             .or_else(|| self.cursor.cell.map(|(r, c, _)| (r, c)))
     }
-    pub(super) fn cells_text(&self) -> Option<String> {
-        let area = self.chosen_area()?;
-        let rows = self.edit.table(area.block)?;
+    pub(super) fn cells_text(rows: &[Vec<Cell>]) -> String {
         let text = |cell: &Cell| {
             let paragraphs = cell.paragraphs.iter().map(|p| {
                 let runs = p.runs.iter().filter(|r| !r.format.generated_marker);
@@ -541,16 +538,19 @@ impl EditorController {
             });
             paragraphs.collect::<Vec<_>>()
         };
-        if let Some((_, one)) = self.chosen_cells().filter(|(_, cells)| cells.len() == 1) {
-            return Some(text(&rows[one[0].0][one[0].1]).join("\n"));
+        let mut cells = rows.iter().flatten().filter(|c| !c.continuation);
+        if let (Some(one), None) = (cells.next(), cells.next()) {
+            return text(one).join("\n");
         }
-        let line = |row: &Vec<Cell>| {
-            let cells = row.iter().filter(|c| meets(c, &area.wide));
-            let cells = cells.map(|c| text(c).join(" ").replace(['\t', '\n'], " "));
-            cells.collect::<Vec<_>>().join("\t")
-        };
-        let lines: Vec<_> = rows[area.down.clone()].iter().map(line).collect();
-        Some(lines.join("\n"))
+        rows.iter()
+            .map(|row| {
+                row.iter()
+                    .map(|c| text(c).join(" ").replace(['\t', '\n'], " "))
+                    .collect::<Vec<_>>()
+                    .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     pub(super) fn table_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {

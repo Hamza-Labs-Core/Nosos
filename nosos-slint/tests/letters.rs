@@ -248,3 +248,58 @@ fn text_goes_above_and_below_the_line_and_into_capitals() {
     assert!(of("ok").small_caps);
     ui.hide().unwrap();
 }
+
+#[test]
+fn typography_and_case_work_from_the_keyboard_and_palette() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    ui.invoke_focus_editor();
+    let send = |cmd: &str, arg: &str| ui.invoke_dispatch(cmd.into(), arg.into());
+    send("text", "hello سلام");
+    ui.invoke_select_offsets(2, 2);
+    press(&ui, &[Key::Shift], &SharedString::from(Key::F3));
+    assert_eq!(
+        editor.borrow().session().paragraph_text(0).unwrap(),
+        "Hello سلام"
+    );
+    send("undo", "");
+    assert_eq!(
+        editor.borrow().session().paragraph_text(0).unwrap(),
+        "hello سلام"
+    );
+    send("all", "");
+    send("change-case", "upper");
+    assert_eq!(
+        editor.borrow().session().paragraph_text(0).unwrap(),
+        "HELLO سلام"
+    );
+    for (cmd, arg) in [
+        ("underline-style", "wave"),
+        ("underline-color", "2686eb"),
+        ("letter-spacing", "1.5"),
+        ("text-scale", "125"),
+        ("kerning", "12"),
+        ("hidden", ""),
+    ] {
+        send(cmd, arg);
+    }
+    let written = runs(&editor);
+    let f = &written[0].1;
+    assert_eq!(f.underline_kind.as_deref(), Some("wave"));
+    assert_eq!(f.underline_color, Some([38, 134, 235]));
+    assert_eq!(
+        (f.letter_spacing, f.text_scale, f.kern),
+        (1.5, Some(125), Some(24))
+    );
+    assert!(f.hidden);
+    send("show-hidden", "");
+    assert!(ui.get_state().show_hidden);
+    send("undo", "");
+    assert!(!runs(&editor)[0].1.hidden);
+    send("redo", "");
+    assert!(runs(&editor)[0].1.hidden);
+}
