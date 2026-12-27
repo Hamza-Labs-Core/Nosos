@@ -84,24 +84,32 @@ impl EditSession {
         let width = (crate::layout::validate_section(section)?
             - (columns - 1.) * section.column_gap.unwrap_or(36.))
             / columns;
-        let mut used: HashSet<_> = doc
-            .bookmarks
-            .iter()
-            .map(|(n, _)| n.to_lowercase())
-            .chain(links::paragraphs(&doc).flat_map(|(_, p)| {
-                p.format
-                    .bookmarks
-                    .iter()
-                    .flat_map(|v| v.iter().map(|n| n.to_lowercase()))
-            }))
+        // Resolve live boundaries first. A paragraph can move or split after import,
+        // and its original source ID no longer identifies the destination.
+        let positions = doc.bookmark_positions();
+        let mut used: HashSet<_> = positions
+            .keys()
+            .cloned()
+            .chain(doc.bookmarks.iter().map(|(name, _)| name.to_lowercase()))
             .collect();
         let mut headings = vec![];
-        let existing: HashMap<_, _> = doc
-            .bookmarks
-            .iter()
-            .filter(|(n, _)| n.starts_with("_NososToc"))
-            .map(|(name, source)| (*source, name.clone()))
-            .collect();
+        let mut existing = HashMap::new();
+        for (at, p) in links::paragraphs(&doc) {
+            for name in p.format.bookmarks.iter().flat_map(|v| v.iter()).chain(
+                p.format
+                    .anchors
+                    .iter()
+                    .flat_map(|v| v.iter().map(|m| &m.name)),
+            ) {
+                if name.starts_with("_NososToc")
+                    && positions
+                        .get(&name.to_lowercase())
+                        .is_some_and(|(place, _)| *place == at)
+                {
+                    existing.entry(at).or_insert_with(|| name.clone());
+                }
+            }
+        }
         let mut serial = 0;
         let mut size = 0;
         for (i, b) in doc.blocks.iter_mut().enumerate() {
@@ -124,21 +132,16 @@ impl EditSession {
                 return Err("paragraph text exceeds 128 KiB layout limit");
             }
             let mut marks = p.format.bookmarks.as_deref().unwrap_or_default().to_vec();
-            let target = marks
-                .iter()
-                .find(|n| n.starts_with("_NososToc"))
-                .cloned()
-                .or_else(|| existing.get(&p.format.source).cloned())
-                .unwrap_or_else(|| loop {
-                    serial += 1;
-                    let name = format!("_NososToc{serial}");
-                    if used.insert(name.to_lowercase()) {
-                        let name: Arc<str> = name.into();
-                        marks.push(name.clone());
-                        p.format.bookmarks = Some(marks.into());
-                        break name;
-                    }
-                });
+            let target = existing.remove(&(i, None)).unwrap_or_else(|| loop {
+                serial += 1;
+                let name = format!("_NososToc{serial}");
+                if used.insert(name.to_lowercase()) {
+                    let name: Arc<str> = name.into();
+                    marks.push(name.clone());
+                    p.format.bookmarks = Some(marks.into());
+                    break name;
+                }
+            });
             headings.push((i, target, text, p.format.heading));
         }
         // Include the index itself in pagination. Reflow when a changed page number
@@ -350,7 +353,11 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
     let mut number = 0;
     let mut changed = false;
     let mut visit = |p: &mut Paragraph| {
+        let mut old_end = 0;
+        let mut shift = 0isize;
+        let mut changes = Vec::new();
         for r in &mut p.runs {
+            old_end += r.text.len();
             let Some(id) = &r.format.note else { continue };
             if id.starts_with("end:") || r.format.change == Some(crate::Change::Deletion) {
                 continue;
@@ -359,9 +366,23 @@ pub(crate) fn renumber(doc: &mut Document) -> bool {
             if let Some((rtl, label)) = labels.get_mut(id) {
                 *label = digits(&number.to_string(), *rtl);
                 changed |= r.text != *label;
+                if label.len() != r.text.len() && p.format.anchors.is_some() {
+                    shift += label.len() as isize - r.text.len() as isize;
+                    changes.push((old_end, shift));
+                }
                 r.text.clone_from(label);
                 r.format.numbered_note = true;
                 r.format.script = Script::Above;
+            }
+        }
+        if !changes.is_empty() {
+            if let Some(marks) = &mut p.format.anchors {
+                for m in Arc::make_mut(marks) {
+                    let n = changes.partition_point(|(end, _)| *end <= m.offset);
+                    if n > 0 {
+                        m.offset = m.offset.saturating_add_signed(changes[n - 1].1);
+                    }
+                }
             }
         }
     };

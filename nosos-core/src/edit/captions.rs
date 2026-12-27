@@ -160,6 +160,9 @@ impl EditSession {
         let mut notes = HashMap::new();
         let mut marks = HashMap::new();
         for (name, source) in &self.doc.bookmarks {
+            if self.doc.inline_names.contains(&name.to_lowercase()) {
+                continue;
+            }
             marks.entry(*source).or_insert_with(Vec::new).push(name);
         }
         let mut numbered = HashMap::new();
@@ -196,6 +199,14 @@ impl EditSession {
                 .bookmarks
                 .iter()
                 .flat_map(|v| v.iter())
+                .chain(
+                    p.format
+                        .anchors
+                        .iter()
+                        .flat_map(|v| v.iter())
+                        .filter(|m| m.start != Some(false))
+                        .map(|m| &m.name),
+                )
                 .chain(marks.get(&p.format.source).into_iter().flatten().copied());
             let mut value = None;
             let markers: Vec<_> = current

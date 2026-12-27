@@ -533,7 +533,7 @@ fn ribbon_preserves_quick_commands() {
         let model = ui.get_commands();
         let arabic: Vec<_> = model
             .iter()
-            .skip(176)
+            .skip(177)
             .map(|item| item.ar.to_string())
             .collect();
         assert_eq!(
@@ -695,6 +695,7 @@ fn ribbon_preserves_quick_commands() {
                 "Cycle case",
                 "Hidden text",
                 "Show hidden text",
+                "Bookmarks…",
                 "Insert Table of Contents",
                 "Update Table of Contents",
                 "Insert Footnote",

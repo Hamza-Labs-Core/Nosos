@@ -105,13 +105,16 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
             write!(s, " {key}=\"{size}pt\"").unwrap()
         }
     }
+    // Keep an explicit normal weight. Without it a Latin-only bold span
+    // inherits bold for Arabic too when the file is reopened.
+    for (key, bold) in [
+        ("fo:font-weight", f.bold),
+        ("style:font-weight-complex", f.cs_bold.unwrap_or(f.bold)),
+    ] {
+        let weight = if bold { "bold" } else { "normal" };
+        write!(s, r#" {key}="{weight}""#).unwrap();
+    }
     for (key, on, value) in [
-        ("fo:font-weight", f.bold, "bold"),
-        (
-            "style:font-weight-complex",
-            f.cs_bold.unwrap_or(f.bold),
-            "bold",
-        ),
         ("fo:font-style", f.italic, "italic"),
         (
             "style:font-style-complex",
@@ -352,6 +355,12 @@ impl Writer {
             .iter()
             .flat_map(|b| b.iter())
             .chain(&source_marks)
+            .filter(|name| {
+                !f.anchors
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .any(|m| m.name == **name)
+            })
         {
             write!(
                 out,
@@ -361,7 +370,51 @@ impl Writer {
             .unwrap();
         }
         let mut marker = 0;
-        for (i, r) in p.runs.iter().enumerate() {
+        let mut marks = f.anchors.iter().flat_map(|v| v.iter()).peekable();
+        let mut emit = |out: &mut String, offset: usize| {
+            while let Some(m) = marks.next_if(|m| m.offset <= offset) {
+                let suffix = match m.start {
+                    None => "",
+                    Some(true) => "-start",
+                    Some(false) => "-end",
+                };
+                write!(
+                    out,
+                    r#"<text:bookmark{suffix} text:name="{}"/>"#,
+                    attr(&m.name)
+                )
+                .unwrap();
+            }
+        };
+        let mut offset = 0;
+        let mut split = Vec::new();
+        if let Some(marks) = &f.anchors {
+            let mut cuts = marks.iter().peekable();
+            for r in &p.runs {
+                let end = offset + r.text.len();
+                let mut from = 0;
+                while let Some(m) = cuts.next_if(|m| m.offset < end) {
+                    let cut = m.offset.saturating_sub(offset);
+                    if cut > from && r.text.is_char_boundary(cut) {
+                        split.push(Run {
+                            text: r.text[from..cut].into(),
+                            ..r.clone()
+                        });
+                        from = cut
+                    }
+                }
+                split.push(Run {
+                    text: r.text[from..].into(),
+                    ..r.clone()
+                });
+                offset = end;
+            }
+        }
+        offset = 0;
+        let runs = if split.is_empty() { &p.runs } else { &split };
+        for (i, r) in runs.iter().enumerate() {
+            emit(out, offset);
+            offset += r.text.len();
             let rf = &r.format;
             if rf.generated_marker || rf.field_continuation {
                 continue;
@@ -426,7 +479,7 @@ impl Writer {
                 if let Some(comment) = doc
                     .comments
                     .get(self.comments)
-                    .filter(|_| rf.object != 0 && r.text.starts_with('['))
+                    .filter(|_| rf.comment_reference)
                 {
                     self.comments += 1;
                     out.push_str("<office:annotation>");
@@ -449,7 +502,7 @@ impl Writer {
             write!(out, "<text:span text:style-name=\"{name}\">").unwrap();
             let field = rf.field.map(|k| match k {
                 crate::PageField::Page => "page-number",
-                crate::PageField::NumPages => "page-count",
+                crate::PageField::NumPages | crate::PageField::SectionPages => "page-count",
             });
             let code = rf
                 .field_code
@@ -534,11 +587,18 @@ impl Writer {
                 return Err(LIMIT);
             }
         }
+        emit(out, usize::MAX);
         for bookmark in f
             .bookmarks
             .iter()
             .flat_map(|b| b.iter())
             .chain(&source_marks)
+            .filter(|name| {
+                !f.anchors
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .any(|m| m.name == **name)
+            })
         {
             write!(
                 out,
@@ -861,19 +921,37 @@ impl Writer {
             ("header", &s.headers, &doc.header),
             ("footer", &s.footers, &doc.footer),
         ] {
-            let ps = refs[0]
-                .as_ref()
-                .and_then(|k| doc.running.get(k))
-                .unwrap_or(fallback);
-            if !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
-                write!(master, "<style:{tag}>").unwrap();
-                if tag == "header" {
-                    master.push_str(&mark)
+            for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                if i != 0 && refs[i].is_none() {
+                    continue;
                 }
-                for p in ps {
-                    self.paragraph(doc, p, &mut master, false)?
+                let name = format!("{tag}{suffix}");
+                let default = format!("odt:{name}");
+                let key = refs[i].as_deref().unwrap_or(&default);
+                let ps = doc.running.get(key).unwrap_or(fallback);
+                let blocks = doc.story_blocks(key);
+                if blocks.is_some() || !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
+                    write!(master, "<style:{name}>").unwrap();
+                    if tag == "header" {
+                        master.push_str(&mark)
+                    }
+                    if let Some(blocks) = blocks {
+                        for block in blocks {
+                            match block {
+                                Block::Table(rows) => self.table(doc, rows, &[], &mut master)?,
+                                Block::Paragraph(p) => {
+                                    self.paragraph(doc, p, &mut master, false)?
+                                }
+                                Block::Break => {}
+                            }
+                        }
+                    } else {
+                        for p in ps {
+                            self.paragraph(doc, p, &mut master, false)?
+                        }
+                    }
+                    write!(master, "</style:{name}>").unwrap();
                 }
-                write!(master, "</style:{tag}>").unwrap();
             }
         }
         let [top, right, bottom, left] = s.margins;
@@ -950,6 +1028,7 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
             || a.format.heading != b.format.heading
             || a.format.bidi != b.format.bidi
             || paragraph_properties(&a.format, false) != paragraph_properties(&b.format, false)
+            || a.format.anchors != b.format.anchors
             || a.format.bookmarks != b.format.bookmarks
         {
             return None;
@@ -1250,6 +1329,9 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
             return Err("an object cannot be saved into this file yet");
         }
         for (name, source) in &doc.bookmarks {
+            if doc.inline_names.contains(&name.to_lowercase()) {
+                continue;
+            }
             writer
                 .source_marks
                 .entry(*source)
@@ -1307,6 +1389,22 @@ mod tests {
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
         pack(parts).unwrap()
+    }
+
+    #[test]
+    fn local_links_and_range_boundaries_survive_rebuild() {
+        let bytes = fixture(
+            r##"<text:p><text:a xlink:href="#باب">هنا</text:a></text:p><text:p>قبل<text:bookmark-start text:name="باب"/>نص<text:bookmark-end text:name="باب"/>بعد</text:p>"##,
+            "",
+        );
+        let mut edit = EditSession::open(&bytes).unwrap();
+        assert_eq!(edit.link_at((0, None), 0).unwrap().1.as_ref(), "#باب");
+        let at = Some(((1, None), "قبل".len()));
+        assert_eq!(edit.link_position("باب"), at);
+        edit.set_bookmark("Other", Some(((0, None), 0))).unwrap();
+        let again = EditSession::open(&write_odt(edit.document()).unwrap()).unwrap();
+        assert_eq!(again.link_position("باب"), at);
+        assert_eq!(again.link_position("Other"), Some(((0, None), 0)));
     }
 
     #[test]

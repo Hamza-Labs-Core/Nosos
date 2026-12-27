@@ -38,7 +38,9 @@ fn contents_paginate_link_and_refresh_in_both_formats() {
             },
         )
         .unwrap();
+        e.set_bookmark("Part", Some(((0, None), 3))).unwrap();
         e.table_of_contents(0, true).unwrap();
+        assert_eq!(e.link_position("Part"), Some(((2, None), 3)));
         assert_eq!(
             e.paragraph_text(0).unwrap(),
             if rtl {
@@ -74,6 +76,8 @@ fn contents_paginate_link_and_refresh_in_both_formats() {
                 .unwrap();
             reopened.table_of_contents(0, false).unwrap();
             assert!(reopened.paragraph_text(1).unwrap().contains("New Chapter"));
+            assert_eq!(reopened.link_position("Part"), Some(((2, None), 7)));
+            assert_eq!(reopened.link_target("_NososToc1"), Some((2, None)));
         }
     }
 }
@@ -115,6 +119,22 @@ fn notes_follow_their_citations_and_survive_undo_and_export() {
                 .unwrap()
                 .1,
             "edited"
+        );
+    }
+}
+
+#[test]
+fn bookmark_after_arabic_note_tracks_displayed_citation_width() {
+    let mut edit = EditSession::new_blank(true);
+    edit.insert_text(DocPos::new(0, 0), "ABC", None, false)
+        .unwrap();
+    edit.set_bookmark("Part", Some(((0, None), 2))).unwrap();
+    edit.footnote(DocPos::new(0, 1), "Note", false).unwrap();
+    for save in [write_docx, write_odt] {
+        let reopened = EditSession::open(&save(edit.document()).unwrap()).unwrap();
+        assert_eq!(
+            reopened.link_position("Part"),
+            Some(((0, None), "A١B".len()))
         );
     }
 }

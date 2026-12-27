@@ -47,6 +47,9 @@ component Field inherits Rectangle {
 
 export component LinkDialog inherits Rectangle {
     in property <bool> open;
+    in property <bool> managing;
+    in property <bool> locked;
+    callback manage(string);
     in-out property <string> words;
     // The text can't be changed here: several paragraphs, or a picture in it.
     in property <bool> words-fixed;
@@ -64,7 +67,8 @@ export component LinkDialog inherits Rectangle {
     private property <bool> ar: Tokens.rtl;
 
     public function start() {
-        if root.words == "" && !root.words-fixed { words-field.start(); }
+        if root.managing && root.locked { list-keys.focus(); }
+        else if root.words == "" && !root.words-fixed { words-field.start(); }
         else if root.place >= 0 { list-keys.focus(); root.reveal(); }
         else { address-field.start(); }
     }
@@ -86,20 +90,28 @@ export component LinkDialog inherits Rectangle {
     title := Text {
         x: 18px; y: 14px; width: parent.width - 36px; height: 26px; color: Tokens.ink;
         font-size: 13.5px; font-weight: 600; horizontal-alignment: root.ar ? right : left;
-        text: root.exists ? (root.ar ? "تعديل الرابط" : "Edit link") : (root.ar ? "إضافة رابط" : "Add a link");
+        text: root.managing ? (root.ar ? "الإشارات المرجعية" : "Bookmarks") : root.exists ? (root.ar ? "تعديل الرابط" : "Edit link") : (root.ar ? "إضافة رابط" : "Add a link");
     }
-    Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.ar ? "النص الظاهر" : "Text to display"; }
+    Label { x: 18px; y: 46px; width: parent.width - 36px; height: 18px; text: root.managing ? (root.ar ? "اسم الإشارة المرجعية" : "Bookmark name") : root.ar ? "النص الظاهر" : "Text to display"; }
     words-field := Field {
         x: 18px; y: 67px; width: parent.width - 36px;
-        label: root.ar ? "النص الظاهر" : "Text to display";
+        label: root.managing ? (root.ar ? "اسم الإشارة المرجعية" : "Bookmark name") : root.ar ? "النص الظاهر" : "Text to display";
         hint: root.words-fixed ? (root.ar ? "يبقى النص المحدد كما هو" : "The selected text stays as it is") : "";
-        enabled: root.open && !root.words-fixed;
+        enabled: root.open && !root.words-fixed && !(root.managing && root.locked);
         value <=> root.words;
         accepted => { root.save(); }
         escaped => { root.cancel(); }
     }
-    Label { x: 18px; y: 107px; width: parent.width - 36px; height: 18px; text: root.ar ? "عنوان ويب أو بريد" : "Web or mail address"; }
+    if root.managing: HorizontalLayout {
+        x: 18px; y: 113px; width: parent.width - 36px; spacing: 8px;
+        IconLabelButton { size: 32px; icon: NososIcons.link; label: root.ar ? "حسب الاسم" : "By name"; clicked => { root.manage("bookmarks-name"); } }
+        IconLabelButton { size: 32px; icon: NososIcons.link; label: root.ar ? "حسب الموضع" : "By location"; clicked => { root.manage("bookmarks-location"); } }
+        IconLabelButton { size: 32px; icon: NososIcons.link; label: root.ar ? "تسمية" : "Rename"; enabled: !root.locked && root.place >= 0 && root.words != ""; clicked => { root.manage("bookmark-rename"); } }
+        IconLabelButton { size: 32px; icon: NososIcons.link; label: root.ar ? "انتقال" : "Go to"; enabled: root.place >= 0; clicked => { root.manage("bookmark-go"); } }
+    }
+    Label { visible: !root.managing; x: 18px; y: 107px; width: parent.width - 36px; height: 18px; text: root.ar ? "عنوان ويب أو بريد" : "Web or mail address"; }
     address-field := Field {
+        visible: !root.managing;
         x: 18px; y: 128px; width: parent.width - 36px;
         label: root.ar ? "عنوان ويب أو بريد" : "Web or mail address";
         hint: "example.com";
@@ -110,7 +122,7 @@ export component LinkDialog inherits Rectangle {
         accepted => { root.save(); }
         escaped => { root.cancel(); }
     }
-    Label { x: 18px; y: 168px; width: parent.width - 36px; height: 18px; text: root.ar ? "أو موضع في هذا المستند" : "Or a place in this document"; }
+    Label { x: 18px; y: 168px; width: parent.width - 36px; height: 18px; text: root.managing ? (root.ar ? "الإشارات المرجعية" : "Bookmarks") : root.ar ? "أو موضع في هذا المستند" : "Or a place in this document"; }
     Rectangle {
         x: 18px; y: 189px; width: parent.width - 36px; height: 146px; clip: true;
         border-radius: 6px; border-width: 1px; background: Tokens.base;
@@ -128,7 +140,7 @@ export component LinkDialog inherits Rectangle {
             key-pressed(e) => {
                 if e.text == Key.DownArrow { root.choose(min(root.places.length - 1, root.place + 1)); return accept; }
                 if e.text == Key.UpArrow { root.choose(max(0, root.place - 1)); return accept; }
-                if e.text == Key.Return { root.save(); return accept; }
+                if e.text == Key.Return { if root.managing { root.manage("bookmark-go"); } else { root.save(); } return accept; }
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 return reject;
             }
@@ -167,8 +179,8 @@ export component LinkDialog inherits Rectangle {
     }
     confirm := IconLabelButton {
         primary: true; size: 32px; x: parent.width - 18px - self.width; y: parent.height - 49px;
-        enabled: root.open; icon: NososIcons.link;
-        label: root.exists ? (root.ar ? "حفظ" : "Save") : (root.ar ? "إضافة" : "Add");
+        enabled: root.open && !(root.managing && root.locked); icon: NososIcons.link;
+        label: root.managing ? (root.ar ? "إضافة أو استبدال" : "Add or replace") : root.exists ? (root.ar ? "حفظ" : "Save") : (root.ar ? "إضافة" : "Add");
         clicked => { root.save(); }
     }
     cancel-button := IconLabelButton {
@@ -176,9 +188,9 @@ export component LinkDialog inherits Rectangle {
         enabled: root.open; icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel";
         clicked => { root.cancel(); }
     }
-    if root.exists: IconLabelButton {
+    if (root.managing ? (!root.locked && root.place >= 0) : root.exists): IconLabelButton {
         size: 32px; x: cancel-button.x - 8px - self.width; y: parent.height - 49px;
-        enabled: root.open; icon: NososIcons.unlink; label: root.ar ? "إزالة الرابط" : "Remove link";
+        enabled: root.open; icon: NososIcons.unlink; label: root.managing ? (root.ar ? "حذف" : "Delete") : root.ar ? "إزالة الرابط" : "Remove link";
         clicked => { root.remove(); }
     }
 }
