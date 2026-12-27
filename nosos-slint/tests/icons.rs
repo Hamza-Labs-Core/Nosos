@@ -633,6 +633,8 @@ fn ribbon_preserves_quick_commands() {
                 "Clear All Formatting",
                 "Show or hide formatting marks",
                 "AutoCorrect and typing options…",
+                "Insert the number of pages in this section",
+                "Section break and page numbering…",
             ]
         );
     }

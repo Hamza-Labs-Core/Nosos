@@ -320,6 +320,14 @@ Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Waterma
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
 
+## Section breaks and numbering
+
+Place the cursor in the first paragraph of the new section. Open **More**, choose **Page setup**, then **From here on**. Under **Section start**, choose **Next page**, **Continuous**, **Odd page** or **Even page**. A continuous section shares the page. Odd and even starts can leave a blank page for binding.
+
+To change a section, click inside it and choose **This section**. Change the paper, orientation, margins, columns or **Vertical alignment**. To join it to the preceding section, choose **Remove break**. Choose **Apply**. Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
+
+Choose a style under **Section numbering**. For example, use Roman numerals for the contents, then enter 1 in **Start at** in the next section. Leave the box empty to continue numbering.
+
 ## Columns
 
 Open **More** and choose **Page setup**. Under **Columns**, choose one, two or three equal columns. **Left** makes the left column narrower. **Right** makes the right column narrower. Select **Line between** to draw a vertical rule.

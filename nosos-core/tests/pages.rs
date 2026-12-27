@@ -764,3 +764,43 @@ fn column_changes_are_undoable_and_patch_only_the_requested_section() {
     };
     assert_eq!(last(&bytes), last(&saved));
 }
+
+#[test]
+fn section_options_preserve_other_sections_and_restart_dynamic_fields() {
+    let bytes = report();
+    let mut edit = EditSession::open(&bytes).unwrap();
+    edit.set_section_options(1, 2, Some("lowerRoman"), Some(1), "center")
+        .unwrap();
+    assert!(edit.undo());
+    assert_eq!(edit.section(1).page_start, None);
+    assert!(edit.redo());
+    let saved = save(&edit);
+    let xml = part(&saved, "word/document.xml");
+    assert!(xml.contains(r#"<w:lnNumType w:countBy="5"/>"#));
+    assert_eq!(
+        xml.split_once("</w:sectPr>").unwrap().0,
+        part(&bytes, "word/document.xml")
+            .split_once("</w:sectPr>")
+            .unwrap()
+            .0
+    );
+    let doc = parse(&saved).unwrap();
+    assert_eq!(doc.section.break_type(), "oddPage");
+    assert_eq!(doc.section.vertical, "center");
+    let mut layout = DocumentLayout::new(&doc, true).unwrap();
+    layout.ensure_all(&doc).unwrap();
+    assert_eq!(layout.pages().len(), 3);
+    assert!(layout.pages()[1].text.is_empty());
+    assert!(layout.pages()[2].text.contains("Page i of iii"));
+}
+
+#[test]
+fn deleting_a_section_boundary_is_undoable() {
+    let mut edit = EditSession::open(&report()).unwrap();
+    edit.set_section_options(1, 4, None, None, "top").unwrap();
+    assert!(edit.document().sections.is_empty());
+    assert!(edit.undo());
+    assert_eq!(edit.document().sections.len(), 1);
+    assert!(edit.redo());
+    assert!(parse(&save(&edit)).unwrap().sections.is_empty());
+}

@@ -752,18 +752,25 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
     let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
     let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let start = if s.continuous {
-        r#"<w:type w:val="continuous"/>"#
+    let start = if s.break_type() == "nextPage" {
+        String::new()
+    } else {
+        format!(r#"<w:type w:val="{}"/>"#, s.break_type())
+    };
+    let orientation = if s.width > s.height {
+        r#" w:orient="landscape""#
     } else {
         ""
     };
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
+    out.push_str(&s.numbering_xml("w").unwrap_or_default());
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
+    out.push_str(&s.alignment_xml("w").unwrap_or_default());
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -1015,6 +1022,7 @@ fn write_para_xml(
         if let Some(kind) = field {
             let instr = match kind {
                 crate::PageField::Page => "PAGE",
+                crate::PageField::SectionPages => "SECTIONPAGES",
                 crate::PageField::NumPages => "NUMPAGES",
             };
             out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));

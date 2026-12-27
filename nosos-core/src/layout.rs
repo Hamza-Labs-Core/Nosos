@@ -793,9 +793,8 @@ fn lines(
     max_lines: usize,
     directed: bool,
     editing: bool,
-    page_num: Option<usize>,
+    numbers: Option<PageNumbers>,
     default_tab_stop: f32,
-    total_pages: Option<usize>,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
     let lines = |cut| {
@@ -807,9 +806,8 @@ fn lines(
             max_lines,
             directed,
             editing,
-            page_num,
+            numbers,
             default_tab_stop,
-            total_pages,
             cut,
             beside,
         )
@@ -845,9 +843,8 @@ fn lines_with(
     max_lines: usize,
     directed: bool,
     editing: bool,
-    page_num: Option<usize>,
+    numbers: Option<PageNumbers>,
     default_tab_stop: f32,
-    total_pages: Option<usize>,
     cut: Cut,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
@@ -898,25 +895,8 @@ fn lines_with(
             if r.format.field_continuation {
                 ""
             } else {
-                match r.format.field {
-                    Some(PageField::Page) => {
-                        if let Some(n) = page_num {
-                            dynamic = crate::edit::like(n, &r.text);
-                            &dynamic
-                        } else {
-                            &r.text
-                        }
-                    }
-                    Some(PageField::NumPages) => {
-                        if let Some(n) = total_pages {
-                            dynamic = crate::edit::like(n, &r.text);
-                            &dynamic
-                        } else {
-                            &r.text
-                        }
-                    }
-                    _ => &r.text,
-                }
+                dynamic = numbers.and_then(|numbers| numbers.display(r.format.field?, &r.text));
+                dynamic.as_deref().unwrap_or(&r.text)
             }
         } else {
             &r.text
@@ -1389,6 +1369,7 @@ struct CachedPara {
 /// Boundary state recorded at the start of every laid-out page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PageStart {
+    blank: bool,
     section_idx: usize,
     block_idx: usize,
     /// `true` when the page starts cleanly at the beginning of `block_idx`
@@ -1442,7 +1423,90 @@ pub struct BodyLine {
     pub cell: Option<(usize, usize, usize, Rect)>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PageNumbers {
+    current: usize,
+    total: Option<usize>,
+    count: Option<usize>,
+    format: Option<&'static str>,
+}
+impl PageNumbers {
+    fn for_page(
+        doc: &Document,
+        starts: &[PageStart],
+        section: usize,
+        physical: usize,
+        total: Option<usize>,
+        count: Option<usize>,
+    ) -> Self {
+        let mut current = physical;
+        let mut format = None;
+        let mut restarted = false;
+        for idx in (0..=section).rev() {
+            let sec = section_at(doc, idx).2;
+            format = format.or(sec.page_format);
+            if let Some(start) = sec.page_start.filter(|_| !restarted) {
+                let first = starts.partition_point(|ps| {
+                    ps.section_idx < idx || (ps.section_idx == idx && ps.blank)
+                });
+                current = (start as usize).saturating_add(physical.saturating_sub(first + 1));
+                restarted = true;
+            }
+            if restarted && format.is_some() {
+                break;
+            }
+        }
+        Self {
+            current,
+            total,
+            count,
+            format,
+        }
+    }
+    pub(crate) fn display(self, field: PageField, previous: &str) -> Option<String> {
+        let n = match field {
+            PageField::Page => self.current,
+            PageField::NumPages => self.total?,
+            PageField::SectionPages => self.count?,
+        };
+        Some(match self.format {
+            None => crate::edit::like(n, previous),
+            Some("arabicAlpha") => crate::parse::number(n, "hindiNumbers"),
+            Some(kind) if n > 0 => crate::parse::number(n, kind),
+            _ => n.to_string(),
+        })
+    }
+}
+impl DocumentLayout {
+    pub fn page_field_text(
+        &self,
+        doc: &Document,
+        page: usize,
+        field: PageField,
+        previous: &str,
+    ) -> Option<String> {
+        self.numbers_on(doc, page)?.display(field, previous)
+    }
+    pub(crate) fn numbers_on(&self, doc: &Document, page: usize) -> Option<PageNumbers> {
+        let section = self.page_starts.get(page)?.section_idx;
+        let count = self
+            .page_starts
+            .iter()
+            .filter(|ps| ps.section_idx == section && !ps.blank)
+            .count();
+        Some(PageNumbers::for_page(
+            doc,
+            &self.page_starts,
+            section,
+            page + 1,
+            Some(self.pages.len()),
+            Some(count),
+        ))
+    }
+}
+
 struct Pager<'a> {
+    body_start: (usize, usize),
     columns: Vec<(f32, f32)>,
     column: usize,
     deepest: f32,
@@ -1500,6 +1564,7 @@ struct Pager<'a> {
     /// Suppress `w:before` at the top of a page created by natural overflow (as Word does).
     suppress_before: bool,
     /// Final page count supplied on a second pass when any `NUMPAGES` field is present.
+    section_counts: Vec<usize>,
     total_pages: Option<usize>,
     /// `true` if any paragraph, header/footer, table cell, or textbox evaluated a `NUMPAGES` field.
     saw_numpages: bool,
@@ -1602,9 +1667,12 @@ impl<'a> Pager<'a> {
     }
     fn flow_body_cached(&mut self, p: &Paragraph, has_page_field: bool) -> Result<Vec<OwnedRow>> {
         let has_numpages = !self.editing
-            && p.runs
-                .iter()
-                .any(|r| r.format.field == Some(PageField::NumPages));
+            && p.runs.iter().any(|r| {
+                matches!(
+                    r.format.field,
+                    Some(PageField::NumPages | PageField::SectionPages)
+                )
+            });
         if has_numpages {
             self.saw_numpages = true;
         }
@@ -1660,15 +1728,30 @@ impl<'a> Pager<'a> {
         page_num: Option<usize>,
     ) -> Result<Vec<OwnedRow>> {
         if !editing
-            && p.runs
-                .iter()
-                .any(|r| r.format.field == Some(PageField::NumPages))
+            && p.runs.iter().any(|r| {
+                matches!(
+                    r.format.field,
+                    Some(PageField::NumPages | PageField::SectionPages)
+                )
+            })
         {
             self.saw_numpages = true;
         }
         // Each staged row costs at least ten units and may land on a later page.
         let max = max_lines.min(PENDING_BUDGET / 10 + 1);
         let chars = p.runs.iter().map(|r| r.text.chars().count()).sum::<usize>();
+        let numbers = page_num
+            .filter(|_| !editing && p.runs.iter().any(|r| r.format.field.is_some()))
+            .map(|physical| {
+                PageNumbers::for_page(
+                    self.doc,
+                    &self.page_starts,
+                    self.section_idx,
+                    physical,
+                    self.total_pages,
+                    self.section_counts.get(self.section_idx).copied(),
+                )
+            });
         match lines(
             p,
             width,
@@ -1677,9 +1760,8 @@ impl<'a> Pager<'a> {
             max,
             self.doc.directed_runs,
             editing,
-            page_num,
+            numbers,
             self.doc.default_tab_stop.unwrap_or(36.),
-            self.total_pages,
             &self.insets,
         ) {
             Err("paragraph limit") => {
@@ -1795,6 +1877,71 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn finish(&mut self) -> Result<()> {
+        if self.pages.len() > self.resume_page {
+            let index = self.page_starts.last().map_or(0, |ps| ps.section_idx);
+            let alignment = section_at(self.doc, index).2.vertical;
+            if alignment != "top" {
+                let (line, item) = self.body_start;
+                let bottom = self.bottom;
+                let page = self.page();
+                let lines = &mut page.lines[line..];
+                let top = lines.iter().map(|l| l.bounds.y).fold(bottom, f32::min);
+                let end = lines
+                    .iter()
+                    .map(|l| l.bounds.y + l.bounds.h)
+                    .fold(top, f32::max);
+                let spare = (bottom - end).max(0.);
+                let last = lines.iter().map(|l| l.bounds.y).fold(top, f32::max);
+                // Assign a baseline, its background and decorations the same
+                // offset. Interpolating each glyph's y independently stretches
+                // the contents of a line instead of the space between lines.
+                let mut rows = Vec::new();
+                if alignment == "both" {
+                    rows.extend(lines.iter().map(|l| l.bounds.y));
+                    rows.sort_by(f32::total_cmp);
+                    rows.dedup();
+                }
+                let shift = |y: f32| match alignment {
+                    "center" => spare * 0.5,
+                    "bottom" => spare,
+                    "both" if last > top => {
+                        let index = rows.partition_point(|v| *v <= y).saturating_sub(1);
+                        spare * (rows[index] - top) / (last - top)
+                    }
+                    _ => 0.,
+                };
+                for draw in &mut page.items[item..] {
+                    match draw {
+                        Item::Glyphs { origin, .. } => origin[1] += shift(origin[1]),
+                        Item::Rect(r, _)
+                        | Item::Highlight(r, _)
+                        | Item::Image(r, _)
+                        | Item::Link(r, _)
+                        | Item::Placeholder(r) => r.y += shift(r.y),
+                        Item::Line(a, b, _) | Item::TextLine(a, b, _) => {
+                            let dy = shift(a[1]);
+                            a[1] += dy;
+                            b[1] += dy;
+                        }
+                        Item::Leader(_, y, ..) => *y += shift(*y),
+                        Item::Path { .. } => {}
+                    }
+                }
+                for l in lines {
+                    l.bounds.y += shift(l.bounds.y)
+                }
+                for (r, _) in &mut page.repeated {
+                    r.y += shift(r.y)
+                }
+                if let Some(body) = self.page_lines.last_mut() {
+                    for src in body {
+                        if let Some((_, _, _, r)) = &mut src.cell {
+                            r.y += shift(r.y)
+                        }
+                    }
+                }
+            }
+        }
         for (note, para, x, y) in std::mem::take(&mut self.pending) {
             self.draw(note, para, x, y)?;
         }
@@ -2407,6 +2554,9 @@ impl<'a> Pager<'a> {
         Ok(())
     }
     fn new_page(&mut self) -> Result<()> {
+        self.start_page(false)
+    }
+    fn start_page(&mut self, blank: bool) -> Result<()> {
         self.end_columns(false);
         if !self.pages.is_empty() {
             self.finish()?;
@@ -2432,6 +2582,7 @@ impl<'a> Pager<'a> {
         });
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
+            blank,
             section_idx: self.section_idx,
             block_idx: self.block.unwrap_or(self.doc.blocks.len()),
             clean_boundary: self.in_clean_block_start,
@@ -2456,6 +2607,11 @@ impl<'a> Pager<'a> {
         self.picture_area = 0.;
         self.moved = 0;
         self.kept = None;
+        if blank {
+            self.body_start = (0, 0);
+            self.y = self.top;
+            return Ok(());
+        }
         let page = self.pages.len();
         let which = if s.first && page == self.first_page + 1 {
             1
@@ -2629,6 +2785,7 @@ impl<'a> Pager<'a> {
             let last = [self.behind.len(), self.page().items.len()];
             self.page().aside[usize::from(!header)] = [first[0]..last[0], first[1]..last[1]];
         }
+        self.body_start = (self.page().lines.len(), self.page().items.len());
         self.y = self.top;
         self.begin_columns();
         Ok(())
@@ -3881,6 +4038,7 @@ pub struct DocumentLayout {
     page_starts: Vec<PageStart>,
     para_cache: Vec<Option<CachedPara>>,
     frontier: Frontier,
+    section_counts: Vec<usize>,
     total_pages: Option<usize>,
 }
 
@@ -3945,6 +4103,7 @@ impl DocumentLayout {
                 clipped: false,
                 saw_numpages: false,
             },
+            section_counts: vec![],
             total_pages: None,
         })
     }
@@ -4104,6 +4263,7 @@ impl DocumentLayout {
         let old_frontier = self.frontier.clone();
 
         let resume_start = old_starts.first().cloned().unwrap_or(PageStart {
+            blank: false,
             section_idx: 0,
             block_idx: 0,
             clean_boundary: true,
@@ -4250,6 +4410,15 @@ impl DocumentLayout {
     }
 
     fn reset_pages(&mut self, total_pages: Option<usize>) {
+        self.section_counts.clear();
+        if total_pages.is_some() {
+            for ps in self.page_starts.iter().filter(|ps| !ps.blank) {
+                if self.section_counts.len() <= ps.section_idx {
+                    self.section_counts.resize(ps.section_idx + 1, 0);
+                }
+                self.section_counts[ps.section_idx] += 1;
+            }
+        }
         self.pages.clear();
         self.page_lines.clear();
         self.page_starts.clear();
@@ -4311,6 +4480,7 @@ impl DocumentLayout {
             .min(num_sections.saturating_sub(1));
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
+            body_start: (0, 0),
             columns: vec![],
             column: 0,
             deepest: 0.,
@@ -4355,6 +4525,7 @@ impl DocumentLayout {
             exclusions: vec![],
             bands: vec![],
             insets: vec![],
+            section_counts: self.section_counts.clone(),
             total_pages: self.total_pages,
             saw_numpages: self.frontier.saw_numpages,
             suppress_before: self.frontier.suppress_before,
@@ -4405,6 +4576,12 @@ impl DocumentLayout {
                     pager.bottom = (s.height - bottom).min(pager.body_bottom);
                     pager.begin_columns();
                 } else {
+                    if let Some(odd) = s.parity.filter(|_| !pager.pages.is_empty()) {
+                        let rtl = s.rtl.or(doc.section.rtl).unwrap_or(false);
+                        if pager.pages.len().is_multiple_of(2) != (odd ^ rtl) {
+                            pager.start_page(true)?;
+                        }
+                    }
                     pager.first_page = pager.pages.len();
                     pager.new_page()?;
                 }
@@ -4569,7 +4746,6 @@ pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
         false,
         None,
         doc.default_tab_stop.unwrap_or(36.),
-        None,
         &[],
     )
     .ok()?;

@@ -871,6 +871,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
         { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
         { id: 144, ar: "التصحيح التلقائي وخيارات الكتابة…", en: "AutoCorrect and typing options…" },
+        { id: 145, ar: "إدراج عدد صفحات المقطع", en: "Insert the number of pages in this section" },
+        { id: 146, ar: "فاصل مقطعي وترقيم الصفحات…", en: "Section break and page numbering…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1019,6 +1021,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-all", value: "" },
         { id: "formatting-marks", value: "" },
         { id: "typing-options", value: "" },
+        { id: "page-section-count", value: "" },
+        { id: "page-section-setup", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {

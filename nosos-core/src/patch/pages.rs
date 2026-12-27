@@ -502,7 +502,7 @@ pub(super) fn same(a: &Section, b: &Section) -> bool {
         && a.even == b.even
         && a.rtl == b.rtl
         && a.same_columns(b)
-        && a.continuous == b.continuous
+        && a.same_numbering(b)
         && refs(a) == refs(b)
         && same_size(a, b)
         && same_margins(a, b)
@@ -572,17 +572,21 @@ fn section_xml(
     if !have.same_columns(want) || source.is_none() {
         put("cols", want.columns_xml(p));
     }
-    if have.continuous != want.continuous {
+    if source.is_none()
+        || have.page_start != want.page_start
+        || have.page_format != want.page_format
+    {
+        put("pgNumType", want.numbering_xml(p));
+    }
+    if source.is_none() || have.vertical != want.vertical {
+        put("vAlign", want.alignment_xml(p));
+    }
+    if have.break_type() != want.break_type()
+        || (source.is_none() && want.break_type() != "nextPage")
+    {
         put(
             "type",
-            Some(format!(
-                "<{p}:type {p}:val=\"{}\"/>",
-                if want.continuous {
-                    "continuous"
-                } else {
-                    "nextPage"
-                }
-            )),
+            Some(format!("<{p}:type {p}:val=\"{}\"/>", want.break_type())),
         )
     }
     if source.is_none() || !same_size(have, want) {
@@ -1063,7 +1067,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
             && old.first == want.first
             && old.rtl == want.rtl
             && old.same_columns(want)
-            && old.continuous == want.continuous
+            && old.same_numbering(want)
             && same_size(old, want)
             && same_margins(old, want);
         let source = node.map(|n| (n, &raw[n.range()]));

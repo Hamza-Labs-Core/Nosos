@@ -10,6 +10,9 @@ impl DocumentLayout {
     /// The header or footer that a page shows.
     pub fn story_on(&self, doc: &Document, page: usize, header: bool) -> Option<StoryAt> {
         let start = self.page_starts.get(page)?;
+        if start.blank {
+            return None;
+        }
         let (_, _, s) = section_at(doc, start.section_idx);
         let which = if s.first && page == start.first_page {
             FIRST
@@ -65,6 +68,7 @@ pub fn story_layout(
         headers: Default::default(),
         footers: Default::default(),
         columns: None,
+        vertical: "top",
         ..section.clone()
     };
     let tall = section.height;
