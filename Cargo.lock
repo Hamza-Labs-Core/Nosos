@@ -3508,11 +3508,14 @@ name = "nosos-core"
 version = "0.1.69"
 dependencies = [
  "calamine",
+ "cfb 0.17.0",
  "chrono",
  "csv",
  "nosos-text",
  "quick-xml 0.41.0",
  "roxmltree",
+ "tracing",
+ "unicode-segmentation",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -3576,6 +3579,7 @@ dependencies = [
  "fontdb",
  "hyphenation",
  "rustybuzz",
+ "tracing",
  "unicode-bidi",
  "unicode-joining-type",
  "unicode-linebreak",

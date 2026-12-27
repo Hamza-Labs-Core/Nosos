@@ -14,6 +14,18 @@ pub(super) struct Session {
     excluded: HashSet<usize>,
 }
 
+impl Session {
+    pub(super) fn addresses(&self, arabic: bool) -> Result<Vec<String>> {
+        let list = self.list.as_ref().ok_or("invalid recipient list")?;
+        let rows: Vec<_> = list
+            .matching(&self.filter)
+            .into_iter()
+            .filter(|i| !self.excluded.contains(i))
+            .collect();
+        list.addresses(&rows, arabic)
+    }
+}
+
 fn draft(address: &str, subject: &str, body: &str) -> Result<String> {
     let (user, domain) = address.split_once('@').ok_or(LINK_REFUSED)?;
     if user.is_empty()

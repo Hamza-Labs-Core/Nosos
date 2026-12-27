@@ -5,7 +5,51 @@
 import { IconShape } from "@maktab-kit/kit.slint";
 
 export global NososIcons {
+    out property <IconShape> effects: { path: "M2 17 L7 4 L12 17 M4 12 H10 M15 2 L16 5 L19 6 L16 7 L15 10 L14 7 L11 6 L14 5 Z" };
+    out property <IconShape> views: { path: "M2 4 H18 V16 H2 Z M10 4 V16 M4 7 H8 M4 10 H8 M12 7 H16 M12 10 H16 M12 13 H15" };
+    out property <IconShape> sound: { path: "M2 8 H5 L10 4 V16 L5 12 H2 Z M13 7 Q16 10 13 13 M15 4 Q21 10 15 16" };
+    out property <IconShape> mic: { path: "M7 5 A3 3 0 0 1 13 5 V10 A3 3 0 0 1 7 10 Z M4 9 A6 6 0 0 0 16 9 M10 15 V18 M7 18 H13" };
+    out property <IconShape> stop: { path: "M4 4 H16 V16 H4 Z" };
+    out property <IconShape> turn-left: { path: "M13 4 L7 10 L13 16" };
+    out property <IconShape> turn-right: { path: "M7 4 L13 10 L7 16" };
     out property <IconShape> ruler: { path: "M2 5 H18 V15 H2 Z M5 5 V9 M8 5 V8 M11 5 V9 M14 5 V8" };
+    out property <IconShape> highlight: { path: "M4 12 L13 3 L17 7 L8 16 Z M5 13 L2 16 H6 L7 15 M10 18 H18" };
+    out property <IconShape> indent: {
+        path: "M2 3 H18 M10 8 H18 M10 12 H18 M2 17 H18 M3 7 L6 10 L3 13",
+        mirrored: "M18 3 H2 M10 8 H2 M10 12 H2 M18 17 H2 M17 7 L14 10 L17 13",
+    };
+    out property <IconShape> comments: {
+        path: "M4.5 3.5 H15.5 Q17.5 3.5 17.5 5.5 V12 Q17.5 14 15.5 14 H9 L4.5 17.5 V14 Q2.5 14 2.5 12 V5.5 Q2.5 3.5 4.5 3.5 Z M6 7 H14 M6 10.5 H11",
+        mirrored: "M15.5 3.5 H4.5 Q2.5 3.5 2.5 5.5 V12 Q2.5 14 4.5 14 H11 L15.5 17.5 V14 Q17.5 14 17.5 12 V5.5 Q17.5 3.5 15.5 3.5 Z M14 7 H6 M14 10.5 H9",
+    };
+    out property <IconShape> track-changes: {
+        path: "M2.5 3 V17 M6 4 H15 M6 8 H10 M6 12 H7 M9 17 L9.5 14 L15.5 8 L18 10.5 L12 16.5 Z M14 9.5 L16.5 12",
+        mirrored: "M17.5 3 V17 M14 4 H5 M14 8 H10 M14 12 H13 M11 17 L10.5 14 L4.5 8 L2 10.5 L8 16.5 Z M6 9.5 L3.5 12",
+    };
+    out property <IconShape> references: {
+        path: "M3 4 H12 M16 4 H17 M3 10 H10 M16 10 H17 M3 16 H13 M16 16 H17",
+        mirrored: "M17 4 H8 M4 4 H3 M17 10 H10 M4 10 H3 M17 16 H7 M4 16 H3",
+    };
+    out property <IconShape> chart: { path: "M2 3 V17 H18 M5 14 V9 H7 V14 Z M10 14 V4 H12 V14 Z M15 14 V7 H17 V14 Z" };
+    out property <IconShape> text-box: { path: "M2 3 H18 V17 H2 Z M6 8 V6 H14 V8 M10 6 V14 M8 14 H12" };
+    out property <IconShape> shape: { path: "M2 2 H12 V7 H7 V12 H2 Z M18 13 A5 5 0 1 1 8 13 A5 5 0 1 1 18 13 Z" };
+    out property <IconShape> pen: { path: "M3 17 L4 12 L14 2 L18 6 L8 16 Z M11 5 L15 9 M4 12 L8 16" };
+    out property <IconShape> crop: { path: "M5 2 V15 H18 M2 5 H15 V18 M8 12 L18 2" };
+    out property <IconShape> save-block: { path: "M3 3 H14 L17 6 V17 H3 Z M6 3 V8 H13 V3 M7 17 V12 H13 V17" };
+    out property <IconShape> insert-block: { path: "M3 3 H17 V10 H3 Z M3 14 H9 M3 17 H7 M14 12 V18 M11 15 H17" };
+    out property <IconShape> cover: { path: "M4 2 H16 V18 H4 Z M7 6 H13 M7 9 H12 M7 15 H11" };
+    out property <IconShape> sort: { path: "M5 3 V17 M2 14 L5 17 L8 14 M10 4 H17 M10 9 H15 M10 14 H13" };
+    out property <IconShape> sum: { path: "M16 6 V3 H4 L11 10 L4 17 H16 V14" };
+    out property <IconShape> to-table: { path: "M3 3 H17 M3 6 H14 M3 10 H17 V18 H3 Z M3 14 H17 M10 10 V18" };
+    out property <IconShape> to-text: { path: "M3 2 H17 V10 H3 Z M3 6 H17 M10 2 V10 M3 14 H17 M3 17 H13" };
+    out property <IconShape> drop-cap: { path: "M2 12 L6 3 L10 12 M4 9 H8 M12 4 H18 M12 8 H18 M12 12 H18 M2 16 H18" };
+    out property <IconShape> envelope: { path: "M2 4 H18 V16 H2 Z M2 5 L10 11 L18 5" };
+    out property <IconShape> labels: { path: "M2 3 H8 V8 H2 Z M12 3 H18 V8 H12 Z M2 12 H8 V17 H2 Z M12 12 H18 V17 H12 Z" };
+    out property <IconShape> file-compare: { path: "M2 4 H8 V16 H2 Z M12 4 H18 V16 H12 Z M5 8 H6 M14 12 H15 M10 2 V18" };
+    out property <IconShape> file-combine: { path: "M4 3 V6 Q4 10 10 10 V17 M16 3 V6 Q16 10 10 10 M6 13 L10 17 L14 13" };
+    out property <IconShape> file-insert: { path: "M10 17 H3 V3 H12 L16 7 V10 M11 3 V8 H16 M6 8 H8 M6 11 H10 M15 12 V18 M12 15 H18" };
+    out property <IconShape> file-extract: { path: "M3 11 V17 H17 V11 M10 2 V13 M6 9 L10 13 L14 9 M3 6 V3 H6 M14 3 H17 V6" };
+    out property <IconShape> file-clean: { path: "M8 17 H3 V3 H12 L16 7 V9 M11 3 V8 H16 M10 14 L13 17 L18 11" };
     out property <IconShape> notes: { path: "M3 4 H12 M3 8 H15 M3 13 H9 M3 16 H16 M15 4 L17 2.5 V6" };
     out property <IconShape> sources: { path: "M3 4 Q6 3 10 5 Q14 3 17 4 V16 Q14 15 10 17 Q6 15 3 16 Z M10 5 V17 M6 7 V10 M13 7 V10" };
     out property <IconShape> subject-index: { path: "M3 4 H12 M16 4 H17 M6 8 H12 M16 8 H17 M3 12 H12 M16 12 H17 M6 16 H12 M16 16 H17" };
@@ -15,6 +59,7 @@ export global NososIcons {
         path: "M16 3.5 H8 A4 4 0 0 0 8 11.5 H9.5 M9.5 3.5 V16.5 M14 3.5 V16.5",
         mirrored: "M4 3.5 H12 A4 4 0 0 1 12 11.5 H10.5 M10.5 3.5 V16.5 M6 3.5 V16.5",
     };
+    out property <IconShape> line-numbers: { path: "M2 4 L4 3 V7 M2 7 H6 M2 12 C2 9 6 9 6 12 L2 16 H6 M9 4 H18 M9 8 H16 M9 12 H18 M9 16 H15" };
     out property <IconShape> format-table: { path: "M3 4 H17 V8 H3 Z M3 8 V16 H8 M8 8 V16 M11 16 L12 13 L16 9 L18 11 L14 15 Z" };
     /// The end of one page, a dashed cut, the top of the next.
     out property <IconShape> page-break: {
@@ -70,6 +115,7 @@ export global NososIcons {
     out property <IconShape> footer: { path: "M4.5 2.5 H15.5 V17.5 H4.5 Z M7 14.75 H13 M4.5 12 H15.5" };
     /// The number of a page, and of all pages.
     out property <IconShape> page-number: { path: "M4.5 2.5 H15.5 V17.5 H4.5 Z M8.5 8.5 L10.5 7 V13" };
+    out property <IconShape> section-count: { path: "M4 2.5 H16 V17.5 H4 Z M4 8 H7 M9 8 H11 M13 8 H16 M9 12 L10.5 10.5 V15" };
     out property <IconShape> page-count: { path: "M7 2.5 H16.5 V14 H7 Z M3.5 6 V17.5 H13 M10.5 7 L12 5.75 V11" };
     /// A three in Western digits and in Arabic ones.
     out property <IconShape> arabic-digits: { path: "M3 5 H7.5 L5.25 8.5 A2.75 2.75 0 1 1 2.75 12.75 M11.5 5 V15 M11.5 5 C11.5 8 14.25 8 14.25 5.5 C14.25 8 17 8 17 5" };

@@ -7,7 +7,10 @@ mod composing;
 pub mod desktop;
 mod download_mark;
 mod editor;
+mod logging;
+pub use logging::start_logging;
 mod matching;
+mod palette;
 mod photo;
 pub mod plural;
 pub mod print;
@@ -175,6 +178,7 @@ fn normalize(s: &str) -> (String, Vec<(usize, usize)>) {
     (out, offsets)
 }
 pub struct Session {
+    automation: bool,
     pub truncated: bool,
     /// Specific reason the document or layout is incomplete (local omission,
     /// early layout stop, or incomplete file read).
@@ -204,6 +208,7 @@ impl Session {
         let pages = Arc::new(nosos_core::layout(doc)?);
         let truncation = resolve_truncation(doc.truncated, &pages);
         Ok(Self {
+            automation: doc.has_automation(),
             truncated: truncation != nosos_core::TruncationKind::None,
             truncation,
             undrawn: doc.undrawn || pages.iter().any(|p| p.undrawn),
@@ -225,6 +230,7 @@ impl Session {
         let pages = Arc::new(nosos_core::layout(doc)?);
         let truncation = resolve_truncation(doc.truncated, &pages);
         self.truncated = truncation != nosos_core::TruncationKind::None;
+        self.automation = doc.has_automation();
         self.truncation = truncation;
         self.undrawn = doc.undrawn || pages.iter().any(|p| p.undrawn);
         self.undrawn_kinds = doc.undrawn_kinds.clone();
@@ -658,8 +664,19 @@ pub fn truncated_notice(pages_shown: usize, arabic: bool) -> String {
     )
 }
 
+fn automation_notice(ar: bool) -> &'static str {
+    if ar {
+        "يحتوي المستند على وحدات ماكرو أو وظائف إضافية. يحتفظ بها نصوص في الملف الأصلي ولا يشغّلها أبدًا."
+    } else {
+        "This file contains macros or add-ins. Nosos preserves them in the original format and never runs them."
+    }
+}
+
 /// Document-level notice text for the viewer component's info bar, in one language.
 pub fn document_notice(session: &Session, arabic: bool) -> String {
+    if session.automation {
+        return automation_notice(arabic).into();
+    }
     let kind = if session.truncation != nosos_core::TruncationKind::None {
         session.truncation
     } else if session.truncated {
@@ -736,6 +753,7 @@ fn partial_render_reaches_the_session() {
     }
     assert!(raster(&page, 1.).unwrap().1);
     let mut s = Session {
+        automation: false,
         truncated: false,
         truncation: nosos_core::TruncationKind::None,
         undrawn: false,

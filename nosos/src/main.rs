@@ -261,6 +261,7 @@ enum Start {
     Edit(Option<PathBuf>),
     /// The editor, on a copy that is not saved over, such as a mail attachment.
     EditCopy(PathBuf),
+    Template(String),
     /// The document an update closed, and where the user was in it.
     Again(PathBuf, String),
 }
@@ -285,6 +286,13 @@ fn start(args: Vec<OsString>) -> Result<(Start, Option<String>), &'static str> {
             None if path.is_none() => path = Some(PathBuf::from(arg)),
             None => return Err("expected one input document"),
         }
+    }
+    if let Some(id) = path
+        .as_deref()
+        .and_then(Path::to_str)
+        .and_then(|s| s.strip_prefix("--template="))
+    {
+        return Ok((Start::Template(id.to_owned()), language));
     }
     let start = match path {
         Some(path) if copy => Start::EditCopy(path),
@@ -356,6 +364,7 @@ fn open(
     let mut controller = match start {
         Start::Edit(Some(path)) => file(path, false)?,
         Start::EditCopy(path) => file(path, true)?,
+        Start::Template(id) => EditorController::from_template(&id)?,
         Start::Edit(None) => EditorController::new(EditSession::new_blank(rtl), None)?,
         Start::Again(path, view) => EditorController::reopened(&path, &view, rtl)?,
     }
@@ -363,6 +372,9 @@ fn open(
         pick: true,
         ..Desktop::default()
     });
+    if !cfg!(test) {
+        controller = controller.with_user_dictionary();
+    }
     if let Some(folder) = recovery {
         controller = controller.with_recovery(folder);
     }
@@ -387,6 +399,9 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // with is never written into their files without being asked.
     let data = nosos_slint::settings_folder();
     if let Some(folder) = &data {
+        if !cfg!(test) {
+            nosos_slint::start_logging(folder);
+        }
         nosos_core::edit::set_author(&nosos_slint::author(folder));
         nosos_slint::move_page_view(folder);
     }

@@ -7,6 +7,11 @@ use std::ops::Range;
 use table::{resolve, CellDress, CellOrigin, Dress, Sides, TableLook, PARTS};
 use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
+/// Word names `textNoShape` in ordinary shapes with text. Those are artwork,
+/// not `WordArt`.
+fn is_warp(n: Node<'_>) -> bool {
+    tag(n) == "prstTxWarp" && attr(n, "prst") != "textNoShape"
+}
 pub(crate) mod styles;
 pub(crate) fn is_watermark(n: Node<'_>) -> bool {
     tag(n) == "shape"
@@ -41,7 +46,7 @@ fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
 }
 /// The languages that change shaping or justification. Tags differ in case
 /// and separator between producers ("ur-PK", "UR_pk").
-fn language(tag: &str) -> Option<&'static str> {
+pub(crate) fn language(tag: &str) -> Option<&'static str> {
     let code = tag.split(['-', '_']).next().unwrap_or_default();
     ["fa", "ur", "ar"]
         .into_iter()
@@ -140,6 +145,15 @@ fn length(s: &str) -> Option<f32> {
 pub(crate) fn color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     let v = match s {
+        "magenta" => 0xff00ff,
+        "darkBlue" => 0x000080,
+        "darkCyan" => 0x008080,
+        "darkGreen" => 0x008000,
+        "darkMagenta" => 0x800080,
+        "darkRed" => 0x800000,
+        "darkYellow" => 0x808000,
+        "darkGray" => 0x808080,
+        "lightGray" => 0xc0c0c0,
         "yellow" => 0xffff00,
         "green" => 0x00ff00,
         "red" => 0xff0000,
@@ -427,10 +441,111 @@ fn odf_bold(weight: &str) -> bool {
     matches!(weight, "bold" | "600" | "700" | "800" | "900")
 }
 
+fn inline_text(n: Node<'_>) -> String {
+    n.descendants()
+        .filter(|x| tag(*x) == "t")
+        .filter_map(|t| t.text())
+        .collect()
+}
+fn extension(prop: Node<'_>, f: &mut Format) {
+    let val = attr(prop, "val");
+    let points =
+        |key, default| num(attr(prop, key)).map_or(default, |n| (n / 12700.).clamp(0., 48.));
+    let mut colors = prop
+        .descendants()
+        .filter(|n| tag(*n) == "srgbClr")
+        .filter_map(|n| color(attr(n, "val")));
+    fn effects(f: &mut Format) -> &mut crate::typography::Effects {
+        Arc::make_mut(f.effects.get_or_insert_default())
+    }
+    match tag(prop) {
+        "ligatures" => f.features.ligatures = nosos_text::Features::ligature_bits(val),
+        "numForm" => {
+            f.features.old_style = match val {
+                "lining" => Some(false),
+                "oldStyle" => Some(true),
+                _ => None,
+            }
+        }
+        "numSpacing" => {
+            f.features.tabular = match val {
+                "proportional" => Some(false),
+                "tabular" => Some(true),
+                _ => None,
+            }
+        }
+        "stylisticSets" => {
+            for set in prop.children().filter(|n| tag(*n) == "stylisticSet") {
+                if let Ok(id @ 1..=20) = attr(set, "id").parse::<u8>() {
+                    let bit = 1 << (id - 1);
+                    if on(attr(set, "val")) {
+                        f.features.sets |= bit;
+                    } else {
+                        f.features.sets &= !bit;
+                    }
+                }
+            }
+        }
+        "textOutline" if !prop.descendants().any(|n| tag(n) == "noFill") => {
+            effects(f).outline = Some((colors.next().unwrap_or([20; 3]), points("w", 0.75)))
+        }
+        "glow" => {
+            effects(f).glow = Some((colors.next().unwrap_or([98, 183, 230]), points("rad", 3.)))
+        }
+        "shadow" => {
+            let angle = (num(attr(prop, "dir")).unwrap_or(2700000.) / 60000.).to_radians();
+            let d = points("dist", 2.);
+            effects(f).shadow = Some((
+                colors.next().unwrap_or([130; 3]),
+                [angle.cos() * d, angle.sin() * d],
+            ));
+        }
+        "reflection" => effects(f).reflection = Some(points("dist", 2.)),
+        "textFill" | "gradFill" if prop.descendants().any(|n| tag(n) == "gradFill") => {
+            if let Some(a) = colors.next() {
+                effects(f).gradient = Some([a, colors.next_back().unwrap_or(a)]);
+            }
+        }
+        _ => {}
+    }
+}
 fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
+        if prop.tag_name().namespace() == Some(crate::typography::W14) {
+            extension(prop, f);
+            continue;
+        }
         match tag(prop) {
+            "framePr" if tag(n) == "pPr" => {
+                let number = |key| attr(prop, key).parse().unwrap_or_default();
+                f.text_frame = Some(Arc::new(TextFrame {
+                    drop_cap: attr(prop, "dropCap").into(),
+                    lines: attr(prop, "lines").parse().unwrap_or_default(),
+                    width: number("w"),
+                    height: number("h"),
+                    h_space: number("hSpace"),
+                    v_space: number("vSpace"),
+                    x: attr(prop, "x").parse().unwrap_or_default(),
+                    y: attr(prop, "y").parse().unwrap_or_default(),
+                    wrap: attr(prop, "wrap").into(),
+                    h_anchor: attr(prop, "hAnchor").into(),
+                    v_anchor: attr(prop, "vAnchor").into(),
+                    x_align: attr(prop, "xAlign").into(),
+                    y_align: attr(prop, "yAlign").into(),
+                    height_rule: attr(prop, "hRule").into(),
+                }));
+            }
+            "em" => {
+                use crate::typography::Emphasis::*;
+                f.emphasis = match v {
+                    "dot" => Some(Dot),
+                    "circle" => Some(Circle),
+                    "underDot" => Some(UnderDot),
+                    "comma" => Some(Comma),
+                    _ => None,
+                };
+            }
             "rPr" if tag(n) == "pPr" => {
                 let mut own = Format::default();
                 apply(prop, &mut own, None, theme);
@@ -514,6 +629,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 if let Some(latin) = tag_of(v) {
                     proofing(f).latin = Some(latin)
                 }
+                if let Some(east) = tag_of(attr(prop, "eastAsia")) {
+                    proofing(f).east_asia = Some(east);
+                }
                 if let Some(complex) = tag_of(attr(prop, "bidi")) {
                     proofing(f).complex = Some(complex)
                 }
@@ -572,7 +690,10 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "widowControl" => f.widow_control = Some(on(v)),
-            "suppressAutoHyphens" => f.hyphenate = !on(v),
+            "suppressAutoHyphens" => f.suppress_auto_hyphens = Some(on(v)),
+            "suppressLineNumbers" => f.suppress_line_numbers = Some(on(v)),
+            "autoSpaceDE" => f.auto_space_de = Some(on(v)),
+            "autoSpaceDN" => f.auto_space_dn = Some(on(v)),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
                 let mut stops: std::collections::BTreeMap<_, _> = f
@@ -741,6 +862,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 if let Some(latin) = named("language", "country") {
                     proofing(f).latin = Some(latin)
                 }
+                if let Some(east) = named("language-asian", "country-asian") {
+                    proofing(f).east_asia = Some(east);
+                }
                 if let Some(complex) = named("language-complex", "country-complex") {
                     proofing(f).complex = Some(complex)
                 }
@@ -759,12 +883,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             if tag(prop) == "paragraph-properties" =>
                         {
                             let i = match a.name() {
-                                "margin-left" => 0,
-                                "margin-right" => 1,
+                                "margin-left" | "margin-right" => {
+                                    let rtl = match attr(prop, "writing-mode") {
+                                        "" | "page" => f.bidi.unwrap_or(false),
+                                        mode => mode.starts_with("rl"),
+                                    };
+                                    usize::from((a.name() == "margin-right") != rtl)
+                                }
                                 _ => 2,
                             };
                             if let Some(x) = length(v) {
-                                f.indent[i] = x.clamp(-1000., 1000.)
+                                f.indent[i] = x.clamp(-2000., 2000.)
                             }
                         }
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),
@@ -1042,6 +1171,8 @@ struct Reader<'a> {
     cell: Option<CellStyle<'a>>,
     styles: HashMap<&'a str, Node<'a>>,
     rels: HashMap<String, (Arc<str>, bool)>,
+    masters: HashMap<&'a str, Node<'a>>,
+    layouts: HashMap<&'a str, Node<'a>>,
     odt_lists: HashMap<&'a str, Node<'a>>,
 
     revisions: HashMap<&'a str, Node<'a>>,
@@ -1141,7 +1272,11 @@ impl<'a> Reader<'a> {
     /// every language. Zero for any other.
     fn heading_level(&self, id: &str) -> u8 {
         if id.to_lowercase().starts_with("heading") {
-            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+            return id
+                .chars()
+                .next_back()
+                .and_then(|c| c.to_digit(10))
+                .unwrap_or(1) as u8;
         }
         let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
         let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
@@ -1287,7 +1422,6 @@ impl<'a> Reader<'a> {
                 self.doc.has_revisions = true;
                 self.revisions.insert(attr(n, "id"), n);
             }
-            "autoHyphenation" => self.default.hyphenate = on(attr(n, "val")),
             "numeral" | "arabicNumeral" => {
                 self.default.eastern = matches!(attr(n, "val"), "hindi" | "easternArabic" | "1")
             }
@@ -1306,6 +1440,12 @@ impl<'a> Reader<'a> {
             }
             "num" => {
                 self.numbering.insert(attr(n, "numId"), n);
+            }
+            "master-page" if !self.word => {
+                self.masters.insert(attr(n, "name"), n);
+            }
+            "page-layout" if !self.word => {
+                self.layouts.insert(attr(n, "name"), n);
             }
             "list-style" => {
                 self.odt_lists.insert(attr(n, "name"), n);
@@ -1363,19 +1503,30 @@ impl<'a> Reader<'a> {
         }
     }
     fn branch<'b>(&mut self, n: Node<'b>) -> Option<Node<'b>> {
-        let choice = n
-            .children()
-            .filter(|x| tag(*x) == "Choice")
-            .find(|x| {
-                attr(*x, "Requires")
-                    .split_whitespace()
-                    .all(|s| matches!(s, "wps" | "wpg" | "w14" | "w15" | "a" | "v"))
-                    && x.descendants().any(|v| {
-                        matches!(tag(v), "blip" | "imagedata" | "tbl" | "br" | "tab" | "sym")
-                            || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
+        let choice =
+            n.children()
+                .filter(|x| tag(*x) == "Choice")
+                .find(|x| {
+                    attr(*x, "Requires").split_whitespace().all(|s| {
+                        matches!(s, "wps" | "wpg" | "w14" | "w15" | "wpi" | "a14" | "a" | "v")
+                    }) && x.descendants().any(|v| {
+                        matches!(
+                            tag(v),
+                            "relIds"
+                                | "contentPart"
+                                | "prstGeom"
+                                | "custGeom"
+                                | "ink"
+                                | "blip"
+                                | "imagedata"
+                                | "tbl"
+                                | "br"
+                                | "tab"
+                                | "sym"
+                        ) || tag(v) == "t" && v.text().is_some_and(|s| !s.is_empty())
                     })
-            })
-            .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
+                })
+                .or_else(|| child(n, "Fallback").filter(|v| v.children().any(|x| x.is_element())));
         if choice.is_none() {
             self.note_undrawn(classify_undrawn(n));
         }
@@ -1438,12 +1589,12 @@ impl<'a> Reader<'a> {
             return 0;
         }
         // The selected branch and its fallback must move or disappear together.
-        let owner = n
-            .ancestors()
-            .take_while(|a| tag(*a) != "p")
-            .filter(|a| tag(*a) == "AlternateContent")
-            .last()
-            .unwrap_or(n);
+        let mut owner = n;
+        for ancestor in n.ancestors().take_while(|a| tag(*a) != "p") {
+            if tag(ancestor) == "AlternateContent" {
+                owner = ancestor;
+            }
+        }
         let id = owner.range().start;
         self.trace.graphics.insert(id);
         id
@@ -1519,6 +1670,9 @@ impl<'a> Reader<'a> {
                 tag(n),
                 "AlternateContent"
                     | "drawing"
+                    | "contentPart"
+                    | "ink"
+                    | "text-box"
                     | "image"
                     | "pict"
                     | "oMath"
@@ -1584,7 +1738,82 @@ impl<'a> Reader<'a> {
                         return Ok(());
                     }
                 }
-                "object" | "oleObject" | "control" if self.word => {
+                "object" | "OLEObject" | "oleObject" if self.word => {
+                    let Some(ole) = n.descendants().find(|v| {
+                        matches!(tag(*v), "OLEObject" | "oleObject" | "objectEmbed")
+                            && (!attr(*v, "id").is_empty() || !attr(*v, "ProgID").is_empty())
+                    }) else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        return Ok(());
+                    };
+                    let target = |id: &str| {
+                        let (url, external) = self.rels.get(id)?;
+                        if id.is_empty() || *external || url.contains("..") || url.len() > 512 {
+                            return None;
+                        }
+                        let path = if url.starts_with('/') {
+                            url.trim_start_matches('/').to_owned()
+                        } else {
+                            format!("{}{}", self.directory, url.trim_start_matches("./"))
+                        };
+                        self.parts
+                            .get(&path)
+                            .map(|bytes| (url.clone(), bytes.clone()))
+                    };
+                    let payload = target(attr(ole, "id"));
+                    let filename = payload
+                        .as_ref()
+                        .and_then(|(url, _)| url.rsplit('/').next())
+                        .unwrap_or_default();
+                    let prog = attr(ole, "ProgID");
+                    let label = format!(
+                        "▣  {}  {}",
+                        if prog.is_empty() { "OLE" } else { prog },
+                        filename
+                    );
+                    let preview = n
+                        .descendants()
+                        .filter(|v| matches!(tag(*v), "imagedata" | "blip" | "svgBlip"))
+                        .find_map(|v| target(attr(v, "id")).or_else(|| target(attr(v, "embed"))));
+                    if f.object == 0 {
+                        self.object += 1;
+                        f.object = self.object;
+                    }
+                    if let Some((source, data)) = preview {
+                        let style = n
+                            .descendants()
+                            .find(|v| tag(*v) == "shape")
+                            .map_or("", |v| attr(v, "style"));
+                        let dim = |key: &str, twips: &str, default: f32| {
+                            style
+                                .split(';')
+                                .filter_map(|s| s.split_once(':'))
+                                .find(|(k, _)| k.trim() == key)
+                                .and_then(|(_, v)| length(v.trim()))
+                                .or_else(|| num(attr(n, twips)).map(|x| x / 20.))
+                                .unwrap_or(default)
+                                .clamp(1., LONGEST_SIDE)
+                        };
+                        picture = Some(Picture {
+                            data: Some(data),
+                            source,
+                            alt: label.into(),
+                            locked: true,
+                            width: dim("width", "dxaOrig", 120.),
+                            height: dim("height", "dyaOrig", 72.),
+                            ..Default::default()
+                        });
+                        text.push('\u{fffc}');
+                    } else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        f.shade = Some([229, 238, 250]);
+                        f.color = Some([22, 53, 88]);
+                        text.push_str(&label);
+                    }
+                }
+                "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
                     p.format.undrawn = true;
                     return Ok(());
@@ -1600,6 +1829,9 @@ impl<'a> Reader<'a> {
                         let s = n.text().unwrap_or_default();
                         if instr.len() + s.len() <= 4096 {
                             instr.push_str(s);
+                            if instr.trim() == crate::edit::references::TOC {
+                                p.format.contents = true;
+                            }
                         } else {
                             instr.clear();
                             instr.push_str("UNSUPPORTED ");
@@ -1679,6 +1911,60 @@ impl<'a> Reader<'a> {
                     self.insertions.remove(attr(n, "change-id"));
                     self.format_changes.remove(attr(n, "change-id"));
                     return Ok(());
+                }
+                "ruby" if self.word => {
+                    self.charge(n.range().len())?;
+                    if let (Some(rt), Some(base)) = (child(n, "rt"), child(n, "rubyBase")) {
+                        let pr = child(n, "rubyPr").unwrap_or(n);
+                        if let Some(props) = base.descendants().find(|x| tag(*x) == "rPr") {
+                            properties(props, &mut f, &self.theme);
+                        }
+                        text = inline_text(base);
+                        let size = f.size.unwrap_or(12.);
+                        f.ruby = Some(Arc::new(crate::typography::Ruby {
+                            text: inline_text(rt),
+                            size: num(value(pr, "hps"))
+                                .map_or(size / 2., |v| v / 2.)
+                                .clamp(1., 128.),
+                            raise: num(value(pr, "hpsRaise"))
+                                .map_or(size, |v| v / 2.)
+                                .clamp(0., 256.),
+                            align: value(pr, "rubyAlign").into(),
+                        }));
+                    }
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                }
+                "drawing" | "pict" | "AlternateContent"
+                    if self.word
+                        && n.descendants().any(|x| {
+                            is_warp(x) || tag(x) == "textpath" && !attr(x, "string").is_empty()
+                        }) =>
+                {
+                    self.charge(n.range().len())?;
+                    if let Some(warp) = n.descendants().find(|x| is_warp(*x)) {
+                        let shape = warp.ancestors().find(|x| tag(*x) == "wsp").unwrap_or(n);
+                        text = inline_text(shape);
+                        if let Some(props) = shape.descendants().find(|x| tag(*x) == "rPr") {
+                            properties(props, &mut f, &self.theme);
+                        }
+                        f.art = Some(crate::typography::Warp::named(attr(warp, "prst")));
+                    } else if let Some(path) = n
+                        .descendants()
+                        .find(|x| tag(*x) == "textpath" && !attr(*x, "string").is_empty())
+                    {
+                        text = attr(path, "string").into();
+                        let shape = path.parent_element().unwrap_or(n);
+                        let id = attr(shape, "type").rsplit('t').next().unwrap_or_default();
+                        f.art = Some(crate::typography::Warp::named(id));
+                        f.color =
+                            color(attr(shape, "fillcolor").trim_start_matches('#')).or(f.color);
+                    }
+                    if text.is_empty() {
+                        return Ok(());
+                    }
+                    f.object = 0;
                 }
                 "AlternateContent" => {
                     if let Some(x) = self.branch(n) {
@@ -1791,7 +2077,7 @@ impl<'a> Reader<'a> {
                 "desc" | "title"
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
-                    return Ok(())
+                    return Ok(());
                 }
                 "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
                     let seq = tag(n) == "sequence";
@@ -1819,7 +2105,9 @@ impl<'a> Reader<'a> {
                     });
                 }
                 "page-number" | "page-count" if !self.word => {
-                    f.field = Some(if tag(n) == "page-number" {
+                    f.field = Some(if attr(n, "section-count") == "true" {
+                        PageField::SectionPages
+                    } else if tag(n) == "page-number" {
                         PageField::Page
                     } else {
                         PageField::NumPages
@@ -1874,6 +2162,17 @@ impl<'a> Reader<'a> {
                         f.note = Some(format!("{prefix}{number}").into());
                         for mut note in paragraphs {
                             note.format.note = f.note.clone();
+                            if attr(n, "id").starts_with("NososFootnote") {
+                                note.format.numbered_note = true;
+                                note.runs.insert(
+                                    0,
+                                    Run {
+                                        text: String::new(),
+                                        format: Format::default(),
+                                        picture: None,
+                                    },
+                                );
+                            }
                             notes.push(note);
                         }
                         text = format!("[{number}]")
@@ -1882,6 +2181,8 @@ impl<'a> Reader<'a> {
                 // A paragraph break cannot be written inside these.
                 "sdt" | "fldSimple" if self.word => {
                     if tag(n) == "fldSimple" {
+                        self.control += 1;
+                        f.simple_field = self.control;
                         f.reference = crate::Reference::word(attr(n, "instr"));
                     }
                     let simple_field = (tag(n) == "fldSimple")
@@ -1992,7 +2293,109 @@ impl<'a> Reader<'a> {
                 }
                 "rect" | "ellipse"
                     if self.word || matches!(attr(n, "anchor-type"), "" | "as-char") => {}
-                "drawing" | "image" | "pict" | "rect" | "ellipse" => {
+                "drawing" | "image" | "pict" | "rect" | "ellipse" | "contentPart" | "ink"
+                | "text-box" => {
+                    let rtl = p.format.bidi.unwrap_or_default();
+                    let mut artwork = None;
+                    if self.word {
+                        let source = if tag(n) == "contentPart" {
+                            n.ancestors()
+                                .find(|a| tag(*a) == "AlternateContent")
+                                .unwrap_or(n)
+                        } else {
+                            n
+                        };
+                        for link in source
+                            .descendants()
+                            .filter(|v| matches!(tag(*v), "chart" | "relIds" | "contentPart"))
+                        {
+                            let id = attr(link, if tag(link) == "relIds" { "dm" } else { "id" });
+                            if let Some((url, false)) = self.rels.get(id) {
+                                let path = package::part_path(&self.directory, url);
+                                self.charge(self.parts.get(&path).map_or(0, |b| b.len()))?;
+                            }
+                        }
+                        artwork = crate::artwork::read_art(
+                            source,
+                            &self.rels,
+                            &self.parts,
+                            &self.directory,
+                            rtl,
+                        );
+                        if artwork.is_none()
+                            && tag(n) == "drawing"
+                            && n.descendants()
+                                .any(|v| matches!(tag(v), "contentPart" | "relIds"))
+                        {
+                            if let Some(fallback) = n
+                                .ancestors()
+                                .find(|a| tag(*a) == "Choice")
+                                .and_then(|c| child(c.parent_element()?, "Fallback"))
+                            {
+                                self.inline(fallback, &f, p)?;
+                                return Ok(());
+                            }
+                        }
+                        if artwork.is_none() && tag(n) == "contentPart" {
+                            if let Some(fallback) = child(source, "Fallback") {
+                                self.inline(fallback, &f, p)?
+                            }
+                            return Ok(());
+                        }
+                    } else if tag(n) == "text-box" {
+                        let frame = n.parent_element().unwrap_or(n);
+                        let props = self
+                            .styles
+                            .get(attr(frame, "style-name"))
+                            .and_then(|v| child(*v, "graphic-properties"));
+                        let prop = |k: &str| props.map_or("", |v| attr(v, k));
+                        let mut text = String::new();
+                        for (i, para) in n.children().filter(|v| tag(*v) == "p").enumerate() {
+                            if i > 0 {
+                                text.push('\n');
+                            }
+                            for node in para.descendants() {
+                                if node.is_text() {
+                                    text.push_str(node.text().unwrap_or_default());
+                                } else {
+                                    match tag(node) {
+                                        "tab" => text.push('\t'),
+                                        "line-break" => text.push('\n'),
+                                        "s" => {
+                                            let count = attr(node, "c")
+                                                .parse::<usize>()
+                                                .unwrap_or(1)
+                                                .min(256);
+                                            self.charge(count)?;
+                                            text.extend(std::iter::repeat_n(' ', count));
+                                        }
+                                        _ => (),
+                                    }
+                                }
+                            }
+                        }
+                        let mut shape = crate::artwork::Shape::new(
+                            "textBox",
+                            &text,
+                            prop("writing-mode") == "rl-tb",
+                        );
+                        shape.style.fill = color(prop("fill-color").trim_start_matches('#'));
+                        shape.style.stroke = color(prop("stroke-color").trim_start_matches('#'))
+                            .map(|color| StrokeStyle {
+                                color,
+                                width: length(prop("stroke-width")).unwrap_or(1.),
+                                dash: vec![],
+                            });
+                        artwork = Some((crate::artwork::Artwork::Shape(shape), false));
+                    }
+                    let n = if tag(n) == "contentPart" {
+                        n.ancestors()
+                            .find(|a| tag(*a) == "AlternateContent")
+                            .and_then(|a| a.descendants().find(|v| tag(*v) == "drawing"))
+                            .unwrap_or(n)
+                    } else {
+                        n
+                    };
                     let odt_shape = matches!(tag(n), "rect" | "ellipse");
                     if odt_shape && f.object == 0 {
                         self.object += 1;
@@ -2004,7 +2407,7 @@ impl<'a> Reader<'a> {
                     let has_raster = n
                         .descendants()
                         .any(|x| matches!(tag(x), "blip" | "imagedata"));
-                    if tag(n) == "pict" && !has_raster {
+                    if tag(n) == "pict" && !has_raster && artwork.is_none() {
                         let mut types = std::mem::take(&mut self.shapetypes);
                         let parsed = crate::vml::parse_pict(n, &mut types, &mut |para_node| {
                             let saved_main = self.main;
@@ -2037,7 +2440,8 @@ impl<'a> Reader<'a> {
                     }
                     let mut boxes = false;
                     for boxed in n.descendants().filter(|a| {
-                        tag(*a) == "txbxContent"
+                        artwork.is_none()
+                            && tag(*a) == "txbxContent"
                             && !a
                                 .ancestors()
                                 .skip(1)
@@ -2050,40 +2454,7 @@ impl<'a> Reader<'a> {
                     if boxes {
                         return Ok(());
                     }
-                    let shape = if self.word && !has_raster && child(n, "anchor").is_some() {
-                        n.descendants()
-                            .find(|v| tag(*v) == "wsp")
-                            .and_then(|v| child(v, "spPr"))
-                            .and_then(|props| {
-                                let geometry = attr(child(props, "prstGeom")?, "prst");
-                                if !matches!(geometry, "rect" | "ellipse" | "triangle" | "diamond")
-                                {
-                                    return None;
-                                }
-                                let paint = |v| {
-                                    child(v, "solidFill")
-                                        .and_then(|f| child(f, "srgbClr"))
-                                        .and_then(|c| color(attr(c, "val")))
-                                };
-                                Some(Preset {
-                                    geometry: geometry.into(),
-                                    fill: child(props, "noFill")
-                                        .is_none()
-                                        .then(|| paint(props).unwrap_or([68, 114, 196])),
-                                    stroke: child(props, "ln")
-                                        .filter(|v| child(*v, "noFill").is_none())
-                                        .map(|ln| StrokeStyle {
-                                            color: paint(ln).unwrap_or([0; 3]),
-                                            width: (num(attr(ln, "w")).unwrap_or(12700.) / 12700.)
-                                                .clamp(0.1, 100.),
-                                            dash: vec![],
-                                        }),
-                                })
-                            })
-                    } else {
-                        None
-                    };
-                    let (target, external, w, h) = if shape.is_some() {
+                    let (target, external, w, h) = if artwork.is_some() && self.word {
                         let size = n.descendants().find(|x| tag(*x) == "extent");
                         let dim = |key| size.and_then(|s| num(attr(s, key))).map(|x| x / 12700.);
                         (Arc::<str>::from(""), false, dim("cx"), dim("cy"))
@@ -2159,7 +2530,7 @@ impl<'a> Reader<'a> {
                             .trim_start_matches("./")
                             .to_string()
                     };
-                    let data = if external || path.contains("..") {
+                    let data = if artwork.is_some() || external || path.contains("..") {
                         None
                     } else {
                         self.parts.get(&path).cloned()
@@ -2169,12 +2540,15 @@ impl<'a> Reader<'a> {
                         h.unwrap_or(48.).clamp(1., 100_000.),
                     );
                     let factor = (crate::LONGEST_SIDE / w.max(h)).min(1.);
-                    let locked = !(self.word
-                        && self.main
-                        && factor == 1.
-                        && (shape.is_some()
-                            && !n.ancestors().any(|a| tag(a) == "AlternateContent")
-                            || data.is_some() && crate::drawing::plain(n)));
+                    let locked = if let Some((_, locked)) = &artwork {
+                        *locked || self.word && !self.main
+                    } else {
+                        !(self.word
+                            && self.main
+                            && factor == 1.
+                            && data.is_some()
+                            && crate::drawing::plain(n))
+                    };
                     // Text wraps beside a picture in the body, not in a cell.
                     let side = Some(n)
                         .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
@@ -2213,7 +2587,6 @@ impl<'a> Reader<'a> {
                     let (floating, anchor) = if let Some(a) = child(n, "anchor") {
                         let mut pos = anchor.unwrap_or_default();
                         let mut fl = crate::Float {
-                            shape,
                             z: attr(a, "relativeHeight").parse().unwrap_or_default(),
                             behind: matches!(attr(a, "behindDoc"), "true" | "1" | "on"),
                             ..Default::default()
@@ -2221,9 +2594,8 @@ impl<'a> Reader<'a> {
                         let reference =
                             |dir: &str| match child(a, dir).map(|v| attr(v, "relativeFrom")) {
                                 Some("margin") => AnchorRef::Margin,
-                                Some("column" | "paragraph" | "character" | "line") => {
-                                    AnchorRef::Paragraph
-                                }
+                                Some("line") => AnchorRef::Line,
+                                Some("column" | "paragraph" | "character") => AnchorRef::Paragraph,
                                 _ => AnchorRef::Page,
                             };
                         fl.horizontal = reference("positionH");
@@ -2394,6 +2766,13 @@ impl<'a> Reader<'a> {
                     let locked =
                         locked && (self.word || floating.is_none() || !odt_shape && data.is_none());
                     picture = Some(Picture {
+                        effects: if artwork.is_none() {
+                            crate::artwork::Effects::parse(n)
+                        } else {
+                            Default::default()
+                        },
+                        art: artwork.map(|(art, _)| Arc::new(art)),
+                        compressed: false,
                         floating,
                         anchor,
                         side: side.map(|(side, _)| side),
@@ -2683,12 +3062,16 @@ impl<'a> Reader<'a> {
                 }
             }
             let mut lvl_color = None;
+            let mut text_scale = None;
             // For Latin letters, and for Arabic ones.
             let mut sizes = [None; 2];
             let mut bolds = [None; 2];
             let mut italics = [None; 2];
             for src in [def, custom].into_iter().flatten() {
                 if let Some(rpr) = child(src, "rPr") {
+                    if let Ok(scale) = value(rpr, "w").trim_end_matches('%').parse::<u16>() {
+                        text_scale = Some(scale.clamp(1, 600));
+                    }
                     if let Some(c) = child(rpr, "color") {
                         let color = self.theme.ink(c);
                         if color.is_some() || attr(c, "val") == "auto" {
@@ -2715,6 +3098,12 @@ impl<'a> Reader<'a> {
             let levels: Vec<_> = [custom, def].into_iter().flatten().collect();
             let (before_text, after_text) = crate::numbering::level_xml(&levels);
             *slot = ListLevel {
+                text_scale,
+                alignment: match val("lvlJc") {
+                    "center" => MarkerAlignment::Center,
+                    "right" | "end" => MarkerAlignment::End,
+                    _ => MarkerAlignment::Start,
+                },
                 start,
                 format: val("numFmt").into(),
                 text: val("lvlText").into(),
@@ -2749,8 +3138,39 @@ impl<'a> Reader<'a> {
             };
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
+        section.line_numbers = child(n, "lnNumType").map(|ln| LineNumbers {
+            count_by: attr(ln, "countBy").parse().unwrap_or(1),
+            distance: attr(ln, "distance").parse().ok(),
+            start: attr(ln, "start").parse().unwrap_or(0),
+            restart: match attr(ln, "restart") {
+                "continuous" => LineRestart::Continuous,
+                "newSection" => LineRestart::NewSection,
+                _ => LineRestart::NewPage,
+            },
+        });
+        section.direction = match value(n, "textDirection") {
+            "tbRl" | "tbRlV" => crate::table::Turn::Down,
+            "btLr" => crate::table::Turn::Up,
+            _ => crate::table::Turn::Horizontal,
+        };
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
-        section.continuous = child(n, "type").is_some_and(|v| attr(v, "val") == "continuous");
+        let kind = child(n, "type").map(|v| attr(v, "val"));
+        section.continuous = kind == Some("continuous");
+        section.parity = match kind {
+            Some("oddPage") => Some(true),
+            Some("evenPage") => Some(false),
+            _ => None,
+        };
+        if let Some(v) = child(n, "pgNumType") {
+            section.page_start = attr(v, "start").parse().ok();
+            section.page_format = Section::FORMATS.into_iter().find(|s| *s == attr(v, "fmt"));
+        }
+        if let Some(v) = child(n, "vAlign") {
+            section.vertical = Section::ALIGNMENTS
+                .into_iter()
+                .find(|s| *s == attr(v, "val"))
+                .unwrap_or("top");
+        }
         for c in n
             .children()
             .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
@@ -2891,6 +3311,11 @@ impl<'a> Reader<'a> {
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(mark) = child(pr, "rPr")
+                .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
+            {
+                f.format_revision = Some(revision(mark));
+            }
             if let Some(change) = child(pr, "pPrChange") {
                 f.format_revision = Some(revision(change));
                 if let Some(old) = child(change, "pPr") {
@@ -2900,6 +3325,19 @@ impl<'a> Reader<'a> {
                 }
             }
             properties(pr, &mut f, &self.theme)
+        }
+        if !self.word {
+            if let Some(kind) = n
+                .children()
+                .filter(|x| matches!(tag(*x), "change" | "change-start"))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .find(|r| {
+                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
+                })
+                .and_then(|r| r.children().find(|n| n.is_element()))
+            {
+                f.format_revision = Some(revision(kind));
+            }
         }
         // An ODF heading says its level, or is of the first one.
         let level = attr(n, "outline-level").parse().ok();
@@ -3009,6 +3447,9 @@ impl<'a> Reader<'a> {
             }
         }
         if !self.word {
+            p.format.contents = n.ancestors().any(|a| {
+                tag(a) == "table-of-content" && attr(a, "name").starts_with("NososContents")
+            });
             if let Some(index) = n.ancestors().find(|a| {
                 tag(*a) == "illustration-index" && attr(*a, "name").starts_with("NososFigures_")
             }) {
@@ -3020,21 +3461,35 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        self.fields.clear();
+        if !self.main
+            || !self.word
+            || n.prev_siblings()
+                .skip(1)
+                .find(|n| n.is_element())
+                .is_none_or(|x| tag(x) != "p")
+        {
+            self.fields.clear();
+        }
+        let crossing = |fields: &[(String, bool, bool, u32)]| {
+            (!fields.is_empty()).then(|| fields.iter().map(|f| f.3).collect::<Arc<[u32]>>())
+        };
+        p.format.fields_in = crossing(&self.fields);
         for c in n.children() {
             self.inline(c, &f, &mut p)?
         }
         // A field that goes on in the next paragraph stays, whatever goes in
         // this one.
-        for (.., number) in std::mem::take(&mut self.fields) {
+        p.format.fields_out = crossing(&self.fields);
+        for (instr, _, emitted, number) in &mut self.fields {
+            instr.clear();
+            *emitted = true;
+            let number = *number;
             for run in p.runs.iter_mut().filter(|_| number != 0) {
-                if run.format.complex_field == number {
-                    // A multi-paragraph Word index has nested fields and its
-                    // own paragraphs. Keep those intact on a local refresh.
-                    if matches!(run.format.reference, Some(crate::Reference::Figures(_))) {
-                        run.format.reference = None;
-                    }
-                    run.format.complex_field = 0
+                // Leave nested results in multi-paragraph Word indexes intact.
+                if run.format.complex_field == number
+                    && matches!(run.format.reference, Some(crate::Reference::Figures(_)))
+                {
+                    run.format.reference = None;
                 }
             }
         }
@@ -3566,11 +4021,71 @@ impl<'a> Reader<'a> {
         }
         Ok(rows)
     }
+    fn odt_master(&mut self, style: Node<'a>, before: usize) {
+        let name = attr(style, "master-page-name");
+        let Some(master) = self.masters.get(name).copied() else {
+            return;
+        };
+        let Some(layout) = self.layouts.get(attr(master, "page-layout-name")).copied() else {
+            return;
+        };
+        let Some(props) = child(layout, "page-layout-properties") else {
+            return;
+        };
+        if before > self.doc.sections.last().map_or(0, |(end, _)| *end) {
+            self.doc.sections.push((before, self.doc.section.clone()));
+        }
+        self.doc.section = Section::default();
+        self.metadata(props);
+        if let Some(cols) = child(props, "columns") {
+            read_columns(&mut self.doc.section, cols, false)
+        }
+        let sec = &mut self.doc.section;
+        if name != "Standard" {
+            for (kind, slots) in [("header", &mut sec.headers), ("footer", &mut sec.footers)] {
+                for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                    let tag = format!("{kind}{suffix}");
+                    if child(master, &tag).is_some() {
+                        slots[i] = Some(format!("odt/{tag}/{name}"));
+                        sec.first |= i == 1;
+                        sec.even |= i == 2;
+                    }
+                }
+            }
+        }
+        sec.page_start =
+            child(style, "paragraph-properties").and_then(|p| attr(p, "page-number").parse().ok());
+        sec.vertical = Section::ALIGNMENTS
+            .into_iter()
+            .find(|s| *s == attr(props, "align"))
+            .unwrap_or("top");
+        sec.page_format = Section::FORMATS
+            .into_iter()
+            .find(|s| *s == attr(props, "format"))
+            .or(match attr(props, "num-format") {
+                "i" => Some("lowerRoman"),
+                "I" => Some("upperRoman"),
+                "a" => Some("lowerLetter"),
+                "A" => Some("upperLetter"),
+                _ => None,
+            });
+        let rtl = sec.rtl.unwrap_or(false);
+        sec.parity = match attr(layout, "page-usage") {
+            "right" => Some(!rtl),
+            "left" => Some(rtl),
+            _ => None,
+        };
+    }
     fn body(&mut self, n: Node<'_>) -> Result<()> {
         for x in n.children().filter(|c| c.is_element()) {
             match tag(x) {
                 "p" | "h" => {
                     let before = self.doc.blocks.len();
+                    if !self.word {
+                        if let Some(style) = self.styles.get(attr(x, "style-name")).copied() {
+                            self.odt_master(style, before);
+                        }
+                    }
                     let mut p = self.paragraph(x)?;
                     let number = p.format.source;
                     let runs = std::mem::take(&mut p.runs);
@@ -3597,7 +4112,8 @@ impl<'a> Reader<'a> {
                         });
                     }
                     if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
-                        let section = self.section(sec);
+                        let mut section = self.section(sec);
+                        section.source_section = Some(self.doc.sections.len());
                         if self.record_trace {
                             self.trace.sections.push(number);
                         }
@@ -3645,6 +4161,20 @@ impl<'a> Reader<'a> {
                         }
                         read_columns(&mut self.doc.section, cols, false);
                         if let Some(props) = cols.parent_element() {
+                            let sec = &mut self.doc.section;
+                            if attr(props, "implicit-columns") == "true" {
+                                sec.columns = None;
+                                sec.column_gap = None;
+                            }
+                            sec.parity = None;
+                            sec.page_start = attr(props, "start").parse().ok();
+                            sec.vertical = Section::ALIGNMENTS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "align"))
+                                .unwrap_or("top");
+                            sec.page_format = Section::FORMATS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "format"));
                             match attr(props, "writing-mode") {
                                 "rl-tb" | "rl" => self.doc.section.rtl = Some(true),
                                 "lr-tb" | "lr" => self.doc.section.rtl = Some(false),
@@ -3653,6 +4183,12 @@ impl<'a> Reader<'a> {
                         }
                         self.doc.section.continuous = true;
                         self.body(x)?;
+                        if cols
+                            .parent_element()
+                            .is_some_and(|p| attr(p, "final") == "true")
+                        {
+                            continue;
+                        }
                         let inner = std::mem::replace(&mut self.doc.section, outer);
                         let end = self.doc.blocks.len();
                         if end == before {
@@ -3989,45 +4525,11 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
     if matches!(path, "word/document.xml" | "content.xml") {
-        for name in [
-            "docProps/core.xml",
-            "docProps/app.xml",
-            "docProps/custom.xml",
-            "meta.xml",
-        ] {
-            let Some(data) = parts.get(name) else {
-                continue;
-            };
-            if data.len() > 1024 * 1024 {
-                continue;
-            }
-            let Ok(props) = xml(data) else { continue };
-            for node in props.descendants().filter(|n| n.is_element()) {
-                let key = match tag(node) {
-                    "property" | "user-defined" => attr(node, "name"),
-                    "creator" | "initial-creator" => "author",
-                    "description" => "comments",
-                    "lastModifiedBy" => "lastsavedby",
-                    other => other,
-                };
-                let value = if tag(node) == "property" {
-                    node.first_element_child().and_then(|v| v.text())
-                } else {
-                    node.text()
-                };
-                if let Some(value) = value.filter(|v| !v.trim().is_empty() && v.len() <= 4096) {
-                    reader
-                        .doc
-                        .field_properties
-                        .insert(key.to_lowercase(), value.to_owned());
-                    if key != tag(node) && !matches!(tag(node), "property" | "user-defined") {
-                        reader
-                            .doc
-                            .field_properties
-                            .insert(tag(node).to_lowercase(), value.to_owned());
-                    }
-                }
-            }
+        match crate::properties::read(&parts, word, &mut reader.doc.field_properties) {
+            Ok(p) => reader.doc.properties = p,
+            // Keep editing the document possible, but do not claim that a
+            // package we could not inspect was scrubbed successfully.
+            Err(_) => reader.doc.properties_unreadable = true,
         }
     }
     if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
@@ -4061,7 +4563,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         "styles.xml",
     ] {
         if word == name.starts_with("word/") {
-            if let Some(data) = parts.get(name) {
+            let data = if name == "word/settings.xml" {
+                crate::patch::settings(&parts)
+            } else {
+                parts.get(name).map(|bytes| bytes.as_ref())
+            };
+            if let Some(data) = data {
                 let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
@@ -4074,11 +4581,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if !word {
+        reader.doc.track_changes = child(body, "text")
+            .and_then(|t| child(t, "tracked-changes"))
+            .is_some_and(|n| on(attr(n, "track-changes")));
+    }
     if word {
         let settings = extras
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        reader.doc.track_changes = settings
+            .and_then(|s| s.children().find(|n| tag(*n) == "trackRevisions"))
+            .is_some_and(|n| on(attr(n, "val")));
         if let Some(s) = settings {
             reader.doc.section.notes =
                 crate::scholar::read_notes(s, crate::scholar::default_notes());
@@ -4087,10 +4602,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .iter()
             .flat_map(|rels| rels.descendants())
             .find(|n| tag(*n) == "Relationship" && attr(*n, "Type").ends_with("/theme"))
-            .map(|n| match attr(n, "Target") {
-                target if target.starts_with('/') => target[1..].to_owned(),
-                target => format!("{}{target}", reader.directory),
-            })
+            .map(|n| package::part_path(&reader.directory, attr(n, "Target")))
             .and_then(|name| parts.get(&name));
         reader.theme = Arc::new(read_theme(part.map(|p| &**p), settings, spare));
         reader.doc.theme_colors = reader.theme.choices().into();
@@ -4103,6 +4615,34 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .into_iter()
             .flat_map(|c| c.children())
             .find(|c| tag(*c) == "compatSetting" && attr(*c, "name") == "compatibilityMode");
+        if let Some(settings) = settings {
+            let switch = |key| {
+                compat
+                    .and_then(|c| child(c, key))
+                    .is_some_and(|n| on(attr(n, "val")))
+            };
+            let spacing = child(settings, "characterSpacingControl")
+                .or_else(|| compat.and_then(|c| child(c, "characterSpacingControl")));
+            use nosos_text::CharacterSpacing;
+            reader.doc.compat = Compatibility {
+                mode: mode.and_then(|m| attr(m, "val").parse().ok()),
+                underline_trailing_spaces: switch("ulTrailSpace"),
+                shape_layout_like_ww8: switch("shapeLayoutLikeWW8"),
+                do_not_expand_shift_return: switch("doNotExpandShiftReturn"),
+                balance_widths: switch("balanceSingleByteDoubleByteWidth"),
+                character_spacing: spacing.map(|n| match attr(n, "val") {
+                    "compressPunctuation" => CharacterSpacing::Punctuation,
+                    "compressPunctuationAndJapaneseKana" => CharacterSpacing::PunctuationAndKana,
+                    _ => CharacterSpacing::Natural,
+                }),
+            };
+            reader.doc.hyphenation = Hyphenation {
+                automatic: child(settings, "autoHyphenation").map(|n| on(attr(n, "val"))),
+                limit: value(settings, "consecutiveHyphenLimit").parse().ok(),
+                zone: value(settings, "hyphenationZone").parse().ok(),
+            };
+            tracing::debug!(compat=?reader.doc.compat,hyphenation=?reader.doc.hyphenation,"read Word layout settings");
+        }
         reader.doc.space_after_break =
             mode.is_none_or(|m| attr(m, "val").parse::<u32>().is_ok_and(|v| v < 15));
     } else {
@@ -4269,6 +4809,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     }
                 }
             }
+            reader.doc.has_revisions |= tree
+                .descendants()
+                .any(|n| matches!(tag(n), "ins" | "del" | "moveTo" | "moveFrom"));
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
             if running {
@@ -4297,6 +4840,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
                         .map_or("", |a| attr(a, "id"));
                     if !comments {
+                        p.format.numbered_note = name == "word/footnotes.xml"
+                            && n.descendants()
+                                .any(|x| tag(x) == "pStyle" && attr(x, "val") == "NososFootnote");
+                        if p.format.numbered_note && p.runs.first().is_some_and(|r| r.text == "\t")
+                        {
+                            p.runs.remove(0);
+                        }
                         p.format.note = Some(if name == "word/endnotes.xml" {
                             format!("end:{id}").into()
                         } else {
@@ -4364,6 +4914,16 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 )
             }) {
                 let kind = tag(root);
+                let master = root
+                    .ancestors()
+                    .find(|n| tag(*n) == "master-page")
+                    .map_or("", |n| attr(n, "name"));
+                let own = format!("odt/{kind}/{master}");
+                if refs.contains(&own) {
+                    let text = reader.running_story(root, &own)?;
+                    reader.doc.running.insert(own, text);
+                    continue;
+                }
                 let key = format!("odt:{kind}");
                 let text = reader.running_story(root, &key)?;
                 let header = kind.starts_with("header");
@@ -4390,7 +4950,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 } else {
                     &mut section.footers
                 };
-                refs[which] = Some(key.clone());
+                refs[which].get_or_insert_with(|| key.clone());
                 for (_, other) in &mut reader.doc.sections {
                     other.first |= section.first;
                     other.even |= section.even;
@@ -4399,7 +4959,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     } else {
                         &mut other.footers
                     };
-                    refs[which] = Some(key.clone());
+                    refs[which].get_or_insert_with(|| key.clone());
                 }
                 reader.doc.running.insert(key, text);
             }
@@ -4415,6 +4975,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     let mut seen = std::collections::HashSet::new();
     reader.doc.external.retain(|url| seen.insert(url.clone()));
     reader.doc.undrawn = reader.undrawn;
+    crate::edit::references::renumber(&mut reader.doc);
     if word {
         crate::scholar::renumber(&mut reader.doc, &mut reader.trace);
     }
@@ -4538,6 +5099,7 @@ fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
         let ref_y = match child(anchor, "positionV").map_or("", |v| attr(v, "relativeFrom")) {
             "page" => AnchorRef::Page,
             "margin" => AnchorRef::Margin,
+            "line" => AnchorRef::Line,
             _ => AnchorRef::Paragraph,
         };
         GraphicPlacement::Anchored {

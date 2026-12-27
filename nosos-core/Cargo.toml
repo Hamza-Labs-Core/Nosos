@@ -12,6 +12,7 @@ bundled-fonts=["nosos-text/bundled-fonts"]
 
 [dependencies]
 nosos-text.workspace=true
+tracing={version="0.1",default-features=false,features=["std"]}
 roxmltree="0.21"
 zip={version="9.9",default-features=false,features=["deflate-flate2-zlib-rs"]}
 
@@ -19,6 +20,8 @@ quick-xml="0.41"
 calamine = "0.41.0"
 chrono = "0.4"
 csv = "1.4.0"
+cfb = "0.17"
+unicode-segmentation = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys={version="0.61",features=["Win32_Storage_FileSystem"]}

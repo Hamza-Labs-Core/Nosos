@@ -417,6 +417,13 @@ impl Styles {
     }
 
     /// The same with some more styles.
+    pub(crate) fn with_imports(&self, entries: Vec<(Arc<str>, Arc<str>)>) -> Result<Arc<Self>> {
+        let elements: String = entries.iter().map(|(_, xml)| &**xml).collect();
+        let mut with = self.with(&elements)?;
+        with.added.extend(entries);
+        Ok(Arc::new(with))
+    }
+
     fn with(&self, elements: &str) -> Result<Self> {
         let mut with = self.clone();
         with.names = OnceLock::new();
@@ -693,7 +700,7 @@ impl<'a> Open<'a> {
         }
         take!(align indent spacing auto_spacing line_rule_at_least widow_control
             contextual_spacing keep keep_lines page_break list level tab_clears tab_stops frame
-            heading style_id hyphenate indent_set mark para_mark_size para_mark_font);
+            heading style_id hyphenate suppress_auto_hyphens suppress_line_numbers auto_space_de auto_space_dn indent_set mark para_mark_size para_mark_font);
         // The direction is that of the words.
         f.bidi = had.bidi.or(new.bidi);
         list_indents(f, lists);

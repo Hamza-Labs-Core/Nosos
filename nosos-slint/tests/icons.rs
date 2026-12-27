@@ -111,6 +111,10 @@ const EDITOR_EN: &[&str] = &[
     "Italic",
     "Underline",
     "Text color",
+    "Select Similar Formatting",
+    "Text Highlight Color",
+    "Increase Indent",
+    "Decrease Indent",
     "Common sizes",
     "More colors",
     "Strikethrough",
@@ -128,6 +132,21 @@ const EDITOR_EN: &[&str] = &[
     "Numbered list",
     "Insert table",
     "Insert symbol",
+    "Insert chart",
+    "Insert shape",
+    "Insert text box",
+    "Draw with ink",
+    "Line numbers and hyphenation",
+    "Save selection as building block…",
+    "Insert building block…",
+    "Cover page…",
+    "Sort paragraphs or rows…",
+    "Table formula…",
+    "Text to table…",
+    "Table to text…",
+    "Drop cap and text frame…",
+    "Envelopes…",
+    "Label sheets…",
     "Footnotes and endnotes",
     "Sources and citations",
     "Index entries",
@@ -140,6 +159,8 @@ const EDITOR_EN: &[&str] = &[
     "Thumbnails",
     "Inspector",
     "Formatting marks",
+    "Comments",
+    "Track Changes",
     "Zoom out",
     "Zoom in",
 ];
@@ -153,6 +174,10 @@ const EDITOR_AR: &[&str] = &[
     "مائل",
     "تسطير",
     "لون النص",
+    "تحديد النص ذي التنسيق المماثل",
+    "لون تمييز النص",
+    "زيادة المسافة البادئة",
+    "إنقاص المسافة البادئة",
     "أحجام شائعة",
     "ألوان أخرى",
     "يتوسطه خط",
@@ -170,6 +195,21 @@ const EDITOR_AR: &[&str] = &[
     "قائمة مرقمة",
     "إدراج جدول",
     "إدراج رمز",
+    "إدراج مخطط",
+    "إدراج شكل",
+    "إدراج مربع نص",
+    "الرسم بالحبر",
+    "أرقام الأسطر والوصل التلقائي",
+    "حفظ التحديد ككتلة نصية…",
+    "إدراج كتلة نصية…",
+    "صفحة الغلاف…",
+    "فرز الفقرات أو الصفوف…",
+    "صيغة الجدول…",
+    "تحويل النص إلى جدول…",
+    "تحويل الجدول إلى نص…",
+    "حرف استهلالي وإطار نص…",
+    "المظاريف…",
+    "أوراق الملصقات…",
     "الحواشي السفلية والختامية",
     "المصادر والاستشهادات",
     "مدخلات الفهرس",
@@ -181,6 +221,8 @@ const EDITOR_AR: &[&str] = &[
     "الصفحات",
     "تنسيق",
     "علامات التنسيق",
+    "التعليقات",
+    "تعقّب التغييرات",
     "تصغير العرض",
     "تكبير العرض",
 ];
@@ -257,6 +299,11 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Insert or edit an equation", "إدراج معادلة أو تحريرها"),
             ("Open a document", "فتح مستند"),
             ("Find in document", "بحث في المستند"),
+            ("Compare documents", "مقارنة مستندين"),
+            ("Combine tracked changes", "دمج التغييرات المتعقّبة"),
+            ("Insert text from file", "إدراج نص من ملف"),
+            ("Save embedded file", "حفظ ملف مضمّن"),
+            ("Save Copy Without Macros", "حفظ نسخة بلا وحدات ماكرو"),
         ] {
             let label = if rtl { ar } else { en };
             assert_eq!(
@@ -355,6 +402,15 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         });
         assert!(count > 40, "{count} buttons");
         assert!(found_start, "missing outline list item {outline_start}");
+        let tools = if rtl {
+            ["مراجع", "تحديد النص ذي التنسيق المماثل"]
+        } else {
+            ["References", "Select Similar Formatting"]
+        };
+        for label in tools {
+            assert!(words(ui.window(), label).is_empty());
+            assert!(!drawn(ui.window(), label).is_empty());
+        }
         expected.sort();
         worded.sort();
         assert_eq!(worded, expected);
@@ -470,11 +526,15 @@ fn directional_icons_mirror_in_arabic_only() {
     let list = drawn(ui.window(), "Bulleted list");
     let bold = drawn(ui.window(), "Bold");
     let marks = drawn(ui.window(), "Formatting marks");
+    let comments = drawn(ui.window(), "Comments");
+    let tracking = drawn(ui.window(), "Track Changes");
     ui.set_ui_rtl(true);
     assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
     assert_eq!(drawn(ui.window(), "غامق"), bold);
     assert_ne!(drawn(ui.window(), "علامات التنسيق"), marks);
+    assert_ne!(drawn(ui.window(), "التعليقات"), comments);
+    assert_ne!(drawn(ui.window(), "تعقّب التغييرات"), tracking);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
     let redo = drawn(ui.window(), "Redo");
@@ -543,6 +603,111 @@ fn ribbon_preserves_quick_commands() {
     for expanded in [false, true] {
         ui.set_more_open(expanded);
         let model = ui.get_commands();
+        let arabic: Vec<_> = model
+            .iter()
+            .skip(177)
+            .map(|item| item.ar.to_string())
+            .collect();
+        assert_eq!(
+            arabic,
+            [
+                "العنصر: التفاف مربع",
+                "العنصر: التفاف محكم",
+                "العنصر: التفاف عبر العنصر",
+                "العنصر: أعلى وأسفل",
+                "العنصر: خلف النص",
+                "العنصر: أمام النص",
+                "العنصر: تحريك مع النص",
+                "العنصر: تثبيت الموضع في الصفحة",
+                "العنصر: إحضار إلى المقدمة",
+                "العنصر: تقديم خطوة",
+                "العنصر: إرسال خطوة للخلف",
+                "العنصر: إرسال إلى الخلف",
+                "تحديد النص ذي التنسيق المماثل",
+                "الجدول: صف العنوان",
+                "الجدول: صف المجموع",
+                "الجدول: صفوف متناوبة",
+                "الجدول: العمود الأول",
+                "الجدول: العمود الأخير",
+                "الجدول: أعمدة متناوبة",
+                "الجدول: تخطيط ثابت",
+                "الجدول: احتواء تلقائي",
+                "إظهار المساطر أو إخفاؤها",
+                "علامات الجدولة والمسافات البادئة والهوامش…",
+                "إدراج عدد صفحات المقطع",
+                "فاصل مقطعي وترقيم الصفحات…",
+                "لون تمييز النص",
+                "مسح تمييز النص",
+                "زيادة المسافة البادئة",
+                "إنقاص المسافة البادئة",
+                "جديد من قالب",
+                "إضافة تعليق",
+                "التعليقات",
+                "تعقّب التغييرات",
+                "قبول التغيير",
+                "رفض التغيير",
+                "قبول كل التغييرات",
+                "رفض كل التغييرات",
+                "إدراج جدول المحتويات",
+                "تحديث جدول المحتويات",
+                "إدراج حاشية سفلية",
+                "تحرير الحاشية السفلية",
+                "إدراج مخطط…",
+                "إدراج مربع نص…",
+                "إدراج شكل…",
+                "تحرير رسم أو نص SmartArt…",
+                "اقتصاص الصورة وتدويرها وضبطها…",
+                "إعادة ضبط الصورة",
+                "ضغط الصور…",
+                "الرسم بالقلم…",
+                "قلم التمييز…",
+                "ممحاة الضربات",
+                "إيقاف الرسم",
+                "تحديد الرسم التالي",
+                "تحديد ضربة الحبر التالية",
+                "لغة النص…",
+                "تدقيق القواعد…",
+                "قاموس المرادفات…",
+                "إحصاء الكلمات…",
+                "خصائص المستند…",
+                "إزالة البيانات الشخصية",
+                "أرقام الأسطر والوصل التلقائي…",
+                "إدراج واصلة اختيارية",
+                "حفظ التحديد ككتلة نصية…",
+                "إدراج كتلة نصية…",
+                "صفحة الغلاف…",
+                "فرز الفقرات أو الصفوف…",
+                "صيغة الجدول…",
+                "تحويل النص إلى جدول…",
+                "تحويل الجدول إلى نص…",
+                "حرف استهلالي وإطار نص…",
+                "المظاريف…",
+                "أوراق الملصقات…",
+                "تأثيرات النص وورد آرت وميزات الخط…",
+                "عرض الطباعة",
+                "عرض القراءة",
+                "عرض الويب",
+                "عرض المسودة",
+                "تقسيم أفقي",
+                "مقارنة جنبًا إلى جنب",
+                "تمرير متزامن",
+                "جزء واحد",
+                "قراءة بصوت عالٍ",
+                "إملاء دون اتصال",
+                "أصوات القراءة وسرعتها…",
+                "إيقاف الصوت",
+                "مقارنة مستندين…",
+                "دمج التغييرات المتعقّبة…",
+                "إدراج نص من ملف…",
+                "حفظ ملف مضمّن…",
+                "حفظ نسخة بلا وحدات ماكرو…",
+                "الحواشي السفلية والختامية…",
+                "المصادر والاستشهادات…",
+                "مدخلات الفهرس…",
+                "جدول المراجع القانونية…",
+                "إدراج معادلة أو تحريرها…",
+            ]
+        );
         let after: Vec<_> = model
             .iter()
             .map(|item| (item.id, item.en.to_string()))
@@ -717,6 +882,73 @@ fn ribbon_preserves_quick_commands() {
                 "Table: AutoFit",
                 "Show or hide rulers",
                 "Tabs, indents and margins…",
+                "Insert the number of pages in this section",
+                "Section break and page numbering…",
+                "Text Highlight Color",
+                "Clear Highlight",
+                "Increase Indent",
+                "Decrease Indent",
+                "New from Template",
+                "Add Comment",
+                "Comments",
+                "Track Changes",
+                "Accept Change",
+                "Reject Change",
+                "Accept All Changes",
+                "Reject All Changes",
+                "Insert Table of Contents",
+                "Update Table of Contents",
+                "Insert Footnote",
+                "Edit Footnote",
+                "Insert chart…",
+                "Insert text box…",
+                "Insert shape…",
+                "Edit drawing or SmartArt text…",
+                "Crop, rotate and adjust picture…",
+                "Reset Picture",
+                "Compress Pictures…",
+                "Draw with pen…",
+                "Highlighter…",
+                "Stroke eraser",
+                "Stop drawing",
+                "Select next drawing",
+                "Select next ink stroke",
+                "Text language…",
+                "Check grammar…",
+                "Thesaurus and synonyms…",
+                "Word count…",
+                "Document properties…",
+                "Remove personal details",
+                "Line numbers and hyphenation…",
+                "Insert optional hyphen",
+                "Save selection as building block…",
+                "Insert building block…",
+                "Cover page…",
+                "Sort paragraphs or rows…",
+                "Table formula…",
+                "Text to table…",
+                "Table to text…",
+                "Drop cap and text frame…",
+                "Envelopes…",
+                "Label sheets…",
+                "Text effects, WordArt and OpenType…",
+                "Print view",
+                "Reading view",
+                "Web view",
+                "Draft view",
+                "Split horizontally",
+                "Compare side by side",
+                "Sync scrolling",
+                "One pane",
+                "Read aloud",
+                "Dictate offline",
+                "Speech voices and speed…",
+                "Stop speech",
+                "Compare documents…",
+                "Combine tracked changes…",
+                "Insert text from file…",
+                "Save embedded file…",
+                "Save Copy Without Macros…",
                 "Footnotes and endnotes…",
                 "Sources and citations…",
                 "Index entries…",
@@ -768,6 +1000,20 @@ fn mail_merge_previews_and_exports_only_included_rows() {
     assert!(std::fs::read(dir.join("letter.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+    // A label sheet uses exactly the same filtered, included recipients.
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.invoke_dispatch("word-tools".into(), "labels".into());
+    let mut form = ui.get_word_form();
+    form.source = 4;
+    form.rtl = true;
+    let sheet = dir.join("labels.docx");
+    form.output = sheet.to_str().unwrap().into();
+    ui.set_word_form(form);
+    ui.invoke_dispatch("word-apply".into(), "".into());
+    let labels = EditSession::open(&std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(labels.table(0).unwrap()[0][0].mirrored);
+    assert!(labels.full_text().contains("Zaid"));
+    assert!(!labels.full_text().contains("Ana"));
     command("email");
     assert_eq!(ui.get_dialog(), "link");
     assert!(ui.get_destination().starts_with("mailto:z@example.org?"));
@@ -797,6 +1043,37 @@ fn rich_text_and_template_choices_have_localized_names_and_keyboard_focus() {
             assert!(ui.get_destination().ends_with(ext));
         }
         ui.invoke_dispatch("cancel".into(), "".into());
+    }
+    ui.hide().unwrap();
+}
+
+#[test]
+fn word_tools_open_by_keyboard_and_escape_restores_editor() {
+    let ui = editor();
+    ui.set_more_open(true);
+    for rtl in [false, true] {
+        ui.set_ui_rtl(rtl);
+        let labels = if rtl { EDITOR_AR } else { EDITOR_EN };
+        let first = EDITOR_EN
+            .iter()
+            .position(|label| *label == "Save selection as building block…")
+            .unwrap();
+        let tools = &labels[first..first + 10];
+        for label in tools {
+            focus(ui.window(), label);
+            for key in [slint::SharedString::from(" "), Key::Escape.into()] {
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+                ui.window()
+                    .dispatch_event(WindowEvent::KeyReleased { text: key.clone() });
+                wait(10);
+                assert_eq!(
+                    ui.get_dialog(),
+                    if key == " " { "word-tools" } else { "" },
+                    "{label}"
+                );
+            }
+        }
     }
     ui.hide().unwrap();
 }

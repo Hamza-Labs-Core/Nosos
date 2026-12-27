@@ -119,6 +119,7 @@ pub(crate) fn renumber(doc: &mut Document, trace: &mut Trace) {
         .map(|(_, s)| s)
         .chain([&doc.section])
         .any(|s| s.notes.iter().any(|o| o.restart == "eachPage"));
+    let arabic = crate::edit::references::arabic_notes(doc);
     let mut labels = HashMap::new();
     // Lay out again with the actual marks when a page boundary affects counting.
     for pass in 0..if page_restart { 3 } else { 1 } {
@@ -140,7 +141,8 @@ pub(crate) fn renumber(doc: &mut Document, trace: &mut Trace) {
             let s = doc.sections.get(section).map_or(&doc.section, |(_, s)| s);
             let mut at = 0;
             for run in &para.runs {
-                if let Some(id) = &run.format.note {
+                let deleted = run.format.change == Some(crate::Change::Deletion);
+                if let Some(id) = run.format.note.as_ref().filter(|_| !deleted) {
                     let kind = usize::from(id.starts_with("end:"));
                     let opt = &s.notes[kind];
                     let group = match opt.restart {
@@ -157,7 +159,9 @@ pub(crate) fn renumber(doc: &mut Document, trace: &mut Trace) {
                         counts[kind] = opt.start;
                     }
                     previous[kind] = Some(group);
-                    next.insert(id.clone(), opt.label(counts[kind]));
+                    let label =
+                        crate::edit::references::note_label(opt, counts[kind], arabic.contains(id));
+                    next.insert(id.clone(), label);
                     counts[kind] += 1;
                 }
                 at += run.text.len();
@@ -168,11 +172,19 @@ pub(crate) fn renumber(doc: &mut Document, trace: &mut Trace) {
         }
         labels = next;
         let update = |p: &mut Paragraph| {
+            let (mut end, mut shift) = (0, 0isize);
+            let mut changes = vec![];
             for r in &mut p.runs {
+                end += r.text.len();
                 if let Some(label) = r.format.note.as_ref().and_then(|id| labels.get(id)) {
+                    if label.len() != r.text.len() {
+                        shift += label.len() as isize - r.text.len() as isize;
+                        changes.push((end, shift));
+                    }
                     r.text.clone_from(label);
                 }
             }
+            crate::edit::references::shift_anchors(p, &changes);
         };
         for block in &mut doc.blocks {
             match block {

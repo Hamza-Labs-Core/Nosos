@@ -246,37 +246,43 @@ fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
     parts
 }
 
-/// Whether a form field or a complex field goes with this part of a paragraph:
-/// all that is left of its text is there. Of a complex field only the text of
-/// the file counts. Text that was deleted in review stays, and the field with
-/// it. A form field stays in the file, but without text there is nothing left
-/// of it on the page.
-fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
+/// A result crossing a paragraph boundary survives a local deletion. Once
+/// joined, both ends are here and its last visible run needs confirmation.
+pub(super) fn takes_a_field(paragraph: &Paragraph, covers: impl Fn(Range<usize>) -> bool) -> bool {
     let mut end = 0;
-    let mut forms: Vec<(u32, bool)> = vec![];
-    let mut complex: Vec<(u32, bool)> = vec![];
+    let mut fields = std::collections::HashMap::new();
+    let p = &paragraph.format;
     for run in &paragraph.runs {
         let start = end;
         end += run.text.len();
-        if run.text.is_empty() {
+        if start == end {
             continue;
         }
-        let stays = run.format.change == Some(nosos_core::Change::Deletion);
-        let goes = part.start <= start && end <= part.end && !stays;
         let f = &run.format;
-        for (fields, number) in [(&mut forms, f.control), (&mut complex, f.complex_field)] {
-            match fields.iter_mut().find(|field| field.0 == number) {
-                Some(field) => field.1 &= goes,
-                None if number != 0 => fields.push((number, goes)),
-                None => {}
+        let goes = covers(start..end) && f.change != Some(nosos_core::Change::Deletion);
+        for (kind, id) in [f.control, f.simple_field, f.complex_field]
+            .into_iter()
+            .enumerate()
+        {
+            if id == 0
+                || (kind == 2
+                    && [p.fields_in.as_deref(), p.fields_out.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .any(|ids| ids.contains(&id)))
+            {
+                continue;
             }
+            *fields.entry((kind, id)).or_insert(true) &= goes;
         }
     }
-    forms.iter().chain(&complex).any(|field| field.1)
+    fields.into_values().any(|gone| gone)
 }
 
 fn taken_from(paragraph: &Paragraph, part: Range<usize>) -> Taken {
-    if takes_a_field(paragraph, &part) {
+    if takes_a_field(paragraph, |run| {
+        part.start <= run.start && run.end <= part.end
+    }) {
         Taken::Whole(part)
     } else {
         Taken::Text(part)
@@ -388,14 +394,21 @@ impl EditorController {
     /// or a form field is left empty, is not.
     pub(super) fn letter_taken(&self, letter: Range<usize>) -> Result<Taken> {
         let paragraph = self.paragraph()?;
-        let is_text = parts(paragraph)
-            .iter()
-            .any(|(range, part)| matches!(part, Part::Text(_)) && range.contains(&letter.start));
-        Ok(if is_text {
-            taken_from(paragraph, letter)
-        } else {
-            Taken::Text(letter)
-        })
+        let mut at = 0;
+        for run in &paragraph.runs {
+            let end = at + run.text.len();
+            if (at..end).contains(&letter.start) {
+                if run.format.field.is_some() {
+                    return Ok(Taken::Text(letter));
+                }
+                if run.picture.is_some() || run.format.note.is_some() || run.format.object != 0 {
+                    return Ok(taken_from(paragraph, at..end));
+                }
+                break;
+            }
+            at = end;
+        }
+        Ok(taken_from(paragraph, letter))
     }
 
     /// Select a part of the paragraph the caret is in.

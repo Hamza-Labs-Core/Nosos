@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, LineEdit, CheckBox, ComboBox } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+component FilePath inherits HorizontalLayout {
+    in property <string> label;
+    in property <bool> ar;
+    in property <bool> initial;
+    in-out property <string> value;
+    callback browse();
+    spacing: 8px;
+    Text {
+        width: 124px; text: root.label; color: Tokens.ink-body;
+        vertical-alignment: center; horizontal-alignment: root.ar ? right : left;
+    }
+    LineEdit {
+        accessible-label: root.label; text <=> root.value;
+        horizontal-stretch: 1;
+        init => { if root.initial { self.focus(); } }
+    }
+    Button {
+        text: root.ar ? "استعراض…" : "Browse…";
+        accessible-label: self.text + " " + root.label;
+        clicked => { root.browse(); }
+    }
+}
+
+export component FileTools inherits Rectangle {
+    in property <bool> ar;
+    in property <bool> busy;
+    in property <string> task;
+    in property <string> error;
+    in property <[string]> names;
+    in-out property <int> chosen;
+    in-out property <bool> accepted-warning;
+    in-out property <string> original;
+    in-out property <string> revised;
+    in-out property <string> output;
+    in-out property <bool> ignore-marks;
+    in-out property <bool> ignore-tatweel;
+    in-out property <bool> compare-body;
+    in-out property <bool> compare-tables;
+    in-out property <bool> compare-headers;
+    in-out property <bool> compare-notes;
+    callback run(string,string);
+    private property <bool> comparing: task == "compare" || task == "combine";
+    private property <bool> extracting: task == "extract";
+    private property <bool> inserting: task == "insert";
+    private property <string> title: task == "compare" ? (ar ? "مقارنة مستندين" : "Compare documents") :
+        task == "combine" ? (ar ? "دمج التغييرات المتعقّبة" : "Combine tracked changes") :
+        inserting ? (ar ? "إدراج نص من ملف" : "Insert text from file") :
+        extracting ? (ar ? "حفظ ملف مضمّن" : "Save embedded file") :
+        (ar ? "حفظ نسخة بلا وحدات ماكرو" : "Save Copy Without Macros");
+    background: Tokens.scrim;
+    TouchArea { clicked => { root.run("cancel",""); } }
+    FocusScope {
+        focus-on-click: false; enabled: !root.busy;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.run("cancel",""); return accept; }
+            return reject;
+        }
+        Rectangle {
+            width: min(662px, parent.width - 20px);
+            height: min(parent.height, contents.preferred-height + 4px);
+            x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+            background: Tokens.popover; border-radius: 10px; border-color: Tokens.border-strong; border-width: 1px;
+            accessible-role: groupbox; accessible-label: root.title;
+            TouchArea {}
+            contents := VerticalLayout {
+                padding: 18px; spacing: 10px;
+                Text {
+                    text: root.title; font-weight: 600; font-size: 18px; color: Tokens.ink;
+                    horizontal-alignment: root.ar ? right : left;
+                }
+                if root.comparing || root.inserting: FilePath {
+                    ar: root.ar; initial: true;
+                    label: root.inserting ? (root.ar ? "ملف النص" : "Source file") : (root.ar ? "الأصلي" : "Original");
+                    value <=> root.original; browse => { root.run("file-browse","original"); }
+                }
+                if root.comparing: FilePath {
+                    ar: root.ar; label: root.ar ? "المنقّح" : "Revised";
+                    value <=> root.revised; browse => { root.run("file-browse","revised"); }
+                }
+                if root.comparing: VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: root.ar ? "مقارنة كلمة بكلمة" : "Compare by word";
+                        color: Tokens.ink-body; horizontal-alignment: root.ar ? right : left;
+                    }
+                    HorizontalLayout {
+                        CheckBox { text: root.ar ? "المتن" : "Body"; checked <=> root.compare-body; }
+                        CheckBox { text: root.ar ? "الجداول" : "Tables"; checked <=> root.compare-tables; }
+                        CheckBox { text: root.ar ? "الحواشي" : "Footnotes and endnotes"; checked <=> root.compare-notes; }
+                        CheckBox { text: root.ar ? "الترويسات والتذييلات" : "Headers and footers"; checked <=> root.compare-headers; }
+                    }
+                    HorizontalLayout {
+                        CheckBox { text: root.ar ? "تجاهل التشكيل" : "Ignore Arabic vowel marks"; checked <=> root.ignore-marks; }
+                        CheckBox { text: root.ar ? "تجاهل الكشيدة" : "Ignore kashida (tatweel)"; checked <=> root.ignore-tatweel; }
+                    }
+                }
+                if root.extracting: ComboBox {
+                    accessible-label: root.ar ? "الملف المضمّن" : "Embedded file";
+                    model: root.names; current-index <=> root.chosen;
+                    enabled: root.names.length > 0;
+                    init => { if root.names.length > 0 { self.focus(); } }
+                    selected(value) => { root.accepted-warning = false; }
+                }
+                if root.extracting: Text {
+                    wrap: word-wrap; color: Tokens.ink; horizontal-alignment: root.ar ? right : left;
+                    accessible-role: text; accessible-label: self.text; accessible-live-region: assertive;
+                    text: root.names.length == 0 ? (root.ar ? "لا توجد ملفات مضمّنة." : "No embedded files found.") :
+                        root.ar ? "تحذير أمني. قد يحتوي الملف المضمّن على برامج ضارة. احفظه فقط إذا كنت تثق بمصدره، وافحصه قبل فتحه. لن يفتحه نصوص." :
+                        "Security warning. Embedded files may contain harmful code. Save only if you trust the source. Scan the file before opening it. Nosos will not open it.";
+                }
+                if root.extracting && root.names.length > 0: CheckBox {
+                    text: root.ar ? "أفهم المخاطر وأريد حفظ هذا الملف" : "I understand the risk and want to save this file";
+                    checked <=> root.accepted-warning;
+                }
+                if root.task == "clean": Text {
+                    wrap: word-wrap; color: Tokens.ink-body; accessible-role: text; accessible-label: self.text;
+                    text: root.ar ? "تحذف النسخة وحدات الماكرو والوظائف الإضافية وتبقى النسخة الأصلية كما هي." :
+                        "The new DOCX excludes macros and add-ins. The original stays open and unchanged.";
+                }
+                if !root.inserting && (!root.extracting || root.names.length > 0): FilePath {
+                    ar: root.ar; initial: root.task == "clean";
+                    label: root.extracting ? (root.ar ? "حفظ باسم" : "Save as") : (root.ar ? "ملف DOCX جديد" : "New DOCX");
+                    value <=> root.output; browse => { root.run("file-browse","output"); }
+                }
+                if root.error != "": Text {
+                    text: root.error; wrap: word-wrap; color: Tokens.ink;
+                    accessible-role: text; accessible-label: self.text; accessible-live-region: assertive;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: root.ar ? "إلغاء" : "Cancel";
+                        init => { if root.extracting && root.names.length == 0 { self.focus(); } }
+                        clicked => { root.run("cancel",""); }
+                    }
+                    Button {
+                        text: root.inserting ? (root.ar ? "إدراج" : "Insert") : (root.ar ? "حفظ" : "Save");
+                        accessible-label: root.title;
+                        enabled: (!root.extracting || (root.names.length > 0 && root.accepted-warning))
+                            && (!root.comparing || (root.compare-body || root.compare-tables || root.compare-notes || root.compare-headers));
+                        clicked => { root.run("file-apply",""); }
+                    }
+                }
+            }
+        }
+    }
+}

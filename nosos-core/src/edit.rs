@@ -7,12 +7,20 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod blocks;
+mod covers;
+mod frames;
+pub(crate) mod tools;
+pub use tools::{SortKey, SortKind};
 mod accessibility;
 mod outline;
 pub use accessibility::{Finding, Problem};
 mod captions;
+pub(crate) mod references;
 pub(crate) use captions::note_index;
 mod cells;
+mod counts;
+pub use counts::Counts;
 pub(crate) mod links;
 pub(crate) mod lists;
 mod paste;
@@ -20,6 +28,7 @@ pub use lists::{list_kind, ListEdit};
 mod signs;
 pub use signs::signs_in;
 mod fields;
+mod insert_file;
 mod pages;
 mod paragraphs;
 mod pictures;
@@ -116,6 +125,9 @@ const DEFAULT_SIZE: f32 = 12.;
 /// Partial inline character-formatting update applied across a selection range.
 #[derive(Clone, Debug, Default)]
 pub struct RunFormatPatch {
+    /// Only specified script tags are replaced. Other scripts keep their languages.
+    pub proofing: Option<crate::Proofing>,
+    pub typography: Option<crate::typography::Change>,
     pub border: Option<Option<Border>>,
     pub shade: Option<Option<Color>>,
     pub bold: Option<bool>,
@@ -158,7 +170,9 @@ pub struct RunFormatPatch {
 
 impl RunFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.border.is_none()
+        self.typography.is_none()
+            && self.proofing.is_none()
+            && self.border.is_none()
             && self.shade.is_none()
             && self.bold.is_none()
             && self.italic.is_none()
@@ -189,6 +203,23 @@ impl RunFormatPatch {
     }
 
     pub fn apply_to(&self, f: &mut Format) {
+        if let Some(update) = &self.proofing {
+            let proof = Arc::make_mut(f.proofing.get_or_insert_default());
+            if let Some(tag) = &update.latin {
+                proof.latin = Some(tag.clone());
+            }
+            if let Some(tag) = &update.east_asia {
+                proof.east_asia = Some(tag.clone());
+            }
+            if let Some(tag) = &update.complex {
+                proof.complex = Some(tag.clone());
+                f.language = crate::parse::language(tag);
+            }
+            proof.off = update.off;
+        }
+        if let Some(change) = self.typography {
+            change.apply(f);
+        }
         if let Some(b) = self.bold {
             f.bold = b;
             f.cs_bold = Some(b);
@@ -358,6 +389,8 @@ impl TabEdit {
 /// Partial paragraph-formatting update applied across one or more paragraph blocks.
 #[derive(Clone, Debug, Default)]
 pub struct ParaFormatPatch {
+    pub suppress_line_numbers: Option<bool>,
+    pub suppress_auto_hyphens: Option<bool>,
     pub tab: Option<TabEdit>,
     pub borders: [Option<Option<Border>>; 5],
     pub fill: Option<Option<Color>>,
@@ -372,6 +405,8 @@ pub struct ParaFormatPatch {
     /// The indents one by one. Each leaves the others as they are, unlike
     /// `indent`.
     pub indents: Indents,
+    /// Relative change at the logical start edge, in points.
+    pub start_by: Option<f32>,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -398,10 +433,13 @@ impl ParaFormatPatch {
             && self.page_break.is_none()
             && self.indent.is_none()
             && self.indents.is_empty()
+            && self.start_by.is_none()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
             && self.line.is_none()
+            && self.suppress_line_numbers.is_none()
+            && self.suppress_auto_hyphens.is_none()
             && self.keep_lines.is_none()
             && self.widow_control.is_none()
     }
@@ -458,6 +496,15 @@ impl ParaFormatPatch {
             }
         }
         self.indents.apply_to(f);
+        if let Some(delta) = self.start_by.filter(|d| d.is_finite()) {
+            let start = f.indent[0] + f.indent[2].min(0.);
+            Indents {
+                start: Some((start + delta).clamp(0., MAX_INDENT)),
+                ..Default::default()
+            }
+            .apply_to(f);
+            f.indent_set[0] = true;
+        }
         if let Some(tab) = self.tab {
             tab.apply(f);
         }
@@ -489,6 +536,12 @@ impl ParaFormatPatch {
         if let Some(line) = self.line {
             line.apply_to(f)
         }
+        if let Some(on) = self.suppress_line_numbers {
+            f.suppress_line_numbers = Some(on);
+        }
+        if let Some(on) = self.suppress_auto_hyphens {
+            f.suppress_auto_hyphens = Some(on);
+        }
         if let Some(on) = self.keep_lines {
             f.keep_lines = on
         }
@@ -516,6 +569,7 @@ type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 #[derive(Clone, Debug)]
 enum UndoPayload {
     Design(Box<Document>),
+    Properties(Box<crate::properties::Snapshot>),
     Blocks {
         start: usize,
         old_blocks: Vec<Block>,
@@ -551,7 +605,8 @@ impl UndoPayload {
             UndoPayload::Blocks { markers, .. } | UndoPayload::Cells { markers, .. } => {
                 Some(markers)
             }
-            UndoPayload::Design(_)
+            UndoPayload::Properties(_)
+            | UndoPayload::Design(_)
             | UndoPayload::Paragraphs { .. }
             | UndoPayload::Pages(_)
             | UndoPayload::Group(_) => None,
@@ -605,6 +660,7 @@ impl UndoPayload {
             UndoPayload::Design(doc) => approx_document_bytes(doc)
                 .saturating_add(doc.origin.as_ref().map_or(0, |origin| origin.bytes().len()))
                 .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Properties(state) => state.bytes(),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
             UndoPayload::Group(group) => group
                 .iter()
@@ -738,6 +794,57 @@ impl EditSession {
             return Err("unsupported document design");
         }
         self.commit_package(next)
+    }
+
+    /// A single undo step, independent of the author's tracked-change name.
+    pub fn set_properties(&mut self, properties: crate::properties::Properties) -> Result<()> {
+        self.ensure_editable()?;
+        if self.doc.properties_unreadable {
+            return Err("invalid XML");
+        }
+        if self.doc.properties == properties {
+            return Ok(());
+        }
+        self.break_typing_coalesce();
+        let mut next = crate::properties::Snapshot {
+            properties,
+            fields: self.doc.field_properties.clone(),
+            edited: true,
+        };
+        for key in self.doc.properties.custom.keys() {
+            next.fields.remove(&key.to_lowercase());
+        }
+        for key in [
+            "title",
+            "subject",
+            "keywords",
+            "keyword",
+            "comments",
+            "description",
+            "author",
+            "creator",
+            "initial-creator",
+            "lastmodifiedby",
+            "lastsavedby",
+            "manager",
+            "company",
+            "revision",
+            "totaltime",
+            "editing-cycles",
+            "editing-duration",
+        ] {
+            next.fields.remove(key);
+        }
+        next.properties.index(&mut next.fields);
+        next.swap(&mut self.doc);
+        self.record_change(UndoPayload::Properties(Box::new(next)), true);
+        Ok(())
+    }
+
+    pub fn remove_personal_details(&mut self) -> Result<()> {
+        let mut next = self.doc.properties.clone();
+        next.remove_personal_details();
+        self.set_properties(next)
     }
 
     pub fn controls(&self) -> Result<Vec<crate::controls::Control>> {
@@ -880,6 +987,7 @@ impl EditSession {
         self.last_typing_pos = txn.last_typing_pos;
         self.last_typing_explicit_fmt = txn.last_typing_explicit_fmt;
         self.last_change = txn.last_change;
+        self.refresh_note_numbers();
         self.history_bytes = txn.history_bytes;
     }
 
@@ -972,6 +1080,7 @@ impl EditSession {
         self.revision = prev.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -1013,6 +1122,7 @@ impl EditSession {
         self.revision = next.revision;
         self.last_typing_pos = None;
         self.last_change = change;
+        self.refresh_note_numbers();
         self.trim_history();
         true
     }
@@ -1116,6 +1226,7 @@ impl EditSession {
         }
         let change = change_from_payload(&payload);
         self.last_change = change;
+        self.refresh_note_numbers();
         if checkpoint {
             self.clear_redo();
             let bytes = payload.approx_bytes();
@@ -1248,6 +1359,9 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
+        if self.doc.track_changes {
+            return self.record_text(DocRange::collapsed(pos), text);
+        }
         let clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let current_para_bytes = match self.doc.blocks.get(clamped.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
@@ -1337,6 +1451,9 @@ impl EditSession {
         self.ensure_editable()?;
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
+        }
+        if self.doc.track_changes {
+            return self.record_text(range, text);
         }
         let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let (raw_start, raw_end) = range.ordered();
@@ -1552,7 +1669,7 @@ impl EditSession {
                     });
                 left.push(Run {
                     text: text.clone(),
-                    format: fmt,
+                    format: inside_result(fmt, &left, &right),
                     picture: None,
                 });
             }
@@ -1935,6 +2052,10 @@ impl EditSession {
     }
 
     fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
+        if self.doc.track_changes && !range.is_collapsed() {
+            self.ensure_editable()?;
+            return self.record_text(range, "");
+        }
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
@@ -2153,6 +2274,9 @@ impl EditSession {
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
     pub fn split_paragraph(&mut self, pos: DocPos) -> Result<DocPos> {
+        if self.doc.track_changes {
+            return self.record_break(pos, true);
+        }
         self.ensure_editable()?;
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
@@ -2358,6 +2482,13 @@ impl EditSession {
         if block == 0 || block >= self.doc.blocks.len() {
             return Err("no previous block to merge with");
         }
+        if self.doc.track_changes {
+            let at = self
+                .paragraph_text(block - 1)
+                .ok_or("block index out of bounds")?
+                .len();
+            return self.record_break(DocPos::new(block - 1, at), false);
+        }
         match (&self.doc.blocks[block - 1], &self.doc.blocks[block]) {
             (Block::Paragraph(prev), Block::Paragraph(cur)) => {
                 if paragraph_text_bytes(prev).saturating_add(paragraph_text_bytes(cur))
@@ -2440,6 +2571,7 @@ impl EditSession {
             }
             prev.format.graphics = Some(Arc::from(all));
         }
+        prev.format.fields_out = removed.format.fields_out.clone();
         prev.format.undrawn |= removed.format.undrawn;
         prev.runs.extend(
             removed
@@ -2496,6 +2628,22 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         if start == end {
             return Ok(());
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_some() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(start, end),
+                Some(patch),
+                None,
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(start.block, end.block, false, |e| {
+                e.apply_run_format(range, patch)
+            });
+        }
+        if patch.proofing.is_some() {
+            tracing::debug!("apply text language");
         }
         if patch.link.is_some() {
             self.check_linked_fields(start, end)?
@@ -2640,6 +2788,17 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
+        if self.doc.track_changes && self.doc.odt_origin.is_some() && !patch.is_empty() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(DocPos::new(lo, 0), DocPos::new(hi, 0)),
+                None,
+                Some(patch),
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
+        }
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
@@ -3207,7 +3366,10 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
+        UndoPayload::Design(_)
+        | UndoPayload::Properties(_)
+        | UndoPayload::Pages(_)
+        | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Cells { block, markers, .. } => {
             let mut start = *block;
@@ -3259,6 +3421,10 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Properties(mut previous) => {
+            previous.swap(doc);
+            (UndoPayload::Properties(previous), None)
+        }
         UndoPayload::Design(mut previous) => {
             std::mem::swap(doc, &mut *previous);
             *text_bytes = document_text_bytes(doc);
@@ -3516,6 +3682,25 @@ fn rebase_sections_remove(sections: &mut Vec<(usize, Section)>, remove_start: us
     sections.retain(|(end, _)| *end > 0);
 }
 
+/// Text typed strictly between two runs of the same field has a source
+/// for the package patcher even after every original character is deleted.
+fn inside_result(mut f: Format, left: &[Run], right: &[Run]) -> Format {
+    if let (Some(a), Some(b)) = (left.last(), right.first()) {
+        let (a, b) = (&a.format, &b.format);
+        if a.complex_field != 0 && a.complex_field == b.complex_field {
+            f.complex_field = a.complex_field;
+        }
+        if a.simple_field != 0 && a.simple_field == b.simple_field {
+            f.simple_field = a.simple_field;
+        }
+        if f.complex_field != 0 || f.simple_field != 0 {
+            f.run = a.run;
+            f.stands_in = true;
+        }
+    }
+    f
+}
+
 fn insert_into_paragraph(
     para: &mut Paragraph,
     offset: usize,
@@ -3532,7 +3717,7 @@ fn insert_into_paragraph(
     };
     left.push(Run {
         text: text.to_string(),
-        format: fmt,
+        format: inside_result(fmt, &left, &right),
         picture: None,
     });
     left.extend(right);
@@ -3710,6 +3895,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
     }
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -3774,6 +3960,10 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         underline_color: f.underline_color,
         text_scale: f.text_scale,
         kern: f.kern,
+        features: f.features,
+        art: f.art,
+        effects: f.effects,
+        emphasis: f.emphasis,
         hidden: f.hidden,
 
         strike: f.strike,
@@ -3833,6 +4023,7 @@ fn inherited<const N: usize>(
     f.generated_marker = false;
     f.field_code = None;
     f.complex_field = 0;
+    f.simple_field = 0;
     f.reference = None;
     f.symbol = None;
     f.stands_in = false;
@@ -3912,6 +4103,11 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.underline_color == b.underline_color
         && a.text_scale == b.text_scale
         && a.kern == b.kern
+        && a.effects == b.effects
+        && a.features == b.features
+        && a.art == b.art
+        && a.ruby == b.ruby
+        && a.emphasis == b.emphasis
         && a.strike == b.strike
         && a.double_strike == b.double_strike
         && a.script == b.script
@@ -3943,7 +4139,9 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.note == b.note
         && a.run == b.run
         && a.control == b.control
+        && a.simple_field == b.simple_field
         && a.complex_field == b.complex_field
+        && a.stands_in == b.stands_in
         && a.generated_marker == b.generated_marker
         && a.field_code == b.field_code
         && a.reference == b.reference

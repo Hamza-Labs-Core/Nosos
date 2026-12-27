@@ -903,3 +903,85 @@ fn review_is_bilingual_keyboard_accessible_and_read_only() {
         assert_eq!(controller.borrow().session().full_text(), original);
     }
 }
+
+fn review_chord(ui: &EditorWindow, modifier: Key, letter: &str) {
+    let modifier = SharedString::from(modifier);
+    for k in [SharedString::from(Key::Control), modifier.clone()] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: k });
+    }
+    key(ui, letter);
+    for k in [modifier, SharedString::from(Key::Control)] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: k });
+    }
+}
+#[test]
+fn bilingual_review_keyboard_and_accessibility_actions() {
+    use slint::Model;
+    i_slint_backend_testing::init_no_event_loop();
+    for rtl in [false, true] {
+        let ui = EditorWindow::new().unwrap();
+        let controller = EditorController::new(EditSession::new_blank(rtl), None)
+            .unwrap()
+            .attach(&ui);
+        ui.set_ui_rtl(rtl);
+        ui.show().unwrap();
+        ui.invoke_focus_editor();
+        let press = |en: &str, ar: &str| {
+            let label = if rtl { ar } else { en };
+            accessible(&ui, label, AccessibleRole::Button)
+                .accessible_action(&AccessibilityAction::Default);
+        };
+        let send = |cmd: &str, arg: &str| ui.invoke_dispatch(cmd.into(), arg.into());
+        send("text", "abc");
+        review_chord(&ui, Key::Alt, "m");
+        assert_eq!(ui.get_dialog(), "comments");
+        ui.set_destination("ملاحظة".into());
+        press("Add Comment", "إضافة تعليق");
+        assert_eq!(ui.get_review_items().row_count(), 1);
+        ui.set_destination("response".into());
+        press("Reply", "رد");
+        assert_eq!(ui.get_review_items().row_count(), 2);
+        press("Previous Comment", "التعليق السابق");
+        assert_eq!(ui.get_review_index(), 0);
+        press("Resolve / Reopen", "حل أو إعادة فتح");
+        assert!(controller.borrow().session().comments().unwrap()[0].resolved);
+        press("Resolve / Reopen", "حل أو إعادة فتح");
+        assert!(!controller.borrow().session().comments().unwrap()[0].resolved);
+        press("Next Comment", "التعليق التالي");
+        assert_eq!(ui.get_review_index(), 1);
+        key(&ui, Key::Escape);
+        assert_eq!(ui.get_dialog(), "");
+        ui.invoke_focus_editor();
+        review_chord(&ui, Key::Shift, "E");
+        assert!(ui.get_tracking());
+        send("text", "A");
+        send("text", "B");
+        review_chord(&ui, Key::Shift, "E");
+        assert!(!ui.get_tracking());
+        send("review", "");
+        assert_eq!(ui.get_review_items().row_count(), 2);
+        press("Next Change", "التغيير التالي");
+        assert_eq!(ui.get_review_index(), 1);
+        press("Previous Change", "التغيير السابق");
+        assert_eq!(ui.get_review_index(), 0);
+        press("Accept", "قبول");
+        assert_eq!(ui.get_review_items().row_count(), 1);
+        press("Reject", "رفض");
+        assert_eq!(ui.get_review_items().row_count(), 0);
+        key(&ui, Key::Escape);
+        send("undo", "");
+        send("undo", "");
+        send("review", "");
+        press("Reject all", "رفض الكل");
+        assert_eq!(ui.get_review_items().row_count(), 0);
+        key(&ui, Key::Escape);
+        send("undo", "");
+        send("review", "");
+        assert_eq!(ui.get_review_items().row_count(), 2);
+        press("Accept all", "قبول الكل");
+        assert_eq!(ui.get_review_items().row_count(), 0);
+        ui.hide().unwrap();
+    }
+}

@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, ComboBox, LineEdit, TextEdit, ScrollView } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct Languages { latin: string, complex: string, east: string, mixed: bool }
+export struct Metadata {
+    title: string, author: string, subject: string, keywords: string, comments: string,
+    company: string, manager: string, custom: string, last-editor: string,
+    revision: string, duration: string,
+}
+export struct CountValues { words: int, characters: int, compact: int, paragraphs: int, pages: int }
+
+component Caption inherits Text {
+    color: Tokens.ink;
+    wrap: word-wrap;
+    accessible-role: text;
+    horizontal-alignment: Tokens.rtl ? right : left;
+}
+
+component ValueField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in-out property <string> value;
+    in property <bool> first;
+    spacing: 3px;
+    Caption { text: root.label; }
+    LineEdit {
+        text <=> root.value;
+        accessible-label: root.label;
+        placeholder-text: root.hint;
+        init => { if root.first { self.focus(); self.select-all(); } }
+    }
+}
+
+component CountLine inherits HorizontalLayout {
+    in property <string> label;
+    in property <int> total;
+    in property <int> selected;
+    spacing: 6px;
+    Caption { text: root.label; horizontal-stretch: 2; }
+    Caption {
+        width: 104px; text: root.total + "";
+        accessible-label: (Tokens.rtl ? "المستند، " : "Document, ") + root.label + " " + self.text;
+    }
+    Caption {
+        width: 104px; text: root.selected + "";
+        accessible-label: (Tokens.rtl ? "التحديد، " : "Selection, ") + root.label + " " + self.text;
+    }
+}
+
+export component WritingDialog inherits Rectangle {
+    in property <string> mode;
+    in property <bool> ar;
+    in property <bool> locked;
+    in property <string> notice;
+    in-out property <Metadata> metadata;
+    in-out property <Languages> languages;
+    in property <CountValues> totals;
+    in property <CountValues> selected-counts;
+    in property <string> review-word;
+    in property <string> review-rule;
+    in property <[string]> suggestions;
+    in-out property <int> suggestion-index;
+    callback finish(string);
+    private property <bool> details: root.mode == "properties";
+    private property <bool> tags: root.mode == "text-language";
+    private property <bool> counting: root.mode == "word-count";
+    private property <bool> grammar: root.mode == "grammar";
+    private property <string> save-command: root.details ? "properties-save" : root.tags ? "language-save" : "suggestion-use";
+    background: Tokens.popover;
+    border-radius: 10px;
+    accessible-role: groupbox;
+    accessible-label: heading.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape { root.finish("cancel"); return accept; }
+            if e.text == Key.Return && e.modifiers.control && !root.counting && !root.locked {
+                root.finish(root.save-command); return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 18px; spacing: 10px;
+            heading := Caption {
+                font-size: 18px; font-weight: 600;
+                text: root.details ? (root.ar ? "خصائص المستند" : "Document properties") :
+                    root.tags ? (root.ar ? "لغة النص" : "Text language") :
+                    root.counting ? (root.ar ? "إحصاء الكلمات" : "Word count") :
+                    root.grammar ? (root.ar ? "تدقيق القواعد" : "Grammar") :
+                    (root.ar ? "المرادفات" : "Thesaurus");
+            }
+            if root.details: ScrollView {
+                VerticalLayout {
+                    spacing: 8px;
+                    ValueField { first: true; label: root.ar ? "العنوان" : "Title"; value <=> root.metadata.title; }
+                    ValueField { label: root.ar ? "المؤلف" : "Author"; value <=> root.metadata.author; }
+                    ValueField { label: root.ar ? "الموضوع" : "Subject"; value <=> root.metadata.subject; }
+                    ValueField { label: root.ar ? "الكلمات المفتاحية" : "Keywords"; value <=> root.metadata.keywords; }
+                    comments-label := Caption { text: root.ar ? "التعليقات" : "Comments"; }
+                    TextEdit {
+                        height: 64px; text <=> root.metadata.comments; wrap: word-wrap;
+                        horizontal-alignment: root.ar ? right : left; accessible-label: comments-label.text;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ValueField { label: root.ar ? "الشركة" : "Company"; value <=> root.metadata.company; }
+                        ValueField { label: root.ar ? "المدير" : "Manager"; value <=> root.metadata.manager; }
+                    }
+                    custom-label := Caption { text: root.ar ? "خصائص مخصصة، اسم=قيمة في كل سطر" : "Custom properties, one name=value per line"; }
+                    TextEdit {
+                        height: 80px; text <=> root.metadata.custom; wrap: word-wrap;
+                        horizontal-alignment: root.ar ? right : left; accessible-label: custom-label.text;
+                    }
+                    Caption { text: (root.ar ? "آخر تعديل بواسطة " : "Last edited by ") + root.metadata.last-editor; }
+                    Caption { text: (root.ar ? "المراجعة " : "Revision ") + root.metadata.revision + (root.ar ? "  ·  مدة التحرير " : "  ·  Editing time ") + root.metadata.duration; }
+                    Caption { text: root.ar ? "تزيل العملية المؤلف وآخر محرّر والشركة والمدير والمراجعة ومدة التحرير وكل الخصائص المخصصة." : "Removing personal details clears the author, last editor, company, manager, revision, editing time and all custom properties."; }
+                }
+            }
+            if root.tags: ScrollView {
+                VerticalLayout {
+                    spacing: 10px;
+                    Caption { text: root.ar ? "اكتب رمز اللغة لكل خط. اترك الحقل فارغًا للإبقاء على اللغة الحالية." : "Enter a language tag for each script. Leave a field blank to keep its current language."; }
+                    if root.languages.mixed: Caption { text: root.ar ? "يحتوي التحديد على لغات مختلفة." : "The selection contains mixed languages."; }
+                    ValueField { first: true; label: root.ar ? "اللاتينية" : "Latin"; hint: "en-US, en-GB"; value <=> root.languages.latin; }
+                    ValueField { label: root.ar ? "العربية والنصوص المركّبة" : "Arabic and complex scripts"; hint: "ar-SA, ar-EG"; value <=> root.languages.complex; }
+                    ValueField { label: root.ar ? "شرق آسيا" : "East Asian"; hint: "ja-JP, zh-CN"; value <=> root.languages.east; }
+                }
+            }
+            if root.counting: VerticalLayout {
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle { horizontal-stretch: 2; }
+                    Caption { width: 104px; font-weight: 600; text: root.ar ? "المستند" : "Document"; }
+                    Caption { width: 104px; font-weight: 600; text: root.ar ? "التحديد" : "Selection"; }
+                }
+                CountLine { label: root.ar ? "الكلمات" : "Words"; total: root.totals.words; selected: root.selected-counts.words; }
+                CountLine { label: root.ar ? "الأحرف مع المسافات" : "Characters with spaces"; total: root.totals.characters; selected: root.selected-counts.characters; }
+                CountLine { label: root.ar ? "الأحرف دون مسافات" : "Characters without spaces"; total: root.totals.compact; selected: root.selected-counts.compact; }
+                CountLine { label: root.ar ? "الفقرات" : "Paragraphs"; total: root.totals.paragraphs; selected: root.selected-counts.paragraphs; }
+                CountLine { label: root.ar ? "الصفحات" : "Pages"; total: root.totals.pages; selected: root.selected-counts.pages; }
+            }
+            if root.grammar || root.mode == "thesaurus": VerticalLayout {
+                spacing: 8px;
+                Caption {
+                    text: root.review-rule + "  «" + root.review-word + "»";
+                    accessible-live-region: polite;
+                }
+                if root.grammar: Caption {
+                    text: root.suggestions[0] == "" ? (root.ar ? "حذف التكرار" : "Delete the repetition") :
+                        (root.ar ? "الاقتراح «" : "Suggestion «") + root.suggestions[0] + "»";
+                }
+                if !root.grammar: ComboBox {
+                    model: root.suggestions;
+                    current-index <=> root.suggestion-index;
+                    accessible-label: root.ar ? "المرادفات" : "Synonyms";
+                }
+            }
+            if root.notice != "": Caption { text: root.notice; accessible-live-region: polite; }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                if root.details: Button {
+                    enabled: !root.locked;
+                    text: root.ar ? "إزالة البيانات الشخصية" : "Remove personal details";
+                    clicked => { root.finish("remove-personal"); }
+                }
+                if root.grammar: Button { text: root.ar ? "التالي" : "Next"; clicked => { root.finish("grammar"); } }
+                Button {
+                    text: root.counting ? (root.ar ? "إغلاق" : "Close") : (root.ar ? "إلغاء" : "Cancel");
+                    init => { if root.counting || root.locked { self.focus(); } }
+                    clicked => { root.finish("cancel"); }
+                }
+                if !root.counting: Button {
+                    enabled: !root.locked;
+                    text: root.details || root.tags ? (root.ar ? "تطبيق" : "Apply") : (root.ar ? "استبدال" : "Replace");
+                    init => { if !root.locked && !root.tags && !root.details { self.focus(); } }
+                    clicked => { root.finish(root.save-command); }
+                }
+            }
+        }
+    }
+}
