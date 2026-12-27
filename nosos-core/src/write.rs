@@ -777,8 +777,13 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     } else {
         ""
     };
+    let orient = if pg_w > pg_h {
+        r#" w:orient="landscape""#
+    } else {
+        ""
+    };
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orient}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
     if let Some(xml) = s.columns_xml("w") {

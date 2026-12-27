@@ -123,13 +123,14 @@ fn three_keys_skip_header_and_convert_rtl() {
 fn word_fields_are_numeric_and_directional_on_both_save_paths() {
     for rtl in [false, true] {
         for (formula, expected) in [
-            ("=SUM(ABOVE)", "4"),
+            ("=SUM(ABOVE)", "42"),
+            ("=SUM(BELOW)", "6"),
             ("=AVERAGE(BELOW)", "6"),
             ("=COUNT(RIGHT)", "1"),
             ("=SUM(LEFT)", if rtl { "8" } else { "2" }),
             ("=SUM(RIGHT)", if rtl { "2" } else { "8" }),
         ] {
-            let mut e = session(",٤,\n2,,8\n,6,", rtl);
+            let mut e = session(",٤٢,\n2,,8\n,6,", rtl);
             e.text_to_table(0..3, ',').unwrap();
             for patched in [false, true] {
                 let mut copy = if patched {
@@ -216,7 +217,9 @@ fn positioned_frame_preserves_word_units_and_excludes_text() {
 fn stationery_has_physical_dimensions_and_logical_order() {
     for size in ENVELOPES {
         let doc = envelope(size, "From", "To", true).unwrap();
-        let copy = EditSession::open(&write_docx(&doc).unwrap()).unwrap();
+        let bytes = write_docx(&doc).unwrap();
+        assert!(part(&bytes, "word/document.xml").contains(r#"w:orient="landscape""#));
+        let copy = EditSession::open(&bytes).unwrap();
         assert!((copy.document().section.width - size[0] * 72. / 25.4).abs() < 0.1);
         assert!(copy.full_text().contains("To"));
     }
@@ -260,4 +263,112 @@ fn stationery_has_physical_dimensions_and_logical_order() {
     let doc = labels(sheet, &addresses, false, false).unwrap();
     assert_eq!(layout_for_editing(&doc).unwrap().0.len(), 2);
     assert!(labels(Sheet { across: 0, ..sheet }, &addresses, false, false).is_err());
+}
+
+#[test]
+fn external_template_keeps_unknown_metadata_and_positioning_on_edits() {
+    use std::io::Write;
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (path,data) in [
+        ("[Content_Types].xml",r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml"/><Override PartName="/word/glossary/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml"/></Types>"#.to_owned()),
+        ("_rels/.rels",format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{REL}/officeDocument" Target="word/document.xml"/></Relationships>"#)),
+        ("word/_rels/document.xml.rels",format!(r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId3" Type="{REL}/glossaryDocument" Target="glossary/document.xml"/></Relationships>"#)),
+        ("word/document.xml",format!(r#"<w:document xmlns:w="{W}"><w:body><w:p><w:pPr><w:framePr w:w="2000" w:h="950" w:hSpace="60" w:vSpace="100" w:x="10" w:y="20" w:wrap="around" w:anchorLock="1"/></w:pPr><w:r><w:t>Word</w:t></w:r></w:p><w:p/></w:body></w:document>"#)),
+        ("word/glossary/document.xml",format!(r#"<g:glossaryDocument xmlns:g="{W}"><g:docParts><g:docPart><g:docPartPr><g:name g:val="Closing"/><g:description g:val="Keep this description"/></g:docPartPr><g:docPartBody><g:p><g:pPr><g:bidi/></g:pPr><g:r><g:rPr><g:b/></g:rPr><g:t>تحياتي</g:t></g:r></g:p></g:docPartBody></g:docPart></g:docParts></g:glossaryDocument>"#))
+    ] {
+        zip.start_file(path,zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    let bytes = zip.finish().unwrap().into_inner();
+    let mut e = EditSession::open(&bytes).unwrap();
+    let frame = paragraph(e.document(), 0)
+        .format
+        .text_frame
+        .as_deref()
+        .unwrap();
+    assert_eq!(
+        (
+            frame.width,
+            frame.height,
+            frame.x,
+            frame.y,
+            frame.h_space,
+            frame.v_space
+        ),
+        (2000, 950, 10, 20, 60, 100)
+    );
+    let blocks = e.named_block("Closing").unwrap();
+    let Block::Paragraph(p) = &blocks[0] else {
+        panic!()
+    };
+    assert!(p.runs[0].format.bold);
+    assert_eq!(p.format.bidi, Some(true));
+    e.paste_blocks(DocRange::collapsed(DocPos::new(1, 0)), blocks)
+        .unwrap();
+    e.save_block("Other", session("Different", false).document())
+        .unwrap();
+    let saved = write_template(e.document(), false).unwrap();
+    assert!(part(&saved, "word/glossary/document.xml").contains("Keep this description"));
+    assert!(part(&saved, "word/document.xml").contains("anchorLock"));
+    let copy = EditSession::open(&saved).unwrap();
+    assert_eq!(copy.block_names().unwrap(), ["Closing", "Other"]);
+    assert_eq!(copy.paragraph_text(1).unwrap(), "تحياتي");
+}
+
+#[test]
+fn conversions_cover_all_separators_and_bad_operations_are_atomic() {
+    for separator in ['\t', ',', ';', '\n'] {
+        let original = format!("One{separator}Two\nThree{separator}Four");
+        let mut e = session(&original, false);
+        e.text_to_table(0..e.block_count(), separator).unwrap();
+        let revision = e.revision();
+        assert!(e.table_formula(0, 0, 0, "=AVERAGE(ABOVE)").is_err());
+        assert!(e.table_formula(0, 0, 0, "=OTHER(LEFT)").is_err());
+        assert!(e
+            .sort_blocks(
+                0..1,
+                &[SortKey {
+                    column: 0,
+                    kind: SortKind::Text,
+                    descending: true
+                }; 4],
+                false,
+                false
+            )
+            .is_err());
+        assert_eq!(e.revision(), revision);
+        e.table_to_text(0, separator).unwrap();
+        assert_eq!(e.full_text(), original);
+        assert!(e.undo());
+        assert!(e.redo());
+        assert_eq!(e.full_text(), original);
+    }
+}
+
+#[test]
+fn table_as_a_mailing_list_skips_marked_headers() {
+    let mut table = session("Name;City\nSara;Doha\nNoor;Gaza", true);
+    table.text_to_table(0..3, ';').unwrap();
+    table.toggle_table_header(0, 0..1).unwrap();
+    let names = nosos_core::mail::table_addresses(table.table(0).unwrap(), true);
+    assert_eq!(names, ["Sara\nDoha", "Noor\nGaza"]);
+    let sheets = labels(
+        Sheet {
+            paper: [200., 250.],
+            margins: [10., 12.],
+            across: 2,
+            down: 4,
+        },
+        &names,
+        false,
+        true,
+    )
+    .unwrap();
+    let bytes = write_docx(&sheets).unwrap();
+    let copy = EditSession::open(&bytes).unwrap();
+    let cells = &copy.table(0).unwrap()[0];
+    assert_eq!(cells[1].paragraphs[1].runs[0].text, "Gaza");
+    assert!((cells[0].row_height.unwrap().0 - 56.5 * 72. / 25.4).abs() < 0.1);
 }

@@ -11,7 +11,7 @@ impl EditSession {
         frame: Option<TextFrame>,
         word: bool,
     ) -> Result<()> {
-        let at = |index| match self.doc.blocks.get(index) {
+        let at = |index: usize| match self.doc.blocks.get(index) {
             Some(Block::Paragraph(p)) => Some(p.as_ref()),
             _ => None,
         };
@@ -23,17 +23,17 @@ impl EditSession {
             p = at(start).unwrap().clone();
         }
         let mut end = start + 1;
-        if cap(&p) {
-            if let Some(body) = at(end).filter(|q| q.format.text_frame.is_none()) {
-                let base = body.runs.first().map_or(&body.format, |r| &r.format);
-                for r in &mut p.runs {
-                    r.format.size = base.size;
-                    r.format.cs_size = base.cs_size;
-                }
-                p.format = body.format.clone();
-                p.runs.extend(body.runs.iter().cloned());
-                end += 1;
+        if let Some(body) = at(end).filter(|q| cap(&p) && q.format.text_frame.is_none()) {
+            let base = body.runs.first().map_or(&body.format, |r| &r.format);
+            for r in &mut p.runs {
+                r.format.size = base.size;
+                r.format.cs_size = base.cs_size;
             }
+            let page_break = p.format.page_break;
+            p.format = body.format.clone();
+            p.format.page_break |= page_break;
+            p.runs.extend(body.runs.iter().cloned());
+            end += 1;
         }
         if paragraph_text_bytes(&p) > MAX_PARAGRAPH_BYTES {
             return Err("inserted text exceeds size limit");
@@ -87,11 +87,12 @@ impl EditSession {
                 let (mut prefix, tail) = split_runs_at(&p, s.len() - head.len() + len);
                 let mut format = p.format.clone();
                 format.source = 0;
-                format.text_frame = Some(Arc::new(frame.clone()));
+                let lines = frame.lines;
+                format.text_frame = Some(Arc::new(frame));
                 format.bookmarks = None;
                 format.spacing = [None; 3];
-                let size = prefix.first().and_then(|r| r.format.size).unwrap_or(12.)
-                    * f32::from(frame.lines);
+                let size =
+                    prefix.first().and_then(|r| r.format.size).unwrap_or(12.) * f32::from(lines);
                 for r in &mut prefix {
                     r.format.size = Some(size.min(300.));
                     r.format.cs_size = r.format.size;

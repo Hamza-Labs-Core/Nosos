@@ -189,11 +189,9 @@ impl EditorController {
             "save-block" => {
                 let fragment = if let Some(rows) = self.selected_rows() {
                     Document {
-                        blocks: vec![Block::Table(clipboard::visible_rows(
-                            &rows,
-                            self.show_hidden,
-                            false,
-                        )?)],
+                        blocks: vec![Block::Table(
+                            clipboard::visible_rows(&rows, self.show_hidden, false)?.into_owned(),
+                        )],
                         ..Default::default()
                     }
                 } else {

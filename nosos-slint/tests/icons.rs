@@ -780,6 +780,20 @@ fn mail_merge_previews_and_exports_only_included_rows() {
     assert!(std::fs::read(dir.join("letter.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+    // A label sheet uses exactly the same filtered, included recipients.
+    ui.invoke_dispatch("cancel".into(), "".into());
+    ui.invoke_dispatch("word-tools".into(), "labels".into());
+    let mut form = ui.get_word_form();
+    form.source = 4;
+    form.rtl = true;
+    let sheet = dir.join("labels.docx");
+    form.output = sheet.to_str().unwrap().into();
+    ui.set_word_form(form);
+    ui.invoke_dispatch("word-apply".into(), "".into());
+    let labels = EditSession::open(&std::fs::read(&sheet).unwrap()).unwrap();
+    assert!(labels.table(0).unwrap()[0][0].mirrored);
+    assert!(labels.full_text().contains("Zaid"));
+    assert!(!labels.full_text().contains("Ana"));
     command("email");
     assert_eq!(ui.get_dialog(), "link");
     assert!(ui.get_destination().starts_with("mailto:z@example.org?"));

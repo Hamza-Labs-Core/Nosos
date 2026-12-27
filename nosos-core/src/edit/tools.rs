@@ -296,11 +296,12 @@ impl EditSession {
                     }
                     _ => return Err("invalid table formula"),
                 };
-                if included {
-                    if let Some(n) = number(&normalized(&cell_text(c), false)) {
-                        count += 1;
-                        sum += n
-                    }
+                if !included {
+                    continue;
+                }
+                if let Some(n) = number(&normalized(&cell_text(c), false)) {
+                    count += 1;
+                    sum += n
                 }
             }
         }
@@ -318,10 +319,16 @@ impl EditSession {
             return Err("document text exceeds size limit");
         }
         tracing::debug!(op, dir, count, "inserting Word table formula");
+        // Patched documents serialize a newly inserted field as one object
+        // token, regardless of the number of digits in its cached result.
+        let object = pictures::next_object(&self.doc);
         self.change_table(block, move |rows| {
             let cell = &mut rows[row][col];
             let mut p = cell.paragraphs.first().cloned().unwrap_or_default();
             let format = Format {
+                object,
+                run: 0,
+                control: 0,
                 field_code: Some(code.into()),
                 ..p.format.clone()
             };
