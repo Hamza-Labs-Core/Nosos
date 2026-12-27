@@ -761,12 +761,8 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
         "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
-    if let Some(count) = s.columns {
-        out.push_str(&format!(r#"<w:cols w:num="{count}""#));
-        if let Some(gap) = s.column_gap {
-            out.push_str(&format!(r#" w:space="{}""#, (gap * 20.).round() as u32))
-        }
-        out.push_str("/>");
+    if let Some(xml) = s.columns_xml("w") {
+        out.push_str(&xml);
     }
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
@@ -1089,6 +1085,10 @@ fn write_para_xml(
                     } else {
                         "<w:br/>"
                     });
+                }
+                '\u{b}' => {
+                    flush_seg(&mut seg, out);
+                    out.push_str(r#"<w:br w:type="column"/>"#);
                 }
                 '\u{000C}' => {
                     flush_seg(&mut seg, out);

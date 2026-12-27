@@ -15,6 +15,7 @@ import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
+import { TypingForm, TypingPair, TypingDialog } from "typing.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
@@ -26,7 +27,7 @@ import { TableState, TablePanel, TableBar, TableFormatPanel } from "tables.slint
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
     page: int, pages: int, words: int, block: int, zoom: int, version: int,
-    w: float, h: float, x: float, y: float, caret-height: float,
+    w: float, h: float, x: float, y: float, caret-height: float, column-number: int, column-count: int,
     painting: bool, paint-locked: bool,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
@@ -359,6 +360,8 @@ export component DocumentEditor inherits Rectangle {
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
     in-out property <PageForm> page-form <=> page-dialog.form;
+    in-out property <TypingForm> typing-form <=> typing-dialog.form;
+    in-out property <[TypingPair]> typing-pairs <=> typing-dialog.pairs;
     in-out property <ParagraphForm> paragraph-form <=> paragraph-dialog.form;
     // The page and the point a link was asked for at, in points.
     callback link-at(int,float,float);
@@ -681,6 +684,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "comment" || root.dialog == "open" || root.asks-picture { filename.focus(); }
         else if root.dialog == "link-edit" { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
+        else if root.dialog == "typing-options" { typing-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
@@ -866,6 +870,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
         { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
+        { id: 144, ar: "التصحيح التلقائي وخيارات الكتابة…", en: "AutoCorrect and typing options…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1013,6 +1018,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-paragraphs", value: "" },
         { id: "clear-all", value: "" },
         { id: "formatting-marks", value: "" },
+        { id: "typing-options", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1460,10 +1466,10 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
-                    accessible-description: root.equation-description != "" ? root.equation-description : root.picture.shown ? (root.picture.description != "" ? root.picture.description :
+                    accessible-description: (root.state.column-count > 1 ? (root.ar ? "العمود " + root.state.column-number + " من " + root.state.column-count + "، " : "Column " + root.state.column-number + " of " + root.state.column-count + ", ") : "") + (root.equation-description != "" ? root.equation-description : root.picture.shown ? (root.picture.description != "" ? root.picture.description :
                         (root.ar ? "صورة بلا وصف" : "Picture without a description")) :
                         root.state.list == "" ? root.table.place :
-                        root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level;
+                        root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level);
                     accessible-action-set-selection-offsets(anchor, caret) => {
                         if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
                     }
@@ -1541,6 +1547,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.RightArrow { root.dispatch(mac && ctrl ? "line-right" : ctrl || (mac && e.modifiers.alt) ? "word-right" : "right",extend); }
                         else if e.text == Key.UpArrow { root.dispatch(mac && ctrl ? "document-start" : "up",extend); }
                         else if e.text == Key.DownArrow { root.dispatch(mac && ctrl ? "document-end" : "down",extend); }
+                        else if root.state.column-count > 1 && (e.text == Key.PageUp || e.text == Key.PageDown) { root.dispatch(e.text == Key.PageDown ? "column-down" : "column-up",extend); }
                         else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
                         else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
@@ -1551,7 +1558,7 @@ export component DocumentEditor inherits Rectangle {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
                         }
                         else if e.text == Key.Tab || e.text == Key.Backtab { root.dispatch(shift || e.text == Key.Backtab ? "previous" : "next",""); }
-                        else if e.text == Key.Return { root.dispatch(ctrl ? "break" : "enter",""); }
+                        else if e.text == Key.Return { root.dispatch(ctrl && shift && !root.table.shown && !root.margin.shown ? "column-break" : ctrl ? "break" : "enter",""); }
                         // By words with Ctrl, on a Mac with Option, as in the text boxes.
                         // A key that is held does not go past what it selected.
                         else if e.text == Key.Backspace { root.dispatch("backspace",((mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : "") + (e.repeat ? " held" : "")); }
@@ -2317,7 +2324,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2498,6 +2505,20 @@ export component DocumentEditor inherits Rectangle {
             turn(wide) => { root.command("page-turn", wide ? "wide" : "tall"); }
             save => { root.dispatch("page-setup-save",""); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "typing-options"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        typing-dialog := TypingDialog {
+            x: (parent.width - self.width)/2; y: max(4px, (parent.height - self.height)/2);
+            width: min(520px, parent.width - 12px); height: min(520px, parent.height - 8px);
+            open: root.dialog == "typing-options" && !root.update-installing;
+            ar: root.ar;
+            notice: root.notice;
+            edit(name, value) => { root.command(name, value); }
+            finish(name) => { root.dispatch(name, ""); }
         }
     }
     Rectangle {

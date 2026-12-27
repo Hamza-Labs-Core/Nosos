@@ -1119,10 +1119,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
         }
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
-    // The plain entry points still draw the same page.
-    #[allow(deprecated)]
-    let plain = nosos_render::render(&dense, 1.);
-    assert!(plain.is_ok());
+    assert!(whole(&dense, 1.).partial);
 }
 
 /// A picture that does not fit is marked and skipped on its own. The pictures
