@@ -128,6 +128,7 @@ impl EditSession {
 }
 
 type Looks = (
+    Option<Arc<crate::Frame>>,
     (Option<bool>, bool, Arc<str>, u8, Arc<str>, usize),
     ([f32; 3], [Option<f32>; 3], [bool; 2], bool),
     [bool; 4],
@@ -135,6 +136,7 @@ type Looks = (
 /// All that a [`ParaFormatPatch`](super::ParaFormatPatch) can change.
 pub(super) fn looks(f: &Format) -> Looks {
     (
+        f.frame.clone(),
         (
             f.bidi,
             f.rtl,

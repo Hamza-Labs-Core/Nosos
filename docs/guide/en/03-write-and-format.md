@@ -106,6 +106,16 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 5. For paragraphs, choose the following style and an outline level. **Body text** removes the heading level. Enter spacing and indents in points. A negative first line gives a hanging indent. For line spacing, −1.5 means one and a half lines.
 6. Use <kbd>Tab</kbd> to move between fields. Choose **Save** or press <kbd>Esc</kbd> to cancel. Apply a new style from the list. Existing text and dependent styles update together, keeping local overrides. Use <kbd>Ctrl+Z</kbd> to undo the whole change or <kbd>Ctrl+Y</kbd> to redo it.
 
+## Borders and shading
+
+Select words or paragraphs. Press <kbd>Alt+Q</kbd>, open **Paragraph settings…** and choose **Borders and shading**. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to choose.
+
+Choose **Paragraph** for individual sides. **Left** and **Right** stay on those sides in Arabic. **Outside** surrounds matching paragraphs, **Between** separates them and **Box** does both. For a word, choose **Selected text** and **Box**.
+
+Choose a line style and enter its width and distance in points. Enter six hexadecimal digits for the line or fill colour, such as 224466. Choose **None** to remove borders or **Clear shading** to remove the fill. Choose **Apply**.
+
+On an empty line, type --- or === and press <kbd>Enter</kbd> for a single or double bottom border. Press <kbd>Ctrl+Z</kbd> to restore the characters.
+
 ## Set indents and exact spacing, and keep lines together
 
 1. Click in a paragraph, or select several.
