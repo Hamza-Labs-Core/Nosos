@@ -809,6 +809,27 @@ fn painting_respects_paragraph_boundaries_and_round_trips() {
 }
 
 #[test]
+fn painting_and_clearing_a_patterned_frame_survive_save() {
+    use nosos_core::edit::Clear;
+    let body = r#"<w:p><w:pPr><w:pBdr><w:left w:val="dashed" w:sz="12" w:space="3" w:color="112233"/></w:pBdr><w:shd w:val="diagCross" w:fill="FFFFFF" w:color="223344"/></w:pPr><w:r><w:t>from</w:t></w:r></w:p>"#.to_owned() + &text("to");
+    let mut edit = EditSession::open(&package(OWN, &body)).unwrap();
+    let brush = edit.copy_formatting(range((0, 0), (0, 4))).unwrap();
+    let target = range((1, 0), (1, 2));
+    edit.paint_formatting(target, &brush).unwrap();
+    let (mut painted, xml, _) = saved(&edit, "paint-pattern");
+    assert_eq!(xml.matches("diagCross").count(), 2);
+    let original = &paragraphs(edit.document())[0].format.frame;
+    for doc in [edit.document(), painted.document()] {
+        assert_eq!(&paragraphs(doc)[1].format.frame, original);
+    }
+    painted.clear_direct(target, Clear::Paragraphs).unwrap();
+    let (cleared, _, _) = saved(&painted, "clear-pattern");
+    let rows = paragraphs(cleared.document());
+    assert_eq!(&rows[0].format.frame, original);
+    assert!(rows[1].format.frame.is_none());
+}
+
+#[test]
 fn clear_layers_independently_or_as_one_edit() {
     use nosos_core::edit::Clear;
     let body = r#"<w:p><w:pPr><w:pStyle w:val="Rapport"/><w:shd w:val="clear" w:fill="ABCDEF"/><w:bidi/><w:ind w:left="720"/><w:jc w:val="center"/></w:pPr><w:hyperlink w:anchor="here"><w:r><w:rPr><w:i/><w:sz w:val="40"/><w:vertAlign w:val="superscript"/></w:rPr><w:t>link</w:t></w:r></w:hyperlink></w:p>"#;
