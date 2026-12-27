@@ -17,6 +17,13 @@ pub struct Rect {
     pub h: f32,
 }
 impl Rect {
+    fn visible_on(self, section: &Section) -> Option<Self> {
+        let x = self.x.max(0.);
+        let y = self.y.max(0.);
+        let w = (self.x + self.w).min(section.width) - x;
+        let h = (self.y + self.h).min(section.height) - y;
+        (w > 0. && h > 0.).then_some(Self { x, y, w, h })
+    }
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
@@ -1692,17 +1699,15 @@ impl<'a> Pager<'a> {
                 .anchor
                 .filter(|_| i.side.is_none() && i.floating.is_none())
             {
-                let (w, h) = (self.section.width, self.section.height);
-                let visible = Rect {
-                    x: x.max(0.),
-                    y: y.max(0.),
-                    w: (x + i.width).min(w) - x.max(0.),
-                    h: (y + i.height).min(h) - y.max(0.),
+                let rect = Rect {
+                    x,
+                    y,
+                    w: i.width,
+                    h: i.height,
                 };
-                // Nothing of a drawing anchored off the page can be seen.
-                if !(visible.w > 0. && visible.h > 0.) {
+                let Some(visible) = rect.visible_on(self.section) else {
                     continue;
-                }
+                };
                 if self.behind.len() - self.moved >= PAGE_FLOATS {
                     self.clipped = true;
                     break;
@@ -1717,16 +1722,7 @@ impl<'a> Pager<'a> {
                 }
                 // A bitmap keeps its frame so that it is not rescaled. A
                 // placeholder is only as large as its visible part.
-                let frame = if i.data.is_some() {
-                    Rect {
-                        x,
-                        y,
-                        w: i.width,
-                        h: i.height,
-                    }
-                } else {
-                    visible
-                };
+                let frame = if i.data.is_some() { rect } else { visible };
                 self.behind.push(Item::Image(frame, i.data.clone()));
             }
         }

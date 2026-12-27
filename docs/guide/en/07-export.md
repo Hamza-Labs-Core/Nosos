@@ -53,7 +53,7 @@ A dark page prints in the real colors of the document.
 ## Mail merge
 
 1. Put one person on each row. Use unique column names on the first row. Save as UTF-8 CSV or TSV, or use the first sheet of an XLSX or ODS workbook. Store postal codes as text to keep leading zeros.
-2. Place the cursor in the letter. Press **Alt+Q**, find **Mail merge…** and press Enter. Paste the list path and choose **Load**. Use Tab or Shift+Tab to move between controls and Space to press a button.
+2. Place the cursor in the letter. Press <kbd>Alt+Q</kbd>, find **Mail merge…** and press <kbd>Enter</kbd>. Paste the list path and choose **Load**. Use <kbd>Tab</kbd> or <kbd>Shift+Tab</kbd> to move between controls and <kbd>Space</kbd> to press a button.
 3. Choose a column and **Insert field**. Repeat for each field. **Greeting line** uses Name and Gender (male or female). **Address block** uses Name, Address, City, Postal Code and Country. Arabic headers work too. Select **Arabic greetings and digits** for Arabic forms and digits. Set the paragraph direction to right to left in the editor.
 4. Save the template as DOCX to keep Word fields. Leave each field together when formatting. The list is separate. Load it again when reopening the template.
 5. Open **Mail merge…** again. Type part of a value in **Filter rows** and choose **Preview**. Use **Previous**, **Next**, **Exclude** and **Include** to review the matching rows. Reload the list to reset exclusions.

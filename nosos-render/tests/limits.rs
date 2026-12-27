@@ -445,6 +445,6 @@ fn floating_layers_straddle_the_same_text_in_print_and_edit_layout() {
         assert_eq!(images.len(), 3);
         assert!(images[0].0 < text && text < images[1].0);
         assert!(images[1].1 < images[2].1);
-        nosos_render::render(page, 1.).unwrap();
+        nosos_render::render_checked(page, 1., &std::sync::atomic::AtomicBool::new(false)).unwrap();
     }
 }

@@ -192,15 +192,19 @@ impl Pager<'_> {
                     w: i.width,
                     h: i.height,
                 };
-                if !self.picture(i.width * i.height, i.data.is_some()) {
+                let Some(visible) = rect.visible_on(self.section) else {
+                    continue;
+                };
+                if !self.picture(visible.w * visible.h, i.data.is_some()) {
                     continue;
                 }
                 self.budget += 10;
                 if self.over_budget() {
                     return Err("layout limit");
                 }
+                let frame = if i.data.is_some() { rect } else { visible };
                 let item = fl.shape.as_ref().map_or_else(
-                    || Item::Image(rect, i.data.clone()),
+                    || Item::Image(frame, i.data.clone()),
                     |shape| shape.item(rect),
                 );
                 self.layers.push(Layer {

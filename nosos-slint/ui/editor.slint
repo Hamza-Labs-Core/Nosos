@@ -16,7 +16,7 @@ import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
-import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
+import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
 import { StyleForm, StyleDialog } from "style-dialog.slint";
 import { StyleRow, StylePanel } from "styles.slint";
@@ -189,6 +189,9 @@ component Caption inherits Text {
 export component DocumentEditor inherits Rectangle {
     in property <EditorState> state;
     in property <image> paper;
+    in property <bool> show-formatting;
+    in property <[FormattingMark]> formatting;
+    in property <[FormattingMark]> tile-formatting;
     in property <[PaperMark]> marks;
     // The pages around the one of the caret, which is the sheet, and what is
     // on them. Their marks are placed on the canvas.
@@ -862,18 +865,19 @@ export component DocumentEditor inherits Rectangle {
         { id: 140, ar: "مسح تنسيق الأحرف", en: "Clear Character Formatting", keys: "Ctrl+Space" },
         { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
-        { id: 143, ar: "العنصر: التفاف مربع", en: "Object: Square wrap" },
-        { id: 144, ar: "العنصر: التفاف محكم", en: "Object: Tight wrap" },
-        { id: 145, ar: "العنصر: التفاف عبر العنصر", en: "Object: Through wrap" },
-        { id: 146, ar: "العنصر: أعلى وأسفل", en: "Object: Top and bottom" },
-        { id: 147, ar: "العنصر: خلف النص", en: "Object: Behind text" },
-        { id: 148, ar: "العنصر: أمام النص", en: "Object: In front of text" },
-        { id: 149, ar: "العنصر: تحريك مع النص", en: "Object: Move with text" },
-        { id: 150, ar: "العنصر: تثبيت الموضع في الصفحة", en: "Object: Fix position on page" },
-        { id: 151, ar: "العنصر: إحضار إلى المقدمة", en: "Object: Bring to front" },
-        { id: 152, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
-        { id: 153, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
-        { id: 154, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
+        { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
+        { id: 144, ar: "العنصر: التفاف مربع", en: "Object: Square wrap" },
+        { id: 145, ar: "العنصر: التفاف محكم", en: "Object: Tight wrap" },
+        { id: 146, ar: "العنصر: التفاف عبر العنصر", en: "Object: Through wrap" },
+        { id: 147, ar: "العنصر: أعلى وأسفل", en: "Object: Top and bottom" },
+        { id: 148, ar: "العنصر: خلف النص", en: "Object: Behind text" },
+        { id: 149, ar: "العنصر: أمام النص", en: "Object: In front of text" },
+        { id: 150, ar: "العنصر: تحريك مع النص", en: "Object: Move with text" },
+        { id: 151, ar: "العنصر: تثبيت الموضع في الصفحة", en: "Object: Fix position on page" },
+        { id: 152, ar: "العنصر: إحضار إلى المقدمة", en: "Object: Bring to front" },
+        { id: 153, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
+        { id: 154, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
+        { id: 155, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1020,6 +1024,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-characters", value: "" },
         { id: "clear-paragraphs", value: "" },
         { id: "clear-all", value: "" },
+        { id: "formatting-marks", value: "" },
         { id: "picture-float", value: "square" },
         { id: "picture-float", value: "tight" },
         { id: "picture-float", value: "through" },
@@ -1550,6 +1555,9 @@ export component DocumentEditor inherits Rectangle {
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        else if ctrl && shift && !e.modifiers.alt && (e.text == "8" || e.text == "*" || e.text == "٨") {
+                            if !e.repeat { root.dispatch("formatting-marks",""); }
+                        }
                         else if root.table.shown && e.text == Key.F4 && !e.modifiers.alt { root.dispatch("table-format",""); }
                         else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
                         else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
@@ -1664,6 +1672,10 @@ export component DocumentEditor inherits Rectangle {
                         deep: mark.deep && root.paper-mode == 0;
                         ink: root.page-ink; selection: root.page-selection;
                     }
+                    for symbol in root.tile-formatting: FormattingSymbol {
+                        x: scroll.content-width / 2 + symbol.x * 1px - (symbol.hidden && symbol.rtl ? self.width : 0px); y: root.above + symbol.y * 1px;
+                        mark: symbol; scale: root.scale; ink: root.page-ink; paper: root.page-color;
+                    }
                     sheet := Paper {
                         x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.above + root.canvas.y * 1px;
                         width: root.state.w * root.scale * 1px + 2px;
@@ -1681,6 +1693,11 @@ export component DocumentEditor inherits Rectangle {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
                                 wide: mark.w * root.scale * 1px; scale: root.scale;
                                 commands: mark.wave; dark-paper: root.paper-mode > 0;
+                            }
+                            for symbol in root.formatting: FormattingSymbol {
+                                x: clamp((symbol.x * root.scale * 1px) - (symbol.hidden && symbol.rtl ? self.width : 0px), 0px, max(0px, parent.width - self.width));
+                                y: max(0px, symbol.y * root.scale * 1px);
+                                mark: symbol; scale: root.scale; ink: root.page-ink; paper: root.page-color;
                             }
                             for mark in root.marks: Mark {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
@@ -2113,7 +2130,7 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(item.id,""); }
             }
             Text {
-                x: root.at(362px,self.width); width: min(305px, root.width - 345px - 370px); overflow: elide;
+                x: root.at(382px,self.width); width: min(305px, max(0px, root.width - 345px - 390px)); overflow: elide;
                 text: root.state.font + "  ·  " + root.state.size + " pt  ·  " + (root.state.rtl ? "RTL" : "LTR");
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? right : left;
@@ -2124,9 +2141,21 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? left : right;
             }
+            IconButton {
+                x: root.at(320px,self.width); y: 2px;
+                icon: NososIcons.formatting-marks; directional: true;
+                text: root.ar ? "علامات التنسيق" : "Formatting marks";
+                shortcut: "Ctrl+Shift+8";
+                // The command owns the toggle so keyboard and palette changes stay in sync.
+                checked: root.show-formatting; accessible-checkable: true;
+                accessible-live-region: polite;
+                accessible-value: root.show-formatting ? (root.ar ? "علامات التنسيق ظاهرة" : "Formatting marks shown")
+                    : (root.ar ? "علامات التنسيق مخفية" : "Formatting marks hidden");
+                clicked => { root.dispatch("formatting-marks",""); }
+            }
             // The file is not saved over, and why.
             if root.state.protection != "": IconButton {
-                x: root.at(326px,self.width); y: 2px;
+                x: root.at(350px,self.width); y: 2px;
                 icon: AppIcons.lock;
                 text: root.state.protection == "legacy" ?
                         (root.ar ? "مستند Word قديم. احفظ نسخة بصيغة ‎.docx أو ‎.odt. قد يختلف التنسيق" : "Older Word file. Save a .docx or .odt copy. Formatting may differ") :

@@ -321,3 +321,11 @@ Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or re
 Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
+
+## Show formatting marks
+
+Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose **Show or hide formatting marks**. Repeat to hide them.
+
+A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.
+
+The marks and hidden text appear only on screen. They stay out of print and PDF. Switching the view leaves your document and its saved formatting unchanged.
