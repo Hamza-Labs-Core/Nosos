@@ -589,7 +589,8 @@ fn end_tag(raw: &str) -> String {
 
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
-    a.heading == b.heading
+    a.frame == b.frame
+        && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
         && widows(a) == widows(b)
@@ -3118,6 +3119,7 @@ impl<'a> Placing<'_, 'a> {
             '\u{2011}' => (false, "<w:noBreakHyphen/>".to_owned()),
             '\u{ad}' => (false, "<w:softHyphen/>".to_owned()),
             '\n' | '\r' => (false, "<w:br/>".to_owned()),
+            '\u{b}' => (false, r#"<w:br w:type="column"/>"#.to_owned()),
             '\u{c}' => (false, "<w:br w:type=\"page\"/>".to_owned()),
             _ if new.field.is_some() => (false, cached_field(new.format, new.field)),
             _ if matches!(new.token, Token::Object(_)) => {
