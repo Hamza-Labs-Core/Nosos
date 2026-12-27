@@ -3793,6 +3793,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.revision_info == b.revision_info
         && a.format_revision == b.format_revision
         && a.hidden == b.hidden
+        && a.column_break == b.column_break
         && a.language == b.language
         && a.proofing == b.proofing
         && a.note == b.note
