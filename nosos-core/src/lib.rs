@@ -115,6 +115,8 @@ pub struct Format {
     pub highlight: Option<Color>,
     /// Background of the text (`w:rPr/w:shd`), under any highlight.
     pub shade: Option<Color>,
+    pub run_border: Option<Border>,
+    pub pattern: Option<Arc<Pattern>>,
     /// Shading and borders of the paragraph (`w:pPr/w:shd`, `w:pPr/w:pBdr`).
     pub frame: Option<Arc<Frame>>,
     /// What the font, colour and shading of the text are called in the
@@ -272,6 +274,7 @@ pub enum Gap {
 /// How the line of a border is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum BorderStyle {
+    Thick,
     #[default]
     Single,
     Double,
@@ -289,9 +292,17 @@ pub struct Border {
     pub style: BorderStyle,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: Arc<str>,
+    pub ink: Color,
+    pub paper: Color,
+}
+
 /// Shading and borders of a paragraph.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Frame {
+    pub pattern: Option<Arc<Pattern>>,
     pub fill: Option<Color>,
     /// Top, right, bottom and left, then the line between two paragraphs
     /// that share the same borders.

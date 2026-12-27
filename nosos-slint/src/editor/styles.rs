@@ -3,6 +3,7 @@
 //! with its own look, for paragraphs and for selected text.
 use super::*;
 use crate::StyleRow;
+use nosos_core::edit::{Clear, Formatting};
 use nosos_core::{Run, Section, StyleKind, Styles};
 use std::cell::RefCell;
 
@@ -250,7 +251,128 @@ fn saved_design() -> Option<[u8; 3]> {
     read_design(&crate::settings_folder()?.join("document-design"))
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Mode {
+    #[default]
+    Off,
+    Once,
+    Locked,
+}
+
+#[derive(Default)]
+pub(super) struct Painter {
+    copied: Option<Formatting>,
+    mode: Mode,
+}
+impl Painter {
+    pub(super) fn active(&self) -> bool {
+        self.mode != Mode::Off
+    }
+    pub(super) fn locked(&self) -> bool {
+        self.mode == Mode::Locked
+    }
+}
+
 impl EditorController {
+    fn sample(&self) -> Result<Formatting> {
+        let range = self.cursor.range;
+        if self.cursor.cell.is_some() || range.is_collapsed() {
+            let p = self.paragraph()?;
+            return Ok(Formatting::capture(&self.run()?, p, p, range));
+        }
+        self.edit.copy_formatting(range)
+    }
+
+    pub(super) fn paint_command(&mut self, ui: &EditorWindow, cmd: &str) -> Result<()> {
+        let (en, ar) = match cmd {
+            "painter-cancel" | "painter" if self.painter.active() => {
+                self.painter.mode = Mode::Off;
+                ("Format Painter canceled.", "أُلغي نسخ التنسيق.")
+            }
+            "painter-cancel" => return Ok(()),
+            "painter" | "painter-lock" | "copy-format" => {
+                self.painter.copied = Some(self.sample()?);
+                match cmd {
+                    "painter" => {
+                        self.painter.mode = Mode::Once;
+                        (
+                            "Format Painter ready. Select text.",
+                            "ناسخ التنسيق جاهز. حدد النص.",
+                        )
+                    }
+                    "painter-lock" => {
+                        self.painter.mode = Mode::Locked;
+                        ("Format Painter locked.", "ثُبّت ناسخ التنسيق.")
+                    }
+                    _ => {
+                        self.painter.mode = Mode::Off;
+                        ("Formatting copied.", "نُسخ التنسيق.")
+                    }
+                }
+            }
+            "paint" if !self.painter.active() => return Ok(()),
+            "paint" | "apply-format" => {
+                let Some(brush) = self.painter.copied.clone() else {
+                    self.hint = Some(if ui.get_ui_rtl() {
+                        "انسخ التنسيق أولًا."
+                    } else {
+                        "Copy formatting first."
+                    });
+                    return Ok(());
+                };
+                let mut range = self.cursor.range;
+                if range.is_collapsed() && !self.has_cells() {
+                    let pos = range.focus;
+                    let text = self.text()?;
+                    if let Some((start, word)) = text
+                        .unicode_word_indices()
+                        .find(|(i, w)| *i <= pos.offset && pos.offset <= *i + w.len())
+                    {
+                        range = DocRange::new(
+                            DocPos::new(pos.block, start),
+                            DocPos::new(pos.block, start + word.len()),
+                        );
+                    }
+                }
+                self.typing = None;
+                self.format_selection(range, |edit, r| edit.paint_formatting(r, &brush))?;
+                if range.is_collapsed() && !self.has_cells() {
+                    let mut next = self.run()?;
+                    brush.apply_to(&mut next);
+                    self.typing = Some(next);
+                }
+                if self.painter.mode == Mode::Once {
+                    self.painter.mode = Mode::Off;
+                }
+                ("Formatting applied.", "طُبّق التنسيق.")
+            }
+            _ => {
+                let layer = match cmd {
+                    "clear-characters" => Clear::Characters,
+                    "clear-paragraphs" => Clear::Paragraphs,
+                    _ => Clear::All,
+                };
+                let range = self.cursor.range;
+                if layer != Clear::Paragraphs {
+                    self.typing = None;
+                }
+                if layer == Clear::Characters && range.is_collapsed() && !self.has_cells() {
+                    let p = self.paragraph()?.clone();
+                    self.typing = Some(self.edit.typed_in_style(&p, range.focus.offset, "")?);
+                } else {
+                    self.format_selection(range, |edit, r| edit.clear_direct(r, layer))?;
+                }
+                match layer {
+                    Clear::Characters => ("Character formatting cleared.", "مُسح تنسيق الأحرف."),
+                    Clear::Paragraphs => ("Paragraph formatting cleared.", "مُسح تنسيق الفقرات."),
+                    Clear::All => ("All formatting cleared.", "مُسح كل التنسيق."),
+                }
+            }
+        };
+        self.hint = Some(if ui.get_ui_rtl() { ar } else { en });
+        Ok(())
+    }
+
     pub(super) fn style_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         match cmd {
             "style-new" | "style-edit" | "style-update" | "style-save" => {
@@ -344,19 +466,23 @@ impl EditorController {
     }
 
     fn clear_formatting(&mut self) -> Result<()> {
-        if self.has_cells() {
-            return self.in_chosen_cells(|cell, all| cell.clear_formatting(all));
-        }
-        let range = self.cursor.range;
         self.typing = None;
+        self.format_selection(self.cursor.range, |edit, r| edit.clear_formatting(r))
+    }
+
+    fn format_selection(
+        &mut self,
+        range: DocRange,
+        mut apply: impl FnMut(&mut EditSession, DocRange) -> Result<()>,
+    ) -> Result<()> {
+        if self.has_cells() {
+            return self.in_chosen_cells(apply);
+        }
         self.keep_place(|e| match e.cursor.cell {
-            Some((r, c, p)) => {
-                let block = range.focus.block;
-                e.edit.edit_cell(block, (r, c), |cell| {
-                    cell.clear_formatting(within(range, p))
-                })
-            }
-            None => e.edit.clear_formatting(range),
+            Some((r, c, p)) => e.edit.edit_cell(range.focus.block, (r, c), |cell| {
+                apply(cell, within(range, p))
+            }),
+            None => apply(&mut e.edit, range),
         })
     }
 

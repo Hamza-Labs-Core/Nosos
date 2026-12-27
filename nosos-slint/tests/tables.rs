@@ -1033,6 +1033,82 @@ fn tab_enters_an_inner_table_and_announces_its_address() {
 }
 
 #[test]
+fn keyboard_merge_and_named_dimensions() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    send(&ui, "table-select", "");
+    press(&ui, &[], Key::F4);
+    for label in [
+        "Merge cells",
+        "Split cells",
+        "Column width",
+        "Exact height",
+        "Keep row together",
+    ] {
+        assert!(
+            named(&ui, AccessibleRole::Button, label).is_some(),
+            "{label}"
+        );
+    }
+    for _ in 0..4 {
+        press(&ui, &[], Key::UpArrow);
+    }
+    press(&ui, &[], Key::Return);
+    assert_eq!(editor_table(&editor).1[0][0].span, 2);
+    assert!(ui.get_table().place.contains("merged cell"));
+    send(&ui, "table-paint", "size-split=2x2");
+    assert_eq!(editor_table(&editor).1[1].len(), 2);
+}
+
+#[test]
+fn divider_drag_follows_reading_order_and_undoes_once() {
+    for rtl in [false, true] {
+        let (ui, editor) = with_table(rtl, &["a b", "c d"]);
+        send(&ui, "document-end", "");
+        send(&ui, "break", "");
+        send(&ui, "side-by-side", "");
+        send(&ui, "block", &editor_table(&editor).0.to_string());
+        settle(&ui);
+        let places = Places::of(&ui);
+        let state = ui.get_state();
+        let y = state.y + state.caret_height / 2.;
+        let sign = if rtl { -1. } else { 1. };
+        let x = (10..800)
+            .map(|i| state.x + i as f32 * sign)
+            .find(|x| places.grip(&ui, *x, y) == 4)
+            .unwrap();
+        let button = PointerEventButton::Left;
+        let position = places.at(x, y);
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let position = places.at(x + sign * 15., y);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        assert!(ui.get_table().dropping);
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        let (_, rows) = editor_table(&editor);
+        assert!(rows[0][0].width > rows[0][1].width);
+        send(&ui, "undo", "");
+        assert_eq!(editor_table(&editor).1[0][0].width, None);
+        let bottom = (3..60)
+            .map(|i| y + i as f32)
+            .find(|b| places.grip(&ui, state.x, *b) == 5)
+            .unwrap();
+        let position = places.at(state.x, bottom);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        let position = places.at(state.x, bottom + 18.);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        assert!(matches!(
+            editor_table(&editor).1[0][0].row_height,
+            Some((_, true))
+        ));
+        send(&ui, "undo", "");
+        assert!(editor_table(&editor).1[0][0].row_height.is_none());
+    }
+}
+
+#[test]
 fn repeat_header_is_one_keyboard_edit_and_copies_ignore_clicks() {
     let (ui, editor) = with_table(false, &["a b", "c d"]);
     press(&ui, &[], Key::F4);

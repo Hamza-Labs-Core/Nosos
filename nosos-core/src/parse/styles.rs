@@ -764,7 +764,7 @@ macro_rules! told {
     };
 }
 /// All that a save writes of the look of text.
-pub(crate) static PARTS_OF_LOOK: [Part; 20] = [
+pub(crate) static PARTS_OF_LOOK: [Part; 21] = [
     Part {
         tag: "rFonts",
         same: |a, b| {
@@ -829,10 +829,12 @@ pub(crate) static PARTS_OF_LOOK: [Part; 20] = [
         },
     },
     part!("highlight", highlight),
+    part!("bdr", run_border),
     Part {
         tag: "shd",
-        same: |a, b| a.shade == b.shade,
+        same: |a, b| a.shade == b.shade && a.pattern == b.pattern,
         take: |a, b| {
+            a.pattern.clone_from(&b.pattern);
             a.shade = b.shade;
             if a.theme.is_some() || b.theme.is_some() {
                 names(a).shade = b.theme.as_ref().and_then(|t| t.shade.clone())

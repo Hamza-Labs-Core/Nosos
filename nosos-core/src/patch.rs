@@ -14,8 +14,8 @@ use crate::{
     write::{
         abstract_list_xml, authored_levels, canonical_imported_num_id, clean_text, escape_xml_attr,
         escape_xml_text, half_points, heading_style_xml, highlight_name, infer_list_abstract_kind,
-        is_safe_link, is_zero_list_id, script_name, shading_xml, sign_xml, table_xml,
-        MAX_SAFE_RATIO, MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
+        is_safe_link, is_zero_list_id, script_name, sign_xml, table_xml, MAX_SAFE_RATIO,
+        MAX_XML_ENTRY_BYTES, MAX_XML_NODES,
     },
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
@@ -135,6 +135,84 @@ pub(crate) enum Op {
     Remove(&'static str),
     /// Attributes to set and to take away, keeping the others.
     Attrs(&'static str, Vec<(&'static str, String)>, Vec<&'static str>),
+}
+pub(crate) const BORDER_ORDER: &[&str] = &["top", "left", "bottom", "right", "between", "bar"];
+pub(crate) fn frame_ops(
+    have: &Format,
+    want: &Format,
+    ops: &mut Vec<Op>,
+    borders: impl FnOnce(Vec<Op>) -> String,
+) {
+    if have.frame != want.frame {
+        let empty = crate::Frame::default();
+        let a = have.frame.as_deref().unwrap_or(&empty);
+        let b = want.frame.as_deref().unwrap_or(&empty);
+        let mut changes = Vec::new();
+        for (i, side) in ["top", "right", "bottom", "left", "between"]
+            .into_iter()
+            .enumerate()
+        {
+            if a.borders[i] != b.borders[i] {
+                let alias = match i {
+                    1 => Some("end"),
+                    3 => Some("start"),
+                    _ => None,
+                };
+                if let Some(name) = alias {
+                    changes.push(Op::Remove(name))
+                }
+                changes.push(border_op(side, b.borders[i]));
+            }
+        }
+        if !changes.is_empty() {
+            ops.push(Op::Put("pBdr", borders(changes)));
+        }
+        if a.fill != b.fill || a.pattern != b.pattern {
+            ops.push(shading_op(b.fill, b.pattern.as_deref()));
+        }
+    }
+}
+fn shading_op(fill: Option<crate::Color>, pattern: Option<&crate::Pattern>) -> Op {
+    let (kind, ink, paper) = match pattern {
+        Some(p) => (
+            p.kind.to_string(),
+            crate::write::hex_color(p.ink),
+            crate::write::hex_color(p.paper),
+        ),
+        None => (
+            "clear".into(),
+            "auto".into(),
+            fill.map_or_else(|| "auto".into(), crate::write::hex_color),
+        ),
+    };
+    Op::Attrs(
+        "shd",
+        vec![("val", kind), ("color", ink), ("fill", paper)],
+        vec![
+            "themeColor",
+            "themeTint",
+            "themeShade",
+            "themeFill",
+            "themeFillTint",
+            "themeFillShade",
+        ],
+    )
+}
+fn border_op(tag: &'static str, b: Option<crate::Border>) -> Op {
+    use crate::write::{border_kind, border_size, hex_color};
+    let Some(b) = b else {
+        return Op::val(tag, "nil");
+    };
+    Op::Attrs(
+        tag,
+        vec![
+            ("val", border_kind(&b).into()),
+            ("sz", border_size(&b).to_string()),
+            ("space", b.space.round().to_string()),
+            ("color", hex_color(b.color)),
+        ],
+        vec!["themeColor", "themeTint", "themeShade"],
+    )
 }
 impl Op {
     pub(crate) fn tag(&self) -> &'static str {
@@ -510,7 +588,8 @@ fn end_tag(raw: &str) -> String {
 
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
-    a.heading == b.heading
+    a.frame == b.frame
+        && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
         && widows(a) == widows(b)
@@ -519,6 +598,7 @@ pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.level == b.level
         && a.bidi == b.bidi
         && a.align == b.align
+        && a.frame == b.frame
         && a.indent == b.indent
         && a.spacing == b.spacing
         && a.auto_spacing == b.auto_spacing
@@ -594,6 +674,12 @@ fn same_table_layout(a: &Rows, b: &Rows) -> bool {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
                     a.origin.same(&b.origin)
+                        && a.origin.tracks == b.origin.tracks
+                        && a.origin.keep == b.origin.keep
+                        && a.row_height == b.row_height
+                        && a.origin.table_margins == b.origin.table_margins
+                        && a.cell_margins == b.cell_margins
+                        && a.origin.custom_margins == b.origin.custom_margins
                         && a.span == b.span
                         && a.rows == b.rows
                         && a.continuation == b.continuation
@@ -2195,6 +2281,14 @@ impl<'a> Saver<'a> {
             have = self.restyled(id, want, &goal, &mut ops)
         }
         if let Some(want) = want {
+            frame_ops(&have, want, &mut ops, |changes| {
+                self.properties(
+                    source.and_then(|n| find(n, "pBdr")),
+                    "pBdr",
+                    BORDER_ORDER,
+                    changes,
+                )
+            });
             let mut kept = have.keep;
             if have.heading != want.heading {
                 // What the new style says of it counts now, not the old one.
@@ -3207,18 +3301,16 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
             }
         }
     }
-    if set!(shade) {
+    if set!(run_border) {
+        ops.push(border_op("bdr", want.run_border))
+    }
+    if set!(shade) || set!(pattern) {
         let named = want.theme.as_ref().and_then(|t| t.shade.as_ref());
-        ops.push(Op::Put(
-            "shd",
-            match want.shade {
-                Some(c) => match crate::theme::written(named, c) {
-                    Some(attributes) => format!("<w:shd{attributes}/>"),
-                    None => shading_xml(c),
-                },
-                None => "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"auto\"/>".into(),
-            },
-        ))
+        if let Some(attributes) = want.shade.and_then(|c| crate::theme::written(named, c)) {
+            ops.push(Op::Put("shd", format!("<w:shd{attributes}/>")))
+        } else {
+            ops.push(shading_op(want.shade, want.pattern.as_deref()))
+        }
     }
     for (changed, size, tag) in [
         (set!(size), want.size, "sz"),
@@ -3261,6 +3353,25 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
 /// The same for what a paragraph says of itself, but for its style, its list
 /// and its mark.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
+    if have.frame != want.frame {
+        let frame = want.frame.as_deref().cloned().unwrap_or_default();
+        let mut borders = String::new();
+        crate::write::write_frame(
+            &crate::Frame {
+                fill: None,
+                ..frame
+            },
+            &mut borders,
+        );
+        ops.push(if borders.is_empty() {
+            Op::Remove("pBdr")
+        } else {
+            Op::Put("pBdr", borders)
+        });
+        ops.push(frame.fill.map_or(Op::Remove("shd"), |fill| {
+            Op::Put("shd", crate::write::shading_xml(fill))
+        }));
+    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }

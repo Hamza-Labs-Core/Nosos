@@ -2,7 +2,7 @@
 
 Nosos opens Word documents (`.doc`, `.docx`, `.docm`), Word templates (`.dotx`, `.dotm`), Rich Text Format (`.rtf`) and OpenDocument text (`.odt`).
 
-Opening a template makes an untitled document. Press Ctrl+S to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
+Opening a template makes an untitled document. Press <kbd>Ctrl+S</kbd> to choose a new name. Nosos does not run macros. In RTF files it reads Unicode and legacy Arabic text, including Windows-1256.
 
 ## Open a file
 
@@ -76,6 +76,6 @@ Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save
 
 ## Reading equations
 
-Use the Left and Right arrow keys to move across a formula. Each equation is one read-only object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. Shift with an arrow selects the whole equation. Delete removes it, and Undo restores it.
+Use the Left and Right arrow keys to move across a formula. Each equation is one read-only object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. <kbd>Shift</kbd> with an arrow selects the whole equation. <kbd>Delete</kbd> removes it, and Undo restores it.
 
 Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change its contents, use the original formula editor.

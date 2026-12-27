@@ -127,7 +127,7 @@ pub(crate) fn underline_xml(f: &Format) -> String {
     xml.push_str("\"/>");
     xml
 }
-fn hex_color(c: Color) -> String {
+pub(crate) fn hex_color(c: Color) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
@@ -158,8 +158,9 @@ pub(crate) fn shading_xml(c: Color) -> String {
     )
 }
 
-fn border_kind(b: &crate::Border) -> &'static str {
+pub(crate) fn border_kind(b: &crate::Border) -> &'static str {
     match b.style {
+        crate::BorderStyle::Thick => "thick",
         crate::BorderStyle::Single => "single",
         crate::BorderStyle::Double => "double",
         crate::BorderStyle::Dotted => "dotted",
@@ -167,11 +168,23 @@ fn border_kind(b: &crate::Border) -> &'static str {
     }
 }
 /// In eighths of a point.
-fn border_size(b: &crate::Border) -> u32 {
+pub(crate) fn border_size(b: &crate::Border) -> u32 {
     (b.width.clamp(0.25, 12.) * 8.).round() as u32
 }
+fn painted_shading(c: Color, pattern: Option<&crate::Pattern>) -> String {
+    let Some(p) = pattern else {
+        return shading_xml(c);
+    };
+    let mut kind = String::new();
+    escape_xml_attr(&p.kind, &mut kind);
+    format!(
+        r#"<w:shd w:val="{kind}" w:color="{}" w:fill="{}"/>"#,
+        hex_color(p.ink),
+        hex_color(p.paper)
+    )
+}
 /// The borders and shading of a paragraph, in schema order.
-fn write_frame(frame: &crate::Frame, out: &mut String) {
+pub(crate) fn write_frame(frame: &crate::Frame, out: &mut String) {
     if frame.borders.iter().any(Option::is_some) {
         out.push_str("<w:pBdr>");
         for (tag, i) in [
@@ -194,7 +207,7 @@ fn write_frame(frame: &crate::Frame, out: &mut String) {
         out.push_str("</w:pBdr>")
     }
     if let Some(fill) = frame.fill {
-        out.push_str(&shading_xml(fill))
+        out.push_str(&painted_shading(fill, frame.pattern.as_deref()))
     }
 }
 
@@ -313,11 +326,20 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     if f.underline {
         inner.push_str(&underline_xml(f));
     }
+    if let Some(b) = f.run_border {
+        inner.push_str(&format!(
+            r#"<w:bdr w:val="{}" w:sz="{}" w:space="{}" w:color="{}"/>"#,
+            border_kind(&b),
+            border_size(&b),
+            b.space.round(),
+            hex_color(b.color)
+        ))
+    }
     if let Some(shade) = f
         .shade
         .or_else(|| f.highlight.filter(|c| highlight_name(*c).is_none()))
     {
-        inner.push_str(&shading_xml(shade));
+        inner.push_str(&painted_shading(shade, f.pattern.as_deref()));
     }
     if f.script != Script::None {
         inner.push_str(&format!(
@@ -1205,6 +1227,28 @@ pub(crate) fn cell_edges(c: &Cell) -> String {
     out
 }
 
+pub(crate) fn margin_xml(tag: &str, m: [f32; 4]) -> String {
+    let mut out = format!("<w:{tag}>");
+    for (side, i) in [("top", 0), ("left", 3), ("bottom", 2), ("right", 1)] {
+        out += &format!(r#"<w:{side} w:w="{}" w:type="dxa"/>"#, (m[i] * 20.).round());
+    }
+    format!("{out}</w:{tag}>")
+}
+pub(crate) fn row_dimensions(cell: &Cell) -> String {
+    let mut out = String::new();
+    if cell.origin.keep {
+        out += "<w:cantSplit/>";
+    }
+    if let Some((v, exact)) = cell.row_height {
+        out += &format!(
+            r#"<w:trHeight w:val="{}" w:hRule="{}"/>"#,
+            (v * 20.).round(),
+            if exact { "exact" } else { "atLeast" }
+        );
+    }
+    out
+}
+
 /// A table in full. `paragraph` writes the paragraphs of its cells.
 pub(crate) fn table_xml<'p>(
     rows: &'p [Vec<Cell>],
@@ -1247,24 +1291,29 @@ fn table_content<'p>(
         _ => (0, "auto"),
     };
     out.push_str(&format!(r#"<w:tblW w:w="{value}" w:type="{unit}"/>"#));
+    if let Some(m) = rows
+        .iter()
+        .flatten()
+        .next()
+        .and_then(|c| c.origin.table_margins)
+    {
+        *out += &margin_xml("tblCellMar", m);
+    }
     if let Some(tags) = tags {
         out.push_str(&tags[1]);
     }
     out.push_str("</w:tblPr>");
-    if let Some(first_row) = rows.first().filter(|r| r.iter().any(|c| c.width.is_some())) {
-        out.push_str("<w:tblGrid>");
-        for cell in first_row {
-            let span = cell.span.max(1);
-            let per_col = cell.width.unwrap_or(100.0 * span as f32) / span as f32;
-            let dxa = (per_col.clamp(1.0, 2000.0) * 20.0).round() as u32;
-            for _ in 0..span {
-                out.push_str(&format!("<w:gridCol w:w=\"{dxa}\"/>"));
-            }
+    out.push_str("<w:tblGrid>");
+    for w in crate::table::widths(rows, |c| c.width) {
+        match w {
+            Some(w) => out.push_str(&format!(
+                r#"<w:gridCol w:w="{}"/>"#,
+                (w * 20.).round().max(1.)
+            )),
+            None => out.push_str("<w:gridCol/>"),
         }
-        out.push_str("</w:tblGrid>");
-    } else {
-        out.push_str("<w:tblGrid/>");
     }
+    out.push_str("</w:tblGrid>");
     // `parse.rs` swaps `sides[1]` and `sides[3]` on mirrored RTL tables; invert here.
     // The schema wants the left side before the bottom one.
     let sides = if bidi_tbl {
@@ -1274,8 +1323,14 @@ fn table_content<'p>(
     };
     for row in rows {
         out.push_str("<w:tr>");
-        if row.first().is_some_and(|cell| cell.header_row) {
-            out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        if let Some(c) = row.first() {
+            let mut props = row_dimensions(c);
+            if c.header_row {
+                props += "<w:tblHeader/>";
+            }
+            if !props.is_empty() {
+                out.push_str(&format!("<w:trPr>{props}</w:trPr>"));
+            }
         }
         for cell in row {
             out.push_str("<w:tc><w:tcPr>");
@@ -1322,6 +1377,12 @@ fn table_content<'p>(
                     "<w:shd w:val=\"clear\" w:fill=\"{}\"/>",
                     hex_color(fill)
                 ));
+            }
+            if let Some(m) = cell
+                .cell_margins
+                .filter(|_| cell.origin.custom_margins || cell.origin.table_margins.is_none())
+            {
+                out.push_str(&margin_xml("tcMar", m));
             }
             if let Some(tag) = cell_turn(cell) {
                 out.push_str(&tag);

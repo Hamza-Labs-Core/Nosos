@@ -4,7 +4,7 @@ import { Button, DatePickerPopup, SpinBox, LineEdit, TextEdit, ComboBox, CheckBo
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
 import {
-    Tokens, Glyph, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
+    Tokens, Glyph, Icons, IconPaths, KitText, PaletteItem, IconButton, IconLabelButton, Tooltip, TooltipState,
     FormatIcons, InsertIcons, MailIcons, AppIcons, EditIcons, NavIcons, UpdateBanner, UpdatePhase,
     MissingFile, OpeningFile, RecentFiles, MaktabSettings,
     Field, PrintState,
@@ -27,6 +27,7 @@ export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
     page: int, pages: int, words: int, block: int, zoom: int, version: int,
     w: float, h: float, x: float, y: float, caret-height: float,
+    painting: bool, paint-locked: bool,
     bold: bool, italic: bool, underline: bool, strike: bool, rtl: bool,
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
     // How far the text is above the line, or below 0 under it, in points.
@@ -705,7 +706,7 @@ export component DocumentEditor inherits Rectangle {
     // with Shift. A Latin keyboard has "~" and "{" on other keys, so these
     // count only in the Arabic interface.
     pure function letter(key: string) -> string {
-        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ؤ" ? "c" : key == "ب" ? "f" : key == "ل" ? "g"
+        return key == "ش" ? "a" : key == "لا" || key == "\u{fefb}" ? "b" : key == "ض" ? "q" : key == "ؤ" || (root.ar && key == "}") ? "c" : key == "ب" ? "f" : key == "ل" ? "g"
             : key == "ا" || key == "أ" ? "h" : key == "ه" ? "i" : key == "ى" || key == "آ" ? "n"
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
@@ -830,7 +831,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 108, ar: "الجدول: تحديد العمود", en: "Table: select the column", keys: "Alt+Shift+Page Up" },
         { id: 109, ar: "الجدول: تحديد الجدول", en: "Table: select all of it" },
         { id: 110, ar: "مستويات القائمة والترقيم…", en: "List levels and numbering…", keys: "F8" },
-        { id: 111, ar: "لصق كنص فقط", en: "Paste as plain text", keys: "Ctrl+Shift+V" },
+        { id: 111, ar: "لصق كنص فقط", en: "Paste as plain text", keys: "Ctrl+Alt+V" },
         { id: 112, ar: "لصق ومطابقة التنسيق", en: "Paste and match destination" },
         { id: 113, ar: "خيارات اللصق: الاحتفاظ بالتنسيق", en: "Paste options: keep source formatting" },
         { id: 114, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
@@ -855,37 +856,44 @@ export component DocumentEditor inherits Rectangle {
         { id: 133, ar: "خفض مستوى العنوان", en: "Lower heading level" },
         { id: 134, ar: "مراجعة التغييرات المتعقّبة…", en: "Review tracked changes…" },
         { id: 135, ar: "تعبئة النماذج وإدراج الحقول", en: "Fill forms and insert fields" },
-        { id: 136, ar: "التسطير · بلا تسطير", en: "Underline · None" },
-        { id: 137, ar: "التسطير · مفرد", en: "Underline · Single" },
-        { id: 138, ar: "التسطير · مزدوج", en: "Underline · Double" },
-        { id: 139, ar: "التسطير · منقّط", en: "Underline · Dotted" },
-        { id: 140, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
-        { id: 141, ar: "التسطير · متموّج", en: "Underline · Wavy" },
-        { id: 142, ar: "التسطير · سميك", en: "Underline · Thick" },
-        { id: 143, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
-        { id: 144, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
-        { id: 145, ar: "لون التسطير · أسود", en: "Underline color · Black" },
-        { id: 146, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
-        { id: 147, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
-        { id: 148, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
-        { id: 149, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
-        { id: 150, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
-        { id: 151, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
-        { id: 152, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
-        { id: 153, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
-        { id: 154, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
-        { id: 155, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
-        { id: 156, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
-        { id: 157, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
-        { id: 158, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
-        { id: 159, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
-        { id: 160, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
-        { id: 161, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
-        { id: 162, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
-        { id: 163, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
-        { id: 164, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
-        { id: 165, ar: "نص مخفي", en: "Hidden text" },
-        { id: 166, ar: "إظهار النص المخفي", en: "Show hidden text" },
+        { id: 136, ar: "نسخ التنسيق", en: "Format Painter" },
+        { id: 137, ar: "تثبيت ناسخ التنسيق", en: "Lock Format Painter" },
+        { id: 138, ar: "نسخ تنسيق النص", en: "Copy Formatting", keys: "Ctrl+Shift+C" },
+        { id: 139, ar: "تطبيق التنسيق المنسوخ", en: "Apply Formatting", keys: "Ctrl+Shift+V" },
+        { id: 140, ar: "مسح تنسيق الأحرف", en: "Clear Character Formatting", keys: "Ctrl+Space" },
+        { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
+        { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
+        { id: 143, ar: "التسطير · بلا تسطير", en: "Underline · None" },
+        { id: 144, ar: "التسطير · مفرد", en: "Underline · Single" },
+        { id: 145, ar: "التسطير · مزدوج", en: "Underline · Double" },
+        { id: 146, ar: "التسطير · منقّط", en: "Underline · Dotted" },
+        { id: 147, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
+        { id: 148, ar: "التسطير · متموّج", en: "Underline · Wavy" },
+        { id: 149, ar: "التسطير · سميك", en: "Underline · Thick" },
+        { id: 150, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
+        { id: 151, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
+        { id: 152, ar: "لون التسطير · أسود", en: "Underline color · Black" },
+        { id: 153, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
+        { id: 154, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
+        { id: 155, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
+        { id: 156, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
+        { id: 157, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
+        { id: 158, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
+        { id: 159, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
+        { id: 160, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
+        { id: 161, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
+        { id: 162, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
+        { id: 163, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
+        { id: 164, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
+        { id: 165, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
+        { id: 166, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
+        { id: 167, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
+        { id: 168, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
+        { id: 169, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
+        { id: 170, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
+        { id: 171, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
+        { id: 172, ar: "نص مخفي", en: "Hidden text" },
+        { id: 173, ar: "إظهار النص المخفي", en: "Show hidden text" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1025,6 +1033,13 @@ export component DocumentEditor inherits Rectangle {
         { id: "chapter-lower", value: "" },
         { id: "review", value: "" },
         { id: "controls", value: "" },
+        { id: "painter", value: "" },
+        { id: "painter-lock", value: "" },
+        { id: "copy-format", value: "" },
+        { id: "apply-format", value: "" },
+        { id: "clear-characters", value: "" },
+        { id: "clear-paragraphs", value: "" },
+        { id: "clear-all", value: "" },
         { id: "underline-style", value: "none" },
         { id: "underline-style", value: "single" },
         { id: "underline-style", value: "double" },
@@ -1193,6 +1208,50 @@ export component DocumentEditor inherits Rectangle {
                 icon: tool.icon; checked: tool.on;
                 text: root.ar ? ["غامق","مائل","تسطير","يتوسطه خط"][i] : ["Bold","Italic","Underline","Strikethrough"][i];
                 clicked => { root.dispatch(tool.id,""); }
+            }
+            painter := Rectangle {
+                x: root.at(462px,self.width); y: 8px; width: 28px; height: 28px;
+                border-radius: Tokens.radius;
+                background: root.state.painting ? Tokens.accent-soft : brush-touch.has-hover ? root.p.hover : transparent;
+                border-width: brush-focus.has-focus || root.state.paint-locked ? 2px : 0px;
+                border-color: Tokens.focus;
+                accessible-role: button;
+                property <string> name: root.ar ? "نسخ التنسيق" : "Format Painter";
+                accessible-label: self.name;
+                accessible-enabled: !root.update-installing;
+                accessible-checkable: true;
+                accessible-checked: root.state.painting;
+                accessible-description: root.state.paint-locked ? (root.ar ? "مثبّت" : "Locked") :
+                    (root.ar ? "انقر مرتين للتثبيت" : "Double-click to lock");
+                accessible-action-default => { root.dispatch("painter",""); }
+                Image {
+                    width: 18px; height: 18px; source: Icons.format-painter;
+                    colorize: root.state.painting ? Tokens.accent-ink : root.p.icon;
+                }
+                brush-focus := FocusScope {
+                    enabled: !root.update-installing; focus-on-click: false;
+                    key-pressed(e) => {
+                        if e.text == Key.Return || e.text == " " {
+                            root.dispatch(e.modifiers.shift ? "painter-lock" : "painter",""); return accept;
+                        }
+                        if e.text == Key.Escape && root.state.painting { root.dispatch("painter-cancel",""); return accept; }
+                        return reject;
+                    }
+                }
+                brush-touch := TouchArea {
+                    enabled: !root.update-installing; mouse-cursor: pointer;
+                    clicked => { root.dispatch("painter",""); }
+                    double-clicked => { root.dispatch("painter-lock",""); }
+                }
+                Tooltip { width: 100%; height: 100%; text: painter.name;
+                    hovered: brush-touch.has-hover; focused: brush-focus.has-focus; }
+            }
+            IconButton {
+                x: root.at(496px,self.width); y: 8px;
+                enabled: !root.update-installing;
+                icon: NososIcons.clear-format;
+                text: root.ar ? "مسح كل التنسيق" : "Clear All Formatting";
+                clicked => { root.dispatch("clear-all",""); }
             }
             // Start and end follow the direction of the paragraph, as before.
             for tool[i] in [
@@ -1484,6 +1543,9 @@ export component DocumentEditor inherits Rectangle {
                             if e.text == Key.Escape { root.dispatch("cancel",""); }
                             return accept;
                         }
+                        if e.text == Key.Escape && self.preedit-text == "" && root.state.painting {
+                            root.dispatch("painter-cancel",""); return accept;
+                        }
                         if e.text == Key.Escape && self.preedit-text == "" && root.picture.shown {
                             root.dispatch("picture-leave","");
                             return accept;
@@ -1569,9 +1631,12 @@ export component DocumentEditor inherits Rectangle {
                             // The plus is on the key of "=", or on one of its own.
                             else if key == "+" || (key == "=" && shift) { root.dispatch("superscript",""); }
                             else if key == "=" { root.dispatch("subscript",""); }
-                            else if key == "c" { root.dispatch("copy",""); }
+                            else if !e.modifiers.alt && !shift && key == " " { root.dispatch("clear-characters",""); }
+                            else if !e.modifiers.alt && !shift && key == "q" { root.dispatch("clear-paragraphs",""); }
+                            else if !e.modifiers.alt && key == "c" { root.dispatch(shift ? "copy-format" : "copy",""); }
                             else if key == "x" { root.dispatch("cut",""); }
-                            else if key == "v" { root.dispatch(shift ? "paste-plain" : "paste",""); }
+                            else if e.modifiers.alt && !shift && key == "v" { root.dispatch("paste-plain",""); }
+                            else if !e.modifiers.alt && key == "v" { root.dispatch(shift ? "apply-format" : "paste",""); }
                             else if key == "o" { root.dispatch("open",""); }
                             else if key == "n" { root.dispatch("new",""); }
                             else if key == "f" && !shift { root.dispatch("find",""); }
@@ -1700,12 +1765,16 @@ export component DocumentEditor inherits Rectangle {
                             if root.flush-composition() { root.hit(to.page, to.x, to.y, true); }
                         }
                         x: 0px; y: 0px; width: scroll.content-width; height: scroll.content-height;
-                        mouse-cursor: root.table.drawing ? crosshair : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
+                        mouse-cursor: root.table.drawing ? crosshair : self.grip == 4 ? ew-resize : self.grip == 5 ? ns-resize : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
                         pointer-event(e) => {
                             let spot = self.spot(self.mouse-x, self.mouse-y);
                             self.over = spot.inside;
                             self.grip = spot.grip;
                             if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                                if self.selecting && e.kind == PointerEventKind.up && root.state.painting
+                                    && !root.table.moving && !root.table.drawing && !root.picture.shown {
+                                    root.dispatch("paint","");
+                                }
                                 if self.selecting && root.table.moving { root.command("table-drop", e.kind == PointerEventKind.up ? "" : "cancel"); }
                                 self.selecting = false;
                             }
@@ -1734,7 +1803,8 @@ export component DocumentEditor inherits Rectangle {
                         moved => {
                             self.at-x = self.mouse-x + scroll.content-x;
                             self.at-y = self.mouse-y + scroll.content-y;
-                            if !root.update-installing && self.pressed && self.selecting { self.select(); }
+                            if !self.pressed { self.grip = self.spot(self.mouse-x, self.mouse-y).grip; }
+ if !root.update-installing && self.pressed && self.selecting { self.select(); }
                         }
                         scroll-event(e) => { root.wheel(e); return accept; }
                         // A drag past the edge of the window goes on with the
@@ -1767,9 +1837,11 @@ export component DocumentEditor inherits Rectangle {
                     turn(page) => { root.dispatch("page", clamp(page, 0, root.state.pages - 1) + ""); }
                     wheel(e) => { root.wheel(e); }
                 }
-                if root.notice != "" && root.dialog == "": Rectangle {
+                // Keep the live region mounted so changes update the same accessible item.
+                Rectangle {
+                    visible: root.notice != "" && root.dialog == "";
                     height: max(34px, told.preferred-height + 14px); y: 0px; background: root.p.blue-bg;
-                    told := Text { accessible-role: text; accessible-label: self.text; width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    told := Text { accessible-live-region: polite; accessible-role: text; accessible-label: self.text; width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 if root.margin.shown && !root.picture.shown && root.dialog == "": MarginBar {
                     x: (parent.width - self.width) / 2;

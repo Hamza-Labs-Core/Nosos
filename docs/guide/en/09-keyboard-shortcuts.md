@@ -5,7 +5,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Write and move
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
@@ -23,7 +23,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
-| <kbd>Ctrl+Shift+V</kbd> | Paste as plain text |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting |
+| <kbd>Ctrl+Shift+V</kbd> | Apply formatting |
+| <kbd>Ctrl+Space</kbd> | Clear character formatting |
+| <kbd>Ctrl+Q</kbd> | Clear paragraph formatting |
+| <kbd>Ctrl+Alt+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
@@ -31,7 +35,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Format
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Shift+F3</kbd> | Cycle case when Find is closed |
@@ -55,7 +59,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Alt+Shift+↑</kbd>, <kbd>Alt+Shift+↓</kbd> | Move the row up or down |
 | <kbd>Alt+Shift+←</kbd>, <kbd>Alt+Shift+→</kbd> | Move the column to that side |
 | <kbd>Alt+Shift+Home</kbd> | Select the row |
@@ -66,7 +70,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Files
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+N</kbd> | New document |
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
@@ -78,7 +82,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Find
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+G</kbd> | Go to a page, heading, section, comment, table or bookmark |
 | <kbd>Ctrl+F</kbd> | Find in the document |
 | <kbd>Ctrl+H</kbd> | Replace |
@@ -89,7 +93,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Window and commands
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl</kbd> + click | Open a link |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>F1</kbd> | Open Help |

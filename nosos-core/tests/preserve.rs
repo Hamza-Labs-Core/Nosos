@@ -1609,3 +1609,91 @@ fn review_ink_never_replaces_word_run_formatting() {
     assert_eq!(runs(&reopened), [(ink, false, false); 2]);
     assert_eq!(runs(session.document()), runs(&reopened));
 }
+
+#[test]
+fn physical_edges_and_word_box_survive_edit_and_save() {
+    use nosos_core::{Border, BorderStyle};
+    let bytes = package(
+        r#"<w:p><w:pPr><w:pBdr><w:left w:val="single" w:shadow="1"/><w:bar w:val="single"/></w:pBdr><w:shd w:val="diagCross" w:fill="FFFFFF" w:color="223344"/><w:bidi/></w:pPr><w:r><w:t>word rest</w:t></w:r></w:p>"#,
+        &[],
+    );
+    let mut s = open(&bytes);
+    let line = Border {
+        style: BorderStyle::Dashed,
+        width: 1.5,
+        space: 3.,
+        color: [17, 34, 51],
+    };
+    let mut patch = ParaFormatPatch::default();
+    patch.borders[3] = Some(Some(line));
+    s.apply_paragraph_format(0, 0, &patch).unwrap();
+    let range = select(&s, "word");
+    s.apply_run_format(
+        range,
+        &RunFormatPatch {
+            border: Some(Some(line)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(s.undo());
+    assert!(s.redo());
+    let saved = write_docx(s.document()).unwrap();
+    let xml = main_xml(&saved);
+    assert!(
+        xml.contains("w:shadow") && xml.contains("<w:bar") && xml.contains("diagCross"),
+        "{xml}"
+    );
+    let pages = nosos_core::layout(s.document()).unwrap();
+    let strokes: Vec<_> = pages
+        .iter()
+        .flat_map(|p| &p.items)
+        .filter_map(|item| match item {
+            nosos_core::Item::Path {
+                stroke: Some(s), ..
+            } => Some(s),
+            _ => None,
+        })
+        .collect();
+    assert!(strokes.iter().any(|s| s.color == [34, 51, 68]));
+    assert!(
+        strokes
+            .iter()
+            .filter(|s| s.color == line.color && !s.dash.is_empty())
+            .count()
+            >= 5
+    );
+    for file in [saved, nosos_core::write::write_odt(s.document()).unwrap()] {
+        let doc = parse(&file).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        let frame = p.format.frame.as_ref().unwrap();
+        assert_eq!(frame.borders[3], Some(line));
+        assert_eq!(frame.borders[1], None);
+        assert_eq!(p.runs[0].format.run_border, Some(line));
+        assert_eq!(p.runs.last().unwrap().format.run_border, None);
+    }
+}
+
+#[test]
+fn automatic_rule_and_enter_are_one_change() {
+    use nosos_core::BorderStyle;
+    for (text, style) in [("---", BorderStyle::Single), ("===", BorderStyle::Double)] {
+        let mut s = EditSession::new_blank(true);
+        let at = s.insert_text(DocPos::new(0, 0), text, None, false).unwrap();
+        s.split_paragraph(at).unwrap();
+        assert_eq!(s.paragraph_text(0).as_deref(), Some(""));
+        assert!(s.undo());
+        assert_eq!(s.paragraph_text(0).as_deref(), Some(text));
+        assert!(s.redo());
+        let doc = parse(&write_docx(s.document()).unwrap()).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.format.frame.as_ref().unwrap().borders[2].unwrap().style,
+            style
+        );
+    }
+}
