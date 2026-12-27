@@ -401,3 +401,15 @@ Drag a margin at the edge of the white strip. The upper triangle sets the first 
 Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
 
 Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
+
+## Table of contents and footnotes
+
+Apply **Heading 1**, **Heading 2** or **Heading 3** to the headings you want to include. Place the caret in the paragraph that should follow the table. Open **More** and choose **References** then **Insert Table of Contents**. On a narrow screen, press <kbd>Alt+Q</kbd> and search for the same command.
+
+Follow a linked entry to its heading. After changing a heading or moving text to another page, choose **Update Table of Contents**. The title and page numbers follow the direction of the paragraph where you insert the table.
+
+Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
+
+Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
+
+If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.

@@ -2345,8 +2345,13 @@ impl EditorController {
                 .history
                 .get(&self.edit.revision())
                 .and_then(|c| c.0.visual);
+            // Undo restores the selection, but never a previous confirmation.
+            let mut restored = before;
+            if restored.multi || restored.range.anchor.block != restored.range.focus.block {
+                restored.whole = None;
+            }
             self.history
-                .insert(prev_rev, (before, saved_pieces.clone()));
+                .insert(prev_rev, (restored, saved_pieces.clone()));
             self.history = self
                 .edit
                 .checkpoint_revisions()
@@ -3520,7 +3525,13 @@ impl EditorController {
     /// Delete what is selected, or else the letter before the caret or after
     /// it, or up to where a word starts.
     fn erase(&mut self, back: bool, by_word: bool) -> Result<()> {
-        if self.cursor.multi {
+        if self.multiple() {
+            if self.cursor.whole != Some(self.cursor.range) && self.selection_takes_field()? {
+                self.cursor.whole = Some(self.cursor.range);
+                self.edit.break_typing_coalesce();
+                return Ok(());
+            }
+            self.cursor.whole = None;
             return self.replace(self.cursor.range, "");
         }
         if self.has_cells() {
@@ -4445,6 +4456,12 @@ impl EditorController {
         if !matches!(cmd, "refresh" | "language") {
             self.hint = None;
         }
+        if self.cursor.whole.is_some()
+            && self.multiple()
+            && !matches!(cmd, "delete" | "backspace" | "refresh" | "language")
+        {
+            self.cursor.whole = None;
+        }
         if self.picture_command(ui, cmd, arg)? {
             return Ok(());
         }
@@ -4757,6 +4774,36 @@ impl EditorController {
                     _ => return Err(NO_LINK),
                 };
                 self.follow(ui, link)?;
+            }
+            "toc" | "toc-update" | "footnote" | "footnote-edit" | "footnote-save" => {
+                if self.restricted {
+                    return Err(RESTRICTED);
+                }
+                if self.cursor.cell.is_some() {
+                    return Err("invalid selection");
+                }
+                match cmd {
+                    "footnote" | "footnote-edit" => {
+                        let text = if cmd == "footnote-edit" {
+                            self.edit.footnote_at(pos).ok_or("invalid selection")?.1
+                        } else {
+                            String::new()
+                        };
+                        ui.set_field_instruction(text.into());
+                        ui.set_dialog(cmd.into());
+                    }
+                    _ => {
+                        let next = if cmd == "footnote-save" {
+                            self.edit
+                                .footnote(pos, arg, ui.get_dialog() == "footnote-edit")?
+                        } else {
+                            self.edit.table_of_contents(pos.block, cmd == "toc")?
+                        };
+                        self.cursor = Cursor::at(next);
+                        self.viewed = None;
+                        ui.set_dialog("".into());
+                    }
+                }
             }
             "caption" | "figure-list" | "references-update" => {
                 if self.restricted {
@@ -5086,6 +5133,21 @@ impl EditorController {
                 |n| n.to_string_lossy().as_ref().into(),
             );
         let result = self.update(ui, &mut state);
+        state.footnote_description = if self.cursor.cell.is_none() {
+            self.edit
+                .footnote_at(self.cursor.range.focus)
+                .map(|(_, body)| {
+                    if ui.get_ui_rtl() {
+                        format!("حاشية سفلية، {body}")
+                    } else {
+                        format!("Footnote, {body}")
+                    }
+                })
+                .unwrap_or_default()
+                .into()
+        } else {
+            Default::default()
+        };
         ui.set_state(state);
         let mut offset = 0;
         let focus = self.cursor.range.focus.offset;
@@ -5222,7 +5284,14 @@ impl EditorController {
             "select text without crossing a table" if ar => "حدد نصًا لا يشمل جدولًا.",
             _ => message,
         };
-        if message.is_empty() && self.multiple() {
+        if message.is_empty() && self.multiple() && self.cursor.whole == Some(self.cursor.range) {
+            let warning = if ar {
+                "سيؤدي الحذف إلى إزالة حقل أو إفراغه. اضغط مفتاح الحذف مرة أخرى للتأكيد."
+            } else {
+                "Deleting these ranges will remove or empty a field. Press Delete or Backspace again to confirm."
+            };
+            ui.set_notice(warning.into());
+        } else if message.is_empty() && self.multiple() {
             let count = self.pieces().len();
             let label = match (ar, self.cursor.similar, self.cursor.multi) {
                 (true, true, _) => "مقاطع محددة بتنسيق مماثل",

@@ -352,6 +352,15 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         });
         assert!(count > 40, "{count} buttons");
         assert!(found_start, "missing outline list item {outline_start}");
+        let tools = if rtl {
+            ["مراجع", "تحديد النص ذي التنسيق المماثل"]
+        } else {
+            ["References", "Select Similar Formatting"]
+        };
+        for label in tools {
+            assert!(words(ui.window(), label).is_empty());
+            assert!(!drawn(ui.window(), label).is_empty());
+        }
         expected.sort();
         worded.sort();
         assert_eq!(worded, expected);
@@ -544,6 +553,57 @@ fn ribbon_preserves_quick_commands() {
     for expanded in [false, true] {
         ui.set_more_open(expanded);
         let model = ui.get_commands();
+        let arabic: Vec<_> = model
+            .iter()
+            .skip(177)
+            .map(|item| item.ar.to_string())
+            .collect();
+        assert_eq!(
+            arabic,
+            [
+                "العنصر: التفاف مربع",
+                "العنصر: التفاف محكم",
+                "العنصر: التفاف عبر العنصر",
+                "العنصر: أعلى وأسفل",
+                "العنصر: خلف النص",
+                "العنصر: أمام النص",
+                "العنصر: تحريك مع النص",
+                "العنصر: تثبيت الموضع في الصفحة",
+                "العنصر: إحضار إلى المقدمة",
+                "العنصر: تقديم خطوة",
+                "العنصر: إرسال خطوة للخلف",
+                "العنصر: إرسال إلى الخلف",
+                "تحديد النص ذي التنسيق المماثل",
+                "الجدول: صف العنوان",
+                "الجدول: صف المجموع",
+                "الجدول: صفوف متناوبة",
+                "الجدول: العمود الأول",
+                "الجدول: العمود الأخير",
+                "الجدول: أعمدة متناوبة",
+                "الجدول: تخطيط ثابت",
+                "الجدول: احتواء تلقائي",
+                "إظهار المساطر أو إخفاؤها",
+                "علامات الجدولة والمسافات البادئة والهوامش…",
+                "إدراج عدد صفحات المقطع",
+                "فاصل مقطعي وترقيم الصفحات…",
+                "لون تمييز النص",
+                "مسح تمييز النص",
+                "زيادة المسافة البادئة",
+                "إنقاص المسافة البادئة",
+                "جديد من قالب",
+                "إضافة تعليق",
+                "التعليقات",
+                "تعقّب التغييرات",
+                "قبول التغيير",
+                "رفض التغيير",
+                "قبول كل التغييرات",
+                "رفض كل التغييرات",
+                "إدراج جدول المحتويات",
+                "تحديث جدول المحتويات",
+                "إدراج حاشية سفلية",
+                "تحرير الحاشية السفلية",
+            ]
+        );
         let after: Vec<_> = model
             .iter()
             .map(|item| (item.id, item.en.to_string()))
@@ -732,6 +792,10 @@ fn ribbon_preserves_quick_commands() {
                 "Reject Change",
                 "Accept All Changes",
                 "Reject All Changes",
+                "Insert Table of Contents",
+                "Update Table of Contents",
+                "Insert Footnote",
+                "Edit Footnote",
             ]
         );
     }

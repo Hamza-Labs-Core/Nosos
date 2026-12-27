@@ -106,6 +106,24 @@ impl EditorController {
         }
     }
 
+    /// Check the union before changing any paragraph. The pieces are sorted
+    /// and touching ranges have already been combined by normalize.
+    pub(super) fn selection_takes_field(&self) -> Result<bool> {
+        let pieces = self.pieces();
+        for group in pieces.chunk_by(|a, b| a.at == b.at) {
+            let p = self.selected_paragraph(group[0].at)?;
+            if caret::takes_a_field(p, |run| {
+                let i = group.partition_point(|piece| piece.bytes.end <= run.start);
+                group.get(i).is_some_and(|piece| {
+                    piece.bytes.start <= run.start && run.end <= piece.bytes.end
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn apply_pieces(
         &mut self,
         mut apply: impl FnMut(&mut EditSession, DocRange) -> Result<()>,

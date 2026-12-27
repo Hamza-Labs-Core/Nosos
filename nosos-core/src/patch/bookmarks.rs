@@ -135,7 +135,7 @@ pub(crate) fn sync(
 
     let mut skipped = 0;
     let mut block = 0;
-    for (i, (at, _)) in paragraphs(doc).enumerate() {
+    for (i, (at, paragraph)) in paragraphs(doc).enumerate() {
         if !by_para.contains_key(&i) {
             continue;
         }
@@ -147,11 +147,17 @@ pub(crate) fn sync(
         block = at.0;
         let p = *nodes.get(i + skipped).ok_or("invalid selection")?;
         let mut points = by_para.remove(&i).unwrap_or_default();
+        let mut notes = paragraph.runs.iter().filter(|r| {
+            r.format
+                .note
+                .as_deref()
+                .is_some_and(|id| !id.starts_with("end:"))
+        });
         let mut offset = 0;
         for t in p.descendants().filter(|n| {
             matches!(
                 name(*n),
-                "t" | "delText" | "tab" | "br" | "drawing" | "pict" | "sym"
+                "t" | "delText" | "tab" | "br" | "drawing" | "pict" | "sym" | "footnoteReference"
             )
         }) {
             if points.is_empty() {
@@ -162,6 +168,7 @@ pub(crate) fn sync(
             };
             let text = match name(t) {
                 "t" | "delText" => t.text().unwrap_or_default(),
+                "footnoteReference" => notes.next().ok_or("invalid selection")?.text.as_str(),
                 "drawing" | "pict" => "\u{fffc}",
                 _ => " ",
             };
