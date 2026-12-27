@@ -63,7 +63,7 @@ impl<'a> Pager<'a> {
                 rtl: s.rtl,
                 ..Default::default()
             };
-            let mut layout = DocumentLayout::new(doc, false)?;
+            let mut layout = DocumentLayout::with_hidden(doc, false, self.show_hidden)?;
             layout.running_page = Some(self.pages.len());
             layout.total_pages = self.total_pages;
             layout.section_totals = self
@@ -195,6 +195,15 @@ pub fn story_layout(
     header: bool,
     story: &Document,
 ) -> Result<DocumentLayout> {
+    story_layout_visible(under, section, header, story, false)
+}
+pub fn story_layout_visible(
+    under: &Page,
+    section: &Section,
+    header: bool,
+    story: &Document,
+    show_hidden: bool,
+) -> Result<DocumentLayout> {
     const LEAST: f32 = 32.;
     const HIGHEST: f32 = 2400.;
     let mut doc = story.clone();
@@ -215,7 +224,7 @@ pub fn story_layout(
     doc.section.margins[2] = 0.;
     doc.section.margins[0] = section.header_distance.min(tall / 2.);
     let lay = |doc: &Document| -> Result<DocumentLayout> {
-        let mut layout = DocumentLayout::new(doc, true)?;
+        let mut layout = DocumentLayout::with_hidden(doc, true, show_hidden)?;
         layout.ensure_all(doc)?;
         Ok(layout)
     };

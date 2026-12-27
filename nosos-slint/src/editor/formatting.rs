@@ -10,32 +10,17 @@ const LIMIT: usize = 8192;
 struct Source {
     text: String,
     columns: Vec<usize>,
-    hidden: Vec<(usize, SharedString)>,
 }
 
 impl Source {
     fn new(p: &Paragraph) -> Self {
         let mut source = Self::default();
-        let mut hidden = p
-            .format
-            .hidden_text
-            .iter()
-            .flat_map(|runs| runs.iter())
-            .peekable();
-        for (index, run) in p.runs.iter().enumerate() {
+        for run in &p.runs {
             let at = source.text.len();
-            while let Some((_, text)) = hidden.next_if(|(i, _)| *i == index) {
-                source.hidden.push((at, text.as_str().into()));
-            }
             if run.format.column_break {
                 source.columns.push(at);
             }
             source.text.push_str(&run.text);
-        }
-        for (_, text) in hidden {
-            source
-                .hidden
-                .push((source.text.len(), text.as_str().into()));
         }
         source
     }
@@ -81,7 +66,6 @@ pub(super) fn marks(
                     size,
                     label: label.into(),
                     rtl,
-                    hidden: false,
                 });
             }
         };
@@ -176,30 +160,6 @@ pub(super) fn marks(
                 );
                 edge += 64.;
             }
-        }
-        let first = source
-            .hidden
-            .partition_point(|(at, _)| *at < line.range.start);
-        for (at, text) in &source.hidden[first..] {
-            if marks.len() >= LIMIT {
-                break;
-            }
-            if !(line.range.contains(at) || (last || column) && *at == line.range.end) {
-                break;
-            }
-            let x = line
-                .carets
-                .iter()
-                .find(|c| c.byte == *at)
-                .map_or(start, |c| start + c.x);
-            marks.push(FormattingMark {
-                x,
-                y: top - size,
-                size,
-                label: text.clone(),
-                rtl,
-                hidden: true,
-            });
         }
     }
     marks

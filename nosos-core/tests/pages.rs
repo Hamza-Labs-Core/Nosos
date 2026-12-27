@@ -865,3 +865,19 @@ fn column_changes_are_undoable_and_patch_only_the_requested_section() {
     };
     assert_eq!(last(&bytes), last(&saved));
 }
+
+#[test]
+fn running_table_respects_hidden_text_visibility_on_each_page() {
+    let table = r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Public</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>Private</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let bytes = with_parts(&[("word/header1.xml", story("hdr", table))]);
+    let doc = parse(&bytes).unwrap();
+    for (editing, reveal) in [(false, false), (true, false), (true, true)] {
+        let mut layout = DocumentLayout::with_hidden(&doc, editing, reveal).unwrap();
+        layout.ensure_all(&doc).unwrap();
+        assert_eq!(layout.pages().len(), 2);
+        for page in layout.pages() {
+            assert!(page.text.contains("Public"));
+            assert_eq!(page.text.contains("Private"), reveal);
+        }
+    }
+}

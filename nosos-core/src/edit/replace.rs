@@ -166,6 +166,149 @@ fn rewritten(para: &Paragraph, pieces: &[Piece]) -> Paragraph {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeCase {
+    Cycle,
+    Sentence,
+    Lower,
+    Upper,
+    Words,
+    Toggle,
+}
+
+impl EditSession {
+    /// Transform writable runs together so word and sentence boundaries survive
+    /// font changes. Keep the selection in UTF-8 byte coordinates after expansion.
+    pub fn change_case(
+        &mut self,
+        range: DocRange,
+        cell: Option<(usize, usize, usize)>,
+        mut mode: ChangeCase,
+    ) -> Result<DocRange> {
+        self.ensure_editable()?;
+        let (mut start, mut end) = range.ordered();
+        if range.is_collapsed() {
+            let para = paragraph_at(&self.doc, (start.block, cell)).ok_or("invalid selection")?;
+            let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+            let Some(word) = nosos_text::word_ranges(&text)
+                .find(|w| w.start <= start.offset && start.offset <= w.end)
+            else {
+                return Ok(range);
+            };
+            start.offset = word.start;
+            end.offset = word.end;
+        }
+        let mut fresh = vec![];
+        let mut text_bytes = self.text_bytes;
+        let mut word_count = self.word_count;
+        if end.block >= self.doc.blocks.len() {
+            return Err("invalid selection");
+        }
+        for block in start.block..=end.block {
+            let at = (block, cell);
+            let Some(para) = paragraph_at(&self.doc, at) else {
+                continue;
+            };
+            let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+            let from = if block == start.block {
+                start.offset
+            } else {
+                0
+            };
+            let to = if block == end.block {
+                end.offset
+            } else {
+                text.len()
+            };
+            let selected = text.get(from..to).ok_or("invalid selection")?;
+            if mode == ChangeCase::Cycle {
+                if let Some(first) = selected
+                    .chars()
+                    .find(|c| c.is_lowercase() || c.is_uppercase())
+                {
+                    mode = if first.is_lowercase() {
+                        ChangeCase::Words
+                    } else if selected.chars().any(char::is_lowercase) {
+                        ChangeCase::Upper
+                    } else {
+                        ChangeCase::Lower
+                    };
+                }
+            }
+            let mut words = nosos_text::word_ranges(selected).peekable();
+            let mut initial = true;
+            let mut offset = 0usize;
+            let mut pieces = vec![];
+            let mut shift = 0isize;
+            for run in &para.runs {
+                let a = offset.max(from);
+                offset += run.text.len();
+                let b = offset.min(to);
+                if a >= b || !writable(run) {
+                    continue;
+                }
+                let old = &text[a..b];
+                let mut new = String::with_capacity(old.len());
+                for (i, c) in old.char_indices() {
+                    if mode == ChangeCase::Words {
+                        while words.next_if(|w| w.start <= a + i - from).is_some() {
+                            initial = true;
+                        }
+                    }
+                    if !c.is_lowercase() && !c.is_uppercase() {
+                        new.push(c);
+                        if mode == ChangeCase::Sentence
+                            && matches!(c, '.' | '!' | '?' | '\u{61f}' | '\u{6d4}' | '\n')
+                        {
+                            initial = true;
+                        }
+                        continue;
+                    }
+                    let upper = match mode {
+                        ChangeCase::Upper => true,
+                        ChangeCase::Lower | ChangeCase::Cycle => false,
+                        ChangeCase::Toggle => c.is_lowercase(),
+                        ChangeCase::Sentence | ChangeCase::Words => initial,
+                    };
+                    initial = false;
+                    if upper {
+                        new.extend(c.to_uppercase());
+                    } else {
+                        new.extend(c.to_lowercase());
+                    }
+                }
+                shift += new.len() as isize - old.len() as isize;
+                pieces.extend(difference(a, old, &new));
+            }
+            if pieces.is_empty() {
+                continue;
+            }
+            if text.len().saturating_add_signed(shift) > MAX_PARAGRAPH_BYTES {
+                return Err("paragraph text exceeds 128 KiB layout limit");
+            }
+            text_bytes = text_bytes.saturating_add_signed(shift);
+            if text_bytes > MAX_DOC_BYTES {
+                return Err("document text exceeds size limit");
+            }
+            if block == end.block {
+                end.offset = end.offset.saturating_add_signed(shift);
+            }
+            let next = rewritten(para, &pieces);
+            word_count = (word_count + paragraph_word_count(&next))
+                .saturating_sub(paragraph_word_count(para));
+            fresh.push((at, next));
+        }
+        if fresh.is_empty() {
+            return Ok(range);
+        }
+        self.put_paragraphs(fresh, text_bytes, word_count);
+        Ok(if range.anchor == range.ordered().0 {
+            DocRange::new(start, end)
+        } else {
+            DocRange::new(end, start)
+        })
+    }
+}
 impl EditSession {
     /// Whether this text can be replaced. A list number, a note or comment
     /// mark, a page number and text deleted in review cannot.
@@ -282,6 +425,46 @@ mod tests {
             })
             .collect();
         EditSession::from_document(doc)
+    }
+    #[test]
+    fn case_preserves_runs_arabic_and_history() {
+        let mut edit = session(vec![vec![
+            run("stra", |_| {}),
+            run("\u{df}e", |f| f.bold = true),
+            run(" \u{633}\u{644}\u{627}\u{645}", |_| {}),
+        ]]);
+        let before = edit.full_text();
+        let range = edit
+            .change_case(
+                DocRange::collapsed(DocPos::new(0, 2)),
+                None,
+                ChangeCase::Upper,
+            )
+            .unwrap();
+        assert_eq!(range.focus.offset, 7);
+        assert_eq!(edit.full_text(), before.replace("stra\u{df}e", "STRASSE"));
+        assert!(edit.undo());
+        assert_eq!(edit.full_text(), before);
+        assert!(edit.redo());
+        assert!(edit.full_text().starts_with("STRASSE"));
+    }
+    #[test]
+    fn all_case_modes_keep_uncased_scripts_and_selection_direction() {
+        let source = "hELLo عَرَبي! woRLD";
+        for (mode, expected) in [
+            (ChangeCase::Sentence, "Hello عَرَبي! World"),
+            (ChangeCase::Lower, "hello عَرَبي! world"),
+            (ChangeCase::Upper, "HELLO عَرَبي! WORLD"),
+            (ChangeCase::Words, "Hello عَرَبي! World"),
+            (ChangeCase::Toggle, "HellO عَرَبي! WOrld"),
+        ] {
+            let mut edit = session(vec![vec![run(source, |_| {})]]);
+            let range = DocRange::new(DocPos::new(0, source.len()), DocPos::new(0, 0));
+            assert_eq!(edit.change_case(range, None, mode).unwrap(), range);
+            assert_eq!(edit.full_text(), expected);
+            assert!(edit.undo());
+            assert_eq!(edit.full_text(), source);
+        }
     }
     fn at(block: usize, range: Range<usize>) -> TextMatch {
         TextMatch {

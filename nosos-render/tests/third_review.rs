@@ -1031,11 +1031,9 @@ fn f3_render_can_be_cancelled() {
     );
     stop.store(false, std::sync::atomic::Ordering::Relaxed);
     assert!(nosos_render::render_checked(&page, 1., &stop).is_ok());
-    // The older entry point stops the same way.
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    #[allow(deprecated)]
-    let old = nosos_render::render_with(&page, 1., &stop);
-    assert_eq!(old.err(), Some("cancelled"));
+    let cancelled = nosos_render::render_checked(&page, 1., &stop);
+    assert_eq!(cancelled.err(), Some("cancelled"));
 }
 
 /// Content the renderer leaves out is reported, at every scale, and an
@@ -1061,6 +1059,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
                 font,
                 size: 144.,
                 fit: 1.,
+                width_factor: 1.,
                 id,
                 byte: 0,
                 x: 0.,
@@ -1119,7 +1118,10 @@ fn r1_omitted_content_is_reported_at_every_scale() {
         }
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
-    assert!(whole(&dense, 1.).partial);
+    // Even a partial result has a usable bitmap.
+    let rendered = whole(&dense, 1.);
+    assert!(rendered.partial);
+    assert!(!rendered.pixmap.data().is_empty());
 }
 
 /// A picture that does not fit is marked and skipped on its own. The pictures
@@ -1399,6 +1401,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
         font,
         size,
         fit: 1.,
+        width_factor: 1.,
         id,
         byte: 0,
         x,

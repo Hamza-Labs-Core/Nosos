@@ -8,7 +8,7 @@ use super::*;
 use crate::{MarginState, PageForm};
 use nosos_core::{
     edit::{digits, PageSetup, StoryAt},
-    story_layout, PageField, Section, Story,
+    story_layout_visible, PageField, Section, Story,
 };
 
 /// A page break was asked for in a header or footer.
@@ -115,24 +115,24 @@ impl Open {
         }
     }
 
-    fn lay_once(&self, doc: &Document) -> Result<DocumentLayout> {
+    fn lay_once(&self, doc: &Document, show_hidden: bool) -> Result<DocumentLayout> {
         let under = self.layout.page(self.page).ok_or("page index")?;
-        story_layout(under, self.section(), self.at.header, doc)
+        story_layout_visible(under, self.section(), self.at.header, doc, show_hidden)
     }
 
     /// Lay the header out on its page. The body makes room for a tall one.
-    fn lay(&mut self, doc: &Document) -> Result<DocumentLayout> {
-        let layout = self.lay_once(doc)?;
+    fn lay(&mut self, doc: &Document, show_hidden: bool) -> Result<DocumentLayout> {
+        let layout = self.lay_once(doc, show_hidden)?;
         let reach = self.reach_of(&layout);
         if (reach - self.reach).abs() < 0.01 {
             return Ok(layout);
         }
         let mut whole = self.body.clone();
         whole.put_story(self.at, self.name.clone(), &self.story, doc.clone())?;
-        self.layout = init_layout(whole.document())?;
+        self.layout = init_visible(whole.document(), show_hidden)?;
         self.page = self.page.min(self.layout.pages().len().saturating_sub(1));
         self.reach = reach;
-        self.lay_once(doc)
+        self.lay_once(doc, show_hidden)
     }
 }
 
@@ -257,11 +257,41 @@ impl EditorController {
         }
     }
 
+    pub(super) fn toggle_hidden(&mut self) -> Result<()> {
+        let show = !self.show_hidden;
+        let layout = if let Some(open) = &mut self.margins.open {
+            let body = init_visible(open.body.document(), show)?;
+            let page = open.page.min(body.pages().len().saturating_sub(1));
+            let under = body.page(page).ok_or("page index")?;
+            let layout = story_layout_visible(
+                under,
+                open.section(),
+                open.at.header,
+                self.edit.document(),
+                show,
+            )?;
+            open.layout = body;
+            open.page = page;
+            layout
+        } else {
+            init_visible(self.edit.document(), show)?
+        };
+        if layout.layout_stopped() {
+            return Err("Edit exceeds layout limits. The document is unchanged.");
+        }
+        self.layout = layout;
+        self.show_hidden = show;
+        self.frame = None;
+        self.flow.forget();
+        self.preview = None;
+        self.found = None;
+        Ok(())
+    }
     /// Lay out what is being edited, all of it.
     pub(super) fn laid_out(&mut self) -> Result<DocumentLayout> {
         match &mut self.margins.open {
-            Some(open) => open.lay(self.edit.document()),
-            None => init_layout(self.edit.document()),
+            Some(open) => open.lay(self.edit.document(), self.show_hidden),
+            None => super::init_visible(self.edit.document(), self.show_hidden),
         }
     }
 
@@ -306,7 +336,8 @@ impl EditorController {
         own.ensure_editable()?;
         let under = self.layout.page(page).ok_or("page index")?;
         let section = self.edit.section(at.section);
-        let layout = story_layout(under, section, header, own.document())?;
+        let layout =
+            story_layout_visible(under, section, header, own.document(), self.show_hidden)?;
         let (first_page, first_line) = layout.first_line().ok_or(NO_TEXT)?;
         let mut open = Box::new(Open {
             body: std::mem::replace(&mut self.edit, own),
