@@ -5,6 +5,18 @@ use std::{
     io::{Cursor, Read},
 };
 pub type Parts = BTreeMap<String, Arc<[u8]>>;
+/// Resolve an internal relationship against the owning part's directory.
+/// A target beginning with a slash is relative to the package root.
+pub(crate) fn part_path(dir: &str, target: &str) -> String {
+    if let Some(absolute) = target.strip_prefix('/') {
+        absolute.to_owned()
+    } else if dir.is_empty() || dir.ends_with('/') {
+        format!("{dir}{target}")
+    } else {
+        format!("{dir}/{target}")
+    }
+}
+
 const MB: usize = 1024 * 1024;
 /// Nodes in one parsed part.
 const NODES: usize = 900_000;

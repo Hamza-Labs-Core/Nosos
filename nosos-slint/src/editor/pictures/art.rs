@@ -432,25 +432,10 @@ impl EditorController {
                 ))
             }
             "diagram" => {
-                let Some(Artwork::Diagram(mut d)) =
-                    self.selected_drawing()?.art.as_deref().cloned()
-                else {
+                let Some(Artwork::Diagram(d)) = self.selected_drawing()?.art.as_deref() else {
                     return Err(bad);
                 };
-                let mut lines = f.words.lines();
-                for i in 0..d.nodes.len() {
-                    if d.nodes[i].1.text.is_empty() {
-                        continue;
-                    }
-                    let text = lines.next().filter(|s| !s.trim().is_empty()).ok_or(bad)?;
-                    if !d.set_text(i, text.into()) {
-                        return Err(bad);
-                    }
-                }
-                if lines.next().is_some() {
-                    return Err(bad);
-                }
-                art = Some(Artwork::Diagram(d));
+                art = Some(Artwork::Diagram(d.with_labels(&f.words).ok_or(bad)?));
             }
             _ => return Err(bad),
         }

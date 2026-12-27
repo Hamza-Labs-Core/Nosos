@@ -2034,11 +2034,7 @@ impl<'a> Reader<'a> {
                         {
                             let id = attr(link, if tag(link) == "relIds" { "dm" } else { "id" });
                             if let Some((url, false)) = self.rels.get(id) {
-                                let path = if let Some(absolute) = url.strip_prefix('/') {
-                                    absolute.to_string()
-                                } else {
-                                    format!("{}{url}", self.directory)
-                                };
+                                let path = package::part_path(&self.directory, url);
                                 self.charge(self.parts.get(&path).map_or(0, |b| b.len()))?;
                             }
                         }
@@ -4286,10 +4282,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .iter()
             .flat_map(|rels| rels.descendants())
             .find(|n| tag(*n) == "Relationship" && attr(*n, "Type").ends_with("/theme"))
-            .map(|n| match attr(n, "Target") {
-                target if target.starts_with('/') => target[1..].to_owned(),
-                target => format!("{}{target}", reader.directory),
-            })
+            .map(|n| package::part_path(&reader.directory, attr(n, "Target")))
             .and_then(|name| parts.get(&name));
         reader.theme = Arc::new(read_theme(part.map(|p| &**p), settings, spare));
         reader.doc.theme_colors = reader.theme.choices().into();

@@ -134,6 +134,26 @@ pub struct Diagram {
     pub(crate) sources: Vec<(String, Vec<usize>)>,
 }
 impl Diagram {
+    /// Apply one line per labeled node as a single edit. Decorative shapes
+    /// have no backing label and must keep their position in the drawing.
+    pub fn with_labels(&self, text: &str) -> Option<Self> {
+        if !self.editable {
+            return None;
+        }
+        let mut edited = self.clone();
+        let mut labels = text.lines();
+        for (i, (_, node)) in self.nodes.iter().enumerate() {
+            if node.text.is_empty() {
+                continue;
+            }
+            let label = labels.next().filter(|s| !s.trim().is_empty())?;
+            if !edited.set_text(i, label.to_owned()) {
+                return None;
+            }
+        }
+        labels.next().is_none().then_some(edited)
+    }
+
     pub fn set_text(&mut self, index: usize, text: String) -> bool {
         if !self.editable || text.len() > 4096 {
             return false;
@@ -177,11 +197,11 @@ impl Picture {
         if let Some(art) = &self.art {
             return Item::Drawing(r, art.clone());
         }
-        if let Some(data) = &self.data {
-            if self.effects != Effects::default() {
-                return Item::Adjusted(r, data.clone(), self.effects.clone().into());
+        match &self.data {
+            Some(data) if self.effects != Effects::default() => {
+                Item::Adjusted(r, data.clone(), self.effects.clone().into())
             }
+            _ => Item::Image(r, self.data.clone()),
         }
-        Item::Image(r, self.data.clone())
     }
 }

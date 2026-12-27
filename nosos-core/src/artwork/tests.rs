@@ -279,4 +279,22 @@ fn uncached_smartart_follows_parent_connections_and_mirrors_siblings() {
     assert!(d.nodes[0].0.y < d.nodes[1].0.y);
     assert!(d.nodes[1].0.x > d.nodes[2].0.x);
     assert!(d.nodes.iter().all(|(_, s)| s.rtl));
+    assert!(d.with_labels("Chief\nEast").is_none());
+    assert!(d.with_labels("Chief\nEast\nWest\nExtra").is_none());
+    let edited = d.with_labels("مدير\nالشرق\nالغرب").unwrap();
+    assert_eq!(edited.nodes[1].1.text, "الشرق");
+    assert_eq!(d.nodes[1].1.text, "East");
+}
+
+#[test]
+fn drawing_relationships_resolve_to_the_same_package_part() {
+    use crate::package::part_path;
+    let part = "word/diagrams/drawing7.xml";
+    assert_eq!(part_path("word/", "diagrams/drawing7.xml"), part);
+    assert_eq!(part_path("word/diagrams", "drawing7.xml"), part);
+    assert_eq!(
+        part_path("word/diagrams", "/word/diagrams/drawing7.xml"),
+        part
+    );
+    assert_eq!(part_path("", part), part);
 }

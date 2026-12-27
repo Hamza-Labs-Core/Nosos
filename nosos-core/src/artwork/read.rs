@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
-use crate::package::{xml, Parts};
-use std::collections::HashMap;
+use crate::package::{part_path, xml, Parts};
+use std::collections::{BTreeMap, HashMap};
 type Node<'a> = roxmltree::Node<'a, 'a>;
 fn attr<'a>(n: Node<'a>, key: &str) -> &'a str {
     n.attributes()
@@ -210,18 +210,21 @@ fn traces(root: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
             budget = budget.checked_sub(1)?;
             let mut values = pair.split_whitespace();
             let mut point = [0.; 2];
-            for axis in 0..2 {
+            for (axis, coordinate) in point.iter_mut().enumerate() {
                 let token = values.next()?;
-                if token.starts_with(['!', '\'', '"']) {
-                    mode = token.chars().next()?
-                }
-                let v = number(token.trim_start_matches(['!', '\'', '"']))?;
+                let digits = if let Some(rest) = token.strip_prefix(['!', '\'', '"']) {
+                    mode = token.chars().next()?;
+                    rest
+                } else {
+                    token
+                };
+                let v = number(digits)?;
                 delta[axis] = match mode {
                     '\'' => v,
                     '"' => delta[axis] + v,
                     _ => v - previous[axis],
                 };
-                point[axis] = previous[axis] + delta[axis];
+                *coordinate = previous[axis] + delta[axis];
             }
             if point.iter().any(|x| !x.is_finite() || x.abs() > 1e12) {
                 return None;
@@ -308,6 +311,24 @@ fn diagram_boxes(count: usize, links: &mut Vec<(usize, usize)>, rtl: bool) -> Ve
         .collect()
 }
 
+/// Some producers number cached diagrams independently from their data
+/// models. Prefer the explicit relationship when it is present.
+fn cached_drawing(parts: &Parts, dir: &str, name: &str, root: Node<'_>) -> Option<String> {
+    let rel = attr(find(root, "dataModelExt")?, "relId");
+    let rels = xml(parts.get(&format!("{dir}/_rels/{name}.rels"))?).ok()?;
+    let link = rels
+        .descendants()
+        .find(|v| v.has_tag_name("Relationship") && attr(*v, "Id") == rel)?;
+    let target = attr(link, "Target");
+    if target.contains("..")
+        || target.contains(':')
+        || attr(link, "TargetMode").eq_ignore_ascii_case("External")
+    {
+        return None;
+    }
+    Some(part_path(dir, target))
+}
+
 fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagram> {
     let rtl = rtl
         || root.descendants().any(|v| {
@@ -365,32 +386,17 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
         }
     }
     let (dir, name) = path.rsplit_once('/')?;
-    let mut cached = format!("{dir}/{}", name.replacen("data", "drawing", 1));
-    if let Some(rel) = find(root, "dataModelExt").map(|v| attr(v, "relId")) {
-        if let Some(rels) = parts
-            .get(&format!("{dir}/_rels/{name}.rels"))
-            .and_then(|b| xml(b).ok())
-        {
-            if let Some(target) = rels
-                .descendants()
-                .find(|v| attr(*v, "Id") == rel)
-                .map(|v| attr(v, "Target"))
-                .filter(|t| !t.contains("..") && !t.contains(':'))
-            {
-                cached = if let Some(absolute) = target.strip_prefix('/') {
-                    absolute.into()
-                } else {
-                    format!("{dir}/{target}")
-                };
-            }
-        }
-    }
+    let cached = cached_drawing(parts, dir, name, root)
+        .unwrap_or_else(|| format!("{dir}/{}", name.replacen("data", "drawing", 1)));
     let mut nodes = vec![];
     let mut sources = vec![];
-    if !cached.starts_with(&format!("{dir}/")) || cached == path || !cached.ends_with(".xml") {
-        cached.clear();
-    }
-    if let Some(tree) = parts.get(&cached).and_then(|b| xml(b).ok()) {
+    let drawing = parts
+        .get(&cached)
+        .filter(|_| {
+            cached.starts_with(&format!("{dir}/")) && cached != path && cached.ends_with(".xml")
+        })
+        .and_then(|b| xml(b).ok());
+    if let Some(tree) = drawing {
         let mut positions = vec![];
         let mut data = vec![];
         let mut right = 1_f32;
@@ -417,10 +423,10 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
             let s = shape(sp, rtl);
             let model = attr(sp, "modelId");
             let model = presentation.get(model).copied().unwrap_or(model);
-            let linked = by_id.get(model);
+            let linked = by_id.contains_key(model);
             let mut matches = labels
                 .iter()
-                .filter(|(_, t, key)| t == &s.text && (linked.is_none() || *key == model));
+                .filter(|(_, t, key)| t == &s.text && (!linked || *key == model));
             let source = matches.next().map_or(0, |v| v.0);
             let mut runs = sp
                 .descendants()
@@ -564,11 +570,7 @@ pub(crate) fn read_art(
     if *external || target.contains("..") || target.len() > 512 {
         return None;
     }
-    let path = if let Some(absolute) = target.strip_prefix('/') {
-        absolute.into()
-    } else {
-        format!("{dir}{target}")
-    };
+    let path = part_path(dir, target);
     let tree = xml(parts.get(&path)?).ok()?;
     let root = tree.root_element();
     match name {
@@ -589,12 +591,12 @@ pub(crate) fn read_art(
 }
 
 impl Diagram {
-    pub(crate) fn changes(&self, old: &Self, parts: &Parts) -> Result<Vec<(String, Vec<u8>)>> {
+    pub(crate) fn changes(&self, old: &Self, parts: &Parts) -> Result<BTreeMap<String, Vec<u8>>> {
         let bad = "this edit would damage an object in the text";
         if !old.editable || self.nodes.len() != old.nodes.len() {
             return Err(bad);
         }
-        let mut changes = vec![];
+        let mut changes = BTreeMap::new();
         for (path, indices) in &old.sources {
             let bytes = parts.get(path).ok_or(bad)?;
             let tree = xml(bytes)?;
@@ -619,10 +621,10 @@ impl Diagram {
                 ));
             }
             if !edits.is_empty() {
-                changes.push((
+                changes.insert(
                     path.clone(),
                     crate::patch::splice(tree.input_text(), edits).into_bytes(),
-                ));
+                );
             }
         }
         Ok(changes)

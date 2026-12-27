@@ -2831,31 +2831,28 @@ impl<'a> Saver<'a> {
         }
         if now.compressed && was.data != now.data {
             let data = now.data.as_deref().ok_or("invalid selection")?;
-            let path = if let Some(absolute) = was.source.strip_prefix('/') {
-                absolute.to_owned()
-            } else {
-                format!("{}{}", self.directory, was.source)
-            };
-            if let Some(old) = self.parts.get(&path) {
-                if crate::drawing::kind(old) == crate::drawing::kind(data)
-                    && !self.doc.any_paragraph(|p| {
-                        p.runs.iter().any(|r| {
-                            r.picture
-                                .as_ref()
-                                .is_some_and(|p| p.source == was.source && p.data != now.data)
-                        })
+            let path = crate::package::part_path(&self.directory, &was.source);
+            if self
+                .parts
+                .get(&path)
+                .is_some_and(|old| crate::drawing::kind(old) == crate::drawing::kind(data))
+                && !self.doc.any_paragraph(|p| {
+                    p.runs.iter().any(|r| {
+                        r.picture
+                            .as_ref()
+                            .is_some_and(|p| p.source == was.source && p.data != now.data)
                     })
+                })
+            {
+                self.replacements.insert(path, data.into());
+                if was.effects == now.effects
+                    && was.width == now.width
+                    && was.height == now.height
+                    && was.anchor == now.anchor
+                    && was.alt == now.alt
+                    && was.floating == now.floating
                 {
-                    self.replacements.insert(path, data.into());
-                    if was.effects == now.effects
-                        && was.width == now.width
-                        && was.height == now.height
-                        && was.anchor == now.anchor
-                        && was.alt == now.alt
-                        && was.floating == now.floating
-                    {
-                        return Ok(self.slice(n).to_owned());
-                    }
+                    return Ok(self.slice(n).to_owned());
                 }
             }
         }

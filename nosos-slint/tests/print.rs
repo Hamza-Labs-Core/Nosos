@@ -874,5 +874,7 @@ fn chart_and_pen_export_without_a_raster_image() {
     assert!(!pdf.partial);
     assert!(!String::from_utf8_lossy(&pdf.pdf).contains("/Subtype /Image"));
     let page = preview(&pdf).page(0, 1., &Cancel::default()).unwrap();
-    assert!(page.rgba.chunks_exact(4).any(|v| v[2] > 170 && v[0] < 80));
+    let (pixels, remainder) = page.rgba.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    assert!(pixels.iter().any(|v| v[2] > 170 && v[0] < 80));
 }

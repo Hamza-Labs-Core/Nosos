@@ -1071,7 +1071,9 @@ pub enum LinkScheme {
 }
 pub fn classify_link(target: &str) -> LinkScheme {
     let t = target.trim();
-    if t.starts_with(['\\', '/']) && t[1..].starts_with(['\\', '/']) {
+    if t.strip_prefix(['\\', '/'])
+        .is_some_and(|rest| rest.starts_with(['\\', '/']))
+    {
         return LinkScheme::Unc;
     }
     if t.chars().any(char::is_control) || t.contains('\\') {

@@ -175,13 +175,8 @@ impl Graphic {
         );
         let legend = if c.kind == "pie" { n } else { m };
         let cell = w / legend as f32;
-        for i in 0..legend {
+        let mut entry = |i: usize, name: &str| {
             let x = cell * at(i, legend) as f32;
-            let name = if c.kind == "pie" {
-                &c.categories[i]
-            } else {
-                &c.series[i].0
-            };
             self.block(
                 rect(x + if c.rtl { cell - 9. } else { 1. }, h - 15., 7., 7.),
                 color(i),
@@ -192,6 +187,15 @@ impl Graphic {
                 c.rtl,
                 9.,
             );
+        };
+        if c.kind == "pie" {
+            for (i, name) in c.categories.iter().enumerate() {
+                entry(i, name);
+            }
+        } else {
+            for (i, (name, _)) in c.series.iter().enumerate() {
+                entry(i, name);
+            }
         }
         if c.kind == "pie" {
             let sum: f32 = c.series[0].1.iter().map(|v| v.abs()).sum();
