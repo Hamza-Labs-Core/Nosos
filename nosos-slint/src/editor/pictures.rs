@@ -191,7 +191,7 @@ impl EditorController {
         Some((page, [x, row.bounds.y]))
     }
 
-    fn paragraph_at(&self, at: ParagraphAt) -> Option<&Paragraph> {
+    pub(super) fn paragraph_at(&self, at: ParagraphAt) -> Option<&Paragraph> {
         match (self.edit.document().blocks.get(at.0)?, at.1) {
             (Block::Paragraph(p), None) => Some(p),
             (Block::Table(rows), Some((r, c, p))) => rows.get(r)?.get(c)?.paragraphs.get(p),

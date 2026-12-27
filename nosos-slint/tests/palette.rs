@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MPL-2.0
+use nosos_slint::EditorWindow;
+use slint::Model;
+
+#[test]
+fn command_ids_index_their_actions_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    for arabic in [false, true] {
+        ui.set_ui_rtl(arabic);
+        let commands = ui.get_commands();
+        for (index, command) in commands.iter().enumerate() {
+            assert_eq!(command.id, index as i32, "{}", command.en);
+        }
+        let typing = commands.row_data(144).unwrap();
+        let similar = commands.row_data(145).unwrap();
+        assert_eq!(typing.en, "AutoCorrect and typing options…");
+        assert_eq!(similar.en, "Select Similar Formatting");
+        assert_eq!(similar.ar, "تحديد النص ذي التنسيق المماثل");
+    }
+}
