@@ -664,7 +664,9 @@ fn repeated_table_fill_reaches_screen_and_print_on_every_page() {
             .pixmap;
         for rgba in [&printed.rgba[..], shown.data()] {
             assert!(
-                rgba.chunks_exact(4)
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|p| p[0] > 180 && p[1] < 65 && p[2] < 120)
                     .count()
                     > 500
