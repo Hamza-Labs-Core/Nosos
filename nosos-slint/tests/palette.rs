@@ -13,7 +13,7 @@ fn command_ids_index_their_actions_in_both_languages() {
         assert!(commands.row_count() >= 205);
         for (index, command) in commands.iter().enumerate() {
             assert!(!command.ar.is_empty() && !command.en.is_empty());
-            assert_eq!(command.id, index as i32 + 1, "{}", command.en);
+            assert_eq!(command.id, index as i32, "{}", command.en);
         }
         for (index, en, ar) in [
             (190, "Table: Header row", "الجدول: صف العنوان"),
