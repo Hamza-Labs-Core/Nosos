@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Picture import validates the source without changing its resolution.
 //! Only the explicit Compress Pictures command downsamples embedded files.
-use image::{
-    codecs::jpeg::JpegEncoder, DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
-};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 use nosos_core::{edit::NOT_A_PICTURE, Result};
 use std::{io::Cursor, path::Path, sync::Arc};
 
@@ -57,7 +55,7 @@ impl Source {
             Self::File(path) => prepare(read(&path)?),
             Self::Pixels(w, h, pixels) => {
                 let image = RgbaImage::from_raw(w, h, pixels).ok_or(NOT_A_PICTURE)?;
-                written(DynamicImage::ImageRgba8(image), ImageFormat::Png)
+                written(DynamicImage::ImageRgba8(image))
             }
         }
     }
@@ -104,36 +102,25 @@ pub(crate) fn prepare(bytes: Vec<u8>) -> Result<Photo> {
         return Err(TOO_LARGE);
     }
     let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let plain = turn == Orientation::NoTransforms;
     // All of it is decoded in any case: a damaged picture is refused here and
     // not found out on the page.
     let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
-    if plain {
-        return Ok(Photo {
-            data: bytes.into(),
-            width,
-            height,
-        });
-    }
     image.apply_orientation(turn);
-    written(image, if format == Jpeg { Jpeg } else { Png })
+    Ok(Photo {
+        data: bytes.into(),
+        width: image.width(),
+        height: image.height(),
+    })
 }
 
-/// Encode clipboard pixels or a photo whose EXIF orientation was applied.
-fn written(image: DynamicImage, format: ImageFormat) -> Result<Photo> {
+/// Encode clipboard or watermark pixels. Imported files retain their original bytes.
+fn written(image: DynamicImage) -> Result<Photo> {
     let (width, height) = (image.width(), image.height());
     if width == 0 || height == 0 {
         return Err(NOT_A_PICTURE);
     }
     let mut out = Cursor::new(vec![]);
-    if format == ImageFormat::Jpeg {
-        let encoder = JpegEncoder::new_with_quality(&mut out, 90);
-        let image = DynamicImage::ImageRgb8(image.into_rgb8());
-        image.write_with_encoder(encoder)
-    } else {
-        image.write_to(&mut out, ImageFormat::Png)
-    }
-    .map_err(failed)?;
+    image.write_to(&mut out, ImageFormat::Png).map_err(failed)?;
     Ok(Photo {
         data: out.into_inner().into(),
         width,
@@ -157,12 +144,15 @@ pub(crate) fn watermark(path: &str) -> Result<Arc<[u8]>> {
         i64::from((side - image.width()) / 2),
         i64::from((side - image.height()) / 2),
     );
-    Ok(written(DynamicImage::ImageRgba8(square), ImageFormat::Png)?.data)
+    Ok(written(DynamicImage::ImageRgba8(square))?.data)
 }
 
 /// The pixels of a picture of a document, for the clipboard.
 pub(crate) fn pixels(data: &[u8]) -> Option<RgbaImage> {
-    let image = image::load_from_memory(data).ok()?;
+    let mut image = image::load_from_memory(data).ok()?;
+    if let Some(turn) = nosos_render::orientation(data) {
+        image.apply_orientation(turn);
+    }
     Some(image.into_rgba8())
 }
 
@@ -205,7 +195,9 @@ mod tests {
         // Exif with one tag: orientation 6, a quarter turn to the right.
         let exif = b"\xff\xe1\x00\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
         bytes.splice(2..2, exif.iter().copied());
-        let photo = prepare(bytes).unwrap();
+        let photo = prepare(bytes.clone()).unwrap();
+        assert_eq!(photo.data.as_ref(), bytes.as_slice());
+        assert_eq!(pixels(&photo.data).unwrap().dimensions(), (20, 40));
         assert_eq!((photo.width, photo.height), (20, 40));
         assert!(photo.data.starts_with(&[0xff, 0xd8, 0xff]));
     }

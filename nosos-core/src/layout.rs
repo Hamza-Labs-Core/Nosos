@@ -2031,7 +2031,7 @@ impl<'a> Pager<'a> {
             for (_, range) in &mut self.page().repeated {
                 *range = offsets[range.start]..offsets[range.end];
             }
-            for [_, range] in &mut self.page().aside {
+            for range in self.page().aside.iter_mut().flatten() {
                 *range = offsets[range.start]..offsets[range.end];
             }
         }

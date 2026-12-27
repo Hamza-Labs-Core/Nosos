@@ -289,6 +289,7 @@ impl EditorController {
             let picture = self.edit.picture_at(at, offset)?;
             Some(PictureState {
                 shown: true,
+                artwork: picture.art.is_some(),
                 floating: picture.anchor.is_some(),
                 anchor_top: self.anchor_top(at, offset).unwrap_or(rect.y),
                 margin_left: self.section_here(at.0).margins[3],
@@ -446,7 +447,7 @@ impl EditorController {
                 let chosen = self.chosen_at();
                 chosen
                     .and_then(|(at, offset)| self.edit.picture_at(at, offset))
-                    .is_some_and(|p| !p.locked)
+                    .is_some_and(|p| !p.locked && p.art.is_none())
             }
             _ => false,
         };

@@ -246,7 +246,20 @@ impl Graphic {
                 )
             };
             self.block(rule, [203, 212, 222]);
-            self.label(label, &format!("{v:.1}"), c.rtl, 8.);
+            let mut tick = format!("{v:.1}");
+            if c.rtl {
+                tick = tick
+                    .chars()
+                    .map(|ch| match ch {
+                        '0'..='9' => {
+                            char::from_u32('٠' as u32 + ch as u32 - '0' as u32).unwrap_or(ch)
+                        }
+                        '.' => '٫',
+                        _ => ch,
+                    })
+                    .collect();
+            }
+            self.label(label, &tick, c.rtl, 8.);
         }
         let band = if horiz { ph } else { pw } / n as f32;
         let size = band * 0.8 / m as f32;
@@ -313,6 +326,20 @@ impl Artwork {
             Self::Shape(shape) => g.shape(rect(0., 0., w, h), shape),
             Self::Chart(chart) => g.chart(chart),
             Self::Diagram(d) => {
+                for &(a, b) in &d.connectors {
+                    let (Some((parent, _)), Some((child, _))) = (d.nodes.get(a), d.nodes.get(b))
+                    else {
+                        continue;
+                    };
+                    let (x, y) = ((parent.x + parent.w / 2.) * w, (parent.y + parent.h) * h);
+                    let (end, base) = ((child.x + child.w / 2.) * w, child.y * h);
+                    let mid = (y + base) / 2.;
+                    g.path(
+                        [[x, y], [x, mid], [end, mid], [end, base]],
+                        None,
+                        Some(line([73, 103, 142], 1.2)),
+                    );
+                }
                 for (r, shape) in &d.nodes {
                     g.shape(rect(r.x * w, r.y * h, r.w * w, r.h * h), shape)
                 }

@@ -420,6 +420,20 @@ fn draw(
                         pixels
                             .as_ref()
                             .is_some_and(|p| canvas.pixels(p, size, true, r.x, r.y, r.w, r.h))
+                    } else if nosos_render::orientation(data).is_some() {
+                        nosos_render::adjusted(data, &Default::default(), *r, 4., remaining)
+                            .is_ok_and(|(_, image)| {
+                                let size = (image.width(), image.height());
+                                canvas.pixels(
+                                    &Arc::<[u8]>::from(image.take()),
+                                    size,
+                                    true,
+                                    r.x,
+                                    r.y,
+                                    r.w,
+                                    r.h,
+                                )
+                            })
                     } else {
                         canvas.picture(data, r.x, r.y, r.w, r.h)
                     }

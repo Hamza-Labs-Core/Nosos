@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Common screen and print sampler. Rotation is about the centre of the
-//! cropped frame, so neither a corner nor the border is clipped at 45?.
+//! cropped frame, so neither a corner nor the border is clipped at 45 degrees.
 use super::*;
 use nosos_core::artwork::{Effects, Recolor};
 use std::sync::Arc;

@@ -392,7 +392,7 @@ Choose **Select next drawing** and press <kbd>F2</kbd> to edit. A SmartArt diagr
 
 ## Picture adjustments
 
-Select a picture and press <kbd>F2</kbd>. Enter the percentage to trim from each edge. Set rotation in degrees and brightness or contrast between -100 and 100. Choose grayscale, sepia, washout or duotone and set a border color, width and rounded corners.
+Select a picture and press <kbd>F2</kbd>. Drag the crop handles in the preview or enter the percentage to trim from each edge. Set rotation in degrees and brightness or contrast between -100 and 100. Choose grayscale, sepia, washout or duotone and set a border color, width and rounded corners.
 
 **Reset Picture** restores the whole image and removes adjustments. DOCX retains the original bytes. **Compress Pictures** asks before reducing large PNG and JPEG pictures to a longest side of 1,600 pixels. Keep a copy before compressing. After saving, reset cannot recover the discarded resolution.
 

@@ -258,6 +258,56 @@ fn traces(root: Node<'_>, w: f32, h: f32) -> Option<Vec<Ink>> {
     (!strokes.is_empty()).then_some(strokes)
 }
 
+/// Keep the data order for keyboard editing. Each generation gets its own
+/// band. Flat lists and cycles use a bounded grid instead of guessing a root.
+fn diagram_boxes(count: usize, links: &mut Vec<(usize, usize)>, rtl: bool) -> Vec<Rect> {
+    if count == 0 {
+        return vec![];
+    }
+    let mut level = vec![0; count];
+    for pass in 0..count {
+        let mut changed = false;
+        for &(from, to) in links.iter() {
+            if level[to] <= level[from] {
+                level[to] = level[from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+        if pass == count - 1 {
+            links.clear();
+        }
+    }
+    if links.is_empty() {
+        for (i, row) in level.iter_mut().enumerate() {
+            *row = i / 4;
+        }
+    }
+    let rows = level.iter().copied().max().unwrap_or_default() + 1;
+    let mut widths = vec![0; rows];
+    let mut used = vec![0; rows];
+    for &row in &level {
+        widths[row] += 1;
+    }
+    level
+        .into_iter()
+        .map(|row| {
+            let cols = widths[row];
+            let x = if rtl { cols - 1 - used[row] } else { used[row] };
+            used[row] += 1;
+            let (w, h) = (1. / cols as f32, 1. / rows as f32);
+            Rect {
+                x: (x as f32 + 0.04) * w,
+                y: (row as f32 + 0.1) * h,
+                w: w * 0.92,
+                h: h * 0.8,
+            }
+        })
+        .collect()
+}
+
 fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagram> {
     let rtl = rtl
         || root.descendants().any(|v| {
@@ -284,10 +334,36 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
                 editable = false;
                 label.push_str(run.text()?);
             }
-            Some((first.range().start, label))
+            Some((first.range().start, label, attr(p, "modelId")))
         })
         .take(256)
         .collect();
+    let by_id: HashMap<_, _> = labels
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.2.is_empty())
+        .map(|(i, v)| (v.2, i))
+        .collect();
+    let mut presentation = HashMap::new();
+    let mut connectors = vec![];
+    for edge in root
+        .descendants()
+        .filter(|v| v.has_tag_name("cxn"))
+        .take(2048)
+    {
+        let (from, to) = (attr(edge, "srcId"), attr(edge, "destId"));
+        match attr(edge, "type") {
+            "presOf" => {
+                presentation.insert(to, from);
+            }
+            "parOf" | "" => {
+                if let (Some(&a), Some(&b)) = (by_id.get(from), by_id.get(to)) {
+                    connectors.push((a, b))
+                }
+            }
+            _ => (),
+        }
+    }
     let (dir, name) = path.rsplit_once('/')?;
     let mut cached = format!("{dir}/{}", name.replacen("data", "drawing", 1));
     if let Some(rel) = find(root, "dataModelExt").map(|v| attr(v, "relId")) {
@@ -339,7 +415,12 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
             right = right.max(r.x + r.w);
             bottom = bottom.max(r.y + r.h);
             let s = shape(sp, rtl);
-            let mut matches = labels.iter().filter(|(_, t)| t == &s.text);
+            let model = attr(sp, "modelId");
+            let model = presentation.get(model).copied().unwrap_or(model);
+            let linked = by_id.get(model);
+            let mut matches = labels
+                .iter()
+                .filter(|(_, t, key)| t == &s.text && (linked.is_none() || *key == model));
             let source = matches.next().map_or(0, |v| v.0);
             let mut runs = sp
                 .descendants()
@@ -364,30 +445,21 @@ fn diagram(parts: &Parts, path: &str, root: Node<'_>, rtl: bool) -> Option<Diagr
             r.h /= bottom;
         }
         if !nodes.is_empty() {
+            connectors.clear();
             sources.push((cached, positions));
             sources.push((path.into(), data));
         }
     }
     if nodes.is_empty() {
-        let count = labels.len();
-        let cols = count.min(4);
-        for (i, (_, label)) in labels.iter().enumerate() {
-            let x = if rtl { cols - 1 - i % cols } else { i % cols };
-            let (w, h) = (1. / cols as f32, 1. / count.div_ceil(cols) as f32);
-            nodes.push((
-                Rect {
-                    x: (x as f32 + 0.04) * w,
-                    y: ((i / cols) as f32 + 0.1) * h,
-                    w: w * 0.92,
-                    h: h * 0.8,
-                },
-                Shape::new("roundRect", label, rtl),
-            ));
+        let boxes = diagram_boxes(labels.len(), &mut connectors, rtl);
+        for (rect, (_, label, _)) in boxes.into_iter().zip(&labels) {
+            nodes.push((rect, Shape::new("roundRect", label, rtl)));
         }
-        sources.push((path.into(), labels.iter().map(|(pos, _)| *pos).collect()));
+        sources.push((path.into(), labels.iter().map(|v| v.0).collect()));
     }
     (!nodes.is_empty()).then_some(Diagram {
         nodes,
+        connectors,
         editable,
         sources,
     })

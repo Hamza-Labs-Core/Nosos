@@ -52,6 +52,22 @@ fn paint(c: Color) -> Paint<'static> {
 const OVER: &str = "image budget";
 #[cfg(test)]
 std::thread_local! {static ATTEMPTS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};}
+/// Read the display orientation without transcoding the packaged image.
+pub fn orientation(data: &[u8]) -> Option<image::metadata::Orientation> {
+    use image::{metadata::Orientation, ImageDecoder};
+    if !data.starts_with(&[0xff, 0xd8]) && !data.starts_with(b"\x89PNG") {
+        return None;
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(48 << 20);
+    reader.limits(limits);
+    let turn = reader.into_decoder().ok()?.orientation().ok()?;
+    (turn != Orientation::NoTransforms).then_some(turn)
+}
+
 fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     let (w, h) = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
@@ -76,7 +92,12 @@ fn decode(data: &[u8], remaining: &mut u64) -> Result<Pixmap> {
     #[cfg(test)]
     ATTEMPTS.with(|a| a.set(a.get() + 1));
     let img = match reader.decode() {
-        Ok(img) => img.into_rgba8(),
+        Ok(mut img) => {
+            if let Some(turn) = orientation(data) {
+                img.apply_orientation(turn);
+            }
+            img.into_rgba8()
+        }
         // A sound picture that needs more memory than the decoder may take
         // is content this renderer left out, not a damaged file. It was
         // turned away before any of it was decoded, so it gives back what it

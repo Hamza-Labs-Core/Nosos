@@ -260,3 +260,23 @@ fn drawingml_ink_fallback_uses_path_coordinates_and_pen_color() {
     assert_eq!(strokes[0].points.first(), Some(&[1., 2.]));
     assert_eq!(strokes[0].points.last(), Some(&[90., 10.]));
 }
+
+#[test]
+fn uncached_smartart_follows_parent_connections_and_mirrors_siblings() {
+    let drawing = r#"<drawing><relIds dm="D"/></drawing>"#;
+    let xml = br#"<dataModel dir="rtl"><ptLst>
+        <pt modelId="a"><t>Chief</t></pt><pt modelId="b"><t>East</t></pt><pt modelId="c"><t>West</t></pt>
+        </ptLst><cxnLst><cxn srcId="a" destId="b"/><cxn type="parOf" srcId="a" destId="c"/></cxnLst></dataModel>"#;
+    let parts = [("diagrams/data1.xml".into(), xml.as_slice().into())].into();
+    let rels = [("D".into(), ("diagrams/data1.xml".into(), false))].into();
+    let tree = roxmltree::Document::parse(drawing).unwrap();
+    let (Artwork::Diagram(d), false) =
+        read_art(tree.root_element(), &rels, &parts, "", false).unwrap()
+    else {
+        panic!("expected an editable hierarchy")
+    };
+    assert_eq!(d.connectors, [(0, 1), (0, 2)]);
+    assert!(d.nodes[0].0.y < d.nodes[1].0.y);
+    assert!(d.nodes[1].0.x > d.nodes[2].0.x);
+    assert!(d.nodes.iter().all(|(_, s)| s.rtl));
+}

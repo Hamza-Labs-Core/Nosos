@@ -129,6 +129,8 @@ impl Chart {
 pub struct Diagram {
     pub nodes: Vec<(Rect, Shape)>,
     pub editable: bool,
+    /// Parent and child indices for an uncached hierarchy.
+    pub(crate) connectors: Vec<(usize, usize)>,
     pub(crate) sources: Vec<(String, Vec<usize>)>,
 }
 impl Diagram {

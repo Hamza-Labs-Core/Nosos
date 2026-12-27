@@ -93,6 +93,27 @@ fn distance([x, y]: [f32; 2], [a, b]: [f32; 2], [c, d]: [f32; 2]) -> f32 {
     let t = (((x - a) * u + (y - b) * v) / (u * u + v * v).max(0.0001)).clamp(0., 1.);
     (x - a - t * u).hypot(y - b - t * v)
 }
+fn crop_preview(pic: &Picture) -> Option<slint::Image> {
+    let scale = (900. / pic.width).min(240. / pic.height);
+    let frame = Rect {
+        x: 0.,
+        y: 0.,
+        w: pic.width,
+        h: pic.height,
+    };
+    let mut remaining = 18_000_000;
+    let (_, image) = nosos_render::adjusted(
+        pic.data.as_ref()?,
+        &Effects::default(),
+        frame,
+        scale,
+        &mut remaining,
+    )
+    .ok()?;
+    let pixels = crate::Pixels::clone_from_slice(image.data(), image.width(), image.height());
+    Some(slint::Image::from_rgba8_premultiplied(pixels))
+}
+
 fn compact(data: &[u8]) -> Option<Arc<[u8]>> {
     use image::{imageops::FilterType, DynamicImage, ImageFormat};
     let format = image::guess_format(data).ok()?;
@@ -105,7 +126,10 @@ fn compact(data: &[u8]) -> Option<Arc<[u8]>> {
     limits.max_image_width = Some(10000);
     limits.max_image_height = Some(10000);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    let mut image = reader.decode().ok()?;
+    if let Some(turn) = nosos_render::orientation(data) {
+        image.apply_orientation(turn);
+    }
     if image.width().max(image.height()) <= 1600 {
         return None;
     }
@@ -270,6 +294,7 @@ impl EditorController {
                     }
                     None => {
                         f.mode = "photo".into();
+                        f.preview = crop_preview(pic).unwrap_or_default();
                         f.rtl = ar;
                         let fx = &pic.effects;
                         let pct = |n: i32| SharedString::from((n as f32 / 1000.).to_string());

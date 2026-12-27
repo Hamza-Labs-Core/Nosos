@@ -4,7 +4,7 @@ import { Tokens, IconButton, EditIcons, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
 export struct PictureState {
-    shown: bool, floating: bool,
+    shown: bool, floating: bool, artwork: bool,
     margin-left: float, margin-right: float, margin-top: float, margin-bottom: float,
     columns: int, gap: float, anchor-top: float,
     // Which picture of the document it is.
@@ -194,7 +194,8 @@ export component PictureBar inherits Rectangle {
             {id: "art-open", icon: NososIcons.crop},
             {id: "compress", icon: NososIcons.picture-inline}
         ]: IconButton {
-            x: root.place(232px + i * 32px, self.width); y: 7px; enabled: root.enabled;
+            x: root.place(232px + i * 32px, self.width); y: 7px;
+            enabled: root.enabled && (!root.picture.artwork || (i != 1 && i != 3));
             icon: tool.icon;
             text: root.ar ? ["وصف الصورة","استبدال الصورة","تحرير الرسم أو اقتصاص الصورة","ضغط الصور"][i] : ["Describe the picture","Replace the picture","Edit drawing or crop picture","Compress Pictures"][i];
             accessible-label: self.text;

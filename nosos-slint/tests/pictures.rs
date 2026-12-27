@@ -526,6 +526,7 @@ fn picture_effects_reset_and_explicit_compression_confirmation() {
     let original = picture().data.unwrap();
     send(&ui, "art-open", "photo");
     let mut form = ui.get_art_form();
+    assert!(form.preview.size().width > 0);
     form.crop_start = "20".into();
     form.brightness = "5".into();
     form.rounded = true;
