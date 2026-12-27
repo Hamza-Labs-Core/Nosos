@@ -17,8 +17,7 @@ pub struct Comment {
 }
 fn para_id<'a>(n: Node<'a>) -> &'a str {
     n.children()
-        .filter(|n| name(*n) == "p")
-        .next_back()
+        .rfind(|n| name(*n) == "p")
         .map_or("", |p| attribute(p, "paraId"))
 }
 fn notes<'a>(root: Node<'a>) -> Vec<Node<'a>> {
@@ -201,11 +200,7 @@ fn modify(package: &[u8], index: usize, action: &str, message: &str) -> Result<V
                 if !id.is_empty() {
                     return Ok(id.to_owned());
                 }
-                let p = node
-                    .children()
-                    .filter(|p| name(*p) == "p")
-                    .next_back()
-                    .ok_or(UNSAFE)?;
+                let p = node.children().rfind(|p| name(*p) == "p").ok_or(UNSAFE)?;
                 let id = loop {
                     let v = format!("{next:08X}");
                     next += 1;

@@ -513,11 +513,7 @@ pub(super) fn decide(edit: &mut EditSession, index: Option<usize>, accept: bool)
                         .parent_element()
                         .filter(|n| matches!(name(*n), "p" | "h"))
                         .ok_or(BAD)?;
-                    let style = kind
-                        .children()
-                        .filter(|n| name(*n) == "p")
-                        .next_back()
-                        .ok_or(BAD)?;
+                    let style = kind.children().rfind(|n| name(*n) == "p").ok_or(BAD)?;
                     let value = attribute_value(attribute(style, "style-name"));
                     edits.push((
                         at.range(),
