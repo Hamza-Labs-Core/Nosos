@@ -99,7 +99,8 @@ fn no_recursive_or_oversized_scenes() {
     ] {
         assert!(vector_picture(input.as_bytes(), (64, 64), &mut 4096).is_err())
     }
-    assert!(vector_picture(b"<svg/>", (u32::MAX, 2), &mut u64::MAX).is_err());
+    let mut budget = u64::MAX;
+    assert!(vector_picture(b"<svg/>", (u32::MAX, 2), &mut budget).is_err());
     assert!(vector_picture(b"<svg/>", (64, 64), &mut 4095).is_err());
 }
 
