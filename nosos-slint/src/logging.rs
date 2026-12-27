@@ -33,7 +33,12 @@ impl Subscriber for Log {
         if !self.enabled(metadata) {
             return;
         }
-        let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.0) else {
+        let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.0)
+        else {
             return;
         };
         if file.try_lock().is_err() {

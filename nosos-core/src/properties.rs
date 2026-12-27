@@ -37,6 +37,32 @@ pub struct Properties {
     pub custom: BTreeMap<String, String>,
 }
 
+/// Metadata edits must not copy document text or the original package into
+/// the undo journal. The field index is restored along with the values.
+#[derive(Clone, Debug)]
+pub(crate) struct Snapshot {
+    pub properties: Properties,
+    pub fields: BTreeMap<String, String>,
+    pub edited: bool,
+}
+impl Snapshot {
+    pub fn swap(&mut self, doc: &mut Document) {
+        std::mem::swap(&mut self.properties, &mut doc.properties);
+        std::mem::swap(&mut self.fields, &mut doc.field_properties);
+        std::mem::swap(&mut self.edited, &mut doc.properties_edited);
+    }
+
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .fields
+                .iter()
+                .chain(&self.properties.custom)
+                .map(|(key, value)| 64 + key.capacity() + value.capacity())
+                .sum::<usize>()
+    }
+}
+
 fn name<'a>(node: Node<'a, '_>) -> &'a str {
     node.attributes()
         .find(|a| a.name() == "name")
@@ -53,29 +79,42 @@ fn value<'a>(node: Node<'a, '_>) -> &'a str {
     }
 }
 
-pub(crate) fn read(parts: &Parts, word: bool) -> Properties {
+pub(crate) fn read(
+    parts: &Parts,
+    word: bool,
+    fields: &mut BTreeMap<String, String>,
+) -> Result<Properties> {
     tracing::trace!(word, "read document properties");
     let mut p = Properties::default();
-    for path in [CORE, APP, CUSTOM, META] {
-        if (path == META) == word {
-            continue;
-        }
-        let Some(bytes) = parts.get(path).filter(|data| data.len() <= MAX) else {
+    let paths: &[&str] = if word { &[CORE, APP, CUSTOM] } else { &[META] };
+    for &path in paths {
+        let Some(bytes) = parts.get(path) else {
             continue;
         };
-        let Ok(tree) = xml(bytes) else { continue };
+        if bytes.len() > MAX {
+            return Err("XML limit");
+        }
+        let tree = xml(bytes)?;
         let root = tree.root_element();
         let container = if path == META {
-            let Some(meta) = root.children().find(|n| n.tag_name().name() == "meta") else {
-                continue;
-            };
-            meta
+            root.children()
+                .find(|n| n.tag_name().name() == "meta")
+                .ok_or("invalid XML")?
         } else {
             root
         };
         for n in container.children().filter(Node::is_element) {
             let text = value(n);
-            match n.tag_name().name() {
+            let tag = n.tag_name().name();
+            // Other scalar properties (page count, dates, etc.) remain usable
+            // in document fields. Never index the children of custom values.
+            if !matches!(tag, "user-defined" | "property")
+                && !text.trim().is_empty()
+                && text.len() <= 4096
+            {
+                fields.insert(tag.to_lowercase(), text.to_owned());
+            }
+            match tag {
                 "title" => p.title = text.into(),
                 "subject" => p.subject = text.into(),
                 "initial-creator" => p.author = text.into(),
@@ -111,7 +150,8 @@ pub(crate) fn read(parts: &Parts, word: bool) -> Properties {
             }
         }
     }
-    p
+    p.index(fields);
+    Ok(p)
 }
 
 impl Properties {
@@ -326,6 +366,9 @@ fn register(parts: &Parts, changes: &mut BTreeMap<String, Vec<u8>>, paths: &[&st
         let tree = xml(data)?;
         let root = tree.root_element();
         let mut added = String::new();
+        let mut index = 1;
+        let used: std::collections::HashSet<_> =
+            root.children().filter_map(|n| n.attribute("Id")).collect();
         for &part in paths {
             let (kind,rel)=match part {
                 CORE=>("package.core-properties","http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties"),
@@ -343,13 +386,11 @@ fn register(parts: &Parts, changes: &mut BTreeMap<String, Vec<u8>>, paths: &[&st
                 n.attribute("Target")
                     .is_some_and(|v| v.trim_start_matches('/') == part)
             }) {
-                let mut index = 1;
-                while raw.contains(&format!("rIdProps{index}"))
-                    || added.contains(&format!("rIdProps{index}"))
-                {
-                    index += 1
+                while used.contains(format!("rIdProps{index}").as_str()) {
+                    index += 1;
                 }
                 write!(added,r#"<Relationship xmlns="http://schemas.openxmlformats.org/package/2006/relationships" Id="rIdProps{index}" Type="{rel}" Target="{part}"/>"#).unwrap();
+                index += 1;
             }
         }
         if !added.is_empty() {
@@ -387,4 +428,53 @@ pub(crate) fn docx(bytes: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         crate::patch::unsign(&parts, &mut changes)?;
     }
     crate::patch::repack(&bytes, changes, unsigned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserve_typed_values_and_unknown_metadata_until_edited() {
+        let raw=br#"<Properties xmlns="urn:test" xmlns:vt="urn:types"><property pid="9" name="Count"><vt:i4>42</vt:i4></property><other/></Properties>"#;
+        let mut props = Properties {
+            custom: [("Count".into(), "42".into()), ("Text".into(), "حرف".into())].into(),
+            ..Default::default()
+        };
+        let saved = metadata(CUSTOM, raw, &props).unwrap();
+        let text = std::str::from_utf8(&saved).unwrap();
+        assert!(text.contains("<vt:i4>42</vt:i4>"));
+        assert!(text.contains("pid=\"10\""));
+        assert!(text.contains("<other/>"));
+        props.remove_personal_details();
+        let clean = metadata(CUSTOM, &saved, &props).unwrap();
+        let root = xml(&clean).unwrap();
+        assert_eq!(
+            root.root_element()
+                .first_element_child()
+                .unwrap()
+                .tag_name()
+                .name(),
+            "other"
+        );
+        assert_eq!(
+            root.root_element()
+                .children()
+                .filter(Node::is_element)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn damaged_property_parts_cannot_be_reported_as_scrubbed() {
+        let parts = Parts::from([(CORE.into(), std::sync::Arc::from(b"<broken>".as_slice()))]);
+        assert_eq!(read(&parts, true, &mut BTreeMap::new()), Err("invalid XML"));
+        let mut edit = crate::edit::EditSession::from_document(Document {
+            properties_unreadable: true,
+            ..Default::default()
+        });
+        assert_eq!(edit.remove_personal_details(), Err("invalid XML"));
+        assert!(!edit.is_dirty());
+    }
 }

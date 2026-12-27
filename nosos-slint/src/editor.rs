@@ -527,6 +527,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
         ),
+        writing::UNREADABLE=>("تعذّرت قراءة بعض الخصائص. لم تُزل البيانات الشخصية.","Some properties could not be read. Personal details have not been removed."),
         writing::BAD_TAG=>("اكتب رمز لغة مثل en-GB أو ar-EG أو ja-JP.","Use a language tag such as en-GB, ar-EG or ja-JP."),
         writing::BAD_CUSTOM=>("اكتب كل خاصية في سطر بالصيغة اسم=قيمة دون تكرار الأسماء.","Use one unique name=value per line."),
         writing::CLEAN=>("لا توجد اقتراحات نحوية أخرى.","No grammar suggestions found."),

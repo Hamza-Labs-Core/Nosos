@@ -12,6 +12,7 @@ use nosos_spell::Language;
 use slint::Model;
 
 pub(super) const BAD_TAG: &str = "invalid proofing language";
+pub(super) const UNREADABLE: &str = "document properties unavailable";
 pub(super) const BAD_CUSTOM: &str = "invalid custom properties";
 pub(super) const CLEAN: &str = "no grammar suggestions";
 pub(super) const NO_SYNONYM: &str = "no synonyms here";
@@ -53,7 +54,7 @@ fn grammar(p: &Paragraph) -> Vec<Fix> {
     let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
     let mut fixes = Vec::new();
     let mut previous: Option<(usize, String, bool)> = None;
-    for (range, word, lang) in spelling::checked(p, 0..text.len()) {
+    for (range, word, lang) in spelling::tagged(p, 0..text.len(), true) {
         let arabic = lang == Language::Arabic;
         let lower = crate::settings::dictionary_word(&word).to_lowercase();
         if let Some((end, prior, was_arabic)) = previous {
@@ -376,7 +377,7 @@ impl EditorController {
         tracing::debug!("look up synonyms locally");
         let (start, end) = self.cursor.range.ordered();
         let at = (start.block, self.cursor.cell);
-        let found = spelling::checked(self.paragraph()?, start.offset..end.offset)
+        let found = spelling::tagged(self.paragraph()?, start.offset..end.offset, true)
             .into_iter()
             .find(|(r, ..)| {
                 start.block == end.block && r.start <= start.offset && end.offset <= r.end
@@ -445,8 +446,13 @@ impl EditorController {
             selection = !self.cursor.range.is_collapsed(),
             "writing tools requested"
         );
-        if self.in_margin() && matches!(cmd, "properties" | "properties-save" | "remove-personal") {
-            return Err(RESTRICTED);
+        if matches!(cmd, "properties" | "properties-save" | "remove-personal") {
+            if self.in_margin() {
+                return Err(RESTRICTED);
+            }
+            if self.edit.document().properties_unreadable {
+                return Err(UNREADABLE);
+            }
         }
         match cmd {
             "text-language" => {
@@ -545,7 +551,7 @@ mod tests {
         let p = Paragraph {
             runs: vec![
                 run(
-                    "They is quick quick ,slow. انا هنا ،ثم ",
+                    "I is. They is quick quick ,slow. انا هنا ،ثم ",
                     Proofing::default(),
                 ),
                 run(
@@ -571,7 +577,7 @@ mod tests {
                 .iter()
                 .map(|f| f.replacement.as_str())
                 .collect::<Vec<_>>(),
-            ["are", "", ", ", "أنا", "، "]
+            ["am", "are", "", ", ", "أنا", "، "]
         );
         assert_eq!(synonyms("Quick", Language::British)[0], "Fast");
         assert_eq!(synonyms("سَرِيع", Language::Arabic)[0], "عاجل");

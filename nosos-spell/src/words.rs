@@ -52,6 +52,12 @@ pub fn letters(word: &str) -> Cow<'_, str> {
 /// The words of a text. Left out, as in Word: web and mail addresses, paths,
 /// words with digits in them, words in capitals and single letters.
 pub fn words(text: &str) -> impl Iterator<Item = Word<'_>> {
+    proofing_words(text, false)
+}
+
+/// Grammar needs pronouns such as "I" and the thesaurus accepts capitals.
+/// The same address exclusions and script boundaries still apply.
+pub fn proofing_words(text: &str, include_short_and_caps: bool) -> impl Iterator<Item = Word<'_>> {
     pieces(text)
         .filter(|(_, piece)| !is_address(piece))
         .flat_map(|(start, piece)| {
@@ -59,7 +65,9 @@ pub fn words(text: &str) -> impl Iterator<Item = Word<'_>> {
                 .unicode_word_indices()
                 .flat_map(move |(at, word)| split(start + at, word))
         })
-        .filter(|w| is_checked(w.text))
+        .filter(move |w| {
+            !w.text.contains(char::is_numeric) && (include_short_and_caps || is_checked(w.text))
+        })
 }
 
 /// The text between spaces.
@@ -131,7 +139,7 @@ fn split(start: usize, word: &str) -> Vec<Word<'_>> {
 
 fn is_checked(word: &str) -> bool {
     let letters = || word.chars().filter(|c| c.is_alphabetic() && !is_mark(*c));
-    letters().count() > 1 && !letters().all(char::is_uppercase) && !word.contains(char::is_numeric)
+    letters().count() > 1 && !letters().all(char::is_uppercase)
 }
 
 #[cfg(test)]

@@ -535,6 +535,7 @@ type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 #[derive(Clone, Debug)]
 enum UndoPayload {
     Design(Box<Document>),
+    Properties(Box<crate::properties::Snapshot>),
     Blocks {
         start: usize,
         old_blocks: Vec<Block>,
@@ -570,7 +571,8 @@ impl UndoPayload {
             UndoPayload::Blocks { markers, .. } | UndoPayload::Cells { markers, .. } => {
                 Some(markers)
             }
-            UndoPayload::Design(_)
+            UndoPayload::Properties(_)
+            | UndoPayload::Design(_)
             | UndoPayload::Paragraphs { .. }
             | UndoPayload::Pages(_)
             | UndoPayload::Group(_) => None,
@@ -624,6 +626,7 @@ impl UndoPayload {
             UndoPayload::Design(doc) => approx_document_bytes(doc)
                 .saturating_add(doc.origin.as_ref().map_or(0, |origin| origin.bytes().len()))
                 .min(MAX_HISTORY_BYTES / 2),
+            UndoPayload::Properties(state) => state.bytes(),
             UndoPayload::Pages(pages) => pages.approx_bytes(),
             UndoPayload::Group(group) => group
                 .iter()
@@ -762,12 +765,20 @@ impl EditSession {
     /// A single undo step, independent of the author's tracked-change name.
     pub fn set_properties(&mut self, properties: crate::properties::Properties) -> Result<()> {
         self.ensure_editable()?;
+        if self.doc.properties_unreadable {
+            return Err("invalid XML");
+        }
         if self.doc.properties == properties {
             return Ok(());
         }
-        let mut next = self.doc.clone();
-        for key in next.properties.custom.keys() {
-            next.field_properties.remove(&key.to_lowercase());
+        self.break_typing_coalesce();
+        let mut next = crate::properties::Snapshot {
+            properties,
+            fields: self.doc.field_properties.clone(),
+            edited: true,
+        };
+        for key in self.doc.properties.custom.keys() {
+            next.fields.remove(&key.to_lowercase());
         }
         for key in [
             "title",
@@ -788,12 +799,12 @@ impl EditSession {
             "editing-cycles",
             "editing-duration",
         ] {
-            next.field_properties.remove(key);
+            next.fields.remove(key);
         }
-        properties.index(&mut next.field_properties);
-        next.properties = properties;
-        next.properties_edited = true;
-        self.commit_package(Self::from_document(next))
+        next.properties.index(&mut next.fields);
+        next.swap(&mut self.doc);
+        self.record_change(UndoPayload::Properties(Box::new(next)), true);
+        Ok(())
     }
 
     pub fn remove_personal_details(&mut self) -> Result<()> {
@@ -3272,7 +3283,10 @@ fn approx_block_bytes(b: &Block) -> usize {
 fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
     Some(match payload {
         // Every page can look different after it.
-        UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
+        UndoPayload::Design(_)
+        | UndoPayload::Properties(_)
+        | UndoPayload::Pages(_)
+        | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
         UndoPayload::Cells { block, markers, .. } => {
             let mut start = *block;
@@ -3324,6 +3338,10 @@ fn apply_undo_payload(
     payload: UndoPayload,
 ) -> (UndoPayload, Option<EditChange>) {
     match payload {
+        UndoPayload::Properties(mut previous) => {
+            previous.swap(doc);
+            (UndoPayload::Properties(previous), None)
+        }
         UndoPayload::Design(mut previous) => {
             std::mem::swap(doc, &mut *previous);
             *text_bytes = document_text_bytes(doc);

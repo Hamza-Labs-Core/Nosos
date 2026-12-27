@@ -15,7 +15,7 @@ use nosos_core::{
     edit::{ParagraphAt, TextMatch},
     Change, SymbolFont,
 };
-use nosos_spell::{words, Language, Tags};
+use nosos_spell::{proofing_words, Language, Tags};
 use std::{
     collections::HashSet,
     sync::Mutex,
@@ -186,9 +186,14 @@ fn paragraph_at(doc: &Document, at: ParagraphAt) -> Option<&Paragraph> {
 
 /// The words of a paragraph that can be checked, with their languages.
 /// `within` is the part that is wanted; words at its ends are taken whole.
-pub(super) fn checked(
+fn checked(para: &Paragraph, within: Range<usize>) -> Vec<(Range<usize>, String, Language)> {
+    tagged(para, within, false)
+}
+
+pub(super) fn tagged(
     para: &Paragraph,
     within: Range<usize>,
+    include_short: bool,
 ) -> Vec<(Range<usize>, String, Language)> {
     let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
     let mut from = within.start.min(text.len());
@@ -209,7 +214,8 @@ pub(super) fn checked(
     let mut run = runs.next();
     let mut end = run.map_or(0, |r| r.text.len());
     let mut out = vec![];
-    for word in words(&text[from..to.max(from)]) {
+    let part = &text[from..to.max(from)];
+    for word in proofing_words(part, include_short) {
         let range = from + word.range.start..from + word.range.end;
         while end <= range.start {
             run = runs.next();

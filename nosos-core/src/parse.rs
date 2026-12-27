@@ -3994,52 +3994,13 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
     if matches!(path, "word/document.xml" | "content.xml") {
-        reader.doc.properties = crate::properties::read(&parts, word);
-        for name in [
-            "docProps/core.xml",
-            "docProps/app.xml",
-            "docProps/custom.xml",
-            "meta.xml",
-        ] {
-            let Some(data) = parts.get(name) else {
-                continue;
-            };
-            if data.len() > 1024 * 1024 {
-                continue;
-            }
-            let Ok(props) = xml(data) else { continue };
-            for node in props.descendants().filter(|n| n.is_element()) {
-                let key = match tag(node) {
-                    "property" | "user-defined" => attr(node, "name"),
-                    "creator" | "initial-creator" => "author",
-                    "description" => "comments",
-                    "lastModifiedBy" => "lastsavedby",
-                    other => other,
-                };
-                let value = if tag(node) == "property" {
-                    node.first_element_child().and_then(|v| v.text())
-                } else {
-                    node.text()
-                };
-                if let Some(value) = value.filter(|v| !v.trim().is_empty() && v.len() <= 4096) {
-                    reader
-                        .doc
-                        .field_properties
-                        .insert(key.to_lowercase(), value.to_owned());
-                    if key != tag(node) && !matches!(tag(node), "property" | "user-defined") {
-                        reader
-                            .doc
-                            .field_properties
-                            .insert(tag(node).to_lowercase(), value.to_owned());
-                    }
-                }
-            }
+        match crate::properties::read(&parts, word, &mut reader.doc.field_properties) {
+            Ok(p) => reader.doc.properties = p,
+            // Keep editing the document possible, but do not claim that a
+            // package we could not inspect was scrubbed successfully.
+            Err(_) => reader.doc.properties_unreadable = true,
         }
     }
-    reader
-        .doc
-        .properties
-        .index(&mut reader.doc.field_properties);
     if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
         reader.default.spacing = crate::edit::NEW_DOCUMENT_SPACING;
     }

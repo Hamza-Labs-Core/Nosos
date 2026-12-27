@@ -75,7 +75,7 @@ export component WritingDialog inherits Rectangle {
     FocusScope {
         focus-on-click: false;
         focus-on-tab-navigation: false;
-        key-pressed(e) => {
+        capture-key-pressed(e) => {
             if e.text == Key.Escape { root.finish("cancel"); return accept; }
             if e.text == Key.Return && e.modifiers.control && !root.counting && !root.locked {
                 root.finish(root.save-command); return accept;

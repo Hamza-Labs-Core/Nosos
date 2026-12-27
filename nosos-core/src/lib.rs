@@ -717,6 +717,8 @@ pub struct Document {
     pub properties: properties::Properties,
     /// Also records clearing the last value in an imported file.
     pub properties_edited: bool,
+    /// A malformed or oversized property part could not be inspected.
+    pub properties_unreadable: bool,
     /// Core, extended and custom properties, indexed case-insensitively.
     pub field_properties: std::collections::BTreeMap<String, String>,
     /// The colours the theme of the file offers for text, in the order Word

@@ -50,3 +50,68 @@ fn edit_convert_and_scrub_properties_with_undo() {
         assert!(current.undo());
     }
 }
+
+#[test]
+fn scrub_removes_personal_values_from_all_serialized_parts() {
+    let mut edit = EditSession::new_blank(false);
+    let props = Properties {
+        title: "مستند".into(),
+        author: "First Writer".into(),
+        last_modified_by: "Last Writer".into(),
+        company: "Studio A".into(),
+        manager: "Editor B".into(),
+        revision: "17".into(),
+        editing_time: "59".into(),
+        custom: [("معرّف".into(), "Personal value".into())].into(),
+        ..Default::default()
+    };
+    edit.set_properties(props).unwrap();
+    for save in [write_docx, write_odt] {
+        let source = save(edit.document()).unwrap();
+        let mut copy = EditSession::open(&source).unwrap();
+        let p = &copy.document().properties;
+        assert_eq!(p.author, "First Writer");
+        assert_eq!(p.last_modified_by, "Last Writer");
+        assert_eq!(p.company, "Studio A");
+        assert_eq!(p.manager, "Editor B");
+        assert_eq!(p.revision, "17");
+        assert!(matches!(p.editing_time.as_str(), "PT59M" | "59"));
+        copy.remove_personal_details().unwrap();
+        assert!(!copy.document().field_properties.contains_key("lastsavedby"));
+        let saved = save(copy.document()).unwrap();
+        let names: &[&str] = if copy.document().odt_origin.is_some() {
+            &["meta.xml"]
+        } else {
+            &[
+                "docProps/core.xml",
+                "docProps/app.xml",
+                "docProps/custom.xml",
+            ]
+        };
+        for name in names {
+            let raw = part(&saved, name);
+            for removed in [
+                "First Writer",
+                "Last Writer",
+                "Studio A",
+                "Editor B",
+                "Personal value",
+                "TotalTime",
+                "lastModifiedBy",
+                "editing-duration",
+                "editing-cycles",
+                "revision>",
+            ] {
+                assert!(!raw.contains(removed), "{name}");
+            }
+        }
+        let again = EditSession::open(&saved).unwrap();
+        assert_eq!(
+            again.document().properties,
+            Properties {
+                title: "مستند".into(),
+                ..Default::default()
+            }
+        );
+    }
+}

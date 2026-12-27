@@ -6,7 +6,7 @@ use slint::{
     ComponentHandle, Model,
 };
 
-fn key(ui: &EditorWindow, key: Key) {
+fn key(ui: &EditorWindow, key: impl Into<slint::SharedString>) {
     let text: slint::SharedString = key.into();
     for event in [
         WindowEvent::KeyPressed { text: text.clone() },
@@ -69,9 +69,12 @@ fn review_by_keyboard_in_both_directions() {
             choices.row_data(0).unwrap().as_str()
         );
         send("properties", "");
+        key(&ui, "Report تقرير");
+        key(&ui, Key::Tab);
+        key(&ui, "مؤلف A");
         let mut data = ui.get_metadata();
-        data.author = "مؤلف A".into();
-        data.title = "Report تقرير".into();
+        assert_eq!(data.title, "Report تقرير");
+        assert_eq!(data.author, "مؤلف A");
         data.custom = "مرجع=ID 3".into();
         ui.set_metadata(data);
         send("properties-save", "");
