@@ -140,6 +140,15 @@ fn length(s: &str) -> Option<f32> {
 pub(crate) fn color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     let v = match s {
+        "magenta" => 0xff00ff,
+        "darkBlue" => 0x000080,
+        "darkCyan" => 0x008080,
+        "darkGreen" => 0x008000,
+        "darkMagenta" => 0x800080,
+        "darkRed" => 0x800000,
+        "darkYellow" => 0x808000,
+        "darkGray" => 0x808080,
+        "lightGray" => 0xc0c0c0,
         "yellow" => 0xffff00,
         "green" => 0x00ff00,
         "red" => 0xff0000,
@@ -299,7 +308,7 @@ impl crate::ListStyle {
     }
 }
 
-fn number(n: usize, kind: &str) -> String {
+pub(crate) fn number(n: usize, kind: &str) -> String {
     let alphabet = match kind {
         "lowerLetter" | "upperLetter" => "abcdefghijklmnopqrstuvwxyz",
         "arabicAbjad" => "أبجدهوزحطيكلمنسعفصقرشتثخذضظغ",
@@ -575,16 +584,29 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             "suppressAutoHyphens" => f.hyphenate = !on(v),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
-                let mut stops = f.tab_stops.as_deref().unwrap_or_default().to_vec();
+                let mut stops: std::collections::BTreeMap<_, _> = f
+                    .tab_stops
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|s| ((s.position * 20.).round() as i32, *s))
+                    .collect();
+                let mut clears: std::collections::BTreeSet<_> =
+                    f.tab_clears.iter().copied().collect();
                 for tab in prop.children().filter(|c| tag(*c) == "tab") {
                     let Some(position) = num(attr(tab, "pos")).map(|x| (x / 20.).clamp(0., 2000.))
                     else {
                         continue;
                     };
                     let kind = attr(tab, "val");
-                    stops.retain(|s| (s.position - position).abs() > 0.01);
+                    let pos = (position * 20.).round() as i32;
+                    if kind == "clear" {
+                        stops.remove(&pos);
+                        clears.insert(pos);
+                        continue;
+                    }
+                    clears.remove(&pos);
                     let alignment = match kind {
-                        "clear" => continue,
                         "right" | "end" => TabAlignment::Right,
                         "center" => TabAlignment::Center,
                         "decimal" => TabAlignment::Decimal,
@@ -594,16 +616,20 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     let leader = match attr(tab, "leader") {
                         "dot" => Some(TabLeader::Dot),
                         "hyphen" => Some(TabLeader::Hyphen),
+                        "underscore" => Some(TabLeader::Solid),
                         _ => None,
                     };
-                    stops.push(TabStop {
-                        position,
-                        alignment,
-                        leader,
-                    });
+                    stops.insert(
+                        pos,
+                        TabStop {
+                            position,
+                            alignment,
+                            leader,
+                        },
+                    );
                 }
-                stops.sort_by(|a, b| a.position.total_cmp(&b.position));
-                f.tab_stops = (!stops.is_empty()).then(|| Arc::from(stops));
+                f.tab_clears = clears.into_iter().collect();
+                f.tab_stops = (!stops.is_empty()).then(|| stops.into_values().collect());
             }
             "color" => {
                 f.color = theme.ink(prop);
@@ -667,16 +693,18 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             .filter(|t| tag(*t) == "tab-stop")
                             .filter_map(|t| {
                                 let position = length(attr(t, "position"))?.clamp(0., 2000.);
-                                let alignment = match attr(t, "type") {
-                                    "right" => TabAlignment::Right,
-                                    "center" => TabAlignment::Center,
-                                    "char" => TabAlignment::Decimal,
+                                let alignment = match (attr(t, "bar"), attr(t, "type")) {
+                                    ("true", _) => TabAlignment::Bar,
+                                    (_, "right") => TabAlignment::Right,
+                                    (_, "center") => TabAlignment::Center,
+                                    (_, "char") => TabAlignment::Decimal,
                                     _ => TabAlignment::Left,
                                 };
                                 let leader = match (attr(t, "leader-text"), attr(t, "leader-style"))
                                 {
                                     (".", _) | (_, "dotted") => Some(TabLeader::Dot),
                                     ("-", _) | (_, "dash") => Some(TabLeader::Hyphen),
+                                    ("_", _) | (_, "solid") => Some(TabLeader::Solid),
                                     _ => None,
                                 };
                                 Some(TabStop {
@@ -740,12 +768,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             if tag(prop) == "paragraph-properties" =>
                         {
                             let i = match a.name() {
-                                "margin-left" => 0,
-                                "margin-right" => 1,
+                                "margin-left" | "margin-right" => {
+                                    let rtl = match attr(prop, "writing-mode") {
+                                        "" | "page" => f.bidi.unwrap_or(false),
+                                        mode => mode.starts_with("rl"),
+                                    };
+                                    usize::from((a.name() == "margin-right") != rtl)
+                                }
                                 _ => 2,
                             };
                             if let Some(x) = length(v) {
-                                f.indent[i] = x.clamp(-1000., 1000.)
+                                f.indent[i] = x.clamp(-2000., 2000.)
                             }
                         }
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),
@@ -1023,6 +1056,8 @@ struct Reader<'a> {
     cell: Option<CellStyle<'a>>,
     styles: HashMap<&'a str, Node<'a>>,
     rels: HashMap<String, (Arc<str>, bool)>,
+    masters: HashMap<&'a str, Node<'a>>,
+    layouts: HashMap<&'a str, Node<'a>>,
     odt_lists: HashMap<&'a str, Node<'a>>,
 
     revisions: HashMap<&'a str, Node<'a>>,
@@ -1122,7 +1157,11 @@ impl<'a> Reader<'a> {
     /// every language. Zero for any other.
     fn heading_level(&self, id: &str) -> u8 {
         if id.to_lowercase().starts_with("heading") {
-            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+            return id
+                .chars()
+                .next_back()
+                .and_then(|c| c.to_digit(10))
+                .unwrap_or(1) as u8;
         }
         let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
         let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
@@ -1288,6 +1327,12 @@ impl<'a> Reader<'a> {
             "num" => {
                 self.numbering.insert(attr(n, "numId"), n);
             }
+            "master-page" if !self.word => {
+                self.masters.insert(attr(n, "name"), n);
+            }
+            "page-layout" if !self.word => {
+                self.layouts.insert(attr(n, "name"), n);
+            }
             "list-style" => {
                 self.odt_lists.insert(attr(n, "name"), n);
             }
@@ -1419,12 +1464,12 @@ impl<'a> Reader<'a> {
             return 0;
         }
         // The selected branch and its fallback must move or disappear together.
-        let owner = n
-            .ancestors()
-            .take_while(|a| tag(*a) != "p")
-            .filter(|a| tag(*a) == "AlternateContent")
-            .last()
-            .unwrap_or(n);
+        let mut owner = n;
+        for ancestor in n.ancestors().take_while(|a| tag(*a) != "p") {
+            if tag(ancestor) == "AlternateContent" {
+                owner = ancestor;
+            }
+        }
         let id = owner.range().start;
         self.trace.graphics.insert(id);
         id
@@ -1803,7 +1848,9 @@ impl<'a> Reader<'a> {
                     });
                 }
                 "page-number" | "page-count" if !self.word => {
-                    f.field = Some(if tag(n) == "page-number" {
+                    f.field = Some(if attr(n, "section-count") == "true" {
+                        PageField::SectionPages
+                    } else if tag(n) == "page-number" {
                         PageField::Page
                     } else {
                         PageField::NumPages
@@ -2746,7 +2793,23 @@ impl<'a> Reader<'a> {
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
-        section.continuous = child(n, "type").is_some_and(|v| attr(v, "val") == "continuous");
+        let kind = child(n, "type").map(|v| attr(v, "val"));
+        section.continuous = kind == Some("continuous");
+        section.parity = match kind {
+            Some("oddPage") => Some(true),
+            Some("evenPage") => Some(false),
+            _ => None,
+        };
+        if let Some(v) = child(n, "pgNumType") {
+            section.page_start = attr(v, "start").parse().ok();
+            section.page_format = Section::FORMATS.into_iter().find(|s| *s == attr(v, "fmt"));
+        }
+        if let Some(v) = child(n, "vAlign") {
+            section.vertical = Section::ALIGNMENTS
+                .into_iter()
+                .find(|s| *s == attr(v, "val"))
+                .unwrap_or("top");
+        }
         for c in n
             .children()
             .filter(|x| matches!(tag(*x), "headerReference" | "footerReference"))
@@ -2887,6 +2950,11 @@ impl<'a> Reader<'a> {
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(mark) = child(pr, "rPr")
+                .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
+            {
+                f.format_revision = Some(revision(mark));
+            }
             if let Some(change) = child(pr, "pPrChange") {
                 f.format_revision = Some(revision(change));
                 if let Some(old) = child(change, "pPr") {
@@ -2896,6 +2964,19 @@ impl<'a> Reader<'a> {
                 }
             }
             properties(pr, &mut f, &self.theme)
+        }
+        if !self.word {
+            if let Some(kind) = n
+                .children()
+                .filter(|x| matches!(tag(*x), "change" | "change-start"))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .find(|r| {
+                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
+                })
+                .and_then(|r| r.children().find(|n| n.is_element()))
+            {
+                f.format_revision = Some(revision(kind));
+            }
         }
         // An ODF heading says its level, or is of the first one.
         let level = attr(n, "outline-level").parse().ok();
@@ -3579,11 +3660,71 @@ impl<'a> Reader<'a> {
         }
         Ok(rows)
     }
+    fn odt_master(&mut self, style: Node<'a>, before: usize) {
+        let name = attr(style, "master-page-name");
+        let Some(master) = self.masters.get(name).copied() else {
+            return;
+        };
+        let Some(layout) = self.layouts.get(attr(master, "page-layout-name")).copied() else {
+            return;
+        };
+        let Some(props) = child(layout, "page-layout-properties") else {
+            return;
+        };
+        if before > self.doc.sections.last().map_or(0, |(end, _)| *end) {
+            self.doc.sections.push((before, self.doc.section.clone()));
+        }
+        self.doc.section = Section::default();
+        self.metadata(props);
+        if let Some(cols) = child(props, "columns") {
+            read_columns(&mut self.doc.section, cols, false)
+        }
+        let sec = &mut self.doc.section;
+        if name != "Standard" {
+            for (kind, slots) in [("header", &mut sec.headers), ("footer", &mut sec.footers)] {
+                for (i, suffix) in ["", "-first", "-left"].iter().enumerate() {
+                    let tag = format!("{kind}{suffix}");
+                    if child(master, &tag).is_some() {
+                        slots[i] = Some(format!("odt/{tag}/{name}"));
+                        sec.first |= i == 1;
+                        sec.even |= i == 2;
+                    }
+                }
+            }
+        }
+        sec.page_start =
+            child(style, "paragraph-properties").and_then(|p| attr(p, "page-number").parse().ok());
+        sec.vertical = Section::ALIGNMENTS
+            .into_iter()
+            .find(|s| *s == attr(props, "align"))
+            .unwrap_or("top");
+        sec.page_format = Section::FORMATS
+            .into_iter()
+            .find(|s| *s == attr(props, "format"))
+            .or(match attr(props, "num-format") {
+                "i" => Some("lowerRoman"),
+                "I" => Some("upperRoman"),
+                "a" => Some("lowerLetter"),
+                "A" => Some("upperLetter"),
+                _ => None,
+            });
+        let rtl = sec.rtl.unwrap_or(false);
+        sec.parity = match attr(layout, "page-usage") {
+            "right" => Some(!rtl),
+            "left" => Some(rtl),
+            _ => None,
+        };
+    }
     fn body(&mut self, n: Node<'_>) -> Result<()> {
         for x in n.children().filter(|c| c.is_element()) {
             match tag(x) {
                 "p" | "h" => {
                     let before = self.doc.blocks.len();
+                    if !self.word {
+                        if let Some(style) = self.styles.get(attr(x, "style-name")).copied() {
+                            self.odt_master(style, before);
+                        }
+                    }
                     let mut p = self.paragraph(x)?;
                     let number = p.format.source;
                     let runs = std::mem::take(&mut p.runs);
@@ -3610,7 +3751,8 @@ impl<'a> Reader<'a> {
                         });
                     }
                     if let Some(sec) = child(x, "pPr").and_then(|a| child(a, "sectPr")) {
-                        let section = self.section(sec);
+                        let mut section = self.section(sec);
+                        section.source_section = Some(self.doc.sections.len());
                         if self.record_trace {
                             self.trace.sections.push(number);
                         }
@@ -3658,6 +3800,20 @@ impl<'a> Reader<'a> {
                         }
                         read_columns(&mut self.doc.section, cols, false);
                         if let Some(props) = cols.parent_element() {
+                            let sec = &mut self.doc.section;
+                            if attr(props, "implicit-columns") == "true" {
+                                sec.columns = None;
+                                sec.column_gap = None;
+                            }
+                            sec.parity = None;
+                            sec.page_start = attr(props, "start").parse().ok();
+                            sec.vertical = Section::ALIGNMENTS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "align"))
+                                .unwrap_or("top");
+                            sec.page_format = Section::FORMATS
+                                .into_iter()
+                                .find(|s| *s == attr(props, "format"));
                             match attr(props, "writing-mode") {
                                 "rl-tb" | "rl" => self.doc.section.rtl = Some(true),
                                 "lr-tb" | "lr" => self.doc.section.rtl = Some(false),
@@ -3666,6 +3822,12 @@ impl<'a> Reader<'a> {
                         }
                         self.doc.section.continuous = true;
                         self.body(x)?;
+                        if cols
+                            .parent_element()
+                            .is_some_and(|p| attr(p, "final") == "true")
+                        {
+                            continue;
+                        }
                         let inner = std::mem::replace(&mut self.doc.section, outer);
                         let end = self.doc.blocks.len();
                         if end == before {
@@ -4087,11 +4249,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if !word {
+        reader.doc.track_changes = child(body, "text")
+            .and_then(|t| child(t, "tracked-changes"))
+            .is_some_and(|n| on(attr(n, "track-changes")));
+    }
     if word {
         let settings = extras
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        reader.doc.track_changes = settings
+            .and_then(|s| s.children().find(|n| tag(*n) == "trackRevisions"))
+            .is_some_and(|n| on(attr(n, "val")));
         let part = primary
             .iter()
             .flat_map(|rels| rels.descendants())
@@ -4379,6 +4549,16 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 )
             }) {
                 let kind = tag(root);
+                let master = root
+                    .ancestors()
+                    .find(|n| tag(*n) == "master-page")
+                    .map_or("", |n| attr(n, "name"));
+                let own = format!("odt/{kind}/{master}");
+                if refs.contains(&own) {
+                    let text = reader.running_story(root, &own)?;
+                    reader.doc.running.insert(own, text);
+                    continue;
+                }
                 let key = format!("odt:{kind}");
                 let text = reader.running_story(root, &key)?;
                 let header = kind.starts_with("header");
@@ -4405,7 +4585,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                 } else {
                     &mut section.footers
                 };
-                refs[which] = Some(key.clone());
+                refs[which].get_or_insert_with(|| key.clone());
                 for (_, other) in &mut reader.doc.sections {
                     other.first |= section.first;
                     other.even |= section.even;
@@ -4414,7 +4594,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     } else {
                         &mut other.footers
                     };
-                    refs[which] = Some(key.clone());
+                    refs[which].get_or_insert_with(|| key.clone());
                 }
                 reader.doc.running.insert(key, text);
             }

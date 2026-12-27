@@ -94,7 +94,33 @@ fn laid_out_anew(document: &Document, setup: &Setup) -> Option<Document> {
     if hide_comments {
         document.comments.clear();
         let omit_marks = |p: &mut nosos_core::Paragraph| {
-            p.runs.retain(|run| !run.format.comment_reference);
+            // PDF link destinations use byte offsets in the print copy.
+            // A point inside an omitted reference collapses to its start.
+            let mut removed = Vec::new();
+            let (mut offset, mut total) = (0, 0);
+            p.runs.retain(|run| {
+                let start = offset;
+                offset += run.text.len();
+                if run.format.comment_reference {
+                    total += run.text.len();
+                    removed.push((start, offset, total));
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed.is_empty() {
+                return;
+            }
+            if let Some(anchors) = &mut p.format.anchors {
+                for mark in Arc::make_mut(anchors) {
+                    let n = removed.partition_point(|&(start, _, _)| start < mark.offset);
+                    if n > 0 {
+                        let (_, end, bytes) = removed[n - 1];
+                        mark.offset = mark.offset.max(end) - bytes;
+                    }
+                }
+            }
         };
         for block in &mut document.blocks {
             match block {
@@ -355,6 +381,19 @@ fn draw(
             Item::Glyphs { .. } => {}
             Item::Leader(gap, baseline, leader, color) => {
                 let (length, step, at) = match leader {
+                    nosos_text::TabLeader::Solid => {
+                        let start = gap.start + 1.;
+                        let end = gap.end;
+                        if end > start {
+                            canvas.line(
+                                (start, *baseline),
+                                (end, *baseline),
+                                &solid(*color),
+                                &rule,
+                            );
+                        }
+                        continue;
+                    }
                     nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
                     nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
                 };
@@ -574,4 +613,52 @@ pub(crate) fn told(outcome: &Outcome, arabic: bool) -> Option<String> {
         (Outcome::Saved(path), false) => format!("Saved as {}", name(path)),
         (Outcome::Saved(path), true) => format!("حُفظ باسم \u{2068}{}\u{2069}", name(path)),
     })
+}
+
+#[cfg(test)]
+mod review_print_tests {
+    use super::*;
+    use nosos_core::{
+        edit::{DocPos, DocRange, EditSession},
+        write::{write_docx, write_odt},
+    };
+
+    #[test]
+    fn hiding_a_thread_keeps_the_bookmark_at_the_same_word() {
+        let mut original = EditSession::new_blank(false);
+        original
+            .insert_text(DocPos::default(), "abc هنا", None, false)
+            .unwrap();
+        let point = Some(((0, None), 4));
+        original.set_bookmark("Destination", point).unwrap();
+        for write in [write_docx, write_odt] {
+            let mut edit = EditSession::open(&write(original.document()).unwrap()).unwrap();
+            let range = DocRange::collapsed(DocPos::new(0, 1));
+            edit.comment(range, 0, "add", "Note").unwrap();
+            edit.comment(range, 0, "reply", "Reply").unwrap();
+            let doc = edit.document();
+            assert_eq!(doc.comments.len(), 2);
+            let before = doc.bookmark_positions()["destination"];
+            assert!(before.1 > 4);
+            let mut setup = Setup::default();
+            setup.options.insert(COMMENTS, 0);
+            let clean = laid_out_anew(doc, &setup).unwrap();
+            assert!(clean.comments.is_empty());
+            assert_eq!(
+                clean.bookmark_positions().get("destination").copied(),
+                point
+            );
+            assert_eq!(
+                EditSession::from_document(clean)
+                    .paragraph_text(0)
+                    .as_deref(),
+                Some("abc هنا")
+            );
+            setup.options.insert(COMMENTS, 1);
+            let printed = laid_out_anew(doc, &setup);
+            let printed = printed.as_ref().unwrap_or(doc);
+            assert_eq!(printed.comments.len(), 2);
+            assert_eq!(printed.bookmark_positions()["destination"], before);
+        }
+    }
 }

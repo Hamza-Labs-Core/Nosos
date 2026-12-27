@@ -24,7 +24,9 @@ pub(crate) mod bookmarks;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
+pub(crate) mod odt_review;
 pub(crate) mod pages;
+pub(crate) mod revisions;
 mod styled;
 mod tables;
 use std::{
@@ -599,6 +601,8 @@ pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.level == b.level
         && a.bidi == b.bidi
         && a.align == b.align
+        && a.tab_stops == b.tab_stops
+        && a.tab_clears == b.tab_clears
         && a.indent == b.indent
         && a.spacing == b.spacing
         && a.auto_spacing == b.auto_spacing
@@ -3460,17 +3464,32 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
         }
         ops.push(Op::Attrs("spacing", set, gone))
     }
+    if have.tab_stops != want.tab_stops || have.tab_clears != want.tab_clears {
+        let mut xml = String::new();
+        crate::write::write_tabs(want, &mut xml);
+        ops.push(if xml.is_empty() {
+            Op::Remove("tabs")
+        } else {
+            Op::Put("tabs", xml)
+        });
+    }
     if have.indent != want.indent {
         let (mut set, mut gone) = (vec![], vec![]);
         let twips = |v: f32| format!("{}", (v * 20.).round() as i64);
         let [left, right, first] = want.indent;
         if have.indent[0] != left {
-            gone.extend(["start", "leftChars", "startChars"]);
-            set.push(("left", twips(left)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([
+                if rtl { "left" } else { "start" },
+                "leftChars",
+                "startChars",
+            ]);
+            set.push((if rtl { "start" } else { "left" }, twips(left)))
         }
         if have.indent[1] != right {
-            gone.extend(["end", "rightChars", "endChars"]);
-            set.push(("right", twips(right)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([if rtl { "right" } else { "end" }, "rightChars", "endChars"]);
+            set.push((if rtl { "end" } else { "right" }, twips(right)))
         }
         if have.indent[2] != first {
             gone.extend(["firstLineChars", "hangingChars"]);
@@ -3854,7 +3873,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .len()
         .checked_sub(doc.sections.len())
         .ok_or("page setup changes cannot be saved into this file yet")?;
-    let changed = !doc.stories.is_empty()
+    let changed = (dropped > 0 && !doc.running.is_empty())
+        || !doc.stories.is_empty()
         || !pages::same(&doc.section, &read.section)
         || doc
             .sections
@@ -4020,10 +4040,15 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .collect();
     let new = pieces(&doc.blocks);
     let mut ends = vec![vec![]; new.len()];
-    for (i, (end, _)) in doc.sections.iter().enumerate() {
+    for (i, (end, section)) in doc.sections.iter().enumerate() {
         ends.get_mut(end.wrapping_sub(1))
             .ok_or("page setup changes cannot be saved into this file yet")?
-            .push(dropped + i)
+            .push(
+                section
+                    .source_section
+                    .filter(|&idx| idx < read.sections.len())
+                    .unwrap_or(dropped + i),
+            )
     }
     if units.is_empty() {
         // A body with nothing in it yet.
@@ -4259,7 +4284,9 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
     }
     if outline(&reopened, false, &known) != outline(doc, true, &known)
         || reopened.sections.len() != doc.sections.len()
-        || !story && side(&reopened) != side(doc)
+        // A removed boundary may have carried the only explicit reference to
+        // a shared header. finish restores it and verifies the visible stories.
+        || !story && dropped==0 && side(&reopened) != side(doc)
     {
         return Err("the saved file would not read back as the edited document");
     }

@@ -310,9 +310,56 @@ impl RunFormatPatch {
     }
 }
 
+/// A single operation applied separately to each selected paragraph.
+#[derive(Clone, Copy, Debug)]
+pub enum TabEdit {
+    Set {
+        previous: Option<f32>,
+        stop: nosos_text::TabStop,
+    },
+    Clear(f32),
+    ClearAll,
+}
+
+impl TabEdit {
+    fn apply(self, f: &mut Format) {
+        let mut stops = f.tab_stops.as_deref().unwrap_or_default().to_vec();
+        let mut clears = f.tab_clears.to_vec();
+        let twips = |v: f32| (v * 20.).round() as i32;
+        let remove = match self {
+            Self::Set { previous, .. } => previous,
+            Self::Clear(pos) => Some(pos),
+            Self::ClearAll => None,
+        };
+        stops.retain(|s| {
+            if matches!(self, Self::ClearAll)
+                || remove.is_some_and(|v| twips(v) == twips(s.position))
+            {
+                clears.push(twips(s.position));
+                false
+            } else {
+                true
+            }
+        });
+        if let Self::Set { mut stop, .. } = self {
+            let pos = twips(stop.position.clamp(0., 2000.));
+            stop.position = pos as f32 / 20.;
+            clears.retain(|&v| v != pos);
+            stops.retain(|s| twips(s.position) != pos);
+            stops.push(stop);
+            stops.sort_by(|a, b| a.position.total_cmp(&b.position));
+        }
+        clears.sort_unstable();
+        clears.dedup();
+        f.tab_clears = clears.into();
+        f.tab_stops = (!stops.is_empty()).then(|| stops.into());
+    }
+}
+
 /// Partial paragraph-formatting update applied across one or more paragraph blocks.
 #[derive(Clone, Debug, Default)]
 pub struct ParaFormatPatch {
+    pub tab: Option<TabEdit>,
     pub borders: [Option<Option<Border>>; 5],
     pub fill: Option<Option<Color>>,
     pub rtl: Option<bool>,
@@ -326,6 +373,8 @@ pub struct ParaFormatPatch {
     /// The indents one by one. Each leaves the others as they are, unlike
     /// `indent`.
     pub indents: Indents,
+    /// Relative change at the logical start edge, in points.
+    pub start_by: Option<f32>,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -340,7 +389,8 @@ pub struct ParaFormatPatch {
 
 impl ParaFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.fill.is_none()
+        self.tab.is_none()
+            && self.fill.is_none()
             && self.borders.iter().all(Option::is_none)
             && self.rtl.is_none()
             && self.align.is_none()
@@ -351,6 +401,7 @@ impl ParaFormatPatch {
             && self.page_break.is_none()
             && self.indent.is_none()
             && self.indents.is_empty()
+            && self.start_by.is_none()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
@@ -411,6 +462,18 @@ impl ParaFormatPatch {
             }
         }
         self.indents.apply_to(f);
+        if let Some(delta) = self.start_by.filter(|d| d.is_finite()) {
+            let start = f.indent[0] + f.indent[2].min(0.);
+            Indents {
+                start: Some((start + delta).clamp(0., MAX_INDENT)),
+                ..Default::default()
+            }
+            .apply_to(f);
+            f.indent_set[0] = true;
+        }
+        if let Some(tab) = self.tab {
+            tab.apply(f);
+        }
         if let Some(sp) = self.spacing {
             let old = f.spacing;
             for (i, val) in sp.iter().enumerate() {
@@ -712,7 +775,7 @@ impl EditSession {
         self.commit_package(Self::from_document(next))
     }
 
-    fn commit_package(&mut self, next: Self) -> Result<()> {
+    pub(crate) fn commit_package(&mut self, next: Self) -> Result<()> {
         next.ensure_editable()?;
         self.break_typing_coalesce();
         self.word_count = next.word_count;
@@ -1202,6 +1265,9 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
+        if self.doc.track_changes {
+            return self.record_text(DocRange::collapsed(pos), text);
+        }
         let clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let current_para_bytes = match self.doc.blocks.get(clamped.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
@@ -1291,6 +1357,9 @@ impl EditSession {
         self.ensure_editable()?;
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
+        }
+        if self.doc.track_changes {
+            return self.record_text(range, text);
         }
         let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let (raw_start, raw_end) = range.ordered();
@@ -1889,6 +1958,10 @@ impl EditSession {
     }
 
     fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
+        if self.doc.track_changes && !range.is_collapsed() {
+            self.ensure_editable()?;
+            return self.record_text(range, "");
+        }
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
@@ -2107,6 +2180,9 @@ impl EditSession {
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
     pub fn split_paragraph(&mut self, pos: DocPos) -> Result<DocPos> {
+        if self.doc.track_changes {
+            return self.record_break(pos, true);
+        }
         self.ensure_editable()?;
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
@@ -2312,6 +2388,13 @@ impl EditSession {
         if block == 0 || block >= self.doc.blocks.len() {
             return Err("no previous block to merge with");
         }
+        if self.doc.track_changes {
+            let at = self
+                .paragraph_text(block - 1)
+                .ok_or("block index out of bounds")?
+                .len();
+            return self.record_break(DocPos::new(block - 1, at), false);
+        }
         match (&self.doc.blocks[block - 1], &self.doc.blocks[block]) {
             (Block::Paragraph(prev), Block::Paragraph(cur)) => {
                 if paragraph_text_bytes(prev).saturating_add(paragraph_text_bytes(cur))
@@ -2451,6 +2534,19 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         if start == end {
             return Ok(());
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_some() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(start, end),
+                Some(patch),
+                None,
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(start.block, end.block, false, |e| {
+                e.apply_run_format(range, patch)
+            });
         }
         if patch.link.is_some() {
             self.check_linked_fields(start, end)?
@@ -2595,6 +2691,17 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
+        if self.doc.track_changes && self.doc.odt_origin.is_some() && !patch.is_empty() {
+            return crate::patch::odt_review::format(
+                self,
+                DocRange::new(DocPos::new(lo, 0), DocPos::new(hi, 0)),
+                None,
+                Some(patch),
+            );
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
+        }
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
@@ -3356,6 +3463,10 @@ fn approx_format_heap_bytes(f: &Format) -> usize {
         .len()
         .saturating_add(f.western_font.len())
         .saturating_add(f.font.len())
+        .saturating_add(std::mem::size_of_val(&*f.tab_clears))
+        .saturating_add(std::mem::size_of_val(
+            f.tab_stops.as_deref().unwrap_or_default(),
+        ))
         .saturating_add(f.align.len())
         .saturating_add(f.list.len())
         .saturating_add(f.note.as_ref().map_or(0, |s| s.len()))

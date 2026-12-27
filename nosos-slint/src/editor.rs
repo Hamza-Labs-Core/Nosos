@@ -62,6 +62,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod review;
+mod ruler;
 mod security;
 mod selection;
 mod spelling;
@@ -69,6 +70,7 @@ mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod templates;
 use super::matching::Query;
 use caret::Taken;
 
@@ -1732,6 +1734,37 @@ impl EditorController {
                             cmd = %cmd,
                             "blocked editor command while update installation is in progress"
                         );
+                    }
+                    return;
+                }
+                if cmd == "ruler-preview" {
+                    ui.set_ruler_preview(editor.ruler_preview(&ui, &arg).unwrap_or_default());
+                    return;
+                }
+                if matches!(
+                    cmd.as_str(),
+                    "accept-change" | "reject-change" | "accept-all" | "reject-all"
+                ) {
+                    let index = cmd
+                        .ends_with("-change")
+                        .then_some(ui.get_review_index().max(0) as usize);
+                    let result = editor.transact(|e| {
+                        if e.in_margin() || e.restricted {
+                            return Err(RESTRICTED);
+                        }
+                        e.edit.decide_changes(index, cmd.starts_with("accept"))?;
+                        e.caret_at(DocPos::default());
+                        Ok(())
+                    });
+                    editor.sync(&ui, result.err());
+                    if result.is_ok() && ui.get_dialog() == "review" {
+                        if let Err(err) = review.borrow_mut().show(
+                            &ui,
+                            editor.body().document(),
+                            &ui.get_review_mode().to_string(),
+                        ) {
+                            editor.sync(&ui, Some(err));
+                        }
                     }
                     return;
                 }
@@ -3552,6 +3585,12 @@ impl EditorController {
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
         use nosos_core::edit::ListEdit;
+        if matches!(cmd, "indent" | "outdent" | "list-indent" | "list-outdent") && self.multiple() {
+            return self.indent_pieces(
+                matches!(cmd, "indent" | "list-indent"),
+                cmd.starts_with("list-"),
+            );
+        }
         let f = self.run()?;
         if cmd.starts_with("list-") {
             let edit = match cmd {
@@ -3593,6 +3632,23 @@ impl EditorController {
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
         match cmd {
+            "highlight" => {
+                run.highlight = Some(if arg == "none" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("invalid selection")?)
+                })
+            }
+            "indent" | "outdent" => {
+                if !list_kind(self.edit.document(), self.paragraph()?).is_empty() {
+                    return self.change_list(if cmd == "indent" {
+                        ListEdit::Indent
+                    } else {
+                        ListEdit::Outdent
+                    });
+                }
+                para.start_by = Some(if cmd == "indent" { 36. } else { -36. });
+            }
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
             "underline-style" => {
@@ -4450,8 +4506,87 @@ impl EditorController {
                     self.security.pending = None;
                 }
             }
+            "track-changes" => {
+                if self.in_margin() || self.restricted {
+                    return Err(RESTRICTED);
+                }
+                self.edit
+                    .set_tracking(!self.edit.document().track_changes)?;
+            }
+            "comments" | "new-comment" | "thread" => {
+                if self.in_margin() {
+                    return Err(RESTRICTED);
+                }
+                let mut i = ui.get_review_index().max(0) as usize;
+                if cmd != "thread" {
+                    i = 0;
+                    ui.set_destination("".into());
+                }
+                match arg {
+                    "prev" => i = i.saturating_sub(1),
+                    "next" => i += 1,
+                    "add" | "reply" | "resolve" | "delete" | "edit" => {
+                        if self.restricted {
+                            return Err(RESTRICTED);
+                        }
+                        self.edit
+                            .comment(range, i, arg, ui.get_destination().as_str())?;
+                        ui.set_destination("".into());
+                    }
+                    _ => (),
+                }
+                let notes = self.edit.comments()?;
+                if matches!(arg, "add" | "reply") {
+                    i = notes.len()
+                }
+                i = i.min(notes.len().saturating_sub(1));
+                if matches!(arg, "prev" | "next" | "delete") || cmd == "comments" {
+                    if let Some(pos) = self.edit.comment_position(&notes, i) {
+                        self.caret_at(pos)
+                    } else if arg == "delete" {
+                        self.caret_at(DocPos::default())
+                    }
+                }
+                let ar = ui.get_ui_rtl();
+                let labels = notes
+                    .iter()
+                    .enumerate()
+                    .map(|(j, n)| {
+                        let state = if n.resolved {
+                            if ar {
+                                "تم الحل · "
+                            } else {
+                                "Resolved · "
+                            }
+                        } else {
+                            ""
+                        };
+                        let parent = n
+                            .parent
+                            .map_or_else(String::new, |p| format!("↳ {} · ", p + 1));
+                        SharedString::from(format!(
+                            "{} · {parent}{state}\u{2068}{}\u{2069} · \u{2068}{}\u{2069}",
+                            j + 1,
+                            n.author,
+                            n.text
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if arg == "load" {
+                    if let Some(n) = notes.get(i) {
+                        ui.set_destination(n.text.as_str().into());
+                    }
+                }
+                ui.set_review_items(model(labels));
+                ui.set_review_index(i as i32);
+                ui.set_dialog("comments".into());
+            }
             "typing-options" | "typing-save" | "typing-add" | "typing-delete" => {
                 self.typing_options(ui, cmd, arg)?
+            }
+            "template" => {
+                self.open_template(arg)?;
+                ui.set_dialog("".into());
             }
             "goto-run" => self.navigate_number(ui, arg)?,
             "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {
@@ -4717,6 +4852,7 @@ impl EditorController {
             "bookmarks" | "bookmarks-name" | "bookmarks-location" | "bookmark-go"
             | "bookmark-delete" | "bookmark-add" | "bookmark-rename" => self.bookmarks(ui, cmd)?,
             "link-edit" => self.edit_link(ui)?,
+            "ruler-edit" => self.ruler_edit(arg)?,
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {
                 self.paragraph_command(ui, cmd, arg)?
             }
@@ -4952,6 +5088,7 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        ui.set_tracking(self.body().document().track_changes);
         ui.set_can_comment(
             self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
         );
@@ -5034,6 +5171,7 @@ impl EditorController {
         ui.set_equation_description(description.into());
         ui.set_picture(self.picture_state());
         ui.set_margin(self.margin_state());
+        ui.set_ruler(self.ruler_state());
         ui.set_table(self.table_state(ui.get_ui_rtl()));
         ui.set_spelling(self.spelling_state());
         self.mark_spelling(ui);
@@ -5289,6 +5427,12 @@ impl EditorController {
         .into();
         state.list = list_kind(self.edit.document(), self.paragraph()?).into();
         state.list_level = para.level.min(8) as i32 + 1;
+        // Tab follows selected list items even when the active range is plain text.
+        state.selection_has_list = self.multiple()
+            && self.pieces().iter().any(|piece| {
+                self.paragraph_at(piece.at)
+                    .is_some_and(|p| !list_kind(self.edit.document(), p).is_empty())
+            });
         state.heading = para.heading.into();
         state.style_name = self.style_shown(ui.get_ui_rtl()).into();
         let arabic = self.in_arabic(&run);

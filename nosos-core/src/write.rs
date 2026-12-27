@@ -8,7 +8,7 @@ pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<
     }
     crate::patch::template(&write_docx(doc)?, macros)
 }
-mod odt;
+pub(crate) mod odt;
 pub use odt::write_odt;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]
@@ -140,6 +140,15 @@ pub(crate) fn is_safe_external_link(url: &str) -> bool {
 
 pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     match c {
+        [255, 0, 255] => Some("magenta"),
+        [0, 0, 128] => Some("darkBlue"),
+        [0, 128, 128] => Some("darkCyan"),
+        [0, 128, 0] => Some("darkGreen"),
+        [128, 0, 128] => Some("darkMagenta"),
+        [128, 0, 0] => Some("darkRed"),
+        [128, 128, 0] => Some("darkYellow"),
+        [128, 128, 128] => Some("darkGray"),
+        [192, 192, 192] => Some("lightGray"),
         [255, 255, 0] => Some("yellow"),
         [0, 255, 0] => Some("green"),
         [0, 255, 255] => Some("cyan"),
@@ -774,18 +783,25 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     let mr = (s.margins[1].clamp(0.0, 500.0) * 20.0).round() as u32;
     let mb = (s.margins[2].clamp(0.0, 500.0) * 20.0).round() as u32;
     let ml = (s.margins[3].clamp(0.0, 500.0) * 20.0).round() as u32;
-    let start = if s.continuous {
-        r#"<w:type w:val="continuous"/>"#
+    let start = if s.break_type() == "nextPage" {
+        String::new()
+    } else {
+        format!(r#"<w:type w:val="{}"/>"#, s.break_type())
+    };
+    let orientation = if s.width > s.height {
+        r#" w:orient="landscape""#
     } else {
         ""
     };
     out.push_str(&format!(
-        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
+        "<w:sectPr>{references}{start}<w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"{orientation}/>\
          <w:pgMar w:top=\"{mt}\" w:right=\"{mr}\" w:bottom=\"{mb}\" w:left=\"{ml}\"/>"
     ));
+    out.push_str(&s.numbering_xml("w").unwrap_or_default());
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
+    out.push_str(&s.alignment_xml("w").unwrap_or_default());
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -794,6 +810,37 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
         });
     }
     out.push_str("</w:sectPr>");
+}
+
+pub(crate) fn write_tabs(f: &Format, ppr: &mut String) {
+    if f.tab_stops.is_some() || !f.tab_clears.is_empty() {
+        let stops = f.tab_stops.as_deref().unwrap_or_default();
+        use nosos_text::{TabAlignment, TabLeader};
+        ppr.push_str("<w:tabs>");
+        for pos in &*f.tab_clears {
+            ppr.push_str(&format!(r#"<w:tab w:val="clear" w:pos="{pos}"/>"#));
+        }
+        for stop in stops {
+            let kind = match stop.alignment {
+                TabAlignment::Left => "left",
+                TabAlignment::Right => "right",
+                TabAlignment::Center => "center",
+                TabAlignment::Decimal => "decimal",
+                TabAlignment::Bar => "bar",
+            };
+            let leader = match stop.leader {
+                Some(TabLeader::Solid) => "underscore",
+                Some(TabLeader::Dot) => "dot",
+                Some(TabLeader::Hyphen) => "hyphen",
+                None => "none",
+            };
+            ppr.push_str(&format!(
+                r#"<w:tab w:val="{kind}" w:leader="{leader}" w:pos="{}"/>"#,
+                (stop.position * 20.).round() as i64
+            ));
+        }
+        ppr.push_str("</w:tabs>");
+    }
 }
 
 /// Direct paragraph properties and the imported style or heading they refine.
@@ -833,29 +880,7 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
     if let Some(frame) = &f.frame {
         write_frame(frame, ppr);
     }
-    if let Some(stops) = &f.tab_stops {
-        use nosos_text::{TabAlignment, TabLeader};
-        ppr.push_str("<w:tabs>");
-        for stop in stops.iter() {
-            let kind = match stop.alignment {
-                TabAlignment::Left => "left",
-                TabAlignment::Right => "right",
-                TabAlignment::Center => "center",
-                TabAlignment::Decimal => "decimal",
-                TabAlignment::Bar => "bar",
-            };
-            let leader = match stop.leader {
-                Some(TabLeader::Dot) => "dot",
-                Some(TabLeader::Hyphen) => "hyphen",
-                None => "none",
-            };
-            ppr.push_str(&format!(
-                r#"<w:tab w:val="{kind}" w:leader="{leader}" w:pos="{}"/>"#,
-                (stop.position * 20.).round() as i64
-            ));
-        }
-        ppr.push_str("</w:tabs>");
-    }
+    write_tabs(f, ppr);
     if f.hyphenate {
         ppr.push_str(r#"<w:suppressAutoHyphens w:val="0"/>"#)
     }
@@ -915,13 +940,23 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         ppr.push_str("<w:ind");
         if told[0] {
             ppr.push_str(&format!(
-                " w:left=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "start"
+                } else {
+                    "left"
+                },
                 (f.indent[0] * 20.0).round() as i64
             ));
         }
         if told[1] {
             ppr.push_str(&format!(
-                " w:right=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "end"
+                } else {
+                    "right"
+                },
                 (f.indent[1] * 20.0).round() as i64
             ));
         }

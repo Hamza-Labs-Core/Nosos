@@ -1,5 +1,11 @@
 # Write and format
 
+## Highlight text and change the indent
+
+Select words or place the caret where you want to type. Choose **Text Highlight Color** or press <kbd>Ctrl+Alt+H</kbd>. Use <kbd>Tab</kbd> to reach a color and <kbd>Enter</kbd> to apply it. Choose **No Color** to remove highlighting. You can also find **Clear Highlight** with <kbd>Alt+Q</kbd>.
+
+**Increase Indent** and **Decrease Indent** move the start of each paragraph by 1.27 cm. The start is on the right for right-to-left paragraphs and on the left for left-to-right paragraphs. In lists these buttons change the level, as do <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>.
+
 ## Move the caret and select
 
 - Click in the text to place the caret.
@@ -323,9 +329,17 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
 
+## Comments
+
+Select text or place the caret and press <kbd>Ctrl+Alt+M</kbd>. Type a note and choose **Add Comment**. The author comes from **Author name for tracked changes…**. Open **Comments** with <kbd>Alt+Q</kbd> to read notes beside the document. Use **Previous** and **Next** to follow the references. A reply shows its parent’s number.
+
+Type an answer and choose **Reply**. Choose **Edit**, change the text and choose **Save edit**. **Resolve / Reopen** toggles the status. Deleting the first comment removes its replies. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo after closing the pane.
+
 ## Review tracked changes
 
-Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. The review window is read-only. Use the arrow keys to choose a view.
+Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Use the original editor if a selection crosses unsupported objects, fields or table cells. Keep the original file when exchanging formatting revisions with other editors.
+
+Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.
 
 - **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
 - **Simple** shows the latest text and highlights changed passages.
@@ -341,6 +355,14 @@ Press <kbd>Esc</kbd> to return to editing. Choosing a view does not accept or re
 Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Watermark text**. Type DRAFT or CONFIDENTIAL, or leave the text empty and enter the full path of a local picture in **Or picture file path**. An asterisk means the picture is already embedded. Replace it with another path to change the picture.
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
+
+## Section breaks and numbering
+
+Place the cursor in the first paragraph of the new section. Open **More**, choose **Page setup**, then **From here on**. Under **Section start**, choose **Next page**, **Continuous**, **Odd page** or **Even page**. A continuous section shares the page. Odd and even starts can leave a blank page for binding.
+
+To change a section, click inside it and choose **This section**. Change the paper, orientation, margins, columns or **Vertical alignment**. To join it to the preceding section, choose **Remove break**. Choose **Apply**. Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
+
+Choose a style under **Section numbering**. For example, use Roman numerals for the contents, then enter 1 in **Start at** in the next section. Leave the box empty to continue numbering.
 
 ## Columns
 
@@ -369,6 +391,16 @@ At the start of a paragraph, type a hyphen or an asterisk and a space for bullet
 Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.
 
 Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.
+
+## Rulers and tab stops
+
+Press <kbd>Ctrl+Shift+R</kbd> to show or hide the rulers. The numbers are points. Zero is at the right margin for right-to-left text. Start follows the text direction.
+
+Drag a margin at the edge of the white strip. The upper triangle sets the first line. The lower start triangle moves the other lines, and the small block below it moves them together. The opposite triangle sets the end indent. Follow the guide and release to apply. Press <kbd>Ctrl+Z</kbd> to undo one drag.
+
+Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
+
+Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
 
 ## Table of contents and footnotes
 

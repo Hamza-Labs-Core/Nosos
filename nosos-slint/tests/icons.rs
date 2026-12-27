@@ -111,6 +111,10 @@ const EDITOR_EN: &[&str] = &[
     "Italic",
     "Underline",
     "Text color",
+    "Select Similar Formatting",
+    "Text Highlight Color",
+    "Increase Indent",
+    "Decrease Indent",
     "Common sizes",
     "More colors",
     "Strikethrough",
@@ -135,6 +139,8 @@ const EDITOR_EN: &[&str] = &[
     "Thumbnails",
     "Inspector",
     "Formatting marks",
+    "Comments",
+    "Track Changes",
     "Zoom out",
     "Zoom in",
 ];
@@ -148,6 +154,10 @@ const EDITOR_AR: &[&str] = &[
     "مائل",
     "تسطير",
     "لون النص",
+    "تحديد النص ذي التنسيق المماثل",
+    "لون تمييز النص",
+    "زيادة المسافة البادئة",
+    "إنقاص المسافة البادئة",
     "أحجام شائعة",
     "ألوان أخرى",
     "يتوسطه خط",
@@ -171,6 +181,8 @@ const EDITOR_AR: &[&str] = &[
     "الصفحات",
     "تنسيق",
     "علامات التنسيق",
+    "التعليقات",
+    "تعقّب التغييرات",
     "تصغير العرض",
     "تكبير العرض",
 ];
@@ -464,11 +476,15 @@ fn directional_icons_mirror_in_arabic_only() {
     let list = drawn(ui.window(), "Bulleted list");
     let bold = drawn(ui.window(), "Bold");
     let marks = drawn(ui.window(), "Formatting marks");
+    let comments = drawn(ui.window(), "Comments");
+    let tracking = drawn(ui.window(), "Track Changes");
     ui.set_ui_rtl(true);
     assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
     assert_eq!(drawn(ui.window(), "غامق"), bold);
     assert_ne!(drawn(ui.window(), "علامات التنسيق"), marks);
+    assert_ne!(drawn(ui.window(), "التعليقات"), comments);
+    assert_ne!(drawn(ui.window(), "تعقّب التغييرات"), tracking);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
     let redo = drawn(ui.window(), "Redo");
@@ -566,10 +582,26 @@ fn ribbon_preserves_quick_commands() {
                 "الجدول: أعمدة متناوبة",
                 "الجدول: تخطيط ثابت",
                 "الجدول: احتواء تلقائي",
+                "إظهار المساطر أو إخفاؤها",
+                "علامات الجدولة والمسافات البادئة والهوامش…",
+                "إدراج عدد صفحات المقطع",
+                "فاصل مقطعي وترقيم الصفحات…",
+                "لون تمييز النص",
+                "مسح تمييز النص",
+                "زيادة المسافة البادئة",
+                "إنقاص المسافة البادئة",
+                "جديد من قالب",
+                "إضافة تعليق",
+                "التعليقات",
+                "تعقّب التغييرات",
+                "قبول التغيير",
+                "رفض التغيير",
+                "قبول كل التغييرات",
+                "رفض كل التغييرات",
                 "إدراج جدول المحتويات",
                 "تحديث جدول المحتويات",
                 "إدراج حاشية سفلية",
-                "تحرير الحاشية السفلية"
+                "تحرير الحاشية السفلية",
             ]
         );
         let after: Vec<_> = model
@@ -744,6 +776,22 @@ fn ribbon_preserves_quick_commands() {
                 "Table: Banded columns",
                 "Table: Fixed layout",
                 "Table: AutoFit",
+                "Show or hide rulers",
+                "Tabs, indents and margins…",
+                "Insert the number of pages in this section",
+                "Section break and page numbering…",
+                "Text Highlight Color",
+                "Clear Highlight",
+                "Increase Indent",
+                "Decrease Indent",
+                "New from Template",
+                "Add Comment",
+                "Comments",
+                "Track Changes",
+                "Accept Change",
+                "Reject Change",
+                "Accept All Changes",
+                "Reject All Changes",
                 "Insert Table of Contents",
                 "Update Table of Contents",
                 "Insert Footnote",
