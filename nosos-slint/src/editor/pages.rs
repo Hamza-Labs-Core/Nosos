@@ -637,7 +637,8 @@ impl EditorController {
                 let leaves = match cmd {
                     "save" | "save-close" | "save-as" | "export" | "open" | "find-next"
                     | "find-previous" | "replace" | "replace-all" | "page" | "block"
-                    | "restore" | "forget" | "author" => true,
+                    | "goto-run" | "chapter-up" | "chapter-down" | "chapter-drop"
+                    | "chapter-raise" | "chapter-lower" | "restore" | "forget" | "author" => true,
                     "write" => !ui.get_dialog().starts_with("picture"),
                     "drop" => document(),
                     "undo" => !self.edit.can_undo(),

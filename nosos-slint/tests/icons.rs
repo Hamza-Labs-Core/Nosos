@@ -293,10 +293,21 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         let field = text.get_command_field().to_string();
         let mut expected = vec![text.get_switch_apps().to_string(), field.clone()];
         expected.extend(choosers.map(String::from));
+        let outline_start = if rtl {
+            "1. بداية المستند"
+        } else {
+            "1. Document start"
+        };
+        let mut found_start = false;
         let mut worded = Vec::new();
         let mut count = 0;
         let inner = WindowInner::from_pub(ui.window());
         ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item.accessible_role() == AccessibleRole::ListItem && item.is_visible() {
+                found_start |= item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|name| name == outline_start);
+            }
             if item.accessible_role() == AccessibleRole::Button && item.is_visible() {
                 let name = item
                     .accessible_string_property(AccessibleStringProperty::Label)
@@ -312,6 +323,7 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
             ControlFlow::<()>::Continue(())
         });
         assert!(count > 40, "{count} buttons");
+        assert!(found_start, "missing outline list item {outline_start}");
         expected.sort();
         worded.sort();
         assert_eq!(worded, expected);
@@ -565,6 +577,11 @@ fn ribbon_preserves_quick_commands() {
                 "Insert list of tables",
                 "Insert cross-reference…",
                 "Update captions, references and lists",
+                "Go to…",
+                "Move chapter up",
+                "Move chapter down",
+                "Raise heading level",
+                "Lower heading level",
             ]
         );
     }
