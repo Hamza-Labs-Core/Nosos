@@ -1626,7 +1626,7 @@ impl<'a> Reader<'a> {
                 "desc" | "title"
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
-                    return Ok(())
+                    return Ok(());
                 }
                 "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
                     let seq = tag(n) == "sequence";
@@ -2478,6 +2478,11 @@ impl<'a> Reader<'a> {
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(mark) = child(pr, "rPr")
+                .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
+            {
+                f.format_revision = Some(revision(mark));
+            }
             if let Some(change) = child(pr, "pPrChange") {
                 f.format_revision = Some(revision(change));
                 if let Some(old) = child(change, "pPr") {
@@ -3576,11 +3581,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if !word {
+        reader.doc.track_changes = child(body, "text")
+            .and_then(|t| child(t, "tracked-changes"))
+            .is_some_and(|n| on(attr(n, "track-changes")));
+    }
     if word {
         let settings = extras
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        reader.doc.track_changes = settings
+            .and_then(|s| s.children().find(|n| tag(*n) == "trackRevisions"))
+            .is_some_and(|n| on(attr(n, "val")));
         let part = primary
             .iter()
             .flat_map(|rels| rels.descendants())

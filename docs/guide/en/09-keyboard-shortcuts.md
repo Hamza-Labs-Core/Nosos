@@ -37,6 +37,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+Alt+M</kbd> | Add Comment |
+| <kbd>Ctrl+Shift+E</kbd> | Toggle Track Changes |
 | <kbd>Ctrl+Shift+8</kbd> | Show or hide formatting marks |
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |

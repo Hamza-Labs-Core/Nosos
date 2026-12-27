@@ -677,7 +677,7 @@ impl EditSession {
         self.commit_package(Self::from_document(next))
     }
 
-    fn commit_package(&mut self, next: Self) -> Result<()> {
+    pub(crate) fn commit_package(&mut self, next: Self) -> Result<()> {
         next.ensure_editable()?;
         self.break_typing_coalesce();
         self.word_count = next.word_count;
@@ -1116,6 +1116,9 @@ impl EditSession {
         if text.is_empty() {
             return self.clamp_pos(pos);
         }
+        if self.doc.track_changes {
+            return self.record_text(DocRange::collapsed(pos), text);
+        }
         let clamped = self.clear_of_objects(self.clamp_pos(pos)?, true);
         let current_para_bytes = match self.doc.blocks.get(clamped.block) {
             Some(Block::Paragraph(p)) => paragraph_text_bytes(p),
@@ -1205,6 +1208,9 @@ impl EditSession {
         self.ensure_editable()?;
         if text.len() > MAX_INSERT_BYTES {
             return Err("inserted text exceeds size limit");
+        }
+        if self.doc.track_changes {
+            return self.record_text(range, text);
         }
         let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
         let (raw_start, raw_end) = range.ordered();
@@ -1782,6 +1788,10 @@ impl EditSession {
     }
 
     fn delete_between(&mut self, range: DocRange, keep_drawings: bool) -> Result<DocPos> {
+        if self.doc.track_changes && !range.is_collapsed() {
+            self.ensure_editable()?;
+            return self.record_text(range, "");
+        }
         self.ensure_editable()?;
         let (raw_start, raw_end) = range.ordered();
         if raw_start == raw_end {
@@ -1992,6 +2002,9 @@ impl EditSession {
 
     /// Split the paragraph at `pos` into two paragraphs (Enter key), returning the start of the new paragraph.
     pub fn split_paragraph(&mut self, pos: DocPos) -> Result<DocPos> {
+        if self.doc.track_changes {
+            return self.record_break(pos, true);
+        }
         self.ensure_editable()?;
         if self.doc.blocks.len() >= MAX_BLOCKS {
             return Err("document block limit exceeded");
@@ -2174,6 +2187,13 @@ impl EditSession {
         if block == 0 || block >= self.doc.blocks.len() {
             return Err("no previous block to merge with");
         }
+        if self.doc.track_changes {
+            let at = self
+                .paragraph_text(block - 1)
+                .ok_or("block index out of bounds")?
+                .len();
+            return self.record_break(DocPos::new(block - 1, at), false);
+        }
         match (&self.doc.blocks[block - 1], &self.doc.blocks[block]) {
             (Block::Paragraph(prev), Block::Paragraph(cur)) => {
                 if paragraph_text_bytes(prev).saturating_add(paragraph_text_bytes(cur))
@@ -2302,6 +2322,11 @@ impl EditSession {
         let end = self.clear_of_objects(self.clamp_pos(raw_end)?, true);
         if start == end {
             return Ok(());
+        }
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(start.block, end.block, false, |e| {
+                e.apply_run_format(range, patch)
+            });
         }
         if patch.link.is_some() {
             self.check_linked_fields(start, end)?
@@ -2446,6 +2471,9 @@ impl EditSession {
         } else {
             (end_block, start_block)
         };
+        if self.doc.track_changes && self.doc.odt_origin.is_none() {
+            return self.record_format(lo, hi, true, |e| e.apply_paragraph_format(lo, hi, patch));
+        }
         if hi >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }

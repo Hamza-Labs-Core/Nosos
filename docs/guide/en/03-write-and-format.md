@@ -301,9 +301,17 @@ Try `SEQ Figure` to number captions, `REF City` for a bookmark in one paragraph,
 
 Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
 
+## Comments
+
+Select text or place the caret and press <kbd>Ctrl+Alt+M</kbd>. Type a note and choose **Add Comment**. The author comes from **Author name for tracked changes…**. Open **Comments** with <kbd>Alt+Q</kbd> to read notes beside the document. Use **Previous** and **Next** to follow the references. A reply shows its parent’s number.
+
+Type an answer and choose **Reply**. Choose **Edit**, change the text and choose **Save edit**. **Resolve / Reopen** toggles the status. Deleting the first comment removes its replies. Use <kbd>Ctrl+Z</kbd> to undo or <kbd>Ctrl+Y</kbd> to redo after closing the pane.
+
 ## Review tracked changes
 
-Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. The review window is read-only. Use the arrow keys to choose a view.
+Press <kbd>Ctrl+Shift+E</kbd> to start or stop recording changes. Turning recording off leaves earlier changes for review. Save in the original format to keep the review history. In the review list, select a change and choose **Accept** or **Reject**. **Accept all** and **Reject all** apply to the document in one undo step. Complex selections, moves and some formatting changes need the original editor.
+
+Press <kbd>Alt+Q</kbd>, search for **Review tracked changes…** and press <kbd>Enter</kbd>. Use the arrow keys to choose a view.
 
 - **All changes** uses a colour for each author. Insertions are underlined and deletions are crossed out.
 - **Simple** shows the latest text and highlights changed passages.

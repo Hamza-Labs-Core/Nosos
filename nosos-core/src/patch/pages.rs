@@ -8,6 +8,9 @@
 //! and the section properties that differ from what the file says.
 use super::*;
 mod decoration;
+mod discussion;
+pub use discussion::Comment;
+
 use crate::numbering::W_NS;
 pub(crate) use decoration::decorate;
 
@@ -1289,6 +1292,14 @@ pub fn set_restriction(package: &[u8], mode: &str) -> Result<Vec<u8>> {
 /// Add a document comment at the first body paragraph. Leave existing
 /// comments, references and their identifiers intact.
 pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Result<Vec<u8>> {
+    anchored(package, message, author, None)
+}
+fn anchored(
+    package: &[u8],
+    message: &str,
+    author: &str,
+    range: Option<crate::edit::DocRange>,
+) -> Result<Vec<u8>> {
     if message.trim().is_empty() || message.len() > 65536 {
         return Err("invalid document comment");
     }
@@ -1358,8 +1369,9 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     escape_xml_attr(author, &mut who);
     let mut words = String::new();
     escape_xml_text(message, &mut words);
+    let date = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let note = format!(
-        r#"<w:comment xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
+        r#"<w:comment w:date="{date}" xmlns:w="{ns}" w:id="{id}" w:author="{who}"><w:p><w:r><w:t xml:space="preserve">{words}</w:t></w:r></w:p></w:comment>"#
     );
     changed.insert(
         part.into(),
@@ -1373,10 +1385,17 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
     } else {
         format!("{}{}{}", start_tag(own), reference, end_tag(own))
     };
-    changed.insert(
-        path,
-        splice(raw, vec![(para.range(), updated)]).into_bytes(),
-    );
+    if let Some(range) = range {
+        changed.insert(
+            path,
+            super::revisions::anchor(raw, root, range, id, &reference)?.into_bytes(),
+        );
+    } else {
+        changed.insert(
+            path,
+            splice(raw, vec![(para.range(), updated)]).into_bytes(),
+        );
+    }
     let unsigned = has_signature(package);
     if unsigned {
         unsign(&parts, &mut changed)?
@@ -1386,4 +1405,67 @@ pub fn add_document_comment(package: &[u8], message: &str, author: &str) -> Resu
         return Err(UNSAFE);
     }
     Ok(result)
+}
+
+pub(super) fn tracking(package: &[u8], enabled: bool) -> Result<Vec<u8>> {
+    let parts = unpack(package)?;
+    let path = main_path(&parts)?;
+    let tree = xml(parts.get(&path).ok_or("missing document")?)?;
+    let ns = tree.root_element().tag_name().namespace().ok_or(UNSAFE)?;
+    let kinds = if ns.starts_with("http://purl.oclc.org/") {
+        STRICT
+    } else {
+        TRANSITIONAL
+    };
+    let mut changed = BTreeMap::new();
+    let wanted = if !enabled {
+        String::new()
+    } else {
+        format!(r#"<w:trackRevisions xmlns:w="{ns}"/>"#)
+    };
+    if let Some((part, data)) = settings_part(&parts) {
+        let raw = std::str::from_utf8(data).map_err(|_| "XML encoding")?;
+        let tree = xml(data)?;
+        let root = tree.root_element();
+        let mut nodes = root.children().filter(|n| name(*n) == "trackRevisions");
+        let text = if let Some(n) = nodes.next() {
+            if nodes.next().is_some() || n.attributes().any(|a| !matches!(a.name(), "val")) {
+                return Err("protected settings require Word");
+            }
+            splice(raw, vec![(n.range(), wanted)])
+        } else if let Some(n) = root.children().find(|n| {
+            n.is_element()
+                && !BEFORE_EVEN
+                    .iter()
+                    .take_while(|tag| **tag != "trackRevisions")
+                    .any(|tag| *tag == name(*n))
+        }) {
+            let at = n.range().start;
+            splice(raw, vec![(at..at, wanted)])
+        } else {
+            append(data, &wanted)?
+        };
+        changed.insert(part.clone(), text.into_bytes());
+    } else {
+        let rel = part_rels(&path);
+        let blank = no_relationships();
+        let data = parts.get(&rel).map_or(blank.as_bytes(), |d| d);
+        if xml(data)?.descendants().any(|n| {
+            attribute(n, "Id") == "rIdNososSettings" || attribute(n, "Type").ends_with("/settings")
+        }) {
+            return Err(UNSAFE);
+        }
+        changed.insert(rel,append(data,&format!(r#"<{{}}Relationship Id="rIdNososSettings" Type="{kinds}/settings" Target="/word/settings.xml"/>"#))?.into_bytes());
+        changed.insert(TYPES.into(),append(parts.get(TYPES).ok_or("missing document")?,r#"<{}Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#)?.into_bytes());
+        changed.insert(
+            "word/settings.xml".into(),
+            format!(r#"<w:settings xmlns:w="{ns}">{wanted}</w:settings>"#).into_bytes(),
+        );
+    }
+    let unsigned = has_signature(package);
+    if unsigned {
+        unsign(&parts, &mut changed)?
+    }
+    let output = repack(package, changed, unsigned)?;
+    Ok(output)
 }
