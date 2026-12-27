@@ -78,6 +78,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+G</kbd> | Go to a page, heading, section, comment, table or bookmark |
 | <kbd>Ctrl+F</kbd> | Find in the document |
 | <kbd>Ctrl+H</kbd> | Replace |
 | <kbd>Enter</kbd> in the search box, <kbd>F3</kbd> | Next match |

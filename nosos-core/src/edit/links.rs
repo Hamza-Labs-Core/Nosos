@@ -165,6 +165,23 @@ impl EditSession {
         found.filter(|(range, _)| range.start <= offset && offset <= range.end)
     }
 
+    /// The zero-based comment reference in body order, including table cells.
+    pub fn comment_at(&self, mut n: usize) -> Option<(ParagraphAt, usize)> {
+        for (at, p) in paragraphs(&self.doc) {
+            let mut offset = 0;
+            for run in &p.runs {
+                if run.format.comment_reference {
+                    if n == 0 {
+                        return Some((at, offset));
+                    }
+                    n -= 1;
+                }
+                offset += run.text.len();
+            }
+        }
+        None
+    }
+
     /// The headings of the document in reading order, then its bookmarks.
     pub fn link_places(&self) -> Vec<LinkPlace> {
         let mut places = vec![];

@@ -174,6 +174,7 @@ fn pieces(blocks: &[Block]) -> Vec<Piece<'_>> {
 }
 
 /// A paragraph or a table of the source, and what the reader made of it.
+#[derive(Clone)]
 struct Unit<'b> {
     range: Range<usize>,
     paragraph: u32,
@@ -864,7 +865,52 @@ impl<'a> Saver<'a> {
                 .filter(|u| units[*u].paragraph == 0),
             Piece::Break => None,
         };
-        // Blocks keep the order of the source. A page break has no number, so
+        // A chapter move permutes source paragraphs and tables. Keep removed
+        // units in their slots so the ordinary deletion logic still sees them.
+        let reordered;
+        let original = units;
+        let moved = !new.iter().filter_map(unit_of).is_sorted();
+        let units = if moved {
+            let mut seen = HashSet::new();
+            let order: Vec<_> = new
+                .iter()
+                .filter_map(unit_of)
+                .filter(|i| seen.insert(*i))
+                .collect();
+            let mut next = order.into_iter();
+            reordered = units
+                .iter()
+                .enumerate()
+                .map(|(i, u)| {
+                    if seen.contains(&i) {
+                        units[next.next().unwrap()].clone()
+                    } else {
+                        u.clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            &reordered[..]
+        } else {
+            units
+        };
+        let positions: HashMap<_, _> = if moved {
+            units
+                .iter()
+                .enumerate()
+                .map(|(i, u)| (u.range.start, i))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let unit_of = |piece: &Piece<'_>| {
+            let i = unit_of(piece)?;
+            if moved {
+                positions.get(&original[i].range.start).copied()
+            } else {
+                Some(i)
+            }
+        };
+        // Blocks now follow the order of the source slots. A page break has no number, so
         // it takes the next unused one of the source, if one is due here.
         let mut upcoming = vec![units.len() - 1; new.len() + 1];
         for i in (0..new.len()).rev() {
@@ -947,9 +993,14 @@ impl<'a> Saver<'a> {
                         if gr.source_id == 0 {
                             continue;
                         }
-                        let cand = units
+                        let source = original
                             .partition_point(|u| u.range.start <= gr.source_id)
                             .saturating_sub(1);
+                        let cand = if moved {
+                            positions[&original[source].range.start]
+                        } else {
+                            source
+                        };
                         let owner_unit = if units
                             .get(cand)
                             .is_some_and(|u| u.range.contains(&gr.source_id))
@@ -1020,6 +1071,7 @@ impl<'a> Saver<'a> {
                         sections(b).is_empty()
                     }
                 });
+            let edit_start = self.edits.len();
             if !unchanged {
                 self.bucket(
                     units,
@@ -1029,6 +1081,29 @@ impl<'a> Saver<'a> {
                     &own[blocks.clone()],
                     |b| sections(blocks.start + b).to_vec(),
                 )?
+            }
+            if moved {
+                // Apply edits locally before putting the complete XML into its
+                // destination slot. Relationships and untouched runs stay intact.
+                let mut changes = vec![Vec::new(); to - from];
+                for (range, text) in self.edits.drain(edit_start..) {
+                    let owner = if range.start >= unit.range.start && range.end <= unit.range.end {
+                        base
+                    } else {
+                        (from..to)
+                            .find(|&j| units[j].range == range)
+                            .ok_or("invalid chapter move")?
+                    };
+                    let offset = units[owner].range.start;
+                    changes[owner - from].push((range.start - offset..range.end - offset, text));
+                }
+                for (j, edits) in (from..to).zip(changes) {
+                    let source = units[j].range.clone();
+                    let dest = original[j].range.clone();
+                    if source != dest || !edits.is_empty() {
+                        self.edits.push((dest, splice(&self.raw[source], edits)));
+                    }
+                }
             }
         }
         Ok(())

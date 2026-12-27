@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 mod accessibility;
+mod outline;
 pub use accessibility::{Finding, Problem};
 mod cells;
 mod links;

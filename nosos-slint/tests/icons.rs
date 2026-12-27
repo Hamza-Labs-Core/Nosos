@@ -557,6 +557,11 @@ fn ribbon_preserves_quick_commands() {
                 "Insert field…",
                 "Update selected fields",
                 "Show field code",
+                "Go to…",
+                "Move chapter up",
+                "Move chapter down",
+                "Raise heading level",
+                "Lower heading level",
             ]
         );
     }
