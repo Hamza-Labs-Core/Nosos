@@ -100,12 +100,24 @@ impl<'a> Context<'a> {
         for (i, b) in doc.blocks.iter().enumerate() {
             if let Block::Paragraph(p) = b {
                 sources.insert(p.format.source, i);
+                for m in p
+                    .format
+                    .anchors
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .filter(|m| m.start != Some(false))
+                {
+                    references.insert(m.name.to_lowercase(), i);
+                }
                 for name in p.format.bookmarks.as_deref().unwrap_or_default() {
                     references.insert(name.to_lowercase(), i);
                 }
             }
         }
         for (name, source) in &doc.bookmarks {
+            if doc.inline_names.contains(&name.to_lowercase()) {
+                continue;
+            }
             if let Some(i) = sources.get(source) {
                 references.insert(name.to_lowercase(), *i);
             }
@@ -273,6 +285,7 @@ impl EditSession {
                             match kind {
                                 crate::PageField::Page => "PAGE",
                                 crate::PageField::NumPages => "NUMPAGES",
+                                crate::PageField::SectionPages => "SECTIONPAGES",
                             }
                             .into(),
                         );

@@ -49,7 +49,7 @@ pub enum Item {
     /// A quiet placeholder box for an object that could not be drawn.
     Placeholder(Rect),
 }
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
     /// Reading-order index, count, left edge and width of the body column.
     pub column: (usize, usize, f32, f32),
@@ -839,7 +839,7 @@ fn lines(
     show_hidden: bool,
     page_num: Option<usize>,
     default_tab_stop: f32,
-    total_pages: Option<usize>,
+    totals: [Option<usize>; 2],
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
     let lines = |cut| {
@@ -854,7 +854,7 @@ fn lines(
             show_hidden,
             page_num,
             default_tab_stop,
-            total_pages,
+            totals,
             cut,
             beside,
         )
@@ -893,7 +893,7 @@ fn lines_with(
     show_hidden: bool,
     page_num: Option<usize>,
     default_tab_stop: f32,
-    total_pages: Option<usize>,
+    totals: [Option<usize>; 2],
     cut: Cut,
     beside: &[[f32; 2]],
 ) -> Result<Vec<OwnedRow>> {
@@ -955,8 +955,8 @@ fn lines_with(
                             &r.text
                         }
                     }
-                    Some(PageField::NumPages) => {
-                        if let Some(n) = total_pages {
+                    Some(field @ (PageField::NumPages | PageField::SectionPages)) => {
+                        if let Some(n) = totals[usize::from(field == PageField::SectionPages)] {
                             dynamic = crate::edit::like(n, &r.text);
                             &dynamic
                         } else {
@@ -1507,6 +1507,10 @@ pub struct BodyLine {
 }
 
 struct Pager<'a> {
+    running_page: Option<usize>,
+    section_totals: &'a [usize],
+    story_docs: std::collections::HashMap<usize, (Document, bool)>,
+    templates: std::collections::HashMap<Running, Arc<story::Template>>,
     show_hidden: bool,
     columns: Vec<(f32, f32)>,
     column: usize,
@@ -1667,9 +1671,12 @@ impl<'a> Pager<'a> {
     }
     fn flow_body_cached(&mut self, p: &Paragraph, has_page_field: bool) -> Result<Vec<OwnedRow>> {
         let has_numpages = !self.editing
-            && p.runs
-                .iter()
-                .any(|r| r.format.field == Some(PageField::NumPages));
+            && p.runs.iter().any(|r| {
+                matches!(
+                    r.format.field,
+                    Some(PageField::NumPages | PageField::SectionPages)
+                )
+            });
         if has_numpages {
             self.saw_numpages = true;
         }
@@ -1725,9 +1732,12 @@ impl<'a> Pager<'a> {
         page_num: Option<usize>,
     ) -> Result<Vec<OwnedRow>> {
         if !editing
-            && p.runs
-                .iter()
-                .any(|r| r.format.field == Some(PageField::NumPages))
+            && p.runs.iter().any(|r| {
+                matches!(
+                    r.format.field,
+                    Some(PageField::NumPages | PageField::SectionPages)
+                )
+            })
         {
             self.saw_numpages = true;
         }
@@ -1743,9 +1753,12 @@ impl<'a> Pager<'a> {
             self.doc.directed_runs,
             editing,
             self.show_hidden,
-            page_num,
+            self.running_page.or(page_num),
             self.doc.default_tab_stop.unwrap_or(36.),
-            self.total_pages,
+            [
+                self.total_pages,
+                self.section_totals.get(self.section_idx).copied(),
+            ],
             &self.insets,
         ) {
             Err("paragraph limit") => {
@@ -2530,7 +2543,8 @@ impl<'a> Pager<'a> {
         if !self.pages.is_empty() {
             self.finish()?;
         }
-        if self.pages.len() >= MAX_PAGES {
+        if (self.running_page.is_some() && !self.pages.is_empty()) || self.pages.len() >= MAX_PAGES
+        {
             return Err("page limit");
         }
         let s = self.section;
@@ -2598,6 +2612,20 @@ impl<'a> Pager<'a> {
                 .as_ref()
                 .and_then(|id| self.doc.running.get(id))
                 .unwrap_or(default);
+            if let Some(blocks) = refs[which]
+                .as_deref()
+                .or_else(|| {
+                    (self.doc.odt_origin.is_some()).then_some(if header {
+                        "odt:header"
+                    } else {
+                        "odt:footer"
+                    })
+                })
+                .and_then(|key| self.doc.story_blocks(key))
+            {
+                self.draw_story(blocks, header, set)?;
+                continue;
+            }
             if set.is_empty() {
                 continue;
             }
@@ -3883,6 +3911,10 @@ impl<'a> Pager<'a> {
                         _ => h,
                     } + under
                 }
+                if self.running_page.is_some() && h > self.bottom - y {
+                    self.clipped = true;
+                    h = (self.bottom - y).max(0.);
+                }
                 self.fill_cells(
                     &mut filled,
                     parts.iter().map(|p| (p.x, p.w, p.cell.fill)),
@@ -3994,6 +4026,10 @@ impl<'a> Pager<'a> {
 /// range after an edit, reusing cached shaped rows for untouched paragraphs
 /// and splicing the unchanged suffix as soon as page boundaries converge.
 pub struct DocumentLayout {
+    running_page: Option<usize>,
+    section_totals: Vec<usize>,
+    laid_height: f32,
+    shaped: usize,
     show_hidden: bool,
     editing: bool,
     pages: Vec<Page>,
@@ -4050,6 +4086,10 @@ impl DocumentLayout {
         }
         Ok(Self {
             editing,
+            running_page: None,
+            section_totals: vec![],
+            laid_height: 0.,
+            shaped: 0,
             show_hidden,
             pages: Vec::new(),
             page_lines: Vec::new(),
@@ -4139,9 +4179,10 @@ impl DocumentLayout {
         }
         if self.frontier.saw_numpages && self.total_pages.is_none() {
             let n1 = self.pages.len();
+            let sections = self.count_sections();
             self.reset_pages(Some(n1));
             self.run_from(doc, None, None, None)?;
-            if self.pages.len() != n1 {
+            if self.pages.len() != n1 || sections != self.count_sections() {
                 let n2 = self.pages.len();
                 self.reset_pages(Some(n2));
                 self.run_from(doc, None, None, None)?;
@@ -4374,7 +4415,23 @@ impl DocumentLayout {
         false
     }
 
+    fn count_sections(&self) -> Vec<usize> {
+        let mut counts = vec![];
+        for page in &self.page_starts {
+            if counts.len() <= page.section_idx {
+                counts.resize(page.section_idx + 1, 0);
+            }
+            counts[page.section_idx] += 1;
+        }
+        counts
+    }
+
     fn reset_pages(&mut self, total_pages: Option<usize>) {
+        self.section_totals = if total_pages.is_some() {
+            self.count_sections()
+        } else {
+            vec![]
+        };
         self.pages.clear();
         self.page_lines.clear();
         self.page_starts.clear();
@@ -4436,6 +4493,10 @@ impl DocumentLayout {
             .min(num_sections.saturating_sub(1));
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
+            running_page: self.running_page,
+            section_totals: &self.section_totals,
+            story_docs: Default::default(),
+            templates: Default::default(),
             columns: vec![],
             column: 0,
             deepest: 0.,
@@ -4584,6 +4645,8 @@ impl DocumentLayout {
             pager.finish()
         })();
 
+        self.laid_height = pager.y - pager.top;
+        self.shaped = pager.shaped_total;
         let paused_at = pager.paused_at.take();
         let converged_at = pager.converged_at.take();
         let clipped = pager.clipped;
@@ -4696,7 +4759,7 @@ pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
         false, // AutoFit measures the printed text, regardless of the editor view.
         None,
         doc.default_tab_stop.unwrap_or(36.),
-        None,
+        [None; 2],
         &[],
     )
     .ok()?;

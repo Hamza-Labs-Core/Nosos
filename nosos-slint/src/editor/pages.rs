@@ -327,7 +327,12 @@ impl EditorController {
             .layout
             .story_on(self.edit.document(), page, header)
             .ok_or("page index")?;
-        let (name, story) = self.edit.open_story(at, page + 1, pages)?;
+        let (name, story) = self.edit.open_story_with_section_count(
+            at,
+            page + 1,
+            pages,
+            self.layout.section_page_count(at.section),
+        )?;
         let own = EditSession::from_document(story.doc.clone());
         own.ensure_editable()?;
         let under = self.layout.page(page).ok_or("page index")?;

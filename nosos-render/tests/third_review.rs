@@ -1118,6 +1118,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
         }
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
+    // Even a partial result has a usable bitmap.
     let rendered = whole(&dense, 1.);
     assert!(rendered.partial);
     assert!(!rendered.pixmap.data().is_empty());
