@@ -699,6 +699,7 @@ fn ribbon_preserves_quick_commands() {
                 "Object: Bring forward",
                 "Object: Send backward",
                 "Object: Send to back",
+                "Select Similar Formatting",
                 "Add Comment",
                 "Comments",
                 "Track Changes",

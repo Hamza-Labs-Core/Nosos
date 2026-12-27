@@ -224,6 +224,7 @@ export component EditorWindow inherits Window {
     in property <string> licenses;
     private property <bool> licenses-shown;
     callback hit <=> view.hit;
+    callback piece-hit <=> view.piece-hit;
     callback input-edited <=> view.input-edited;
     callback select-offsets <=> view.select-offsets;
     public function sync-input(value: string, anchor: int, caret: int) {

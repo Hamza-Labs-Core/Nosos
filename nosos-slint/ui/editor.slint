@@ -507,6 +507,7 @@ export component DocumentEditor inherits Rectangle {
         );
     }
     callback hit(int,float,float,bool);
+    callback piece-hit(int,float,float,string);
     in property <int> paper-mode;
     in property <color> page-color: white;
     in property <color> page-ink: #080808;
@@ -917,13 +918,14 @@ export component DocumentEditor inherits Rectangle {
         { id: 186, ar: "العنصر: تقديم خطوة", en: "Object: Bring forward" },
         { id: 187, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
         { id: 188, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
-        { id: 189, ar: "إضافة تعليق", en: "Add Comment", keys: "Ctrl+Alt+M" },
-        { id: 190, ar: "التعليقات", en: "Comments" },
-        { id: 191, ar: "تعقّب التغييرات", en: "Track Changes", keys: "Ctrl+Shift+E" },
-        { id: 192, ar: "قبول التغيير", en: "Accept Change" },
-        { id: 193, ar: "رفض التغيير", en: "Reject Change" },
-        { id: 194, ar: "قبول كل التغييرات", en: "Accept All Changes" },
-        { id: 195, ar: "رفض كل التغييرات", en: "Reject All Changes" },
+        { id: 189, ar: "تحديد النص ذي التنسيق المماثل", en: "Select Similar Formatting" },
+        { id: 190, ar: "إضافة تعليق", en: "Add Comment", keys: "Ctrl+Alt+M" },
+        { id: 191, ar: "التعليقات", en: "Comments" },
+        { id: 192, ar: "تعقّب التغييرات", en: "Track Changes", keys: "Ctrl+Shift+E" },
+        { id: 193, ar: "قبول التغيير", en: "Accept Change" },
+        { id: 194, ar: "رفض التغيير", en: "Reject Change" },
+        { id: 195, ar: "قبول كل التغييرات", en: "Accept All Changes" },
+        { id: 196, ar: "رفض كل التغييرات", en: "Reject All Changes" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1116,6 +1118,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "picture-float", value: "forward" },
         { id: "picture-float", value: "backward" },
         { id: "picture-float", value: "back" },
+        { id: "select-similar", value: "" },
         { id: "new-comment", value: "" },
         { id: "comments", value: "" },
         { id: "track-changes", value: "" },
@@ -1304,6 +1307,13 @@ export component DocumentEditor inherits Rectangle {
                 icon: NososIcons.clear-format;
                 text: root.ar ? "مسح كل التنسيق" : "Clear All Formatting";
                 clicked => { root.dispatch("clear-all",""); }
+            }
+            if root.width >= 970px: IconButton {
+                x: root.at(530px,self.width); y: 8px;
+                enabled: !root.update-installing;
+                icon: NososIcons.select-similar;
+                text: root.ar ? "تحديد النص ذي التنسيق المماثل" : "Select Similar Formatting";
+                clicked => { root.dispatch("select-similar",""); }
             }
             // Start and end follow the direction of the paragraph, as before.
             for tool[i] in [
@@ -1630,7 +1640,7 @@ export component DocumentEditor inherits Rectangle {
                         if ctrl && shift && !e.modifiers.alt && root.letter(e.text) == "e" {
                             if !e.repeat { root.dispatch("track-changes",""); } return accept;
                         }
-                        let extend = shift ? "extend" : "";
+                        let extend = shift && e.modifiers.alt && !ctrl && Platform.os != OperatingSystemType.macos ? "rectangle" : shift ? "extend" : "";
                         if root.picture.shown && root.picture.floating && root.picture.body && !root.picture.locked && !ctrl && !e.modifiers.alt {
                             let step = shift ? 10 : 1;
                             if e.text == Key.LeftArrow { root.dispatch("picture-move", "-" + step + ",0"); return accept; }
@@ -1665,8 +1675,8 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.UpArrow { root.dispatch(mac && ctrl ? "document-start" : "up",extend); }
                         else if e.text == Key.DownArrow { root.dispatch(mac && ctrl ? "document-end" : "down",extend); }
                         else if root.state.column-count > 1 && (e.text == Key.PageUp || e.text == Key.PageDown) { root.dispatch(e.text == Key.PageDown ? "column-down" : "column-up",extend); }
-                        else if e.text == Key.PageDown { root.dispatch("page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
-                        else if e.text == Key.PageUp { root.dispatch("page",max(0,root.view-page - root.page-step) + ""); }
+                        else if e.text == Key.PageDown { root.dispatch(shift ? "extend-page" : "page",min(root.state.pages - 1,root.view-page + root.page-step) + ""); }
+                        else if e.text == Key.PageUp { root.dispatch(shift ? "extend-previous" : "page",max(0,root.view-page - root.page-step) + ""); }
                         else if e.text == Key.Home { root.dispatch(ctrl ? "document-start" : "home",extend); }
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
                         else if e.text == Key.F9 { root.dispatch(e.modifiers.alt ? "protect" : shift ? "field-code" : "field-update",""); }
@@ -1854,6 +1864,7 @@ export component DocumentEditor inherits Rectangle {
                                     root.dispatch("paint","");
                                 }
                                 if self.selecting && root.table.moving { root.command("table-drop", e.kind == PointerEventKind.up ? "" : "cancel"); }
+                                if self.selecting {root.piece-hit(0,0,0,"end");}
                                 self.selecting = false;
                             }
                             if root.update-installing || e.kind != PointerEventKind.down { return; }
@@ -1864,7 +1875,9 @@ export component DocumentEditor inherits Rectangle {
                                 root.focus-editor();
                                 if spot.inside {
                                     self.selecting = true;
-                                    root.hit(spot.page, spot.x, spot.y, e.modifiers.shift);
+                                    if e.modifiers.alt || e.modifiers.control {
+                                        root.piece-hit(spot.page, spot.x, spot.y, e.modifiers.alt ? "rectangle" : "add");
+                                    } else { root.hit(spot.page, spot.x, spot.y, e.modifiers.shift); }
                                     if e.modifiers.control || root.state.read-only { root.link-at(spot.page, spot.x, spot.y); root.reveal(); }
                                 }
                             }
