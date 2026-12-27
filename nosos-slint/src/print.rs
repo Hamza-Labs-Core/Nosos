@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Printing and "Save as PDF": the pages of the editor, drawn as text and
 //! shapes in the real colours of the document.
+mod destinations;
 use crate::{EditorController, EditorWindow};
 use maktab_kit::print::{
     compose,
@@ -56,19 +57,22 @@ impl Source for Paper {
             language: arabic.then(|| "ar".into()),
             app: "Nosos".into(),
         };
-        let mut printout = compose(
-            &info,
-            &Drawn {
-                document,
-                layout: &layout,
-                vectors: RefCell::new(VectorCache {
-                    remaining: 16_000_000,
-                    images: Default::default(),
-                }),
-            },
-            setup,
-            cancel,
-        )?;
+        let mut drawn = Drawn {
+            document,
+            layout: &layout,
+            targets: destinations::targets(document, &layout, setup)?,
+            vectors: RefCell::new(VectorCache {
+                remaining: 16_000_000,
+                images: Default::default(),
+            }),
+        };
+        let mut printout = compose(&info, &drawn, setup, cancel)?;
+        if !drawn.targets.is_empty() && !destinations::resolve(&mut printout.pdf, &drawn.targets) {
+            // A changed PDF backend must never leave a placeholder web address.
+            // Reuse the vector cache and its remaining budget on the second pass.
+            drawn.targets.clear();
+            printout = compose(&info, &drawn, setup, cancel)?;
+        }
         printout.partial |= document.undrawn || layout.truncation(document) != TruncationKind::None;
         Ok(printout)
     }
@@ -117,6 +121,7 @@ struct Drawn<'a> {
     vectors: RefCell<VectorCache>,
     document: &'a Document,
     layout: &'a DocumentLayout,
+    targets: destinations::Targets,
 }
 
 impl Pages for Drawn<'_> {
@@ -130,7 +135,13 @@ impl Pages for Drawn<'_> {
     }
     fn draw(&self, page: usize, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         match self.layout.page(page) {
-            Some(page) => draw(page, canvas, cancel, &mut self.vectors.borrow_mut()),
+            Some(page) => draw(
+                page,
+                canvas,
+                cancel,
+                &self.targets,
+                &mut self.vectors.borrow_mut(),
+            ),
             None => Ok(()),
         }
     }
@@ -222,6 +233,7 @@ fn draw(
     page: &Page,
     canvas: &mut Canvas<'_>,
     cancel: &Cancel,
+    targets: &destinations::Targets,
     cache: &mut VectorCache,
 ) -> Result<()> {
     let mut letters = Letters {
@@ -363,7 +375,9 @@ fn draw(
                 outline(canvas, *r);
             }
             Item::Link(r, url) => {
-                if let Some(url) = crate::desktop::address(url) {
+                if let Some(target) = targets.get(url.as_ref()) {
+                    canvas.link(r.x, r.y, r.w, r.h, &target.marker)
+                } else if let Some(url) = crate::desktop::address(url) {
                     canvas.link(r.x, r.y, r.w, r.h, &url)
                 }
             }

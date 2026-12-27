@@ -83,8 +83,18 @@ pub struct Sign {
     pub shown: char,
 }
 
+/// A zero-width boundary in the paragraph's UTF-8 text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkBoundary {
+    pub name: Arc<str>,
+    pub offset: usize,
+    /// None for a point, true for a range start, false for its end.
+    pub start: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    pub anchors: Option<Arc<Vec<BookmarkBoundary>>>,
     /// Read-only formula occupying a single object replacement character.
     pub equation: Option<Arc<Equation>>,
     /// The sign that [`Sign::shown`] is in this text. Any other character in
@@ -715,6 +725,8 @@ pub struct Document {
     /// The bookmarks of a DOCX body: the name of each and the number of the
     /// paragraph it starts in ([`Format::source`]).
     pub bookmarks: Vec<(Arc<str>, u32)>,
+    /// Source names whose live boundaries are maintained by the editor.
+    pub inline_names: std::collections::BTreeSet<String>,
     /// Original run boundaries (exclusive start, inclusive end) for REF.
     pub bookmark_runs: std::collections::BTreeMap<String, (u32, u32)>,
     /// The DOCX package this was read from. A save changes the edited
