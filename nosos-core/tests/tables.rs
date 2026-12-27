@@ -247,6 +247,7 @@ fn rows_above_the_repeated_ones_are_repeated_too() {
     };
     let mut edit = open(&styled());
     edit.insert_rows(0, 0, 3, false).unwrap();
+    assert_eq!(nosos_core::table::header_rows(rows(edit.document())), 4);
     assert_eq!(heads(&saved(&edit, "above-the-header").1), 4);
     // Under them a row is like any other.
     edit.insert_rows(0, 3, 2, true).unwrap();
@@ -988,6 +989,150 @@ fn formatting_the_outer_table_preserves_inner_cell_formatting() {
             .iter()
             .any(|item| matches!(item, Item::Rect(_, [176, 221, 238]))));
     }
+}
+
+#[test]
+fn repeated_rows_are_paint_only_and_keep_their_grid() {
+    use nosos_core::{layout_for_editing, Item};
+    let mark = "<w:trPr><w:tblHeader/></w:trPr>";
+    let rtl = merged("<w:bidiVisual/>").replace("wide", "عنوان").replacen(
+        "<w:tr>",
+        &format!("<w:tr>{mark}"),
+        1,
+    );
+    for (source, count) in [
+        (styled(), 1),
+        (
+            styled().replacen("<w:tr><w:tc>", &format!("<w:tr>{mark}<w:tc>"), 1),
+            2,
+        ),
+        (rtl, 2),
+    ] {
+        let body = format!("<w:tr>{}</w:tr>", cell("body", "").repeat(3)).repeat(160);
+        let edit = open(&source.replace("</w:tbl>", &format!("{body}</w:tbl>")));
+        let (pages, lines) = layout_for_editing(edit.document()).unwrap();
+        assert!(pages.len() >= 3);
+        let first = &pages[0];
+        for page in &pages[1..] {
+            let bounds = page.repeated_header().unwrap();
+            let items = &page.items[page.repeated_items()];
+            assert!(items.iter().any(|i| matches!(i, Item::Rect(..))));
+            assert!(items.iter().any(|i| matches!(
+                i,
+                Item::Path {
+                    stroke: Some(_),
+                    ..
+                }
+            )));
+            assert!(items.iter().any(|i| matches!(i, Item::Glyphs { .. })));
+            assert!(first.items.starts_with(items));
+            assert!(page
+                .lines
+                .iter()
+                .all(|l| l.bounds.y >= bounds.y + bounds.h - 0.01));
+        }
+        assert!(lines
+            .iter()
+            .filter(|l| l.page > 0)
+            .all(|l| l.cell.is_none_or(|c| c.0 >= count)));
+        assert_eq!(
+            pages
+                .iter()
+                .map(|p| p.text.matches("body").count())
+                .sum::<usize>(),
+            480
+        );
+    }
+}
+
+#[test]
+fn oversized_and_nonleading_headers_do_not_repeat() {
+    for prefix in [0, 80] {
+        let mut xml = String::from("<w:tbl>");
+        xml += &grid(1);
+        for i in 0..150 {
+            let mark = if i < prefix || i == 100 {
+                "<w:trPr><w:tblHeader/></w:trPr>"
+            } else {
+                ""
+            };
+            xml += &format!("<w:tr>{mark}{}</w:tr>", cell("content", ""));
+        }
+        xml += "</w:tbl>";
+        let edit = open(&xml);
+        let (pages, _) = nosos_core::layout_for_editing(edit.document()).unwrap();
+        assert!((2..150).contains(&pages.len()));
+        assert!(pages.iter().all(|p| p.repeated_header().is_none()));
+        assert_eq!(
+            pages
+                .iter()
+                .map(|p| p.text.matches("content").count())
+                .sum::<usize>(),
+            150
+        );
+    }
+}
+
+#[test]
+fn changing_the_header_prefix_preserves_other_row_properties() {
+    let mut edit = open(&styled());
+    edit.toggle_table_header(0, 1..2).unwrap();
+    let (mut again, xml) = saved(&edit, "repeat");
+    assert_eq!(xml.matches("<w:tblHeader/>").count(), 2);
+    again.toggle_table_header(0, 0..1).unwrap();
+    let (_, xml) = saved(&again, "unrepeat");
+    assert!(!xml.contains("tblHeader"));
+    assert!(xml.contains("<w:cantSplit/>"));
+    let mut inserted = open(&styled());
+    inserted.insert_rows(0, 0, 1, false).unwrap();
+    inserted.toggle_table_header(0, 0..1).unwrap();
+    assert!(!saved(&inserted, "unrepeat-inserted")
+        .1
+        .contains("tblHeader"));
+}
+
+#[test]
+fn a_split_body_row_gets_a_header_on_each_fragment() {
+    let source = format!(
+        "<w:tbl>{}<w:tr><w:trPr><w:tblHeader/></w:trPr>{}</w:tr><w:tr>{}</w:tr></w:tbl>",
+        grid(1),
+        cell("title", ""),
+        cell(&"word ".repeat(2000), "")
+    );
+    let edit = open(&source);
+    let (pages, lines) = nosos_core::layout_for_editing(edit.document()).unwrap();
+    assert!(pages.len() >= 3);
+    assert!(pages[1..].iter().all(|p| p.repeated_header().is_some()));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.cell.is_some_and(|c| c.0 == 0))
+            .count(),
+        1
+    );
+    assert_eq!(
+        pages
+            .iter()
+            .map(|p| p.text.matches("word").count())
+            .sum::<usize>(),
+        2000
+    );
+}
+
+#[test]
+fn a_header_that_fits_alone_leaves_the_next_page_for_the_body() {
+    let mut doc = open(&styled()).document().clone();
+    let height = doc.section.height - doc.section.margins[0] - doc.section.margins[2];
+    let Block::Table(rows) = &mut doc.blocks[0] else {
+        panic!()
+    };
+    for c in &mut rows[0] {
+        c.row_height = Some((height - 1., true));
+    }
+    let (pages, _) = nosos_core::layout_for_editing(&doc).unwrap();
+    assert_eq!(pages.len(), 2);
+    assert!(pages[1].repeated_header().is_none());
+    assert!(pages[1].text.contains("a2") && pages[1].text.contains("c3"));
 }
 
 #[test]

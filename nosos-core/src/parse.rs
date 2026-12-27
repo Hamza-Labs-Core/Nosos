@@ -995,8 +995,12 @@ impl<'a> Reader<'a> {
     /// level itself.
     fn headed(&self, id: &str, level: Option<u8>, f: &mut Format) {
         let own = self.heading_level(id);
-        if level.is_some() || own > 0 {
+        if level.is_some() || own > 0 && f.heading == 0 {
             f.heading = level.unwrap_or(own)
+        }
+        // An explicit outline level of 9 suppresses even a built-in heading.
+        if f.heading == 10 {
+            f.heading = 0;
         }
         if f.heading > 0 && f.heading <= 9 {
             f.size.get_or_insert(22. - 2. * f.heading.min(5) as f32);

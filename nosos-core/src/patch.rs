@@ -21,6 +21,7 @@ use crate::{
     SymbolFont,
 };
 pub mod controls;
+pub(crate) mod definition;
 pub(crate) mod design;
 pub(crate) mod pages;
 mod styled;
@@ -232,6 +233,109 @@ impl Op {
             },
         )
     }
+}
+
+/// Merge property changes in schema order for both direct and named formatting.
+fn property_list<'a>(
+    raw: &str,
+    namespace: &str,
+    source: Option<Node<'a>>,
+    tag: &str,
+    order: &[&str],
+    ops: Vec<Op>,
+) -> String {
+    if ops.is_empty() {
+        return source.map_or(String::new(), |n| raw[n.range()].to_owned());
+    }
+    let rank = |tag: &str| order.iter().position(|t| *t == tag).unwrap_or(usize::MAX);
+    let mut children: Vec<(Option<&str>, Node<'a>, String)> = vec![];
+    for n in source
+        .into_iter()
+        .flat_map(|s| s.children())
+        .filter(|n| n.is_element())
+    {
+        children.push((
+            (n.tag_name().namespace() == Some(namespace)).then(|| name(n)),
+            n,
+            raw[n.range()].to_owned(),
+        ))
+    }
+    let mut list: Vec<(usize, Option<String>, Option<Node<'a>>, String)> = children
+        .into_iter()
+        .map(|(tag, n, raw)| {
+            (
+                tag.map_or(usize::MAX - 1, rank),
+                tag.map(str::to_owned),
+                Some(n),
+                raw,
+            )
+        })
+        .collect();
+    for op in ops {
+        let tag = op.tag();
+        let found = list.iter().position(|(_, t, ..)| t.as_deref() == Some(tag));
+        let xml = match op {
+            Op::Remove(_) => {
+                if let Some(i) = found {
+                    list.remove(i);
+                }
+                continue;
+            }
+            Op::Put(_, xml) => xml,
+            Op::Attrs(_, set, gone) => {
+                let old = found.and_then(|i| list[i].2);
+                // Keep the original element and its namespace declarations, extension
+                // children and unknown attributes, even on a changed property.
+                let mut attributes = String::new();
+                for (key, value) in &set {
+                    let _ = write!(attributes, " w:{key}=\"");
+                    escape_xml_attr(value, &mut attributes);
+                    attributes.push('"')
+                }
+                if let Some(n) = old {
+                    let source = &raw[n.range()];
+                    let mut edits = vec![];
+                    for a in n.attributes() {
+                        if a.namespace() == Some(namespace)
+                            && (gone.contains(&a.name()) || set.iter().any(|s| s.0 == a.name()))
+                        {
+                            let start = a.range().start - n.range().start;
+                            let end = a.range().end - n.range().start;
+                            edits.push((source[..start].trim_end().len()..end, String::new()));
+                        }
+                    }
+                    let at = source[..element_head(source)]
+                        .trim_end_matches(['>', '/'])
+                        .len();
+                    edits.push((at..at, attributes));
+                    splice(source, edits)
+                } else {
+                    format!("<w:{tag}{attributes}/>")
+                }
+            }
+        };
+        match found {
+            Some(i) => list[i].3 = xml,
+            None => {
+                let at = list
+                    .iter()
+                    .position(|(r, ..)| *r > rank(tag))
+                    .unwrap_or(list.len());
+                list.insert(at, (rank(tag), Some(tag.to_owned()), None, xml))
+            }
+        }
+    }
+    if list.is_empty() {
+        return String::new();
+    }
+    let (mut out, close) = match source {
+        Some(n) => (start_tag(&raw[n.range()]), end_tag(&raw[n.range()])),
+        None => (format!("<w:{tag}>"), format!("</w:{tag}>")),
+    };
+    for (.., raw) in list {
+        out.push_str(&raw)
+    }
+    out + &close
 }
 
 /// A body block, or a paragraph of a table cell.
@@ -1459,8 +1563,8 @@ impl<'a> Saver<'a> {
         let table = table.ok_or("the document uses markup that cannot be edited safely")?;
         for (before, after) in read.iter().zip(new) {
             if let (Some(a), Some(b)) = (before.first(), after.first()) {
-                if b.header_row && !a.header_row {
-                    self.mark_header(a)?;
+                if b.header_row != a.header_row {
+                    self.mark_header(a, b.header_row)?;
                 }
             }
         }
@@ -2153,87 +2257,7 @@ impl<'a> Saver<'a> {
         order: &[&str],
         ops: Vec<Op>,
     ) -> String {
-        if ops.is_empty() {
-            return source.map_or(String::new(), |n| self.slice(n).to_owned());
-        }
-        let rank = |tag: &str| order.iter().position(|t| *t == tag).unwrap_or(usize::MAX);
-        let mut children: Vec<(Option<&str>, Node<'a>, String)> = vec![];
-        for n in source
-            .into_iter()
-            .flat_map(|s| s.children())
-            .filter(|n| n.is_element())
-        {
-            children.push((
-                self.is_main(n).then(|| name(n)),
-                n,
-                self.slice(n).to_owned(),
-            ))
-        }
-        let mut list: Vec<(usize, Option<String>, Option<Node<'a>>, String)> = children
-            .into_iter()
-            .map(|(tag, n, raw)| {
-                (
-                    tag.map_or(usize::MAX - 1, rank),
-                    tag.map(str::to_owned),
-                    Some(n),
-                    raw,
-                )
-            })
-            .collect();
-        for op in ops {
-            let tag = op.tag();
-            let found = list.iter().position(|(_, t, ..)| t.as_deref() == Some(tag));
-            let xml = match op {
-                Op::Remove(_) => {
-                    if let Some(i) = found {
-                        list.remove(i);
-                    }
-                    continue;
-                }
-                Op::Put(_, xml) => xml,
-                Op::Attrs(_, set, gone) => {
-                    let old = found.and_then(|i| list[i].2);
-                    let mut xml = format!("<w:{tag}");
-                    for a in old.into_iter().flat_map(|n| n.attributes()) {
-                        let ours = a.namespace() == Some(self.namespace);
-                        if ours && (gone.contains(&a.name()) || set.iter().any(|s| s.0 == a.name()))
-                        {
-                            continue;
-                        }
-                        xml.push(' ');
-                        xml.push_str(&self.raw[a.range()])
-                    }
-                    for (key, value) in set {
-                        let _ = write!(xml, " w:{key}=\"");
-                        escape_xml_attr(&value, &mut xml);
-                        xml.push('"')
-                    }
-                    xml.push_str("/>");
-                    xml
-                }
-            };
-            match found {
-                Some(i) => list[i].3 = xml,
-                None => {
-                    let at = list
-                        .iter()
-                        .position(|(r, ..)| *r > rank(tag))
-                        .unwrap_or(list.len());
-                    list.insert(at, (rank(tag), Some(tag.to_owned()), None, xml))
-                }
-            }
-        }
-        if list.is_empty() {
-            return String::new();
-        }
-        let (mut out, close) = match source {
-            Some(n) => (start_tag(self.slice(n)), end_tag(self.slice(n))),
-            None => (format!("<w:{tag}>"), format!("</w:{tag}>")),
-        };
-        for (.., raw) in list {
-            out.push_str(&raw)
-        }
-        out + &close
+        property_list(self.raw, self.namespace, source, tag, order, ops)
     }
 
     fn paragraph_xml(

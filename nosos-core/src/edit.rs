@@ -25,6 +25,7 @@ mod paragraphs;
 mod pictures;
 mod replace;
 mod styles;
+pub use crate::patch::definition::StyleDefinition;
 mod tables;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;

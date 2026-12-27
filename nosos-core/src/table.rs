@@ -387,6 +387,15 @@ fn like(cell: &Cell, new_row: bool) -> Cell {
     }
 }
 
+/// A gap ends the header prefix. Never cut a vertical merge at its bottom.
+pub fn header_rows(rows: &[Vec<Cell>]) -> usize {
+    let count = rows
+        .iter()
+        .take_while(|r| r.first().is_some_and(|c| c.header_row))
+        .count();
+    whole_rows(rows, 0..count).end
+}
+
 /// Rows that belong together: with every row of the cells merged across them.
 pub fn whole_rows(rows: &[Vec<Cell>], range: Range<usize>) -> Range<usize> {
     let mut out = range.start.min(rows.len())..range.end.min(rows.len());
@@ -432,9 +441,11 @@ pub(crate) fn insert_rows(rows: &mut Rows, at: usize, count: usize, model: usize
         let same = |c: &&Cell| c.column == cell.column && c.span == cell.span;
         under.is_some_and(|r| r.iter().find(same).is_some_and(|c| c.continuation))
     };
+    let header_row = at < header_rows(rows);
     let row: Vec<Cell> = from
         .iter()
         .map(|cell| Cell {
+            header_row,
             continuation: through(cell),
             ..like(cell, true)
         })

@@ -638,3 +638,39 @@ fn page_background_and_arabic_watermark_are_painted_on_paper() {
         assert!(near([210; 3]) > 100);
     }
 }
+
+#[test]
+fn repeated_table_fill_reaches_screen_and_print_on_every_page() {
+    let mut edit = EditSession::new_blank(true);
+    let block = edit.insert_table(0, 120, 2).unwrap();
+    edit.set_cell_text(block, 0, 0, "عنوان").unwrap();
+    edit.toggle_table_header(block, 0..2).unwrap();
+    let mut doc = edit.document().clone();
+    let Block::Table(rows) = &mut doc.blocks[block] else {
+        panic!()
+    };
+    for cell in rows[..2].iter_mut().flatten() {
+        cell.fill = Some([210, 40, 90]);
+    }
+    let (pages, _) = layout_for_editing(&doc).unwrap();
+    let job = to_pdf(doc, "Table").unwrap();
+    assert!(pages.len() >= 3);
+    assert_eq!(job.sheets.len(), pages.len());
+    let pdf = preview(&job);
+    for (i, page) in pages.iter().enumerate() {
+        let printed = pdf.page(i, 1., &Cancel::default()).unwrap();
+        let shown = nosos_render::render_checked(page, 1., &AtomicBool::new(false))
+            .unwrap()
+            .pixmap;
+        for rgba in [&printed.rgba[..], shown.data()] {
+            assert!(
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 180 && p[1] < 65 && p[2] < 120)
+                    .count()
+                    > 500
+            );
+        }
+    }
+}
