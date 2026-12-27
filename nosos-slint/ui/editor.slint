@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { TitleBar } from "editor-caption.slint";
+import { TemplateDialog, HighlightDialog } from "choices.slint";
 import { Button, DatePickerPopup, SpinBox, LineEdit, TextEdit, ComboBox, CheckBox, ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
 // The chrome is the shared Maktab kit, which also registers the interface
 // typeface. Pages are drawn by the document renderer with their own fonts.
@@ -37,7 +38,7 @@ export struct EditorState {
     underline-kind: string, underline-ink: string, letter-spacing: float, text-scale: int, kern: float, hidden-text: bool, show-hidden: bool,
     // Parts of what is selected are at different heights.
     raised-mixed: bool,
-    align: string, list: string, list-level: int, heading: int, font: string, size: float, spacing: float, ink: string,
+    align: string, list: string, list-level: int, selection-has-list: bool, heading: int, font: string, size: float, spacing: float, ink: string,
     // What is selected has more than one font, or more than one size.
     font-mixed: bool, size-mixed: bool,
     // The font shown in place of `font` when this computer does not have it.
@@ -616,6 +617,10 @@ export component DocumentEditor inherits Rectangle {
         if !root.flush-composition() { return; }
         if name == "rulers" { root.rulers = !root.rulers; root.focus-editor(); return; }
         if name == "tabs" { root.dialog = "tabs"; tabs-dialog.start(); return; }
+        if name == "templates" || name == "highlight-colors" {
+            root.dialog = name;
+            return;
+        }
         if name == "goto" {
             root.command("refresh","");
             root.dialog = "goto";
@@ -728,7 +733,7 @@ export component DocumentEditor inherits Rectangle {
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
             : key == "ي" ? "d" : key == "ج" ? "[" : key == "د" ? "]"
-            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" || key == "ٌ" ? "r" : key == "ح" ? "p"
+            : key == "ة" || key == "’" ? "m" : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" || key == "ٌ" ? "r" : key == "ح" ? "p"
             : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
@@ -939,6 +944,11 @@ export component DocumentEditor inherits Rectangle {
         { id: 199, ar: "علامات الجدولة والمسافات البادئة والهوامش…", en: "Tabs, indents and margins…" },
         { id: 200, ar: "إدراج عدد صفحات المقطع", en: "Insert the number of pages in this section" },
         { id: 201, ar: "فاصل مقطعي وترقيم الصفحات…", en: "Section break and page numbering…" },
+        { id: 202, ar: "لون تمييز النص", en: "Text Highlight Color", keys: "Ctrl+Alt+H" },
+        { id: 203, ar: "مسح تمييز النص", en: "Clear Highlight" },
+        { id: 204, ar: "زيادة المسافة البادئة", en: "Increase Indent", keys: "Ctrl+M" },
+        { id: 205, ar: "إنقاص المسافة البادئة", en: "Decrease Indent", keys: "Ctrl+Shift+M" },
+        { id: 206, ar: "جديد من قالب", en: "New from Template", keys: "Ctrl+Alt+N" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1144,6 +1154,11 @@ export component DocumentEditor inherits Rectangle {
         { id: "tabs", value: "" },
         { id: "page-section-count", value: "" },
         { id: "page-section-setup", value: "" },
+        { id: "highlight-colors", value: "" },
+        { id: "highlight", value: "none" },
+        { id: "indent", value: "" },
+        { id: "outdent", value: "" },
+        { id: "templates", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1340,14 +1355,27 @@ export component DocumentEditor inherits Rectangle {
                 {id:"end-align",icon:root.state.rtl ? {path:FormatIcons.align-end.mirrored} : FormatIcons.align-end},
                 {id:"justify",icon:FormatIcons.justify}
             ]: IconButton {
-                x: root.at(root.width - 326px + i * 34px,self.width); y: 8px;
+                x: root.at(max(588px,root.width - 326px) + i * 31px,self.width); y: 8px;
                 enabled: !root.update-installing;
                 icon: tool.icon; checked: root.state.align == tool.id;
                 text: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
                 clicked => { root.dispatch(tool.id,""); }
             }
+            IconButton {
+                x: root.at(root.width - 185px,self.width); y: 8px;
+                icon: NososIcons.highlight; text: root.ar ? "لون تمييز النص" : "Text Highlight Color";
+                enabled: !root.update-installing && !root.state.read-only;
+                clicked => { root.dispatch("highlight-colors",""); }
+            }
+            for tool[i] in ["outdent","indent"]: IconButton {
+                x: root.at(root.width - 154px + i * 34px,self.width); y: 8px;
+                icon: (i == 0) != root.state.rtl ? {path:NososIcons.indent.mirrored} : NososIcons.indent;
+                text: root.ar ? ["إنقاص المسافة البادئة","زيادة المسافة البادئة"][i] : ["Decrease Indent","Increase Indent"][i];
+                enabled: !root.update-installing && !root.state.read-only;
+                clicked => { root.dispatch(tool,""); }
+            }
             for tool[i] in ["rtl","ltr"]: IconButton {
-                x: root.at(root.width - 403px + i * 34px,self.width); y: 8px;
+                x: root.at(max(528px,root.width - 403px) + i * 30px,self.width); y: 8px;
                 enabled: !root.update-installing;
                 icon: i == 0 ? FormatIcons.paragraph-rtl : FormatIcons.paragraph-ltr;
                 text: root.direction-label(i); checked: root.state.rtl == (i == 0);
@@ -1696,7 +1724,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.End { root.dispatch(ctrl ? "document-end" : "end",extend); }
                         else if e.text == Key.F9 { root.dispatch(e.modifiers.alt ? "protect" : shift ? "field-code" : "field-update",""); }
                         else if e.text == Key.F8 { root.dispatch("lists",""); }
-                        else if (e.text == Key.Tab || e.text == Key.Backtab) && root.state.list != "" && !root.table.shown {
+                        else if (e.text == Key.Tab || e.text == Key.Backtab) && (root.state.list != "" || root.state.selection-has-list) && !root.table.selected {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
                         }
                         else if e.text == Key.Tab || e.text == Key.Backtab { root.dispatch(shift || e.text == Key.Backtab ? "previous" : "next",""); }
@@ -1714,6 +1742,9 @@ export component DocumentEditor inherits Rectangle {
                             let key = root.letter(e.text);
                             if e.modifiers.alt && (key == "0" || key == "1" || key == "2" || key == "3" || key == "4" || key == "5" || key == "6") { root.dispatch("heading",key); }
                             else if e.modifiers.alt && shift && key == "s" { root.dispatch("styles",""); }
+                            else if e.modifiers.alt && key == "h" { root.dispatch("highlight-colors",""); }
+                            else if e.modifiers.alt && key == "n" { root.dispatch("templates",""); }
+                            else if !e.modifiers.alt && key == "m" { root.dispatch(shift ? "outdent" : "indent",""); }
                             else if key == "g" { root.dispatch("goto",""); }
                             else if key == "z" { root.dispatch(shift ? "redo" : "undo",""); }
                             else if key == "y" { root.dispatch("redo",""); }
@@ -2564,7 +2595,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -3185,6 +3216,17 @@ export component DocumentEditor inherits Rectangle {
             held(value) => { root.hold(value == "" ? "" : "ink", value); }
             cancel => { root.dispatch("cancel",""); }
         }
+    }
+    if root.dialog == "templates": TemplateDialog {
+        ar: root.ar;
+        filter(items, query) => { return root.filter-commands(items,query); }
+        choose(id) => { root.dispatch("template",id); }
+        cancel => { root.dispatch("cancel",""); }
+    }
+    if root.dialog == "highlight-colors": HighlightDialog {
+        ar: root.ar;
+        choose(hex) => { root.dialog = ""; root.dispatch("highlight",hex); }
+        cancel => { root.dispatch("cancel",""); }
     }
     if RecentFiles.opening != "": OpeningFile {
         y: 40px; width: root.width; height: root.height - 40px;

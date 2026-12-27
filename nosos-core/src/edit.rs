@@ -372,6 +372,8 @@ pub struct ParaFormatPatch {
     /// The indents one by one. Each leaves the others as they are, unlike
     /// `indent`.
     pub indents: Indents,
+    /// Relative change at the logical start edge, in points.
+    pub start_by: Option<f32>,
     pub spacing: Option<[Option<f32>; 3]>,
     /// The space above and below the paragraph, in points. Each leaves the
     /// other as it is, unlike `spacing`.
@@ -398,6 +400,7 @@ impl ParaFormatPatch {
             && self.page_break.is_none()
             && self.indent.is_none()
             && self.indents.is_empty()
+            && self.start_by.is_none()
             && self.spacing.is_none()
             && self.before.is_none()
             && self.after.is_none()
@@ -458,6 +461,15 @@ impl ParaFormatPatch {
             }
         }
         self.indents.apply_to(f);
+        if let Some(delta) = self.start_by.filter(|d| d.is_finite()) {
+            let start = f.indent[0] + f.indent[2].min(0.);
+            Indents {
+                start: Some((start + delta).clamp(0., MAX_INDENT)),
+                ..Default::default()
+            }
+            .apply_to(f);
+            f.indent_set[0] = true;
+        }
         if let Some(tab) = self.tab {
             tab.apply(f);
         }

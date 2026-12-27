@@ -185,10 +185,22 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
     s
 }
 
+// Model indents are logical start/end. ODT uses physical margins, including
+// explicit zeroes that cancel a parent style's indent.
+fn indent_keys(rtl: bool) -> [&'static str; 3] {
+    if rtl {
+        ["margin-right", "margin-left", "text-indent"]
+    } else {
+        ["margin-left", "margin-right", "text-indent"]
+    }
+}
+
 fn paragraph_properties(f: &Format, rtl: bool) -> String {
+    let rtl = f.bidi.unwrap_or(rtl);
+    let [start, end, first] = indent_keys(rtl);
     let mut s = format!(
         r#"<style:paragraph-properties style:writing-mode="{}""#,
-        mode(f.bidi.unwrap_or(rtl))
+        mode(rtl)
     );
     if let Some(frame) = &f.frame {
         if let Some(c) = frame.fill {
@@ -218,9 +230,9 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
     for (name, value) in [
         ("margin-top", f.spacing[0]),
         ("margin-bottom", f.spacing[1]),
-        ("margin-left", Some(f.indent[0])),
-        ("margin-right", Some(f.indent[1])),
-        ("text-indent", Some(f.indent[2])),
+        (start, Some(f.indent[0])),
+        (end, Some(f.indent[1])),
+        (first, Some(f.indent[2])),
     ] {
         if let Some(v) = value.filter(|x| *x != 0.) {
             write!(s, " fo:{name}=\"{v}pt\"").unwrap()
@@ -1263,11 +1275,9 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
             }
             let old_style = node.attributes().find(|v| v.name() == "style-name");
             let parent = old_style.as_ref().map_or("", |v| v.value());
-            let mut props = paragraph_properties(&updated, doc.section.rtl == Some(true));
-            for (i, key) in ["margin-left", "margin-right", "text-indent"]
-                .into_iter()
-                .enumerate()
-            {
+            let rtl = updated.bidi.or(doc.section.rtl) == Some(true);
+            let mut props = paragraph_properties(&updated, rtl);
+            for (i, key) in indent_keys(rtl).into_iter().enumerate() {
                 if updated.indent[i] == 0. && a.format.indent[i] != 0. {
                     props.insert_str(
                         "<style:paragraph-properties".len(),
@@ -1711,6 +1721,30 @@ mod tests {
             crate::parse(&saved).unwrap().section.margins,
             [84., 60., 48., 72.]
         );
+    }
+
+    #[test]
+    fn clearing_rtl_start_indent_keeps_the_left_margin() {
+        let bytes = fixture(
+            r#"<text:p text:style-name="Body">Text</text:p>"#,
+            r#"<office:styles><style:style style:name="Body" style:family="paragraph"><style:paragraph-properties style:writing-mode="rl-tb" fo:margin-right="36pt" fo:margin-left="12pt"/></style:style></office:styles>"#,
+        );
+        let mut edit = EditSession::open(&bytes).unwrap();
+        edit.apply_paragraph_format(
+            0,
+            0,
+            &crate::edit::ParaFormatPatch {
+                start_by: Some(-36.),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let doc = crate::parse(&saved).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.format.indent, [0., 12., 0.]);
     }
 
     #[test]

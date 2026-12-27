@@ -140,6 +140,15 @@ fn length(s: &str) -> Option<f32> {
 pub(crate) fn color(s: &str) -> Option<Color> {
     let s = s.trim_start_matches('#');
     let v = match s {
+        "magenta" => 0xff00ff,
+        "darkBlue" => 0x000080,
+        "darkCyan" => 0x008080,
+        "darkGreen" => 0x008000,
+        "darkMagenta" => 0x800080,
+        "darkRed" => 0x800000,
+        "darkYellow" => 0x808000,
+        "darkGray" => 0x808080,
+        "lightGray" => 0xc0c0c0,
         "yellow" => 0xffff00,
         "green" => 0x00ff00,
         "red" => 0xff0000,
@@ -759,12 +768,17 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             if tag(prop) == "paragraph-properties" =>
                         {
                             let i = match a.name() {
-                                "margin-left" => 0,
-                                "margin-right" => 1,
+                                "margin-left" | "margin-right" => {
+                                    let rtl = match attr(prop, "writing-mode") {
+                                        "" | "page" => f.bidi.unwrap_or(false),
+                                        mode => mode.starts_with("rl"),
+                                    };
+                                    usize::from((a.name() == "margin-right") != rtl)
+                                }
                                 _ => 2,
                             };
                             if let Some(x) = length(v) {
-                                f.indent[i] = x.clamp(-1000., 1000.)
+                                f.indent[i] = x.clamp(-2000., 2000.)
                             }
                         }
                         "font-name" | "font-family" => f.font = v.trim_matches('\'').into(),

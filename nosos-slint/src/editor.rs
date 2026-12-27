@@ -70,6 +70,7 @@ mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod templates;
 use super::matching::Query;
 use caret::Taken;
 
@@ -3491,6 +3492,12 @@ impl EditorController {
 
     fn format(&mut self, cmd: &str, arg: &str) -> Result<()> {
         use nosos_core::edit::ListEdit;
+        if matches!(cmd, "indent" | "outdent" | "list-indent" | "list-outdent") && self.multiple() {
+            return self.indent_pieces(
+                matches!(cmd, "indent" | "list-indent"),
+                cmd.starts_with("list-"),
+            );
+        }
         let f = self.run()?;
         if cmd.starts_with("list-") {
             let edit = match cmd {
@@ -3532,6 +3539,23 @@ impl EditorController {
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
         match cmd {
+            "highlight" => {
+                run.highlight = Some(if arg == "none" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("invalid selection")?)
+                })
+            }
+            "indent" | "outdent" => {
+                if !list_kind(self.edit.document(), self.paragraph()?).is_empty() {
+                    return self.change_list(if cmd == "indent" {
+                        ListEdit::Indent
+                    } else {
+                        ListEdit::Outdent
+                    });
+                }
+                para.start_by = Some(if cmd == "indent" { 36. } else { -36. });
+            }
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
             "underline-style" => {
@@ -4386,6 +4410,10 @@ impl EditorController {
             "typing-options" | "typing-save" | "typing-add" | "typing-delete" => {
                 self.typing_options(ui, cmd, arg)?
             }
+            "template" => {
+                self.open_template(arg)?;
+                ui.set_dialog("".into());
+            }
             "goto-run" => self.navigate_number(ui, arg)?,
             "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {
                 self.chapter(cmd, arg)?
@@ -5172,6 +5200,12 @@ impl EditorController {
         .into();
         state.list = list_kind(self.edit.document(), self.paragraph()?).into();
         state.list_level = para.level.min(8) as i32 + 1;
+        // Tab follows selected list items even when the active range is plain text.
+        state.selection_has_list = self.multiple()
+            && self.pieces().iter().any(|piece| {
+                self.paragraph_at(piece.at)
+                    .is_some_and(|p| !list_kind(self.edit.document(), p).is_empty())
+            });
         state.heading = para.heading.into();
         state.style_name = self.style_shown(ui.get_ui_rtl()).into();
         let arabic = self.in_arabic(&run);

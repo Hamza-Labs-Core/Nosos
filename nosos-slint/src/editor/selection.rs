@@ -130,6 +130,74 @@ impl EditorController {
         })
     }
 
+    /// Several disjoint ranges can share a paragraph. Move it once, and
+    /// preserve text offsets when a generated number changes width in bytes.
+    pub(super) fn indent_pieces(&mut self, increase: bool, lists_only: bool) -> Result<()> {
+        use nosos_core::edit::ListEdit;
+        let pieces = self.pieces();
+        let marker = |at: ParagraphAt| self.marker_at(at.0, at.1);
+        let before: Vec<_> = pieces.iter().map(|p| marker(p.at)).collect();
+        let ends = [
+            (self.cursor.range.anchor.block, self.cursor.start_cell()),
+            (self.cursor.range.focus.block, self.cursor.cell),
+        ];
+        let old = ends.map(marker);
+        let patch = ParaFormatPatch {
+            start_by: Some(if increase { 36. } else { -36. }),
+            ..Default::default()
+        };
+        let level = if increase {
+            ListEdit::Indent
+        } else {
+            ListEdit::Outdent
+        };
+        let apply = |session: &mut EditSession, index: usize| {
+            let Some(Block::Paragraph(p)) = session.document().blocks.get(index) else {
+                return Err("invalid selection");
+            };
+            if !list_kind(session.document(), p).is_empty() {
+                session.edit_list(index, index, level)
+            } else if lists_only {
+                Ok(())
+            } else {
+                session.apply_paragraph_format(index, index, &patch)
+            }
+        };
+        self.edit.edit_together(|edit| {
+            for group in pieces.chunk_by(|a, b| a.at == b.at) {
+                let (block, cell) = group[0].at;
+                if let Some((r, c, i)) = cell {
+                    edit.edit_cell(block, (r, c), |inside| apply(inside, i))?;
+                } else {
+                    apply(edit, block)?;
+                }
+            }
+            Ok(())
+        })?;
+        let shift = |offset: usize, was: usize, at: ParagraphAt| {
+            let now = self.marker_at(at.0, at.1);
+            if offset == 0 || was == now {
+                offset
+            } else {
+                offset.saturating_sub(was) + now
+            }
+        };
+        let mut range = self.cursor.range;
+        range.anchor.offset = shift(range.anchor.offset, old[0], ends[0]);
+        range.focus.offset = shift(range.focus.offset, old[1], ends[1]);
+        if self.cursor.multi {
+            let mut moved = pieces.to_vec();
+            for (piece, was) in moved.iter_mut().zip(before) {
+                piece.bytes =
+                    shift(piece.bytes.start, was, piece.at)..shift(piece.bytes.end, was, piece.at);
+            }
+            self.pieces = moved.into();
+        }
+        self.cursor.range = range;
+        self.cursor.forget();
+        Ok(())
+    }
+
     pub(super) fn change_selected_case(
         &mut self,
         mode: nosos_core::edit::ChangeCase,
@@ -417,6 +485,63 @@ mod tests {
         edit.set_cell_text(1, 0, 1, "ABC").unwrap();
         let bytes = write_docx(edit.document()).unwrap();
         EditorController::new(EditSession::open(&bytes).unwrap(), None).unwrap()
+    }
+
+    #[test]
+    fn disjoint_text_highlights_separately_but_indents_once() {
+        let mut edit = EditSession::new_blank(true);
+        edit.insert_text(DocPos::new(0, 0), "aa gap bb", None, false)
+            .unwrap();
+        let mut e = EditorController::new(edit, None).unwrap();
+        let at = (0, None);
+        e.pieces = normalize(vec![Piece { at, bytes: 0..2 }, Piece { at, bytes: 7..9 }]);
+        e.cursor.multi = true;
+        e.transact(|e| e.format("highlight", "ffff00")).unwrap();
+        let p = e.selected_paragraph(at).unwrap();
+        assert_eq!(
+            p.runs
+                .iter()
+                .map(|r| r.format.highlight)
+                .collect::<Vec<_>>(),
+            [Some([255, 255, 0]), None, Some([255, 255, 0])]
+        );
+        e.transact(|e| e.format("indent", "")).unwrap();
+        assert_eq!(e.selected_paragraph(at).unwrap().format.indent[0], 36.);
+        assert!(e.edit.undo());
+        assert_eq!(e.selected_paragraph(at).unwrap().format.indent[0], 0.);
+    }
+
+    #[test]
+    fn list_tab_skips_plain_cells_and_toolbar_moves_them() {
+        let mut e = document();
+        for block in [0, 2] {
+            e.edit.set_list(block, block, "bullet").unwrap();
+        }
+        let mut e = EditorController::new(e.edit, None).unwrap();
+        e.select_document().unwrap();
+        e.transact(|e| e.format("list-indent", "")).unwrap();
+        for (at, p) in e.edit.selection_paragraphs() {
+            if at.1.is_some() {
+                assert_eq!(p.format.indent[0], 0.);
+            } else {
+                assert_eq!(p.format.level, 1);
+            }
+        }
+        e.transact(|e| e.format("list-outdent", "")).unwrap();
+        assert!(e
+            .edit
+            .selection_paragraphs()
+            .all(|(_, p)| p.format.level == 0));
+        e.transact(|e| e.format("indent", "")).unwrap();
+        assert!(e
+            .edit
+            .selection_paragraphs()
+            .all(|(_, p)| p.format.indent[0] >= 36.));
+        assert!(e.edit.undo());
+        assert!(e
+            .edit
+            .selection_paragraphs()
+            .all(|(_, p)| p.format.level == 0));
     }
 
     #[test]
