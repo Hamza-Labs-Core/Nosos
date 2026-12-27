@@ -63,6 +63,10 @@ impl Source for Paper {
             &Drawn {
                 document,
                 layout: &layout,
+                vectors: RefCell::new(VectorCache {
+                    remaining: 16_000_000,
+                    images: Default::default(),
+                }),
             },
             setup,
             cancel,
@@ -134,7 +138,13 @@ fn mostly_arabic(pages: &[Page]) -> bool {
     arabic > others
 }
 
+type VectorKey = (*const u8, (u32, u32));
+struct VectorCache {
+    remaining: u64,
+    images: std::collections::HashMap<VectorKey, Option<Arc<[u8]>>>,
+}
 struct Drawn<'a> {
+    vectors: RefCell<VectorCache>,
     document: &'a Document,
     layout: &'a DocumentLayout,
 }
@@ -150,7 +160,7 @@ impl Pages for Drawn<'_> {
     }
     fn draw(&self, page: usize, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         match self.layout.page(page) {
-            Some(page) => draw(page, canvas, cancel),
+            Some(page) => draw(page, canvas, cancel, &mut self.vectors.borrow_mut()),
             None => Ok(()),
         }
     }
@@ -238,7 +248,12 @@ fn solid([r, g, b]: Color) -> Paint {
     Paint::Solid([r, g, b, 255])
 }
 
-fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
+fn draw(
+    page: &Page,
+    canvas: &mut Canvas<'_>,
+    cancel: &Cancel,
+    cache: &mut VectorCache,
+) -> Result<()> {
     let mut letters = Letters {
         lines: &page.lines,
         line: 0,
@@ -247,6 +262,10 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         known: None,
     };
     let rule = Stroke::new(0.7);
+    let VectorCache {
+        remaining,
+        images: vectors,
+    } = cache;
     for (index, item) in page.items.iter().enumerate() {
         if index.is_multiple_of(256) {
             cancel.check()?;
@@ -271,8 +290,10 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                 } else {
                     letters.of(*origin, glyphs)
                 };
-                let pieces = glyphs.chunk_by(|a, b| a.slant == b.slant);
+                let pieces =
+                    glyphs.chunk_by(|a, b| a.slant == b.slant && a.width_factor == b.width_factor);
                 for piece in pieces {
+                    let factor = piece[0].width_factor;
                     let drawn: Vec<Glyph> = piece
                         .iter()
                         .filter_map(|g| {
@@ -281,9 +302,9 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                                 id: g.id,
                                 // Superscript, small capitals and the like.
                                 size: g.size * g.fit,
-                                x: origin[0] + g.x,
+                                x: origin[0] + g.x / factor,
                                 y: origin[1] + g.y,
-                                advance: g.advance,
+                                advance: g.advance / factor,
                                 start: row.map_or(usize::MAX, |row| place(row, g.byte)),
                             })
                         })
@@ -294,14 +315,22 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                         let lean = nosos_text::SLANT;
                         canvas.push_transform([1., 0., -lean, 1., lean * origin[1], 0.]);
                     }
+                    if factor != 1. {
+                        canvas.push_transform([factor, 0., 0., 1., origin[0] * (1. - factor), 0.]);
+                    }
                     canvas.text(&page.text, &drawn, &letters.clusters, &solid(*color));
                     for g in piece.iter().filter(|g| g.font.heavy()) {
                         let size = g.size * g.fit;
-                        if let Some(path) = letter(g, [origin[0] + g.x, origin[1] + g.y], size) {
+                        if let Some(path) =
+                            letter(g, [origin[0] + g.x / factor, origin[1] + g.y], size)
+                        {
                             // As on screen: a line along the edge, for bold
                             // letters of a font without them.
                             canvas.stroke(&path, &solid(*color), &Stroke::new(size / 28.))
                         }
+                    }
+                    if factor != 1. {
+                        canvas.pop();
                     }
                     if slant {
                         canvas.pop();
@@ -336,7 +365,23 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
             Item::Highlight(r, color) | Item::Rect(r, color) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid(*color))
             }
-            Item::Image(r, Some(data)) if canvas.picture(data, r.x, r.y, r.w, r.h) => {}
+            Item::Image(r, Some(data))
+                if {
+                    // Render at 288 dpi, independent of screen zoom.
+                    if let Some(size) = nosos_render::vector_size(data, r.w * 4., r.h * 4.) {
+                        let key = (data.as_ptr(), size);
+                        let pixels = vectors.entry(key).or_insert_with(|| {
+                            nosos_render::vector_picture(data, size, remaining)
+                                .ok()
+                                .map(|p| Arc::<[u8]>::from(p.take()))
+                        });
+                        pixels
+                            .as_ref()
+                            .is_some_and(|p| canvas.pixels(p, size, true, r.x, r.y, r.w, r.h))
+                    } else {
+                        canvas.picture(data, r.x, r.y, r.w, r.h)
+                    }
+                } => {}
             Item::Image(r, _) => {
                 canvas.fill_rect(r.x, r.y, r.w, r.h, &solid([220, 224, 230]));
                 let (cross, thin) = (solid([140, 150, 160]), Stroke::new(1.));

@@ -785,3 +785,40 @@ fn repeated_table_fill_reaches_screen_and_print_on_every_page() {
         }
     }
 }
+
+#[test]
+fn embedded_svg_has_the_same_red_fill_on_screen_and_in_pdf() {
+    let svg=br#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="red"/></svg>"#;
+    let mut doc = Document::default();
+    doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+        format: Format::default(),
+        runs: vec![Run {
+            text: "\u{fffc}".into(),
+            format: Format::default(),
+            picture: Some(nosos_core::Picture {
+                width: 64.,
+                height: 64.,
+                data: Some(Arc::from(&svg[..])),
+                alt: "Red square".into(),
+                ..Default::default()
+            }),
+        }],
+    })));
+    let (pages, _) = layout_for_editing(&doc).unwrap();
+    let rendered = nosos_render::render_checked(&pages[0], 1., &AtomicBool::new(false)).unwrap();
+    assert!(!rendered.partial);
+    let shown = rendered.pixmap;
+    assert!(shown
+        .pixels()
+        .iter()
+        .any(|p| p.red() > 240 && p.green() < 10));
+    let job = to_pdf(doc, "Vector").unwrap();
+    assert!(!job.partial);
+    let printed = preview(&job).page(0, 1., &Cancel::default()).unwrap();
+    assert!(printed
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[0] > 240 && p[1] < 10));
+}

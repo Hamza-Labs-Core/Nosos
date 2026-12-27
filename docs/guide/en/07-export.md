@@ -16,7 +16,7 @@ On a Linux desktop that has no such window, Nosos asks for the path instead, wit
 ## The formats
 
 | Choice | File type | What you get |
-| --- | --- | --- |
+|---|---|---|
 | `.docx` | Word file | The document, as with **Save as** |
 | `.md` | Markdown | The text with Markdown marks |
 | `.html` | Web page | The text as a web page |

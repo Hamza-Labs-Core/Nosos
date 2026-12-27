@@ -71,7 +71,15 @@ fn letters_with_a_gap_have_no_ligatures() {
     // Arabic letters stay joined.
     let shapes =
         |gap| -> Vec<u16> { spaced("سلام", gap).glyphs.iter().map(|g| g.id).collect() };
-    assert_eq!(shapes(0.), shapes(8.));
+    assert_eq!(shapes(0.), shapes(-2.));
+    assert_eq!(
+        shapes(8.),
+        spaced("\u{633}\u{640}\u{644}\u{627}\u{645}", 0.)
+            .glyphs
+            .iter()
+            .map(|g| g.id)
+            .collect::<Vec<_>>()
+    );
 }
 #[test]
 fn a_gap_comes_after_the_marks_of_a_letter() {

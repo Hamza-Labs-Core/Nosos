@@ -16,7 +16,7 @@ fn looks(r: &Run, bold: bool) -> [bool; 3] {
 /// In a heading, bold goes without saying.
 pub(super) fn paragraph<'a>(runs: impl Iterator<Item = &'a Run>, bold: bool, out: &mut String) {
     let runs: Vec<(String, [bool; 3])> = runs
-        .filter(|r| !r.text.is_empty())
+        .filter(|r| !r.format.hidden && !r.text.is_empty())
         .map(|r| {
             let mut words = String::new();
             markdown_words(r, &mut words);

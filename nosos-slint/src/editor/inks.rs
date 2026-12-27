@@ -40,7 +40,7 @@ pub(super) fn digits([r, g, b]: Color) -> String {
     format!("{r:02x}{g:02x}{b:02x}")
 }
 /// The colour of six digits, or of three as on the web, with or without `#`.
-fn read(text: &str) -> Option<Color> {
+pub(super) fn read(text: &str) -> Option<Color> {
     let text = text.trim();
     let text = text.strip_prefix('#').unwrap_or(text);
     if !text.bytes().all(|b| b.is_ascii_hexdigit()) {
