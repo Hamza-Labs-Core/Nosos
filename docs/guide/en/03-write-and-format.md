@@ -14,7 +14,7 @@
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
 - <kbd>Enter</kbd> starts a paragraph in the same cell. At the start of the new paragraph, <kbd>Backspace</kbd> joins it to the previous one.
 - <kbd>Ctrl+X</kbd> cuts and <kbd>Ctrl+C</kbd> copies. Press <kbd>Ctrl+V</kbd> to keep formatting, links, lists, tables and embedded pictures from Nosos or HTML copied from Word, Excel or a browser. Nosos does not download linked pictures.
-- Press <kbd>Ctrl+Shift+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
+- Press <kbd>Ctrl+Alt+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
 - To fill a table, place the caret in the first destination cell and paste copied cells. Leave enough unmerged cells below and across. Arabic and English stay in reading order when you copy a paragraph with its direction.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
@@ -27,6 +27,16 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is.
 - For the font, the size and the color, see the next three sections.
+
+## Copy or clear formatting
+
+Place the caret in the source text or select it. Click **Format Painter** in the ribbon, then click a word or drag across the destination text. Double-click the button to keep painting. Click it again or press <kbd>Esc</kbd> to stop.
+
+Use **Copy Formatting** (<kbd>Ctrl+Shift+C</kbd>) and **Apply Formatting** (<kbd>Ctrl+Shift+V</kbd>) to reuse formatting without changing the clipboard. The first character supplies the formatting. Select complete paragraphs to include alignment, spacing and reading direction. Copying a few words keeps the destination paragraph’s direction.
+
+- **Clear Character Formatting** (<kbd>Ctrl+Space</kbd>) restores the paragraph style for selected text or what you type next. Links remain usable.
+- **Clear Paragraph Formatting** (<kbd>Ctrl+Q</kbd>) restores paragraph settings such as indents and spacing while keeping character formatting and direction.
+- **Clear All Formatting** resets both layers in one step. With no selection it resets the current paragraph. Press <kbd>Ctrl+Z</kbd> to undo.
 
 ## Choose a font
 

@@ -155,7 +155,7 @@ fn border_size(b: &crate::Border) -> u32 {
     (b.width.clamp(0.25, 12.) * 8.).round() as u32
 }
 /// The borders and shading of a paragraph, in schema order.
-fn write_frame(frame: &crate::Frame, out: &mut String) {
+pub(crate) fn write_frame(frame: &crate::Frame, out: &mut String) {
     if frame.borders.iter().any(Option::is_some) {
         out.push_str("<w:pBdr>");
         for (tag, i) in [
