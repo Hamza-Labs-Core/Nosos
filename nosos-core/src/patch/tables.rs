@@ -221,16 +221,16 @@ impl<'a> Saver<'a> {
     }
 
     /// A header is a row property, even when the cells are unchanged.
-    pub(super) fn mark_header(&mut self, cell: &Cell) -> Result<()> {
+    pub(super) fn mark_header(&mut self, cell: &Cell, enabled: bool) -> Result<()> {
         let row = self.part(&self.trace.rows, cell.origin.row)?;
-        self.set_header(row, [0, 0])
+        self.set_header(row, [0, 0], enabled)
     }
 
-    fn set_header(&mut self, row: Node<'a>, moves: [isize; 2]) -> Result<()> {
+    fn set_header(&mut self, row: Node<'a>, moves: [isize; 2], enabled: bool) -> Result<()> {
         if let Some(pr) = find(row, "trPr") {
-            let text = self.row_properties(pr, moves, true, |_| true);
+            let text = self.row_properties(pr, moves, enabled, |tag| tag != "tblHeader");
             self.edits.push((pr.range(), text));
-        } else {
+        } else if enabled {
             let pos = own_parts(row, "tc").next().ok_or(UNSAFE)?.range().start;
             self.edits
                 .push((pos..pos, "<w:trPr><w:tblHeader/></w:trPr>".into()));
@@ -308,15 +308,6 @@ impl<'a> Saver<'a> {
             let last = cells.last().map_or(0, |c| c.column + c.span.max(1));
             [first as isize, last as isize]
         };
-        // The first rows of a table that are repeated on each page.
-        let repeats = |node: Node<'a>| {
-            let mark = find(node, "trPr").and_then(|pr| find(pr, "tblHeader"));
-            mark.is_some_and(|n| !matches!(attribute(n, "val"), "0" | "false" | "off"))
-        };
-        let own = rows.iter().enumerate().filter(|(_, r)| r.1);
-        let repeated = own.take_while(|(_, r)| repeats(r.0)).last();
-        let repeated = repeated.map(|(i, _)| i);
-        let mut seen = HashSet::new();
         let mut texts: Vec<Option<String>> = vec![];
         // The cells of each row first: a cell can come from a row that goes.
         let mut leave = vec![];
@@ -324,12 +315,12 @@ impl<'a> Saver<'a> {
             let old = *old_rows.get(&new[i][0].origin.row).ok_or(UNSAFE)?;
             let (was, now) = (place(old), place(&new[i]));
             let moves = [now[0] - was[0], (grid[1] - now[1]) - (grid[0] - was[1])];
-            let number = new[i][0].origin.row;
+            let header = new[i][0].header_row;
             let model = find(*node, "trPr");
-            let add_header = new[i][0].header_row && !repeats(*node);
+            let add_header = header && !old[0].header_row;
             if *own {
-                if add_header {
-                    self.set_header(*node, moves)?;
+                if header != old[0].header_row {
+                    self.set_header(*node, moves, header)?;
                 } else if moves != [0, 0] {
                     if let Some(pr) = model {
                         let text = self.row_properties(pr, moves, false, |_| true);
@@ -341,12 +332,6 @@ impl<'a> Saver<'a> {
                 self.cells_in_place(*node, &nodes, cells, &mut leave)?;
                 texts.push(None)
             } else {
-                // What is new above a repeated row is repeated with it, or
-                // else no row would be: they are the first of the table.
-                let heads = match repeated {
-                    Some(last) => i < last,
-                    None => !seen.contains(&number),
-                };
                 let mut text = String::from("<w:tr>");
                 if let Some(ex) = find(*node, "tblPrEx") {
                     let kids = ex.children().filter(|k| k.is_element());
@@ -359,7 +344,7 @@ impl<'a> Saver<'a> {
                 }
                 if let Some(pr) = model {
                     text += &self.row_properties(pr, moves, add_header, |tag| {
-                        !OWN.contains(&tag) && tag != "trPrChange" && (heads || tag != "tblHeader")
+                        !OWN.contains(&tag) && tag != "trPrChange" && (header || tag != "tblHeader")
                     })
                 } else if add_header {
                     text += "<w:trPr><w:tblHeader/></w:trPr>";
@@ -370,7 +355,6 @@ impl<'a> Saver<'a> {
                 text += "</w:tr>";
                 texts.push(Some(text))
             }
-            seen.insert(number);
         }
         self.edits.append(&mut leave);
 

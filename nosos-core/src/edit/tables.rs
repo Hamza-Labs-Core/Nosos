@@ -15,6 +15,27 @@ const NO_TABLE: &str = "expected table";
 pub const UNEVEN: &str = "columns of an uneven table do not move";
 
 impl EditSession {
+    /// Extend the prefix through the selection, or remove it from here down.
+    pub fn toggle_table_header(&mut self, block: usize, down: Range<usize>) -> Result<()> {
+        let rows = self.rows_at(block)?;
+        if down.is_empty() || down.end > rows.len() {
+            return Err(TOO_LARGE);
+        }
+        let group = table::whole_rows(rows, down);
+        let end = if group.end <= table::header_rows(rows) {
+            group.start
+        } else {
+            group.end
+        };
+        self.change_table(block, |rows| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                for cell in row {
+                    cell.header_row = i < end;
+                }
+            }
+        })
+    }
+
     /// Apply one undoable change to a rectangular selection of grid cells.
     pub fn format_table(
         &mut self,

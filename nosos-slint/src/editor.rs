@@ -2757,6 +2757,14 @@ impl EditorController {
 
     /// The same, with the page of the document that is edited.
     fn hit_page(&mut self, page: usize, x: f32, y: f32, extend: bool) -> Result<()> {
+        if self
+            .layout
+            .page(page)
+            .and_then(|p| p.repeated_header())
+            .is_some_and(|r| r.contains(x, y))
+        {
+            return Ok(());
+        }
         if self.hit_table(page, x, y, extend)? {
             return Ok(());
         }

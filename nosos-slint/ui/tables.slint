@@ -6,7 +6,7 @@ import { NososIcons } from "icons.slint";
 import { Length } from "pages.slint";
 
 export struct TableState {
-    header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
+    repeating: bool, header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
     // The caret is in a table that can be changed.
     shown: bool,
     // Cells are selected, not text.
@@ -255,11 +255,12 @@ export component TableFormatPanel inherits Rectangle {
         { id: "bottom-left", label: root.ar ? "أسفل اليسار" : "Bottom left" },
         { id: "bottom-center", label: root.ar ? "أسفل الوسط" : "Bottom center" },
         { id: "bottom-right", label: root.ar ? "أسفل اليمين" : "Bottom right" },
-        { id: "up", label: root.ar ? "نص لأعلى" : "Turn up" }
+        { id: "up", label: root.ar ? "نص لأعلى" : "Turn up" },
+        { id: "repeat", label: root.ar ? "تكرار صفوف العنوان" : "Repeat header rows" }
     ];
     public function start() { keys.focus(); }
     pure function marked(i: int) -> bool {
-        return i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
+        return (i == 40 && root.table.repeating) || i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
             || (i == 4 && root.table.header) || (i == 5 && root.table.total)
             || (i == 6 && root.table.bands) || (i == 7 && root.table.first);
     }
@@ -269,7 +270,7 @@ export component TableFormatPanel inherits Rectangle {
         if i >= 16 && i < 19 { root.ink = i; }
         root.apply(root.actions[i].id);
     }
-    width: 464px; height: 402px;
+    width: 464px; height: 437px;
     background: Tokens.popover; border-color: Tokens.border-strong; border-width: 1px; border-radius: 8px;
     accessible-role: groupbox; accessible-label: root.ar ? "تنسيق الجدول" : "Format table";
     TouchArea {}
@@ -280,9 +281,9 @@ export component TableFormatPanel inherits Rectangle {
     }
     for action[i] in root.actions: Rectangle {
         private property <int> swatch-col: mod(i, 4);
-        x: 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
+        x: i == 40 ? 10px : 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
         y: 40px + floor(i / 4) * 35px;
-        width: 108px; height: 31px; border-radius: 4px;
+        width: i == 40 ? 444px : 108px; height: 31px; border-radius: 4px;
         background: touch.has-hover || root.marked(i) ? Tokens.accent-soft : Tokens.base;
         border-color: i == root.index ? Tokens.accent : Tokens.border-control;
         border-width: i == root.index ? 2px : 1px;
@@ -312,10 +313,10 @@ export component TableFormatPanel inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape { root.cancel(); return accept; }
             if e.text == Key.Return || e.text == " " { root.choose(root.index); return accept; }
-            if e.text == Key.DownArrow { root.index = mod(root.index + 4, 40); return accept; }
-            if e.text == Key.UpArrow { root.index = mod(root.index + 36, 40); return accept; }
-            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 40); return accept; }
-            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 39, 40); return accept; }
+            if e.text == Key.DownArrow { root.index = mod(root.index + 4, 41); return accept; }
+            if e.text == Key.UpArrow { root.index = mod(root.index + 37, 41); return accept; }
+            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 41); return accept; }
+            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 40, 41); return accept; }
             return reject;
         }
     }
