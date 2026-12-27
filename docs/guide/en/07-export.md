@@ -31,6 +31,8 @@ A name without an ending becomes a Word file.
 3. Choose the printer, copies, pages, paper, orientation, margins, scale, sides and color. For some pages only, type them like `1-3, 7`.
 4. Click **Print**, or click **Save as PDF** and choose a name.
 
+If the document has comments, **Print comments** is on when you open the print window. Turn it off to leave out both the marks in the text and the comments at the end. The preview, printed pages and PDF reflect your choice. The document keeps its comments.
+
 The first choice for the paper, the orientation and the margins is **As in the document**. The PDF keeps the text, so you can search and copy it, in Arabic too. Links and headings work in it as well.
 
 Limits of printing:

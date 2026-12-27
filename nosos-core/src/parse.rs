@@ -421,6 +421,12 @@ fn names(f: &mut Format) -> &mut ThemeNames {
 fn frame(f: &mut Format) -> &mut Frame {
     Arc::make_mut(f.frame.get_or_insert_default())
 }
+// ODF accepts numeric weights as well as the named values. Match the
+// threshold used for selecting a bold face in the font registry.
+fn odf_bold(weight: &str) -> bool {
+    matches!(weight, "bold" | "600" | "700" | "800" | "900")
+}
+
 fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
@@ -716,7 +722,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-name-complex" | "font-family-complex" => {
                             f.cs_font = v.trim_matches('\'').into()
                         }
-                        "font-weight-complex" => f.cs_bold = Some(v == "bold"),
+                        "font-weight-complex" => f.cs_bold = Some(odf_bold(v)),
                         "font-style-complex" => f.cs_italic = Some(v == "italic"),
                         "font-size-complex" => {
                             f.cs_size = length(v).map(|x| x.clamp(crate::SIZES[0], crate::SIZES[1]))
@@ -738,7 +744,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
                         }
                         "display" => f.hidden = v == "none",
-                        "font-weight" => f.bold = v == "bold",
+                        "font-weight" => f.bold = odf_bold(v),
                         "font-style" => f.italic = v == "italic",
                         "letter-spacing" => {
                             f.letter_spacing = length(v).unwrap_or(0.).clamp(-100., 100.)
