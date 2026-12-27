@@ -87,6 +87,15 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 - **Clear formatting**, at the top of the list, takes away what you set beside the style: from the selected text, or from the whole paragraph when nothing is selected.
 - The file keeps the name of the style. When someone changes that style in Word, your paragraph changes with it.
 
+## Change a style or make a new one
+
+1. Put the caret in the example paragraph or select the words to copy. Open **Paragraph style** with <kbd>Ctrl+Alt+Shift+S</kbd>. Search by name and use the arrows to highlight the style.
+2. Choose **Update style to match selection** with <kbd>Ctrl+U</kbd> to copy the first selected text’s formatting. Paragraph styles also copy the paragraph settings.
+3. To change individual settings, choose **Modify style** with <kbd>F2</kbd>. For a new style, press <kbd>Insert</kbd>, give it a unique name and choose **Paragraph** or **Character**.
+4. Choose **Based on** to inherit settings. Leave fields blank to keep inheriting them. A style cannot depend on itself, even through another style. Set the Latin and Arabic fonts and sizes separately. For color, enter six hexadecimal digits such as #205080.
+5. For paragraphs, choose the following style and an outline level. **Body text** removes the heading level. Enter spacing and indents in points. A negative first line gives a hanging indent. For line spacing, −1.5 means one and a half lines.
+6. Use <kbd>Tab</kbd> to move between fields. Choose **Save** or press <kbd>Esc</kbd> to cancel. Apply a new style from the list. Existing text and dependent styles update together, keeping local overrides. Use <kbd>Ctrl+Z</kbd> to undo the whole change or <kbd>Ctrl+Y</kbd> to redo it.
+
 ## Set indents and exact spacing, and keep lines together
 
 1. Click in a paragraph, or select several.
