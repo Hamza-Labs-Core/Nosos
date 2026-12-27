@@ -316,6 +316,7 @@ export component DocumentEditor inherits Rectangle {
     // The panel opens beside the format panel, not under the ribbon.
     private property <bool> beside;
     // The picture that is chosen.
+    in property <string> equation-description;
     in property <PictureState> picture;
     // The table the caret is in.
     in property <TableState> table;
@@ -1358,7 +1359,7 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
-                    accessible-description: root.picture.shown ? (root.picture.description != "" ? root.picture.description :
+                    accessible-description: root.equation-description != "" ? root.equation-description : root.picture.shown ? (root.picture.description != "" ? root.picture.description :
                         (root.ar ? "صورة بلا وصف" : "Picture without a description")) :
                         root.state.list == "" ? root.table.place :
                         root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level;

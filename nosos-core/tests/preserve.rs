@@ -387,6 +387,40 @@ fn a_file_saved_without_a_change_is_the_same_file() {
 }
 
 #[test]
+fn inline_and_display_math_keep_their_source_after_typing() {
+    let math = r#"<m:oMath><m:f><m:num><m:r><m:t>1</m:t></m:r></m:num><m:den><m:r><m:t>2</m:t></m:r></m:den></m:f></m:oMath>"#;
+    let bytes = package(&format!("<w:p><w:r><w:t>abc</w:t></w:r>{math}</w:p><w:p><m:oMathPara>{math}</m:oMathPara></w:p>"), &[]);
+    let mut edit = open(&bytes);
+    assert_eq!(edit.paragraph_text(0).unwrap(), "abc\u{fffc}");
+    let pages = nosos_core::layout(edit.document()).unwrap();
+    let line = &pages[0].lines[0].line;
+    let before = line.carets.iter().find(|c| c.byte == 3).unwrap();
+    assert_eq!(line.visual_step(*before, true).unwrap().byte, 6);
+    edit.delete_range(DocRange::new(DocPos::new(0, 3), DocPos::new(0, 6)))
+        .unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "abc");
+    assert!(edit.undo());
+    assert_eq!(edit.paragraph_text(0).unwrap(), "abc\u{fffc}");
+    assert!(nosos_core::write::write_odt(edit.document()).is_err());
+    assert_eq!(
+        pages[0]
+            .items
+            .iter()
+            .filter(|i| matches!(i, nosos_core::Item::Line(..)))
+            .count(),
+        2
+    );
+    edit.insert_text(DocPos::new(0, 1), "Z", None, false)
+        .unwrap();
+    assert_eq!(
+        main_xml(&write_docx(edit.document()).unwrap())
+            .matches(math)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn typing_in_one_paragraph_changes_that_paragraph_only() {
     let mut edited = 0;
     for (name, bytes) in corpus() {

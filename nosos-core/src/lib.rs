@@ -2,6 +2,7 @@
 //! Bounded office package reader and paginated document model. Geometry is in points.
 mod drawing;
 pub mod edit;
+mod equation;
 mod error;
 mod layout;
 mod legacy;
@@ -21,6 +22,7 @@ pub mod table;
 mod theme;
 mod vml;
 pub mod write;
+pub use equation::Equation;
 pub use error::{error_kind, ErrorKind, ERROR_KINDS};
 pub use layout::*;
 pub use mark::MarkLook;
@@ -64,6 +66,8 @@ pub struct Sign {
 
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    /// Read-only formula occupying a single object replacement character.
+    pub equation: Option<Arc<Equation>>,
     /// The sign that [`Sign::shown`] is in this text. Any other character in
     /// it is what it is.
     pub symbol: Option<Arc<Sign>>,

@@ -3497,6 +3497,7 @@ fn split_runs_at(para: &Paragraph, offset: usize) -> (Vec<Run>, Vec<Run>) {
 
 pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
     a.object == b.object
+        && a.equation == b.equation
         && a.symbol == b.symbol
         && a.bold == b.bold
         && a.cs_bold == b.cs_bold

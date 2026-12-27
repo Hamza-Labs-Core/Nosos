@@ -73,3 +73,9 @@ You can read, find and copy in these documents. To change them, use the program 
 ## Close a document
 
 Click **Close** in the title bar. If you have unsaved changes, Nosos asks **Save your changes?** See [Save and Save As](04-save-and-save-as.md).
+
+## Reading equations
+
+Use the Left and Right arrow keys to move across a formula. Each equation is one read-only object. At its edge, a screen reader can read its description in the interface language. For example, a stacked fraction may be read as “fraction one over two, end fraction”. Shift with an arrow selects the whole equation. Delete removes it, and Undo restores it.
+
+Word equations and OpenDocument MathML can appear within a sentence or on a separate line. Nosos displays fractions, roots, powers, sums, integrals, brackets and matrices. Direction and digit settings come from the file. Save in the original format to keep the equation. To change its contents, use the original formula editor.
