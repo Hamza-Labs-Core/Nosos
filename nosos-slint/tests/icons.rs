@@ -522,6 +522,9 @@ fn ribbon_preserves_quick_commands() {
             .iter()
             .map(|item| (item.id, item.en.to_string()))
             .collect();
+        for (index, (id, _)) in after.iter().enumerate() {
+            assert_eq!(*id, index as i32);
+        }
         for (id, label) in before {
             assert!(
                 after.iter().any(|(key, text)| *key == id && text == label),
@@ -632,6 +635,7 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
                 "Show or hide formatting marks",
+                "AutoCorrect and typing options…",
                 "Object: Square wrap",
                 "Object: Tight wrap",
                 "Object: Through wrap",

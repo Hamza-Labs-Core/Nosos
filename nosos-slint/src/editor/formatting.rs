@@ -128,11 +128,12 @@ pub(super) fn marks(
             .text
             .get(line.range.clone())
             .is_some_and(|s| s.ends_with(['\n', '\r']));
-        let column = hard
-            && source
-                .columns
-                .binary_search(&line.range.end.saturating_sub(1))
-                .is_ok();
+        let column = after == Some(&0x0b)
+            || hard
+                && source
+                    .columns
+                    .binary_search(&line.range.end.saturating_sub(1))
+                    .is_ok();
         if hard && !column {
             add(end, "↵", rtl, size, top);
         }
@@ -183,7 +184,7 @@ pub(super) fn marks(
             if marks.len() >= LIMIT {
                 break;
             }
-            if !(line.range.contains(at) || last && *at == line.range.end) {
+            if !(line.range.contains(at) || (last || column) && *at == line.range.end) {
                 break;
             }
             let x = line

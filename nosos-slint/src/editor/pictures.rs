@@ -211,7 +211,7 @@ impl EditorController {
         Some((page, [x, row.bounds.y]))
     }
 
-    fn paragraph_at(&self, at: ParagraphAt) -> Option<&Paragraph> {
+    pub(super) fn paragraph_at(&self, at: ParagraphAt) -> Option<&Paragraph> {
         match (self.edit.document().blocks.get(at.0)?, at.1) {
             (Block::Paragraph(p), None) => Some(p),
             (Block::Table(rows), Some((r, c, p))) => rows.get(r)?.get(c)?.paragraphs.get(p),
@@ -673,6 +673,12 @@ impl EditorController {
         }
         let rect = self.chosen_rect().ok_or(NONE_CHOSEN)?;
         let top = self.anchor_top(at, offset).unwrap_or(rect.y);
+        let column = self
+            .layout
+            .page_lines(self.shown())
+            .iter()
+            .find(|line| line.block == at.0)
+            .map(|line| self.line(line).column);
         self.change(|editor, picture| {
             let section = editor.section_here(at.0);
             let rtl = editor
@@ -731,17 +737,14 @@ impl EditorController {
                 fl.vertical = fl.horizontal;
                 fl.align = Default::default();
                 fl.odt_anchor = None;
+                let (left, right) = column.map_or(
+                    (section.margins[3], section.width - section.margins[1]),
+                    |(_, _, left, width)| (left, left + width),
+                );
                 picture.anchor = Some(if fixed {
                     [x, y]
                 } else {
-                    [
-                        if rtl {
-                            section.width - section.margins[1] - rect.w - x
-                        } else {
-                            x - section.margins[3]
-                        },
-                        y - top,
-                    ]
+                    [if rtl { right - rect.w - x } else { x - left }, y - top]
                 });
             }
             picture.side = None;
