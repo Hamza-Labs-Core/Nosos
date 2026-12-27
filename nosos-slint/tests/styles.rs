@@ -326,3 +326,69 @@ fn document_design_is_keyboard_accessible_and_undoable() {
         assert!(!editor.borrow().session().document().theme_colors.is_empty());
     }
 }
+
+#[test]
+fn style_sheet_keyboard_labels_and_history_in_both_languages() {
+    for (rtl, label, updated) in [
+        (false, "Arabic font", "Style updated."),
+        (true, "الخط العربي", "تم تحديث النمط."),
+    ] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "Text نص", None, false)
+            .unwrap();
+        let (ui, editor) = show(edit, rtl);
+        send(&ui, "styles", "");
+        key(&ui, Key::F2);
+        assert_eq!(ui.get_dialog(), "style-edit");
+        let mut heard = false;
+        let inner = WindowInner::from_pub(ui.window());
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            if item.is_visible()
+                && item
+                    .accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|v| v.as_str() == label)
+            {
+                heard = true;
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(heard);
+        key(&ui, Key::Escape);
+        assert_eq!(ui.get_dialog(), "");
+        send(&ui, "styles", "");
+        key(&ui, Key::Insert);
+        assert_eq!(ui.get_dialog(), "style-edit");
+        let mut f = ui.get_style_form();
+        f.name = "Example مثال".into();
+        f.arabic = "Amiri".into();
+        f.cs_size = "١٨".into();
+        f.size = "14".into();
+        ui.set_style_form(f);
+        key(&ui, Key::Return);
+        assert_eq!(ui.get_dialog(), "");
+        let has_style = || {
+            editor
+                .borrow()
+                .session()
+                .styles()
+                .list()
+                .unwrap()
+                .iter()
+                .any(|s| {
+                    s.name.as_ref() == "Example مثال"
+                        && s.look.cs_size == Some(18.)
+                        && s.look.size == Some(14.)
+                })
+        };
+        assert!(has_style());
+        send(&ui, "undo", "");
+        assert!(!has_style());
+        send(&ui, "redo", "");
+        assert!(has_style());
+        send(&ui, "styles", "");
+        with(&ui, &[Key::Control], "u");
+        assert_eq!(ui.get_dialog(), "");
+        assert_eq!(ui.get_notice(), updated);
+        ui.hide().unwrap();
+    }
+}

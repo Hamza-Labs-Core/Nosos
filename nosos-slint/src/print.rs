@@ -235,7 +235,12 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                     Turn::Up => canvas.push_transform([0., -1., 1., 0., x - y, y + x]),
                     Turn::Horizontal => {}
                 }
-                let row = letters.of(*origin, glyphs);
+                // Copies have no line and must not consume a matching body run.
+                let row = if page.repeated_items().contains(&index) {
+                    None
+                } else {
+                    letters.of(*origin, glyphs)
+                };
                 let pieces = glyphs.chunk_by(|a, b| a.slant == b.slant);
                 for piece in pieces {
                     let drawn: Vec<Glyph> = piece

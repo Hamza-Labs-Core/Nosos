@@ -63,6 +63,7 @@ mod replace;
 mod review;
 mod security;
 mod spelling;
+mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
@@ -2763,6 +2764,14 @@ impl EditorController {
 
     /// The same, with the page of the document that is edited.
     fn hit_page(&mut self, page: usize, x: f32, y: f32, extend: bool) -> Result<()> {
+        if self
+            .layout
+            .page(page)
+            .and_then(|p| p.repeated_header())
+            .is_some_and(|r| r.contains(x, y))
+        {
+            return Ok(());
+        }
         if self.hit_table(page, x, y, extend)? {
             return Ok(());
         }
@@ -4503,8 +4512,10 @@ impl EditorController {
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
-            "design-save" | "design-load" | "design-apply" | "styles" | "style" | "heading"
-            | "clear-format" => self.style_command(ui, cmd, arg)?,
+            "style-new" | "style-edit" | "style-update" | "style-save" | "design-save"
+            | "design-load" | "design-apply" | "styles" | "style" | "heading" | "clear-format" => {
+                self.style_command(ui, cmd, arg)?
+            }
             "colors" | "ink" | "ink-theme" | "ink-auto" => self.ink_command(ui, cmd, arg)?,
             "link-save" => self.save_link(ui)?,
             "link-remove" => self.remove_link(ui)?,
@@ -4702,6 +4713,13 @@ impl EditorController {
         }
         let told;
         let message = match message {
+            "style inheritance cycle" if ar => {
+                "لا يمكن أن يستند النمط إلى نفسه مباشرة أو عبر نمط آخر."
+            }
+            "style name already exists" if ar => "اسم النمط مستخدم بالفعل.",
+            "styles require DOCX" if ar => "احفظ المستند بصيغة DOCX لتعديل الأنماط.",
+            "invalid style settings" if ar => "تحقق من اسم النمط والأحجام والمسافات واللون.",
+            "style would change document text" if ar => "تعذر تغيير النمط مع الحفاظ على النص.",
             NO_COPY => {
                 told = self.no_copy(ar);
                 told.as_str()

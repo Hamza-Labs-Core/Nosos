@@ -101,6 +101,15 @@ fn classes_follow_what_went_wrong() {
         error_kind("position is not inside a paragraph"),
         ErrorKind::Other
     );
+    assert_eq!(error_kind("styles require DOCX"), ErrorKind::Unsupported);
+    for phrase in [
+        "invalid style settings",
+        "style inheritance cycle",
+        "style name already exists",
+        "style would change document text",
+    ] {
+        assert_eq!(error_kind(phrase), ErrorKind::Other, "{phrase}");
+    }
     // Not an engine phrase at all.
     assert_eq!(error_kind("limit"), ErrorKind::Other);
     // No budget error is classed as anything but a limit.

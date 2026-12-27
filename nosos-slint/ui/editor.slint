@@ -18,6 +18,7 @@ import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
+import { StyleForm, StyleDialog } from "style-dialog.slint";
 import { StyleRow, StylePanel } from "styles.slint";
 import { InkTile, ColorPanel } from "colors.slint";
 import { TableState, TablePanel, TableBar, TableFormatPanel } from "tables.slint";
@@ -337,6 +338,7 @@ export component DocumentEditor inherits Rectangle {
     // The styles of the document.
     in-out property <string> style-query <=> style-panel.query;
     in property <[StyleRow]> style-rows;
+    in-out property <StyleForm> style-form <=> style-dialog.form;
     in-out property <int> style-chosen <=> style-panel.chosen;
     in property <[InkTile]> ink-tiles;
     in property <int> ink-theme-rows;
@@ -690,6 +692,7 @@ export component DocumentEditor inherits Rectangle {
         }
         else if root.dialog == "fonts" { font-panel.start(); }
         else if root.dialog == "styles" { style-panel.start(); }
+        else if root.dialog == "style-edit" { style-dialog.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
         else if root.dialog == "table-format" { table-format-panel.start(); }
         else if root.dialog == "table" { table-panel.start(); }
@@ -2240,7 +2243,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2749,6 +2752,19 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "style-edit"; background: Tokens.scrim;
+        TouchArea {}
+        style-dialog := StyleDialog {
+            width: min(692px, parent.width - 12px);
+            x: (parent.width - self.width)/2; y: max(0px, (parent.height - self.height)/2);
+            open: root.dialog == "style-edit" && !root.update-installing;
+            notice: root.notice;
+            save => { root.dispatch("style-save",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
     // The panels of the font, the style, the colour and a table, by the button that opens them.
     Rectangle {
         y: 40px; height: root.height - 40px;
@@ -2780,6 +2796,7 @@ export component DocumentEditor inherits Rectangle {
             open: root.dialog == "styles" && !root.update-installing;
             notice: root.notice;
             show => { root.command("styles-show",""); }
+            manage(action, key) => { root.dispatch(action,key); }
             pick(key) => { root.dispatch("style",key); }
             clear => { root.dispatch("clear-format",""); }
             cancel => { root.dispatch("cancel",""); }
