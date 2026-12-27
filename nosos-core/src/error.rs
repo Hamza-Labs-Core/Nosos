@@ -173,6 +173,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("failed to verify docx zip", ErrorKind::Other),
     ("failed to write temporary file", ErrorKind::Other),
     ("failed to write zip entry", ErrorKind::Other),
+    ("invalid chapter move", ErrorKind::Other),
     ("invalid selection", ErrorKind::Other),
     ("no fonts registered", ErrorKind::Other),
     ("no previous block to merge with", ErrorKind::Other),

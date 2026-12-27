@@ -85,6 +85,8 @@ pub struct Format {
     /// (`w:beforeAutospacing`, `w:afterAutospacing`), whatever `spacing` says.
     pub auto_spacing: [bool; 2],
     pub note: Option<Arc<str>>,
+    /// A comment reference in the body, in document order.
+    pub comment_reference: bool,
     pub font: Arc<str>,
     pub size: Option<f32>,
     pub color: Option<Color>,

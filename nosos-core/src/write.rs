@@ -3791,6 +3791,44 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR picture bullet";
 
     #[test]
+    fn chapter_move_preserves_source_objects() {
+        let body = r#"<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>First</w:t></w:r></w:p>
+ <w:p xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:hyperlink r:id="link"><w:r><w:t>Visit</w:t></w:r></w:hyperlink><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape style="width:12pt;height:12pt"><v:imagedata r:id="photo"/></v:shape></w:pict></w:r></w:p>
+ <w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>Second</w:t></w:r></w:p>"#;
+        let rels=br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="photo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/photo.png"/><Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/" TargetMode="External"/></Relationships>"#;
+        let notes = format!(
+            r#"<w:footnotes xmlns:w="{W}"><w:footnote w:id="1"><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:footnote></w:footnotes>"#
+        );
+        let bytes = package_docx(
+            "",
+            "",
+            body,
+            &[
+                ("word/_rels/document.xml.rels", rels),
+                ("word/media/photo.png", PNG),
+                ("word/footnotes.xml", notes.as_bytes()),
+            ],
+        );
+        let mut s = crate::edit::EditSession::open(&bytes).unwrap();
+        assert_eq!(s.move_chapter(0, 2).unwrap(), 1);
+        let saved = write_docx(s.document()).unwrap();
+        let xml = saved_part(&saved, "word/document.xml");
+        assert!(xml.find("Second").unwrap() < xml.find("First").unwrap());
+        for marker in ["footnoteReference", "imagedata", "hyperlink"] {
+            assert!(xml.find("First").unwrap() < xml.find(marker).unwrap());
+        }
+        assert_eq!(saved_bytes(&saved, "word/media/photo.png").unwrap(), PNG);
+        assert_eq!(
+            saved_bytes(&saved, "word/footnotes.xml").unwrap(),
+            notes.as_bytes()
+        );
+        let reopened = crate::edit::EditSession::open(&saved).unwrap();
+        assert_eq!(reopened.paragraph_text(0).unwrap(), "Second");
+        assert!(s.undo());
+        assert_eq!(s.paragraph_text(0).unwrap(), "First");
+    }
+
+    #[test]
     fn picture_bullets_keep_their_pictures_through_a_save() {
         let declared = format!(
             "xmlns:v=\"urn:schemas-microsoft-com:vml\" \
