@@ -17,6 +17,13 @@ pub struct Rect {
     pub h: f32,
 }
 impl Rect {
+    fn visible_on(self, section: &Section) -> Option<Self> {
+        let x = self.x.max(0.);
+        let y = self.y.max(0.);
+        let w = (self.x + self.w).min(section.width) - x;
+        let h = (self.y + self.h).min(section.height) - y;
+        (w > 0. && h > 0.).then_some(Self { x, y, w, h })
+    }
     pub fn contains(self, x: f32, y: f32) -> bool {
         x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
@@ -97,6 +104,8 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,
+    /// Block, byte offset, frame and paragraph top in paint order.
+    pub floating: Vec<(usize, usize, Rect, f32)>,
     pub lines: Vec<TextLine>,
     pub text: String,
     /// The items that draw the header (first) and the footer: those behind
@@ -1565,6 +1574,15 @@ impl DocumentLayout {
     }
 }
 
+struct Layer {
+    follows_text: bool,
+    wrap_top: Option<f32>,
+    behind: bool,
+    z: u32,
+    item: Item,
+    hit: (usize, usize, Rect, f32),
+}
+
 struct Pager<'a> {
     running_page: Option<PageNumbers>,
     section_totals: &'a [usize],
@@ -1614,6 +1632,7 @@ struct Pager<'a> {
     /// The last block that has its place on this page with a heading above it.
     kept: Option<usize>,
     clipped: bool,
+    layers: Vec<Layer>,
     behind: Vec<Item>,
     /// Shading and borders on this page, and the cell being filled: its sides
     /// and its colour.
@@ -1900,18 +1919,19 @@ impl<'a> Pager<'a> {
     fn floats(&mut self, p: &Paragraph) -> Result<()> {
         for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
             // Pictures at a side have a place of their own.
-            if let Some([x, y]) = i.anchor.filter(|_| i.side.is_none()) {
-                let (w, h) = (self.section.width, self.section.height);
-                let visible = Rect {
-                    x: x.max(0.),
-                    y: y.max(0.),
-                    w: (x + i.width).min(w) - x.max(0.),
-                    h: (y + i.height).min(h) - y.max(0.),
+            if let Some([x, y]) = i
+                .anchor
+                .filter(|_| i.side.is_none() && i.floating.is_none())
+            {
+                let rect = Rect {
+                    x,
+                    y,
+                    w: i.width,
+                    h: i.height,
                 };
-                // Nothing of a drawing anchored off the page can be seen.
-                if !(visible.w > 0. && visible.h > 0.) {
+                let Some(visible) = rect.visible_on(self.section) else {
                     continue;
-                }
+                };
                 if self.behind.len() - self.moved >= PAGE_FLOATS {
                     self.clipped = true;
                     break;
@@ -1926,16 +1946,7 @@ impl<'a> Pager<'a> {
                 }
                 // A bitmap keeps its frame so that it is not rescaled. A
                 // placeholder is only as large as its visible part.
-                let frame = if i.data.is_some() {
-                    Rect {
-                        x,
-                        y,
-                        w: i.width,
-                        h: i.height,
-                    }
-                } else {
-                    visible
-                };
+                let frame = if i.data.is_some() { rect } else { visible };
                 self.behind.push(Item::Image(frame, i.data.clone()));
             }
         }
@@ -1948,14 +1959,29 @@ impl<'a> Pager<'a> {
             if alignment != "top" {
                 let (line, item) = self.body_start;
                 let bottom = self.bottom;
-                let page = self.page();
+                let page = self.pages.last_mut().expect("body page");
                 let lines = &mut page.lines[line..];
                 let top = lines.iter().map(|l| l.bounds.y).fold(bottom, f32::min);
                 let end = lines
                     .iter()
                     .map(|l| l.bounds.y + l.bounds.h)
                     .fold(top, f32::max);
-                let spare = (bottom - end).max(0.);
+                // Keep moving objects in the body and avoid sliding an earlier
+                // row down into a fixed object's wrapping exclusion.
+                let mut spare = (bottom - end).max(0.);
+                for layer in &self.layers {
+                    let rect = layer.hit.2;
+                    if layer.follows_text {
+                        spare = spare.min((bottom - rect.y - rect.h).max(0.));
+                    } else if let Some(edge) = layer.wrap_top {
+                        let above = lines
+                            .iter()
+                            .map(|l| l.bounds.y + l.bounds.h)
+                            .filter(|&y| y <= edge)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        spare = spare.min(edge - above);
+                    }
+                }
                 let last = lines.iter().map(|l| l.bounds.y).fold(top, f32::max);
                 // Assign a baseline, its background and decorations the same
                 // offset. Interpolating each glyph's y independently stretches
@@ -1975,6 +2001,14 @@ impl<'a> Pager<'a> {
                     }
                     _ => 0.,
                 };
+                for layer in &mut self.layers {
+                    let dy = shift(layer.hit.3);
+                    layer.hit.3 += dy;
+                    if layer.follows_text {
+                        layer.hit.2.y += dy;
+                        story::lower(&mut layer.item, dy);
+                    }
+                }
                 for draw in &mut page.items[item..] {
                     match draw {
                         Item::Glyphs { origin, .. } => origin[1] += shift(origin[1]),
@@ -2009,6 +2043,18 @@ impl<'a> Pager<'a> {
         }
         for (note, para, x, y) in std::mem::take(&mut self.pending) {
             self.draw(note, para, x, y)?;
+        }
+        self.layers.sort_by_key(|layer| (!layer.behind, layer.z));
+        for Layer {
+            behind, item, hit, ..
+        } in std::mem::take(&mut self.layers)
+        {
+            self.page().floating.push(hit);
+            if behind {
+                self.behind.push(item)
+            } else {
+                self.page().items.push(item)
+            }
         }
         if !self.behind.is_empty() {
             let moved = self.behind.len();
@@ -2696,6 +2742,7 @@ impl<'a> Pager<'a> {
             items: vec![],
             lines: vec![],
             text: String::new(),
+            floating: vec![],
             aside: Default::default(),
             repeated: vec![],
         });
@@ -3339,8 +3386,9 @@ impl<'a> Pager<'a> {
             rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
             enclose(&mut rows, p, around, spaces);
         }
+        let mut paired = Vec::new();
         if !self.bands.is_empty() || sided(p) {
-            if let Some(flowed) = self.wrapped(p, &rows)? {
+            if let Some(flowed) = self.wrapped(p, &rows, &mut paired)? {
                 rows = flowed;
                 enclose(&mut rows, p, around, spaces);
             }
@@ -3350,6 +3398,8 @@ impl<'a> Pager<'a> {
         let mut i = 0;
         let mut anchored_placed = false;
         let mut shaped_width = rows.peek().map_or(self.width, |r| r.column_width);
+        let wrap_column = (self.pages.len(), self.column);
+        let mut fragment_height = 0f32;
         while let Some(mut row) = rows.next() {
             if row.column_break {
                 self.in_clean_block_start = false;
@@ -3450,7 +3500,15 @@ impl<'a> Pager<'a> {
             }
             self.reserve_notes(&row, p)?;
             let y = self.y;
-            self.y += row.h;
+            if !paired.is_empty() && wrap_column != (self.pages.len(), self.column) {
+                paired.clear();
+                fragment_height = 0.;
+            }
+            fragment_height = fragment_height.max(row.h);
+            if !paired.get(i).copied().unwrap_or(false) || rows.peek().is_none() {
+                self.y += fragment_height;
+                fragment_height = 0.;
+            }
             self.draw(row, p, self.left, y)?;
             self.record(None);
             self.placed = true;
@@ -4681,6 +4739,7 @@ impl DocumentLayout {
             kept: None,
             clipped: self.frontier.clipped,
             pending: vec![],
+            layers: vec![],
             behind: vec![],
             boxes: vec![],
             cell: None,
@@ -4821,10 +4880,15 @@ impl DocumentLayout {
                 let old_idx = converged_at.unwrap_or(0);
                 let mut tail = convergence_tail.take().expect("convergence tail present");
                 let delta_blocks = tail.delta_blocks;
-                let tail_pages = tail.pages.split_off(old_idx);
+                let mut tail_pages = tail.pages.split_off(old_idx);
                 let mut tail_lines = tail.page_lines.split_off(old_idx);
                 let mut tail_starts = tail.page_starts.split_off(old_idx);
                 if delta_blocks != 0 {
+                    for page in &mut tail_pages {
+                        for (block, ..) in &mut page.floating {
+                            *block = (*block as isize + delta_blocks) as usize;
+                        }
+                    }
                     for pl in &mut tail_lines {
                         for bl in pl {
                             bl.block = (bl.block as isize + delta_blocks) as usize;

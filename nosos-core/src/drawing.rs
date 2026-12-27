@@ -2,6 +2,7 @@
 //! Pictures as WordprocessingML writes them: new ones, and changes to the
 //! ones a file has. What a change does not touch stays as it was written.
 use crate::{write::escape_xml_attr, Picture, Side};
+use crate::{AnchorRef, Float, WrapMode, WrapSide};
 use roxmltree::Node;
 use std::{fmt::Write as _, ops::Range};
 
@@ -61,6 +62,15 @@ fn names(strict: bool) -> Names {
 /// The start of a picture's container, up to its size. `p` is the prefix of
 /// its elements, with the colon.
 fn container(p: &str, declared: &str, picture: &Picture) -> String {
+    if let Some(fl) = &picture.floating {
+        let [t, r, b, l] = fl.distance.map(|d| (d * EMU).round() as i64);
+        let z = fl.z;
+        let behind = u8::from(fl.behind);
+        let [h, v] = positions(p, picture, fl);
+        return format!(
+            r#"<{p}anchor{declared} distT="{t}" distR="{r}" distB="{b}" distL="{l}" relativeHeight="{z}" behindDoc="{behind}" simplePos="0" layoutInCell="1" locked="0" allowOverlap="1"><{p}simplePos x="0" y="0"/>{h}{v}"#
+        );
+    }
     let Some(side) = picture.side else {
         return format!("<{p}inline{declared} distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">");
     };
@@ -80,7 +90,56 @@ fn container(p: &str, declared: &str, picture: &Picture) -> String {
          </{p}positionV>"
     )
 }
+fn positions(p: &str, picture: &Picture, fl: &Float) -> [String; 2] {
+    let xy = picture.anchor.unwrap_or_default();
+    [0, 1].map(|i| {
+        let dir = ["positionH", "positionV"][i];
+        let base = match [fl.horizontal, fl.vertical][i] {
+            AnchorRef::Page => "page",
+            AnchorRef::Margin => "margin",
+            AnchorRef::Paragraph => ["column", "paragraph"][i],
+        };
+        let value = if let Some(a) = &fl.align[i] {
+            let mut safe = String::new();
+            escape_xml_attr(a, &mut safe);
+            format!("<{p}align>{safe}</{p}align>")
+        } else {
+            let offset = (xy[i] * EMU).round() as i64;
+            format!("<{p}posOffset>{offset}</{p}posOffset>")
+        };
+        format!(r#"<{p}{dir} relativeFrom="{base}">{value}</{p}{dir}>"#)
+    })
+}
+
 fn wrap(p: &str, picture: &Picture) -> String {
+    if let Some(fl) = &picture.floating {
+        let side = match fl.text {
+            WrapSide::Both => "bothSides",
+            WrapSide::Largest => "largest",
+            WrapSide::Left => "left",
+            WrapSide::Right => "right",
+        };
+        let tag = match fl.wrap {
+            WrapMode::None => return format!("<{p}wrapNone/>"),
+            WrapMode::TopAndBottom => return format!("<{p}wrapTopAndBottom/>"),
+            WrapMode::Square => return format!(r#"<{p}wrapSquare wrapText="{side}"/>"#),
+            WrapMode::Tight => "wrapTight",
+            WrapMode::Through => "wrapThrough",
+        };
+        let mut out = format!(r#"<{p}{tag} wrapText="{side}"><{p}wrapPolygon edited="1">"#);
+        let rect = [[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]];
+        let points: &[[f32; 2]] = if fl.polygon.len() < 3 {
+            &rect[..]
+        } else {
+            &fl.polygon
+        };
+        for (i, point) in points.iter().enumerate() {
+            let node = if i == 0 { "start" } else { "lineTo" };
+            let [x, y] = point.map(|n| (n * 21600.).round() as i64);
+            let _ = write!(out, r#"<{p}{node} x="{x}" y="{y}"/>"#);
+        }
+        return format!("{out}</{p}wrapPolygon></{p}{tag}>");
+    }
     match picture.side {
         Some(_) => format!("<{p}wrapSquare wrapText=\"bothSides\"/>"),
         None => String::new(),
@@ -93,7 +152,7 @@ pub(crate) fn new(picture: &Picture, relationship: &str, id: u32, strict: bool) 
     let (w, h) = (emu(picture.width), emu(picture.height));
     let mut alt = String::new();
     escape_xml_attr(&picture.alt, &mut alt);
-    let tag = if picture.side.is_some() {
+    let tag = if picture.side.is_some() || picture.floating.is_some() {
         "anchor"
     } else {
         "inline"
@@ -237,7 +296,7 @@ pub(crate) fn changed(
     let extent = child(holder, "extent")?;
     let about = child(holder, "docPr")?;
     let graphic = child(holder, "graphic")?;
-    let picture = only(graphic, "pic")?;
+    let picture = only(graphic, "pic").or_else(|| only(graphic, "wsp"))?;
     let mut edits = vec![];
     if (was.width, was.height) != (now.width, now.height) {
         let mut sizes = vec![extent];
@@ -280,11 +339,43 @@ pub(crate) fn changed(
             edits.push((crop.range(), String::new()))
         }
     }
-    if was.side != now.side || was.anchor != now.anchor {
+    if let (Some(old), Some(fl)) = (&was.floating, &now.floating) {
+        let (_, p) = written(raw, holder);
+        if old.z != fl.z {
+            edits.push(attribute(raw, holder, "relativeHeight", &fl.z.to_string()))
+        }
+        if old.behind != fl.behind {
+            edits.push(attribute(
+                raw,
+                holder,
+                "behindDoc",
+                if fl.behind { "1" } else { "0" },
+            ))
+        }
+        if old.wrap != fl.wrap || old.text != fl.text || old.polygon != fl.polygon {
+            let node = holder
+                .children()
+                .find(|n| n.tag_name().name().starts_with("wrap"))?;
+            edits.push((node.range(), wrap(p, now)));
+        }
+        if was.anchor != now.anchor
+            || old.align != fl.align
+            || old.horizontal != fl.horizontal
+            || old.vertical != fl.vertical
+        {
+            edits.push(attribute(raw, holder, "simplePos", "0"));
+            for (key, value) in ["positionH", "positionV"]
+                .into_iter()
+                .zip(positions(p, now, fl))
+            {
+                edits.push((child(holder, key)?.range(), value));
+            }
+        }
+    } else if was.side != now.side || was.anchor != now.anchor || was.floating != now.floating {
         let (name, p) = written(raw, holder);
         let range = holder.range();
         let head = container(p, &declarations(&raw[range.clone()]), now);
-        let tag = if now.side.is_some() {
+        let tag = if now.side.is_some() || now.floating.is_some() {
             "anchor"
         } else {
             "inline"
