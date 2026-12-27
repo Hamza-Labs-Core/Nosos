@@ -381,6 +381,19 @@ fn draw(
             Item::Glyphs { .. } => {}
             Item::Leader(gap, baseline, leader, color) => {
                 let (length, step, at) = match leader {
+                    nosos_text::TabLeader::Solid => {
+                        let start = gap.start + 1.;
+                        let end = gap.end;
+                        if end > start {
+                            canvas.line(
+                                (start, *baseline),
+                                (end, *baseline),
+                                &solid(*color),
+                                &rule,
+                            );
+                        }
+                        continue;
+                    }
                     nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
                     nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
                 };

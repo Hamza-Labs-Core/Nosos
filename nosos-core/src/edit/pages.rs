@@ -398,8 +398,49 @@ impl EditSession {
         let mut before = now.get(index).clone();
         before.added = true;
         now.sections.insert(index, (block, before));
-        now.get_mut(index + 1).continuous = false;
+        let next = now.get_mut(index + 1);
+        next.continuous = false;
+        next.parity = None;
+        next.page_start = None;
         index + 1
+    }
+
+    /// Change the start of this section, or remove its preceding boundary.
+    pub fn set_section_options(
+        &mut self,
+        index: usize,
+        kind: usize,
+        format: Option<&'static str>,
+        start: Option<u32>,
+        vertical: &'static str,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        if index >= now.count() {
+            return Err("invalid section");
+        }
+        if kind == 4 && index > 0 {
+            let (_, previous) = now.sections.remove(index - 1);
+            let merged = now.get_mut(index - 1);
+            merged.continuous = previous.continuous;
+            merged.parity = previous.parity;
+            merged.page_start = previous.page_start;
+        } else {
+            let section = now.get_mut(index);
+            if index > 0 {
+                section.continuous = kind == 1;
+                section.parity = match kind {
+                    2 => Some(true),
+                    3 => Some(false),
+                    _ => None,
+                };
+            }
+            section.page_format = format;
+            section.page_start = start;
+            section.vertical = vertical;
+        }
+        self.change_pages(now);
+        Ok(())
     }
 
     /// Give the first page of a section headers and footers of its own.
@@ -505,6 +546,40 @@ impl EditSession {
         section_pages: usize,
     ) -> Result<(String, Arc<Story>)> {
         self.open_story_from(&OnceCell::new(), at, page, pages, section_pages)
+    }
+    /// Open the running text with the same numbering as the displayed page.
+    pub fn open_story_on(
+        &self,
+        at: StoryAt,
+        page: usize,
+        layout: &crate::DocumentLayout,
+    ) -> Result<(String, Arc<Story>)> {
+        let (name, mut story) = self.open_story(at, page + 1, layout.pages().len())?;
+        if let Some(numbers) = layout.numbers_on(&self.doc, page) {
+            let update = |p: &mut Paragraph| {
+                for r in &mut p.runs {
+                    if let Some(text) = r
+                        .format
+                        .field
+                        .and_then(|field| numbers.display(field, &r.text))
+                    {
+                        r.text = text
+                    }
+                }
+            };
+            for block in &mut Arc::make_mut(&mut story).doc.blocks {
+                match block {
+                    Block::Paragraph(p) => update(p),
+                    Block::Table(rows) => rows
+                        .iter_mut()
+                        .flatten()
+                        .flat_map(|c| &mut c.paragraphs)
+                        .for_each(update),
+                    Block::Break => {}
+                }
+            }
+        }
+        Ok((name, story))
     }
     /// The same, with the parts of the file kept for the next one.
     fn open_story_from(

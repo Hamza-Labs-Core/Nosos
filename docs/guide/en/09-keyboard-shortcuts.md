@@ -6,6 +6,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 
 | Keys | Action |
 |---|---|
+| <kbd>Ctrl+Shift+R</kbd> | Show or hide both rulers |
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
@@ -14,7 +15,10 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
 | <kbd>Shift</kbd> + click | Select from the caret to there |
 | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next or previous page, or next or previous column in multi-column text |
-| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
+| <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | In a list, increase or decrease the level. Otherwise move between cells or paragraphs |
+| <kbd>Ctrl+M</kbd>, <kbd>Ctrl+Shift+M</kbd> | Increase or decrease indent |
+| <kbd>Ctrl+Alt+H</kbd> | Choose a highlight color or No Color |
+| <kbd>Ctrl+Alt+N</kbd> | New from Template |
 | <kbd>Enter</kbd> | New paragraph |
 | <kbd>Ctrl+Enter</kbd> | Page break |
 | <kbd>Ctrl+Shift+Enter</kbd> | Column break |

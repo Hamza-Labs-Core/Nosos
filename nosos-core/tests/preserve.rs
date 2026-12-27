@@ -1794,3 +1794,59 @@ fn editing_a_cell_keeps_conditional_styles_and_table_properties_verbatim() {
     assert!(main_xml(&bytes).contains(properties));
     assert_eq!(part(&bytes, "word/styles.xml"), styles);
 }
+
+#[test]
+fn ruler_edits_keep_style_clears_and_unselected_paragraphs() {
+    use nosos_core::edit::TabEdit;
+    use nosos_text::{TabAlignment, TabLeader, TabStop};
+    let untouched = r#"<w:p w:rsidR="00000012"><w:r><w:t>Unchanged</w:t></w:r></w:p>"#;
+    let bytes = package(
+        &format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:tabs><w:tab w:val="clear" w:pos="360"/></w:tabs><w:bidi/></w:pPr><w:r><w:t>First</w:t></w:r></w:p>{untouched}"#
+        ),
+        &[],
+    );
+    let mut parts = unzip(&bytes);
+    let styles = parts
+        .iter_mut()
+        .find(|(name, _)| name == "word/styles.xml")
+        .unwrap();
+    styles.1 = STYLES.replace(r#"<w:ind w:left="720"/>"#,r#"<w:tabs><w:tab w:val="left" w:pos="360"/><w:tab w:val="right" w:pos="720"/></w:tabs><w:ind w:left="720"/>"#).into_bytes();
+    let bytes = zip(&parts);
+    let mut session = open(&bytes);
+    let stop = TabStop {
+        position: 72.,
+        alignment: TabAlignment::Decimal,
+        leader: Some(TabLeader::Solid),
+    };
+    session
+        .apply_paragraph_format(
+            0,
+            0,
+            &ParaFormatPatch {
+                tab: Some(TabEdit::Set {
+                    previous: Some(36.),
+                    stop,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(session.undo());
+    assert!(session.redo());
+    let saved = write_docx(session.document()).unwrap();
+    let xml = main_xml(&saved);
+    assert!(xml.contains(untouched), "{xml}");
+    for pos in [360, 720] {
+        assert!(
+            xml.contains(&format!(r#"w:val="clear" w:pos="{pos}""#)),
+            "{xml}"
+        );
+    }
+    assert!(xml.contains(r#"w:leader="underscore""#));
+    let reopened = parse(&saved).unwrap();
+    let Block::Paragraph(p) = &reopened.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(p.format.tab_stops.as_deref().unwrap(), &[stop]);
+}
