@@ -85,6 +85,10 @@ pub(crate) struct CellDress {
 /// the source, from one. Zero is for a table that the source does not have.
 #[derive(Clone, Debug, Default)]
 pub struct CellOrigin {
+    // Source byte positions identify a cell and all its descendants. Text lives
+    // once, in the outer cell's editable paragraph stream.
+    pub(crate) inner: Range<u32>,
+    pub(crate) nested: Vec<Arc<Rows>>,
     pub(crate) look: Option<Arc<TableLook>>,
     pub(crate) dress: CellDress,
     /// The parts of the table whose word on the text its text has.
@@ -358,6 +362,7 @@ fn like(cell: &Cell, new_row: bool) -> Cell {
         cell_margins: cell.cell_margins,
         auto_width: cell.auto_width,
         origin: CellOrigin {
+            nested: vec![],
             new_row: cell.origin.new_row || new_row,
             new_cell: true,
             ..cell.origin.clone()
@@ -608,4 +613,78 @@ pub(crate) fn columns_move(rows: &[Vec<Cell>]) -> bool {
 fn settle(rows: &mut Rows) {
     relink(rows);
     resolve(rows)
+}
+
+impl Cell {
+    /// Take this cell's share of the remaining paragraphs of an inner table.
+    pub(crate) fn take_text<'a>(
+        &'a self,
+        rest: &mut &'a [crate::Paragraph],
+    ) -> &'a [crate::Paragraph] {
+        if self.origin.inner.is_empty() {
+            return &self.paragraphs;
+        }
+        let n = rest
+            .iter()
+            .take_while(|p| self.origin.inner.contains(&p.format.inner))
+            .count();
+        let (here, after) = rest.split_at(n);
+        *rest = after;
+        here
+    }
+
+    /// Runs of direct paragraphs interleaved with nested grids, in source order.
+    pub(crate) fn content<'a>(
+        &'a self,
+        mut ps: &'a [crate::Paragraph],
+    ) -> impl Iterator<Item = (&'a [crate::Paragraph], Option<&'a Rows>)> {
+        let mut tables = self.origin.nested.iter();
+        std::iter::from_fn(move || {
+            let first = ps.first()?.format.inner;
+            let own = self.origin.inner.start;
+            let mut grid = None;
+            let n = if first == own {
+                ps.iter().take_while(|p| p.format.inner == own).count()
+            } else {
+                let mut count = 1;
+                for rows in tables.by_ref() {
+                    let mut rest = ps;
+                    for cell in rows.iter().flatten() {
+                        cell.take_text(&mut rest);
+                    }
+                    if rest.len() != ps.len() {
+                        count = ps.len() - rest.len();
+                        grid = Some(rows.as_ref());
+                        break;
+                    }
+                }
+                count
+            };
+            let (here, after) = ps.split_at(n);
+            ps = after;
+            Some((here, grid))
+        })
+    }
+
+    /// One-based address in the innermost table for assistive technology.
+    pub fn inner_place(&self, paragraph: usize) -> Option<(usize, usize)> {
+        let id = self.paragraphs.get(paragraph)?.format.inner;
+        let mut parent = self;
+        let mut place = None;
+        while id != parent.origin.inner.start {
+            let (r, c) = parent
+                .origin
+                .nested
+                .iter()
+                .flat_map(|rows| rows.iter().enumerate())
+                .find_map(|(r, row)| {
+                    row.iter()
+                        .find(|c| c.origin.inner.contains(&id))
+                        .map(|c| (r, c))
+                })?;
+            place = Some((r + 1, c.column + 1));
+            parent = c;
+        }
+        place
+    }
 }

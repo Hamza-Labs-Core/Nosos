@@ -1108,6 +1108,14 @@ pub(crate) fn table_xml<'p>(
     out: &mut String,
     paragraph: &mut dyn FnMut(&'p Paragraph, &mut String),
 ) {
+    table_content(rows, &[], out, paragraph)
+}
+fn table_content<'p>(
+    rows: &'p [Vec<Cell>],
+    mut rest: &'p [Paragraph],
+    out: &mut String,
+    paragraph: &mut dyn FnMut(&'p Paragraph, &mut String),
+) {
     let bidi_tbl = rows
         .first()
         .and_then(|r| r.first())
@@ -1116,7 +1124,19 @@ pub(crate) fn table_xml<'p>(
     if bidi_tbl {
         out.push_str("<w:bidiVisual/>");
     }
-    out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>");
+    let width = rows
+        .iter()
+        .flatten()
+        .next()
+        .map(|c| (c.table_width, c.table_fraction));
+    let (value, unit) = match width {
+        Some((Some(w), _)) => ((w * 20.).round() as u32, "dxa"),
+        Some((_, Some(w))) => ((w * 5000.).round() as u32, "pct"),
+        _ => (0, "auto"),
+    };
+    out.push_str(&format!(
+        r#"<w:tblW w:w="{value}" w:type="{unit}"/></w:tblPr>"#
+    ));
     if let Some(first_row) = rows.first().filter(|r| r.iter().any(|c| c.width.is_some())) {
         out.push_str("<w:tblGrid>");
         for cell in first_row {
@@ -1186,12 +1206,19 @@ pub(crate) fn table_xml<'p>(
                 ));
             }
             out.push_str("</w:tcPr>");
-            if cell.paragraphs.is_empty() {
-                out.push_str("<w:p/>");
-            } else {
-                for p in &cell.paragraphs {
-                    paragraph(p, out);
+            let mut needs_end = true;
+            for (ps, grid) in cell.content(cell.take_text(&mut rest)) {
+                needs_end = grid.is_some();
+                if let Some(rows) = grid {
+                    table_content(rows, ps, out, paragraph);
+                } else {
+                    for p in ps {
+                        paragraph(p, out);
+                    }
                 }
+            }
+            if needs_end {
+                out.push_str("<w:p/>");
             }
             out.push_str("</w:tc>");
         }
