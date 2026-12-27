@@ -128,12 +128,27 @@ fn compare_and_insert_do_not_replace_the_open_file() {
     fs::write(&revised, write_docx(session.document()).unwrap()).unwrap();
     let dispatch = |command: &str, arg: &str| ui.invoke_dispatch(command.into(), arg.into());
     dispatch("file-tools", "compare");
-    ui.set_file_original(original.to_string_lossy().as_ref().into());
-    ui.set_file_revised(revised.to_string_lossy().as_ref().into());
-    ui.set_file_output(output.to_string_lossy().as_ref().into());
-    dispatch("file-apply", "");
-    assert_eq!(ui.get_dialog(), "", "{}", ui.get_file_error());
-    assert!(parse(&fs::read(&output).unwrap()).unwrap().has_revisions);
+    assert_eq!(ui.get_file_task(), "compare");
+    assert!(ui.get_compare_body());
+    assert!(ui.get_compare_tables());
+    assert!(ui.get_compare_notes());
+    assert!(ui.get_compare_headers());
+    assert!(!ui.get_ignore_marks());
+    assert!(!ui.get_ignore_tatweel());
+    let compare = |include_body: bool| {
+        ui.set_file_original(original.to_string_lossy().as_ref().into());
+        ui.set_file_revised(revised.to_string_lossy().as_ref().into());
+        ui.set_file_output(output.to_string_lossy().as_ref().into());
+        dispatch("file-apply", "");
+        assert_eq!(ui.get_dialog(), "", "{}", ui.get_file_error());
+        let compared = parse(&fs::read(&output).unwrap()).unwrap();
+        assert_eq!(compared.has_revisions, include_body);
+        fs::remove_file(&output).unwrap();
+    };
+    compare(true);
+    dispatch("file-tools", "compare");
+    ui.set_compare_body(false);
+    compare(false);
     assert!(editor.borrow().session().full_text().is_empty());
     dispatch("file-tools", "insert");
     ui.set_file_original(revised.to_string_lossy().as_ref().into());
@@ -141,7 +156,7 @@ fn compare_and_insert_do_not_replace_the_open_file() {
     assert_eq!(editor.borrow().session().full_text(), "revision");
     dispatch("undo", "");
     assert!(editor.borrow().session().full_text().is_empty());
-    for path in [original, revised, output] {
+    for path in [original, revised] {
         fs::remove_file(path).unwrap()
     }
     fs::remove_dir(dir).unwrap();
