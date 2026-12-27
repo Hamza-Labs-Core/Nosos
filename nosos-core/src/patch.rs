@@ -598,7 +598,6 @@ pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.level == b.level
         && a.bidi == b.bidi
         && a.align == b.align
-        && a.frame == b.frame
         && a.indent == b.indent
         && a.spacing == b.spacing
         && a.auto_spacing == b.auto_spacing
@@ -3353,28 +3352,9 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
     ops
 }
 
-/// The same for what a paragraph says of itself, but for its style, its list
-/// and its mark.
+/// Paragraph properties other than the style, list, frame and mark.
+/// Callers use `frame_ops` separately to preserve untouched border and shading XML.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
-    if have.frame != want.frame {
-        let frame = want.frame.as_deref().cloned().unwrap_or_default();
-        let mut borders = String::new();
-        crate::write::write_frame(
-            &crate::Frame {
-                fill: None,
-                ..frame
-            },
-            &mut borders,
-        );
-        ops.push(if borders.is_empty() {
-            Op::Remove("pBdr")
-        } else {
-            Op::Put("pBdr", borders)
-        });
-        ops.push(frame.fill.map_or(Op::Remove("shd"), |fill| {
-            Op::Put("shd", crate::write::shading_xml(fill))
-        }));
-    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }

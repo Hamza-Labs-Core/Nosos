@@ -462,7 +462,6 @@ fn same_look(a: &Paragraph, b: &Paragraph) -> bool {
     let (own, new) = (text(a), text(b));
     same_paragraph_format(f, g)
         && f.style_id == g.style_id
-        && f.frame == g.frame
         && f.contextual_spacing == g.contextual_spacing
         && f.hyphenate == g.hyphenate
         && tabs(f) == tabs(g)
