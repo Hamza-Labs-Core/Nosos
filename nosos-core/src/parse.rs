@@ -2711,6 +2711,32 @@ impl<'a> Reader<'a> {
                 0 => 0,
                 n => n.min(64usize.saturating_sub(cells.iter().map(wide).sum())),
             };
+            let properties = child(tr, "trPr");
+            let after = properties
+                .and_then(|pr| value(pr, "gridAfter").parse::<usize>().ok())
+                .unwrap_or(0);
+            let gaps = (col != 0 || after != 0).then(|| {
+                let end = col + cells.iter().map(wide).sum::<usize>();
+                let gap = |start: usize, span: usize, name: &str| {
+                    let (fixed, relative_width) = properties
+                        .and_then(|pr| child(pr, name))
+                        .map(dimension)
+                        .unwrap_or_default();
+                    let grid = word_grid
+                        .get(start..start + span)
+                        .filter(|cols| cols.iter().all(|w| *w > 0.))
+                        .map(|cols| cols.iter().sum());
+                    crate::table::RowGap {
+                        span,
+                        width: grid.or(fixed),
+                        relative_width: if grid.is_some() { None } else { relative_width },
+                    }
+                };
+                Arc::new([
+                    gap(0, col, "wBefore"),
+                    gap(end, after.min(64usize.saturating_sub(end)), "wAfter"),
+                ])
+            });
             let cell_count = cells.iter().filter(|x| tag(**x) == "tc").count();
             for c in cells {
                 if tag(c) == "covered-table-cell" && covered > 0 {
@@ -2809,6 +2835,7 @@ impl<'a> Reader<'a> {
                     false => Some(cell.fill),
                 };
                 cell.origin = CellOrigin {
+                    gaps: gaps.clone(),
                     gallery,
                     vertical: match if self.word {
                         value(pr, "vAlign")
