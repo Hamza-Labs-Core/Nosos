@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Printing and "Save as PDF": the pages of the editor, drawn as text and
 //! shapes in the real colours of the document.
+mod destinations;
 use crate::{EditorController, EditorWindow};
 use maktab_kit::print::{
     compose,
     pdf::{Bookmark, Canvas, Clusters, Glyph, Paint, Stroke},
-    session::{Config, Outcome},
+    session::{Config, Extra, Outcome},
     setup::{Margins, Orientation},
     tiny_skia_path::{Path, PathBuilder},
     Cancel, Error, Info, Pages, Printout, Result, Setup, Source,
@@ -17,6 +18,8 @@ use nosos_core::{
 use nosos_text::ttf_parser::{GlyphId, OutlineBuilder};
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Weak, sync::Arc};
+
+const COMMENTS: &str = "comments";
 
 /// The document as it was when the print window opened.
 pub struct Paper {
@@ -56,32 +59,89 @@ impl Source for Paper {
             language: arabic.then(|| "ar".into()),
             app: "Nosos".into(),
         };
-        let mut printout = compose(
-            &info,
-            &Drawn {
-                document,
-                layout: &layout,
-                vectors: RefCell::new(VectorCache {
-                    remaining: 16_000_000,
-                    images: Default::default(),
-                }),
-            },
-            setup,
-            cancel,
-        )?;
+        let mut drawn = Drawn {
+            document,
+            layout: &layout,
+            targets: destinations::targets(document, &layout, setup)?,
+            vectors: RefCell::new(VectorCache {
+                remaining: 16_000_000,
+                images: Default::default(),
+            }),
+        };
+        let mut printout = compose(&info, &drawn, setup, cancel)?;
+        if !drawn.targets.is_empty() && !destinations::resolve(&mut printout.pdf, &drawn.targets) {
+            // A changed PDF backend must never leave a placeholder web address.
+            // Reuse the vector cache and its remaining budget on the second pass.
+            drawn.targets.clear();
+            printout = compose(&info, &drawn, setup, cancel)?;
+        }
         printout.partial |= document.undrawn || layout.truncation(document) != TruncationKind::None;
         Ok(printout)
     }
 }
 
-/// The document with the chosen margins and direction of the paper, which
-/// change where its lines break. `None` when it stays as it is.
+/// Apply the print choices that can change line and page breaks to a
+/// private copy. Reuse the editor snapshot when nothing changes.
 fn laid_out_anew(document: &Document, setup: &Setup) -> Option<Document> {
     let margins = setup.margins.points();
-    if margins.is_none() && setup.orientation == Orientation::Document {
+    // Setups outside the window (including command-line PDF) have no
+    // comments option. Only an explicit off switch hides them.
+    let hide_comments = setup.options.get(COMMENTS) == Some(&0);
+    if !hide_comments && margins.is_none() && setup.orientation == Orientation::Document {
         return None;
     }
     let mut document = document.clone();
+    if hide_comments {
+        document.comments.clear();
+        let omit_marks = |p: &mut nosos_core::Paragraph| {
+            // PDF link destinations use byte offsets in the print copy.
+            // A point inside an omitted reference collapses to its start.
+            let mut removed = Vec::new();
+            let (mut offset, mut total) = (0, 0);
+            p.runs.retain(|run| {
+                let start = offset;
+                offset += run.text.len();
+                if run.format.comment_reference {
+                    total += run.text.len();
+                    removed.push((start, offset, total));
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed.is_empty() {
+                return;
+            }
+            if let Some(anchors) = &mut p.format.anchors {
+                for mark in Arc::make_mut(anchors) {
+                    let n = removed.partition_point(|&(start, _, _)| start < mark.offset);
+                    if n > 0 {
+                        let (_, end, bytes) = removed[n - 1];
+                        mark.offset = mark.offset.max(end) - bytes;
+                    }
+                }
+            }
+        };
+        for block in &mut document.blocks {
+            match block {
+                Block::Paragraph(p) => omit_marks(p),
+                Block::Table(rows) => {
+                    for cell in rows.iter_mut().flatten() {
+                        cell.paragraphs.iter_mut().for_each(omit_marks);
+                    }
+                }
+                Block::Break => {}
+            }
+        }
+        document
+            .header
+            .iter_mut()
+            .chain(&mut document.footer)
+            .chain(&mut document.footnotes)
+            .chain(&mut document.endnotes)
+            .chain(document.running.values_mut().flatten())
+            .for_each(omit_marks);
+    }
     let sections = document.sections.iter_mut().map(|(_, section)| section);
     for section in sections.chain([&mut document.section]) {
         (section.width, section.height) = setup.orientation.apply((section.width, section.height));
@@ -117,6 +177,7 @@ struct Drawn<'a> {
     vectors: RefCell<VectorCache>,
     document: &'a Document,
     layout: &'a DocumentLayout,
+    targets: destinations::Targets,
 }
 
 impl Pages for Drawn<'_> {
@@ -130,7 +191,13 @@ impl Pages for Drawn<'_> {
     }
     fn draw(&self, page: usize, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         match self.layout.page(page) {
-            Some(page) => draw(page, canvas, cancel, &mut self.vectors.borrow_mut()),
+            Some(page) => draw(
+                page,
+                canvas,
+                cancel,
+                &self.targets,
+                &mut self.vectors.borrow_mut(),
+            ),
             None => Ok(()),
         }
     }
@@ -222,6 +289,7 @@ fn draw(
     page: &Page,
     canvas: &mut Canvas<'_>,
     cancel: &Cancel,
+    targets: &destinations::Targets,
     cache: &mut VectorCache,
 ) -> Result<()> {
     let mut letters = Letters {
@@ -363,7 +431,9 @@ fn draw(
                 outline(canvas, *r);
             }
             Item::Link(r, url) => {
-                if let Some(url) = crate::desktop::address(url) {
+                if let Some(target) = targets.get(url.as_ref()) {
+                    canvas.link(r.x, r.y, r.w, r.h, &target.marker)
+                } else if let Some(url) = crate::desktop::address(url) {
                     canvas.link(r.x, r.y, r.w, r.h, &url)
                 }
             }
@@ -484,7 +554,15 @@ pub(crate) fn open(ui: &EditorWindow, editor: Weak<RefCell<EditorController>>) {
         }),
         printers: (desktop.printers)(),
     };
-    let config = Config::new(arabic, title);
+    let mut config = Config::new(arabic, title);
+    if !paper.document.comments.is_empty() {
+        config.extras.push(Extra {
+            id: COMMENTS,
+            label: ("Print comments", "طباعة التعليقات"),
+            choices: Vec::new(),
+        });
+        config.setup.options.insert(COMMENTS, 1);
+    }
     crate::print_window::open(ui, config, Arc::new(paper), hooks);
 }
 
@@ -522,4 +600,52 @@ pub(crate) fn told(outcome: &Outcome, arabic: bool) -> Option<String> {
         (Outcome::Saved(path), false) => format!("Saved as {}", name(path)),
         (Outcome::Saved(path), true) => format!("حُفظ باسم \u{2068}{}\u{2069}", name(path)),
     })
+}
+
+#[cfg(test)]
+mod review_print_tests {
+    use super::*;
+    use nosos_core::{
+        edit::{DocPos, DocRange, EditSession},
+        write::{write_docx, write_odt},
+    };
+
+    #[test]
+    fn hiding_a_thread_keeps_the_bookmark_at_the_same_word() {
+        let mut original = EditSession::new_blank(false);
+        original
+            .insert_text(DocPos::default(), "abc هنا", None, false)
+            .unwrap();
+        let point = Some(((0, None), 4));
+        original.set_bookmark("Destination", point).unwrap();
+        for write in [write_docx, write_odt] {
+            let mut edit = EditSession::open(&write(original.document()).unwrap()).unwrap();
+            let range = DocRange::collapsed(DocPos::new(0, 1));
+            edit.comment(range, 0, "add", "Note").unwrap();
+            edit.comment(range, 0, "reply", "Reply").unwrap();
+            let doc = edit.document();
+            assert_eq!(doc.comments.len(), 2);
+            let before = doc.bookmark_positions()["destination"];
+            assert!(before.1 > 4);
+            let mut setup = Setup::default();
+            setup.options.insert(COMMENTS, 0);
+            let clean = laid_out_anew(doc, &setup).unwrap();
+            assert!(clean.comments.is_empty());
+            assert_eq!(
+                clean.bookmark_positions().get("destination").copied(),
+                point
+            );
+            assert_eq!(
+                EditSession::from_document(clean)
+                    .paragraph_text(0)
+                    .as_deref(),
+                Some("abc هنا")
+            );
+            setup.options.insert(COMMENTS, 1);
+            let printed = laid_out_anew(doc, &setup);
+            let printed = printed.as_ref().unwrap_or(doc);
+            assert_eq!(printed.comments.len(), 2);
+            assert_eq!(printed.bookmark_positions()["destination"], before);
+        }
+    }
 }

@@ -5,7 +5,7 @@
 use nosos_core::{
     edit::{DocPos, DocRange, EditSession, RunFormatPatch},
     layout, parse,
-    write::{export_text, write_docx, ExportFormat},
+    write::{export_text, write_docx, write_odt, ExportFormat},
     Block, Format, Item, Page, Script,
 };
 use nosos_text::{ttf_parser::GlyphId, Glyph};
@@ -71,6 +71,62 @@ fn formats(bytes: &[u8]) -> Vec<(String, Format)> {
 }
 
 #[test]
+fn arabic_and_latin_weights_survive_a_save() {
+    let odt = |weight: &str, text: &str| {
+        package(&[(
+            "content.xml",
+            format!(
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"><office:automatic-styles><style:style style:name="base" style:family="text"><style:text-properties {weight}/></style:style><style:style style:name="child" style:family="text" style:parent-style-name="base"/></office:automatic-styles><office:body><office:text><text:p><text:span text:style-name="child">{text}</text:span></text:p></office:text></office:body></office:document-content>"#
+            ),
+        )])
+    };
+    let face = |doc: &nosos_core::Document| {
+        let page = layout(doc).unwrap().remove(0);
+        pieces(&page)[0].1[0].font
+    };
+    for (text, rtl) in [("عربي", "<w:rtl/>"), ("Latin", "")] {
+        let word = |weight: &str| {
+            let r = run(&format!("{rtl}{weight}"), text);
+            parse(&docx(&format!("<w:p>{r}</w:p>"))).unwrap()
+        };
+        let regular = face(&word(""));
+        let bold = face(&word("<w:b/><w:bCs/>"));
+        assert_ne!(regular, bold);
+        for (properties, tags) in [
+            (r#"style:font-weight-complex="bold""#, "<w:bCs/>"),
+            (r#"style:font-weight-complex="700""#, "<w:bCs/>"),
+            (
+                r#"fo:font-weight="bold" style:font-weight-complex="normal""#,
+                "<w:b/>",
+            ),
+            (
+                r#"fo:font-weight="bold" style:font-weight-complex="bold""#,
+                "<w:b/><w:bCs/>",
+            ),
+        ] {
+            let doc = word(tags);
+            let expected = if tags.contains(if rtl.is_empty() { "<w:b/>" } else { "<w:bCs/>" }) {
+                bold
+            } else {
+                regular
+            };
+            assert_eq!(face(&doc), expected);
+            assert_eq!(face(&parse(&write_docx(&doc).unwrap()).unwrap()), expected);
+            let mut doc = parse(&odt(properties, text)).unwrap();
+            assert_eq!(face(&doc), expected, "{properties} {text}");
+            // Force generation of new styles instead of reusing content.xml.
+            doc.odt_origin = None;
+            let saved = write_odt(&doc).unwrap();
+            assert_eq!(
+                face(&parse(&saved).unwrap()),
+                expected,
+                "{properties} {text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn superscript_and_subscript_are_small_and_off_the_line() {
     let plain = line(&[("", "m2")]);
     let page = line(&[
@@ -100,6 +156,46 @@ fn raised_text_moves_and_its_line_makes_room() {
     let plain = height("");
     assert!((height(r#"<w:position w:val="12"/>"#) - plain - 6.).abs() < 0.1);
     assert!((height(r#"<w:position w:val="-12"/>"#) - plain - 6.).abs() < 0.1);
+}
+
+#[test]
+fn exact_spacing_keeps_the_surrounding_ink_in_place() {
+    // Word's PDF keeps the same 20 pt pitch even when the offset
+    // exceeds it and the middle word crosses into a neighbouring line.
+    let ink = |position: i32| {
+        let side = run(r#"<w:color w:val="FF0000"/>"#, "stable ");
+        let middle = run(
+            &format!(r#"<w:color w:val="0000FF"/><w:position w:val="{position}"/>"#),
+            "moves ",
+        );
+        let body = format!(
+            r#"<w:p><w:pPr><w:spacing w:line="400" w:lineRule="exact"/></w:pPr>{side}{middle}{side}</w:p>"#
+        );
+        let page = layout(&parse(&docx(&body)).unwrap()).unwrap().remove(0);
+        let pixmap =
+            nosos_render::render_checked(&page, 2., &std::sync::atomic::AtomicBool::new(false))
+                .unwrap()
+                .pixmap;
+        let mut stable = Vec::new();
+        let mut moved = Vec::new();
+        for (i, pixel) in pixmap.pixels().iter().enumerate() {
+            if pixel.red() > pixel.blue() {
+                stable.push(i);
+            } else if pixel.blue() > pixel.red() {
+                moved.push(i);
+            }
+        }
+        assert!(!stable.is_empty() && !moved.is_empty());
+        (page.lines[0].baseline(), stable, moved[0])
+    };
+    let (baseline, stable, top) = ink(0);
+    for position in [-60, -12, 12, 60] {
+        let (actual, surrounding, moved) = ink(position);
+        assert_eq!(actual, baseline);
+        assert_eq!(surrounding, stable);
+        assert_eq!(moved < top, position > 0);
+        assert_ne!(moved, top);
+    }
 }
 
 /// A line of an exact height does not grow, so what is beside a raised word

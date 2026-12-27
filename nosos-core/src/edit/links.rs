@@ -113,7 +113,7 @@ fn with_link(
     }))
 }
 
-pub(super) fn paragraphs(doc: &Document) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
+pub(crate) fn paragraphs(doc: &Document) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
     doc.blocks.iter().enumerate().flat_map(|(b, block)| {
         let (one, rows) = match block {
             Block::Paragraph(p) => (Some(((b, None), p.as_ref())), None),
@@ -145,6 +145,41 @@ fn passing(name: &str) -> bool {
     ["_toc", "_goback", "_hlk"]
         .iter()
         .any(|start| name.to_lowercase().starts_with(start))
+}
+
+impl Document {
+    /// Live document positions, keyed by case-insensitive bookmark name.
+    pub fn bookmark_positions(&self) -> std::collections::BTreeMap<String, (ParagraphAt, usize)> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut sources = std::collections::HashMap::new();
+        for (at, p) in paragraphs(self) {
+            out.entry("_top".into()).or_insert((at, 0));
+            if p.format.source != 0 {
+                sources.entry(p.format.source).or_insert(at);
+            }
+            for m in p
+                .format
+                .anchors
+                .iter()
+                .flat_map(|v| v.iter())
+                .filter(|m| m.start != Some(false))
+            {
+                out.entry(m.name.to_lowercase()).or_insert((at, m.offset));
+            }
+            for n in p.format.bookmarks.as_deref().unwrap_or_default() {
+                out.entry(n.to_lowercase()).or_insert((at, 0));
+            }
+        }
+        for (name, id) in &self.bookmarks {
+            let key = name.to_lowercase();
+            if !self.inline_names.contains(&key) {
+                if let Some(at) = sources.get(id) {
+                    out.entry(key).or_insert((*at, 0));
+                }
+            }
+        }
+        out
+    }
 }
 
 impl EditSession {
@@ -190,13 +225,34 @@ impl EditSession {
         let mut places = vec![];
         let mut marks = vec![];
         let mut starts = std::collections::HashMap::new();
+        let mut interior = std::collections::HashSet::new();
         let mut note_rows = std::collections::HashMap::new();
         for (at, para) in paragraphs(&self.doc) {
+            for mark in para
+                .format
+                .anchors
+                .iter()
+                .flat_map(|v| v.iter())
+                .filter(|m| m.start != Some(false))
+            {
+                if mark.offset > 0 {
+                    interior.insert(mark.name.clone());
+                }
+                marks.push((mark.name.clone(), at));
+            }
             if para.format.source != 0 {
                 starts.entry(para.format.source).or_insert(at);
             }
             for name in para.format.bookmarks.as_deref().unwrap_or(&[]) {
-                marks.push((name.clone(), at));
+                if !para
+                    .format
+                    .anchors
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .any(|m| m.name == *name)
+                {
+                    marks.push((name.clone(), at));
+                }
             }
             if let Some(title) = super::captions::caption_title(para) {
                 places.push(LinkPlace {
@@ -239,13 +295,16 @@ impl EditSession {
             }
         }
         for (name, source) in &self.doc.bookmarks {
+            if self.doc.inline_names.contains(&name.to_lowercase()) {
+                continue;
+            }
             if let Some(at) = starts.get(source) {
                 marks.push((name.clone(), *at))
             }
         }
         let mut by_place = std::collections::HashMap::new();
         for (name, at) in &marks {
-            if !passing(name) {
+            if !passing(name) && !interior.contains(name) {
                 by_place
                     .entry((*at, super::note_index(name)))
                     .or_insert_with(|| name.clone());
@@ -271,29 +330,132 @@ impl EditSession {
         places
     }
 
-    /// The paragraph a link to `#name` leads to.
+    /// Resolve a local fragment to a paragraph and UTF-8 byte position.
+    pub fn link_position(&self, name: &str) -> Option<(ParagraphAt, usize)> {
+        self.doc
+            .bookmark_positions()
+            .get(&name.to_lowercase())
+            .copied()
+    }
     pub fn link_target(&self, name: &str) -> Option<ParagraphAt> {
-        let source = self
-            .doc
-            .bookmarks
-            .iter()
-            .find(|(n, _)| same_name(n, name))
-            .map(|(_, source)| *source);
-        paragraphs(&self.doc)
-            .find(|(_, p)| {
-                source == Some(p.format.source)
-                    || p.format
-                        .bookmarks
-                        .iter()
-                        .any(|names| names.iter().any(|n| same_name(n, name)))
-            })
-            .map(|(at, _)| at)
-            // Word's name for the start of the document needs no bookmark.
-            .or_else(|| {
-                same_name(name, "_top")
-                    .then(|| paragraphs(&self.doc).next().map(|(at, _)| at))
-                    .flatten()
-            })
+        self.link_position(name).map(|t| t.0)
+    }
+
+    /// Add or replace a point, or remove the named range. All boundaries
+    /// participate in the same paragraph undo record.
+    pub fn set_bookmark(&mut self, name: &str, target: Option<(ParagraphAt, usize)>) -> Result<()> {
+        self.ensure_editable()?;
+        if let Some((at, offset)) = target {
+            let p = paragraph_at(&self.doc, at).ok_or("invalid selection")?;
+            if !Self::valid_bookmark(name)
+                || !p
+                    .runs
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect::<String>()
+                    .is_char_boundary(offset)
+            {
+                return Err("invalid selection");
+            }
+        }
+        let mut fresh = vec![];
+        for (at, p) in paragraphs(&self.doc) {
+            let add = target.filter(|t| t.0 == at);
+            let names = p.format.bookmarks.as_deref().unwrap_or_default();
+            let marks = p
+                .format
+                .anchors
+                .as_deref()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if add.is_none()
+                && !names.iter().any(|n| same_name(n, name))
+                && !marks.iter().any(|m| same_name(&m.name, name))
+            {
+                continue;
+            }
+            let mut next = p.clone();
+            let mut kept = marks.to_vec();
+            kept.retain(|m| !same_name(&m.name, name));
+            if let Some((_, offset)) = add {
+                kept.push(crate::BookmarkBoundary {
+                    name: name.into(),
+                    offset,
+                    start: None,
+                });
+                kept.sort_by_key(|m| m.offset);
+            }
+            next.format.anchors = (!kept.is_empty()).then(|| Arc::new(kept));
+            let names: Vec<_> = names
+                .iter()
+                .filter(|n| !same_name(n, name))
+                .cloned()
+                .collect();
+            next.format.bookmarks = (!names.is_empty()).then(|| names.into());
+            fresh.push((at, next));
+        }
+        if fresh.is_empty() {
+            return Err("invalid selection");
+        }
+        self.put_paragraphs(fresh, self.text_bytes, self.word_count);
+        Ok(())
+    }
+    pub fn valid_bookmark(name: &str) -> bool {
+        name.chars().next().is_some_and(char::is_alphabetic)
+            && name.chars().count() <= NAME_LEN
+            && name.chars().all(|c| c == '_' || in_name(c))
+    }
+
+    /// Keep the range intact and update literal internal hyperlinks in one step.
+    pub fn rename_bookmark(&mut self, old: &str, name: &str) -> Result<()> {
+        self.ensure_editable()?;
+        if !Self::valid_bookmark(name)
+            || self.link_position(old).is_none()
+            || (!same_name(old, name) && self.link_position(name).is_some())
+        {
+            return Err("invalid selection");
+        }
+        let mut fresh = vec![];
+        for (at, p) in paragraphs(&self.doc) {
+            let mut next = p.clone();
+            let mut changed = false;
+            if let Some(marks) = &mut next.format.anchors {
+                for m in Arc::make_mut(marks) {
+                    if same_name(&m.name, old) {
+                        m.name = name.into();
+                        changed = true
+                    }
+                }
+            }
+            if let Some(names) = &mut next.format.bookmarks {
+                for n in Arc::make_mut(names) {
+                    if same_name(n, old) {
+                        *n = name.into();
+                        changed = true
+                    }
+                }
+            }
+            for run in &mut next.runs {
+                if run
+                    .format
+                    .link
+                    .as_deref()
+                    .and_then(|s| s.strip_prefix('#'))
+                    .is_some_and(|s| same_name(s, old))
+                {
+                    run.format.link = Some(format!("#{name}").into());
+                    changed = true;
+                }
+            }
+            if changed {
+                fresh.push((at, next));
+            }
+        }
+        if fresh.is_empty() {
+            return Err("invalid selection");
+        }
+        self.put_paragraphs(fresh, self.text_bytes, self.word_count);
+        Ok(())
     }
 
     /// A bookmark name for this title that nothing in the document has.
@@ -316,6 +478,13 @@ impl EditSession {
                     .filter_map(|(_, p)| p.format.bookmarks.as_deref())
                     .flatten(),
             )
+            .chain(paragraphs(&self.doc).flat_map(|(_, p)| {
+                p.format
+                    .anchors
+                    .iter()
+                    .flat_map(|v| v.iter())
+                    .map(|m| &m.name)
+            }))
             .map(|name| name.to_lowercase())
             .collect();
         (1..)
@@ -540,6 +709,51 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn named_points_move_with_text_and_history() {
+        let mut edit = session(&[("one two", 0), ("آخر", 0)]);
+        for bad in ["", "1abc", "_GoBack", "a b", "two-parts", &"a".repeat(41)] {
+            assert!(!EditSession::valid_bookmark(bad));
+        }
+        let at = Some(((0, None), 4));
+        edit.set_bookmark("باب_2", at).unwrap();
+        edit.insert_text(DocPos::new(0, 1), "أ", None, false)
+            .unwrap();
+        assert_eq!(edit.link_position("باب_2"), Some(((0, None), 6)));
+        edit.split_paragraph(DocPos::new(0, 3)).unwrap();
+        assert_eq!(edit.link_position("باب_2"), Some(((1, None), 3)));
+        assert!(edit.undo());
+        assert!(edit.undo());
+        assert_eq!(edit.link_position("باب_2"), at);
+        edit.rename_bookmark("باب_2", "Part").unwrap();
+        edit.set_bookmark("PART", Some(((1, None), 0))).unwrap();
+        assert_eq!(edit.link_places().len(), 1);
+        edit.set_bookmark("part", None).unwrap();
+        assert_eq!(edit.link_position("Part"), None);
+        assert!(edit.undo());
+        assert_eq!(edit.link_position("Part"), Some(((1, None), 0)));
+        assert!(edit.redo());
+        assert_eq!(edit.link_position("Part"), None);
+    }
+
+    #[test]
+    fn points_round_trip_inside_a_single_run() {
+        let mut edit = session(&[("قبل وبعد", 0)]);
+        let at = Some(((0, None), "قبل ".len()));
+        edit.set_bookmark("هنا", at).unwrap();
+        for write in [crate::write::write_docx, crate::write::write_odt] {
+            let bytes = write(edit.document()).unwrap();
+            let mut again = EditSession::open(&bytes).unwrap();
+            assert_eq!(again.link_position("هنا"), at);
+            again.set_bookmark("هنا", None).unwrap();
+            let bytes = write(again.document()).unwrap();
+            assert_eq!(
+                EditSession::open(&bytes).unwrap().link_position("هنا"),
+                None
+            );
+        }
     }
 
     #[test]

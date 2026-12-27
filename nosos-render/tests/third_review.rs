@@ -1119,11 +1119,9 @@ fn r1_omitted_content_is_reported_at_every_scale() {
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
     // Even a partial result has a usable bitmap.
-    let bitmap =
-        nosos_render::render_checked(&dense, 1., &std::sync::atomic::AtomicBool::new(false))
-            .unwrap()
-            .pixmap;
-    assert!(!bitmap.data().is_empty());
+    let rendered = whole(&dense, 1.);
+    assert!(rendered.partial);
+    assert!(!rendered.pixmap.data().is_empty());
 }
 
 /// A picture that does not fit is marked and skipped on its own. The pictures
