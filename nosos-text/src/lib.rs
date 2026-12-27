@@ -236,6 +236,8 @@ pub struct Style {
     pub run: u32,
     /// Additional inter-character spacing for this span, in points.
     pub letter_spacing: f32,
+    pub text_scale: Option<u16>,
+    pub kern: Option<u16>,
     /// The text is italic. A glyph from a face without an italic, as the
     /// Arabic ones are, is then leaned over when it is drawn.
     pub italic: bool,
@@ -268,6 +270,8 @@ impl Default for Style {
             language: None,
             run: 0,
             letter_spacing: 0.,
+            text_scale: None,
+            kern: None,
             italic: false,
             asked: None,
             script: Script::None,
@@ -337,6 +341,7 @@ pub struct Glyph {
     /// replacement font whose letters are too high for the line, for
     /// superscript and subscript, and for small capitals.
     pub fit: f32,
+    pub width_factor: f32,
     pub id: u16,
     pub byte: usize,
     pub x: f32,
@@ -474,6 +479,7 @@ type PlanKey = (
     usize,
     usize,
     bool,
+    Option<bool>,
 );
 thread_local! {
     /// Process-stable shaping plans reused across paragraphs on the current thread.
@@ -485,6 +491,7 @@ fn shape_with_cached_plan(
     language: Option<&'static str>,
     features: &'static [Feature],
     apart: bool,
+    kern: Option<bool>,
     face: &'static Face<'static>,
     buf: UnicodeBuffer,
 ) -> rustybuzz::GlyphBuffer {
@@ -500,6 +507,7 @@ fn shape_with_cached_plan(
         },
         features.len(),
         apart,
+        kern,
     );
     SHAPE_PLANS.with(|cell| {
         let mut plans = cell.borrow_mut();
@@ -508,6 +516,13 @@ fn shape_with_cached_plan(
         }
         let plan = plans.entry(key).or_insert_with(|| {
             let mut all = features.to_vec();
+            if let Some(on) = kern {
+                all.push(Feature::new(
+                    ttf_parser::Tag::from_bytes(b"kern"),
+                    u32::from(on),
+                    ..,
+                ));
+            }
             if apart {
                 // One glyph for "ti" has no room inside for a gap.
                 all.extend(
@@ -548,6 +563,11 @@ impl Paragraph<'_> {
     }
     /// The room added after each letter of this unit.
     fn gap(&self, u: &Unit) -> f32 {
+        if self.text[u.start..u.end].chars().any(
+            |c| matches!(c,'\u{600}'..='\u{8ff}'|'\u{fb50}'..='\u{fdff}'|'\u{fe70}'..='\u{feff}'),
+        ) {
+            return 0.;
+        }
         self.options.letter_spacing + u.style.letter_spacing
     }
     /// Whether both can be shaped as one. Letters with a gap have no
@@ -628,7 +648,11 @@ impl Paragraph<'_> {
             if let Some(lang) = language.and_then(|s| s.parse().ok()) {
                 buf.set_language(lang)
             }
-            for v in part {
+            // Stretch at a legal join before shaping. The inserted stroke
+            // shares the preceding cluster and never enters the saved text.
+            let mut expansion = 0.;
+            let mut first_join = true;
+            for (at, v) in part.iter().enumerate() {
                 for c in self.text[v.start..v.end].chars() {
                     let c = match c {
                         '\u{ad}' if hyphen && v.end == last.end => '-',
@@ -636,6 +660,30 @@ impl Paragraph<'_> {
                         _ => v.style.letter(digit(c, v.digit_base)),
                     };
                     buf.add(c, v.start as u32);
+                }
+                let gap = self.options.letter_spacing + v.style.letter_spacing;
+                if let Some(next) = part.get(at + 1).filter(|_| gap > 0. && !urdu(language)) {
+                    let left = &self.text[v.start..v.end];
+                    let right = &self.text[next.start..next.end];
+                    let a = left.chars().next().unwrap();
+                    let b = right.chars().next().unwrap();
+                    if ('\u{600}'..='\u{6ff}').contains(&a)
+                        && get_joining_type(a) == DualJoining
+                        && matches!(get_joining_type(b), DualJoining | RightJoining)
+                        && !left.contains('\u{200c}')
+                        && !right.contains('\u{200c}')
+                        && !(a == '\u{644}'
+                            && matches!(b, '\u{622}'..='\u{625}' | '\u{627}' | '\u{671}'))
+                    {
+                        expansion += gap;
+                        let step = (v.style.size * 0.25).max(0.5);
+                        if first_join || expansion >= step * 0.5 {
+                            first_join = false;
+                            buf.add('\u{640}', v.start as u32);
+                            expansion -= step;
+                            line.kashidas += 1;
+                        }
+                    }
                 }
                 if stretch.contains(&v.start) {
                     buf.add('ـ', v.start as u32)
@@ -668,7 +716,12 @@ impl Paragraph<'_> {
             let scale = u.style.size * fit / face.units_per_em() as f32;
             let apart = self.gap(&u) != 0. && buf.script() != rustybuzz::script::ARABIC;
             let features = self.options.features;
-            let shaped = shape_with_cached_plan(rtl, language, features, apart, face, buf);
+            let width_factor = f32::from(u.style.text_scale.unwrap_or(100).clamp(1, 600)) / 100.;
+            let kern = u
+                .style
+                .kern
+                .map(|n| n != 0 && u.style.size * 2. >= f32::from(n));
+            let shaped = shape_with_cached_plan(rtl, language, features, apart, kern, face, buf);
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             let infos = shaped.glyph_infos();
@@ -686,7 +739,7 @@ impl Paragraph<'_> {
                 } else {
                     // The gap comes once, after the marks of the letter: they
                     // are placed from where it ends.
-                    let own = (pos.x_advance as f32 * scale).max(0.);
+                    let own = (pos.x_advance as f32 * scale * width_factor).max(0.);
                     letter += own;
                     let hyphen = hyphen && byte == last.start;
                     let ends = infos.get(at + 1).is_none_or(|n| n.cluster != info.cluster);
@@ -724,9 +777,10 @@ impl Paragraph<'_> {
                     font: u.font,
                     size: u.style.size,
                     fit,
+                    width_factor,
                     id: info.glyph_id as u16,
                     byte,
-                    x: line.width + pos.x_offset as f32 * scale,
+                    x: line.width + pos.x_offset as f32 * scale * width_factor,
                     y: -(pos.y_offset as f32) * scale - lift,
                     advance,
                     span: part[i].span,
@@ -1444,6 +1498,7 @@ pub fn layout_beside(
                         font,
                         size,
                         fit: 1.,
+                        width_factor: 1.,
                         id: id.0,
                         byte: line.range.end,
                         x: if rtl { 0. } else { line.width },
@@ -1484,6 +1539,12 @@ pub fn layout_beside(
 pub fn measure(text: &str, spans: &[Span], mut options: Options) -> Result<Line, Error> {
     options.max_lines = 1;
     Ok(layout(text, spans, options)?.remove(0))
+}
+
+/// Unicode word ranges, including combining marks and internal apostrophes.
+pub fn word_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    text.unicode_word_indices()
+        .map(|(start, word)| start..start + word.len())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
