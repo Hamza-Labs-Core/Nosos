@@ -360,9 +360,10 @@ fn underlines_hidden_runs_and_width_survive_both_formats() {
         let props = format!(
             r#"<w:spacing w:val="25"/><w:w w:val="125"/><w:kern w:val="24"/><w:u w:val="{kind}" w:color="1257A3"/>"#
         );
+        let sample = "AV word";
         let body = format!(
             "<w:p>{}{}</w:p>",
-            run(&props, "AV word"),
+            run(&props, sample),
             run("<w:vanish/>", "SECRET")
         );
         let doc = parse(&docx(&body)).unwrap();
@@ -384,20 +385,55 @@ fn underlines_hidden_runs_and_width_survive_both_formats() {
             assert!(p.runs.iter().any(|r| r.format.hidden && r.text == "SECRET"));
             let page = layout(&saved).unwrap().remove(0);
             assert!(!page.text.contains("SECRET"));
-            let strokes = page
+            // The space can form its own span. Compare the ink across
+            // all the glyph groups, independently of how the file split them.
+            let groups = pieces(&page);
+            let width: f32 = groups
+                .iter()
+                .flat_map(|(_, glyphs)| glyphs)
+                .map(|g| g.advance)
+                .sum();
+            let strokes: Vec<_> = page
                 .items
                 .iter()
-                .filter(|i| matches!(i, Item::TextLine(_, _, [18, 87, 163])))
-                .count();
-            assert!(
-                if kind == "single" {
-                    strokes == 1
-                } else {
-                    strokes > 1
-                },
-                "{kind}: {strokes}"
-            );
-            assert_eq!(pieces(&page)[0].1[0].width_factor, 1.25);
+                .filter_map(|item| match item {
+                    Item::TextLine(a, b, [18, 87, 163]) => Some((b[0] - a[0], b[1] - a[1])),
+                    _ => None,
+                })
+                .collect();
+            let ink: f32 = strokes.iter().map(|(dx, _)| dx).sum();
+            assert!(ink > 0., "{kind}");
+            match kind {
+                "single" | "double" | "thick" => {
+                    let layers = match kind {
+                        "single" => 1.,
+                        "double" => 2.,
+                        _ => 3.,
+                    };
+                    assert!(
+                        (ink - width * layers).abs() < 0.01,
+                        "{kind}: {ink} over {width}"
+                    );
+                    assert!(strokes.iter().all(|(_, dy)| *dy == 0.));
+                }
+                "wave" => assert!(
+                    strokes.iter().any(|(_, dy)| *dy > 0.)
+                        && strokes.iter().any(|(_, dy)| *dy < 0.)
+                ),
+                "dotted" => assert!(ink < width && strokes.iter().all(|(dx, _)| *dx < 1.)),
+                "dash" => assert!(ink < width && strokes.iter().any(|(dx, _)| *dx > 2.)),
+                "words" => {
+                    let letters: f32 = groups
+                        .iter()
+                        .flat_map(|(_, glyphs)| glyphs)
+                        .filter(|g| !sample[g.byte..].starts_with(' '))
+                        .map(|g| g.advance)
+                        .sum();
+                    assert!(ink < width && (ink - letters).abs() < 0.01);
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(groups[0].1[0].width_factor, 1.25);
             let mut reveal = nosos_core::DocumentLayout::with_hidden(&saved, true, true).unwrap();
             reveal.ensure_all(&saved).unwrap();
             let shown = &reveal.pages()[0];
