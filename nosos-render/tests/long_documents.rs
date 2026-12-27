@@ -1068,3 +1068,64 @@ fn a_very_long_arabic_paragraph_is_drawn_in_full() {
         }
     }
 }
+
+#[test]
+fn skipped_columns_align_cell_hits_carets_and_selections_in_both_directions() {
+    for rtl in [false, true] {
+        let direction = if rtl { "<w:bidiVisual/>" } else { "" };
+        let bidi = if rtl { "<w:bidi/>" } else { "" };
+        let text = if rtl {
+            "\u{633}\u{644}\u{627}\u{645}"
+        } else {
+            "test"
+        };
+        let cell = |width| {
+            format!(
+                r#"<w:tc><w:tcPr><w:tcW w:type="dxa" w:w="{width}"/></w:tcPr><w:p><w:pPr>{bidi}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+            )
+        };
+        for grid in [
+            "",
+            r#"<w:tblGrid><w:gridCol w:w="1200"/><w:gridCol w:w="2000"/><w:gridCol w:w="2800"/></w:tblGrid>"#,
+        ] {
+            let fallback = if grid.is_empty() {
+                r#"<w:wBefore w:type="dxa" w:w="1200"/><w:wAfter w:type="dxa" w:w="2800"/>"#
+            } else {
+                ""
+            };
+            let xml = format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+                <w:tbl><w:tblPr>{direction}<w:tblW w:type="dxa" w:w="6000"/></w:tblPr>{grid}
+                <w:tr>{}{}{}</w:tr>
+                <w:tr><w:trPr><w:gridBefore w:val="1"/><w:gridAfter w:val="1"/>{fallback}</w:trPr>{}</w:tr>
+                </w:tbl></w:body></w:document>"#,
+                cell(1200),
+                cell(2000),
+                cell(2800),
+                cell(2000)
+            );
+            let doc = parse(&pack_docx(&[("word/document.xml", xml.as_bytes())])).unwrap();
+            let mut engine = DocumentLayout::new(&doc, true).unwrap();
+            engine.ensure_all(&doc).unwrap();
+            let source = |r, c| {
+                let (page, i) = engine.find_line_for_cursor(0, Some((r, c, 0)), 0).unwrap();
+                engine.page_lines(page)[i]
+            };
+            let expected = source(0, 1).cell.unwrap().3;
+            let src = source(1, 0);
+            let area = src.cell.unwrap().3;
+            assert!((area.x - expected.x).abs() < 0.01);
+            assert!((area.w - 100.).abs() < 0.01);
+            let page = &engine.pages()[src.page];
+            let line = &page.lines[src.line];
+            let selected = page.selection(line.start..line.start + text.len());
+            assert!(!selected.is_empty());
+            for rect in selected {
+                assert!(rect.x >= area.x && rect.x + rect.w <= area.x + area.w);
+                let hit = page.hit(rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+                assert!((line.start..=line.start + text.len()).contains(&hit.byte));
+                assert!((area.x..=area.x + area.w).contains(&hit.x));
+            }
+        }
+    }
+}
