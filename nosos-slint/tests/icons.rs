@@ -820,9 +820,9 @@ fn word_tools_open_by_keyboard_and_escape_restores_editor() {
     for rtl in [false, true] {
         ui.set_ui_rtl(rtl);
         let tools = if rtl {
-            &EDITOR_AR[21..31]
+            &EDITOR_AR[25..35]
         } else {
-            &EDITOR_EN[21..31]
+            &EDITOR_EN[25..35]
         };
         for label in tools {
             focus(ui.window(), label);
