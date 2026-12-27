@@ -68,6 +68,7 @@ mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod templates;
 use super::matching::Query;
 use caret::Taken;
 
@@ -3468,6 +3469,23 @@ impl EditorController {
         let mut run = RunFormatPatch::default();
         let mut para = ParaFormatPatch::default();
         match cmd {
+            "highlight" => {
+                run.highlight = Some(if arg == "none" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("invalid selection")?)
+                })
+            }
+            "indent" | "outdent" => {
+                if !list_kind(self.edit.document(), self.paragraph()?).is_empty() {
+                    return self.change_list(if cmd == "indent" {
+                        ListEdit::Indent
+                    } else {
+                        ListEdit::Outdent
+                    });
+                }
+                para.start_by = Some(if cmd == "indent" { 36. } else { -36. });
+            }
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
             "underline" => run.underline = Some(!f.underline),
@@ -4237,6 +4255,10 @@ impl EditorController {
             }
             "typing-options" | "typing-save" | "typing-add" | "typing-delete" => {
                 self.typing_options(ui, cmd, arg)?
+            }
+            "template" => {
+                self.open_template(arg)?;
+                ui.set_dialog("".into());
             }
             "goto-run" => self.navigate_number(ui, arg)?,
             "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {

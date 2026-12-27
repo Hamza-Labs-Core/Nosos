@@ -124,6 +124,15 @@ pub(crate) fn is_safe_external_link(url: &str) -> bool {
 
 pub(crate) fn highlight_name(c: Color) -> Option<&'static str> {
     match c {
+        [255, 0, 255] => Some("magenta"),
+        [0, 0, 128] => Some("darkBlue"),
+        [0, 128, 128] => Some("darkCyan"),
+        [0, 128, 0] => Some("darkGreen"),
+        [128, 0, 128] => Some("darkMagenta"),
+        [128, 0, 0] => Some("darkRed"),
+        [128, 128, 0] => Some("darkYellow"),
+        [128, 128, 128] => Some("darkGray"),
+        [192, 192, 192] => Some("lightGray"),
         [255, 255, 0] => Some("yellow"),
         [0, 255, 0] => Some("green"),
         [0, 255, 255] => Some("cyan"),
@@ -893,13 +902,23 @@ fn write_look(p: &Paragraph, num: &mut Numbering<'_>, ppr: &mut String) {
         ppr.push_str("<w:ind");
         if told[0] {
             ppr.push_str(&format!(
-                " w:left=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "start"
+                } else {
+                    "left"
+                },
                 (f.indent[0] * 20.0).round() as i64
             ));
         }
         if told[1] {
             ppr.push_str(&format!(
-                " w:right=\"{}\"",
+                " w:{}=\"{}\"",
+                if f.bidi.unwrap_or(f.rtl) {
+                    "end"
+                } else {
+                    "right"
+                },
                 (f.indent[1] * 20.0).round() as i64
             ));
         }

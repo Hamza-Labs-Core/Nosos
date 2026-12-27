@@ -1,5 +1,11 @@
 # Write and format
 
+## Highlight text and change the indent
+
+Select words or place the caret where you want to type. Choose **Text Highlight Color** or press <kbd>Ctrl+Alt+H</kbd>. Use <kbd>Tab</kbd> to reach a color and <kbd>Enter</kbd> to apply it. Choose **No Color** to remove highlighting. You can also find **Clear Highlight** with <kbd>Alt+Q</kbd>.
+
+**Increase Indent** and **Decrease Indent** move the start of each paragraph by 1.27 cm. The start is on the right for right-to-left paragraphs and on the left for left-to-right paragraphs. In lists these buttons change the level, as do <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd>.
+
 ## Move the caret and select
 
 - Click in the text to place the caret.

@@ -3419,12 +3419,18 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
         let twips = |v: f32| format!("{}", (v * 20.).round() as i64);
         let [left, right, first] = want.indent;
         if have.indent[0] != left {
-            gone.extend(["start", "leftChars", "startChars"]);
-            set.push(("left", twips(left)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([
+                if rtl { "left" } else { "start" },
+                "leftChars",
+                "startChars",
+            ]);
+            set.push((if rtl { "start" } else { "left" }, twips(left)))
         }
         if have.indent[1] != right {
-            gone.extend(["end", "rightChars", "endChars"]);
-            set.push(("right", twips(right)))
+            let rtl = want.bidi.unwrap_or(want.rtl);
+            gone.extend([if rtl { "right" } else { "end" }, "rightChars", "endChars"]);
+            set.push((if rtl { "end" } else { "right" }, twips(right)))
         }
         if have.indent[2] != first {
             gone.extend(["firstLineChars", "hangingChars"]);

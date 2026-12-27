@@ -111,6 +111,9 @@ const EDITOR_EN: &[&str] = &[
     "Italic",
     "Underline",
     "Text color",
+    "Text Highlight Color",
+    "Increase Indent",
+    "Decrease Indent",
     "Common sizes",
     "More colors",
     "Strikethrough",
@@ -148,6 +151,9 @@ const EDITOR_AR: &[&str] = &[
     "مائل",
     "تسطير",
     "لون النص",
+    "لون تمييز النص",
+    "زيادة المسافة البادئة",
+    "إنقاص المسافة البادئة",
     "أحجام شائعة",
     "ألوان أخرى",
     "يتوسطه خط",
@@ -633,6 +639,11 @@ fn ribbon_preserves_quick_commands() {
                 "Clear All Formatting",
                 "Show or hide formatting marks",
                 "AutoCorrect and typing options…",
+                "Text Highlight Color",
+                "Clear Highlight",
+                "Increase Indent",
+                "Decrease Indent",
+                "New from Template",
             ]
         );
     }

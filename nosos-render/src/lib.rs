@@ -372,7 +372,22 @@ pub fn render_display(
     // page colour even over a tinted fill. Leave text and markers alone.
     // The white output path must preserve exact RGB values, including ivory.
     let paper_colour = |c: Color| paper != [255; 3] && c.iter().all(|&v| v >= 248);
-    let mut marked = false;
+    // Keep the displayed marker through underline/strike and the next glyph run.
+    // White paper is also the print/export path and keeps exact source colours.
+    let mut marker = None;
+    let text_ink = |c, marker: Option<Color>| {
+        let mapped = ink(c, marker.is_some());
+        match marker {
+            Some(bg) if paper != [255; 3] && contrast(mapped, bg) < 4.5 => {
+                if contrast([0; 3], bg) > contrast([255; 3], bg) {
+                    [0; 3]
+                } else {
+                    [255; 3]
+                }
+            }
+            _ => mapped,
+        }
+    };
     // The fills so far, to know the ground of a piece of text.
     let mut grounds: Vec<(Rect, Color)> = vec![];
     for item in &page.items {
@@ -386,13 +401,13 @@ pub fn render_display(
                 glyphs,
                 color,
             } => {
-                let mut color = ink(*color, marked);
-                if let Some(g) = glyphs.first().filter(|_| !marked) {
+                let mut color = text_ink(*color, marker);
+                if let Some(g) = glyphs.first().filter(|_| marker.is_none()) {
                     let at = [origin[0] + g.x + g.advance / 2., origin[1] - 1.];
                     color = on_ground(&grounds, at, color)
                 }
                 let p = paint(color);
-                marked = false;
+                marker = None;
                 for g in glyphs {
                     drawn += 1;
                     if drawn.is_multiple_of(512) && stopped() {
@@ -472,7 +487,7 @@ pub fn render_display(
                 let rule = if paper_colour(*c) {
                     paper
                 } else {
-                    ink(*c, marked)
+                    text_ink(*c, marker)
                 };
                 let mut pos = gap.start.max(0.) + 1.;
                 let end = gap.end.min(canvas.width);
@@ -489,20 +504,21 @@ pub fn render_display(
                 let rule = if paper_colour(*c) {
                     paper
                 } else {
-                    ink(*c, marked)
+                    text_ink(*c, marker)
                 };
                 canvas.line(*a, *b, rule, 0.7);
             }
             Item::TextLine(a, b, c) => {
-                let mut color = ink(*c, marked);
-                if !marked {
+                let mut color = text_ink(*c, marker);
+                if marker.is_none() {
                     color = on_ground(&grounds, [(a[0] + b[0]) / 2., a[1] - 3.], color)
                 }
                 canvas.line(*a, *b, color, 0.7);
             }
             Item::Highlight(r, c) => {
-                marked = true;
-                canvas.fill(*r, shade(*c, true));
+                let fill = shade(*c, true);
+                marker = Some(fill);
+                canvas.fill(*r, fill);
             }
             Item::Rect(r, c) => {
                 let rule = r.w.min(r.h) <= 1.5;

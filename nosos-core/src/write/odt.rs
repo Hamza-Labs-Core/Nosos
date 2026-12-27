@@ -184,8 +184,14 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
     for (name, value) in [
         ("margin-top", f.spacing[0]),
         ("margin-bottom", f.spacing[1]),
-        ("margin-left", Some(f.indent[0])),
-        ("margin-right", Some(f.indent[1])),
+        (
+            "margin-left",
+            Some(f.indent[usize::from(f.bidi.unwrap_or(rtl))]),
+        ),
+        (
+            "margin-right",
+            Some(f.indent[usize::from(!f.bidi.unwrap_or(rtl))]),
+        ),
         ("text-indent", Some(f.indent[2])),
     ] {
         if let Some(v) = value.filter(|x| *x != 0.) {

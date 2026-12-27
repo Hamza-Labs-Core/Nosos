@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, LineEdit, ComboBox } from "std-widgets.slint";
+import { Tokens, PaletteItem } from "@maktab-kit/kit.slint";
+
+export component TemplateDialog inherits Rectangle {
+    in property <bool> ar;
+    pure callback filter([PaletteItem],string) -> [PaletteItem];
+    callback choose(string);
+    callback cancel();
+    private property <int> selected: -1;
+    private property <[PaletteItem]> catalogue: [
+        {id:0, en:"Business Letter", ar:"خطاب رسمي"},
+        {id:1, en:"Report", ar:"تقرير"},
+        {id:2, en:"Invoice", ar:"فاتورة"},
+        {id:3, en:"Meeting Minutes", ar:"محضر اجتماع"},
+        {id:4, en:"Résumé", ar:"السيرة الذاتية", keys:"resume CV"},
+        {id:5, en:"Project Proposal", ar:"مقترح مشروع"}
+    ];
+    private property <[PaletteItem]> category-items:
+        category.current-index == 1 ? [root.catalogue[0],root.catalogue[2]] :
+        category.current-index == 2 ? [root.catalogue[1],root.catalogue[3],root.catalogue[5]] :
+        category.current-index == 3 ? [root.catalogue[4]] : root.catalogue;
+    private property <[PaletteItem]> results: root.filter(root.category-items,search.text);
+    function create(id:int) {
+        root.choose((language.current-index == 1 ? "ar" : "en") + id);
+    }
+    background: Tokens.scrim;
+    TouchArea { clicked => { root.cancel(); } }
+    panel := Rectangle {
+        width: min(520px,parent.width - 24px); height: min(454px,parent.height - 20px);
+        background: Tokens.popover; border-radius: 10px;
+        accessible-role: groupbox; accessible-label: title.text;
+        TouchArea {}
+        FocusScope {
+            focus-on-click: false; focus-on-tab-navigation: false;
+            key-pressed(e) => {
+                if root.results.length > 0 && (e.text == Key.DownArrow || e.text == Key.UpArrow) {
+                    root.selected = mod(root.selected + (e.text == Key.DownArrow ? 1 : root.results.length - 1),root.results.length);
+                    return accept;
+                }
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            VerticalLayout {
+                padding: 16px; spacing: 8px;
+                title := Text {
+                    text: root.ar ? "جديد من قالب" : "New from Template";
+                    color: Tokens.ink; font-size: 18px; font-weight: 600;
+                }
+                search := LineEdit {
+                    placeholder-text: root.ar ? "بحث في القوالب" : "Search templates";
+                    accessible-label: self.placeholder-text;
+                    init => { self.focus(); }
+                    changed has-focus => { if self.has-focus { root.selected = -1; } }
+                    accepted => { if root.results.length > 0 { root.create(root.results[0].id); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    category := ComboBox {
+                        accessible-label: root.ar ? "الفئة" : "Category";
+                        model: root.ar ? ["كل الفئات","الأعمال","المشاريع","التوظيف"] : ["All categories","Business","Projects","Career"];
+                    }
+                    language := ComboBox {
+                        accessible-label: root.ar ? "لغة المستند" : "Document language";
+                        model: ["English","العربية"];
+                        current-index: root.ar ? 1 : 0;
+                    }
+                }
+                Text {
+                    text: root.results.length == 0 ? (root.ar ? "لا توجد نتائج" : "No matching templates") :
+                        (root.ar ? "اختر قالبًا لإنشاء نسخة جديدة غير محفوظة" : "Choose a template to open an unsaved copy");
+                    color: Tokens.ink-body;
+                }
+                for item[i] in root.results: FocusScope {
+                    height: 32px; focus-on-tab-navigation: false; focus-on-click: false;
+                    key-pressed(e) => {
+                        if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                            root.selected = mod(i + (e.text == Key.DownArrow ? 1 : root.results.length - 1),root.results.length);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    Button {
+                        width: parent.width; height: parent.height;
+                        property <bool> selected-item: root.selected == i;
+                        changed selected-item => { if self.selected-item { self.focus(); } }
+                        text: language.current-index == 1 ? item.ar : item.en;
+                        accessible-label: self.text;
+                        clicked => { root.create(item.id); }
+                    }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Button { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}
+
+export component HighlightDialog inherits Rectangle {
+    in property <bool> ar;
+    callback choose(string);
+    callback cancel();
+    private property <int> selected: 0;
+    background: Tokens.scrim;
+    TouchArea { clicked => { root.cancel(); } }
+    Rectangle {
+        width: min(parent.width - 24px, 552px); height: 352px;
+        background: Tokens.popover; border-radius: 10px;
+        accessible-role: groupbox; accessible-label: title.text;
+        TouchArea {}
+        FocusScope {
+            focus-on-click: false; focus-on-tab-navigation: false;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+            title := Text {
+                y: 12px; height: 28px; horizontal-alignment: center;
+                color: Tokens.ink; font-weight: 600; font-size: 18px;
+                text: root.ar ? "لون تمييز النص" : "Text Highlight Color";
+            }
+            for swatch[i] in [
+                {hex:"ffff00", ink:#ffff00, en:"Yellow", ar:"أصفر"},
+                {hex:"00ff00", ink:#00ff00, en:"Bright green", ar:"أخضر فاقع"},
+                {hex:"00ffff", ink:#00ffff, en:"Turquoise", ar:"فيروزي"},
+                {hex:"ff00ff", ink:#ff00ff, en:"Pink", ar:"وردي"},
+                {hex:"0000ff", ink:#0000ff, en:"Blue", ar:"أزرق"},
+                {hex:"ff0000", ink:#ff0000, en:"Red", ar:"أحمر"},
+                {hex:"000080", ink:#000080, en:"Dark blue", ar:"أزرق داكن"},
+                {hex:"008080", ink:#008080, en:"Teal", ar:"أزرق مخضر"},
+                {hex:"008000", ink:#008000, en:"Green", ar:"أخضر"},
+                {hex:"800080", ink:#800080, en:"Violet", ar:"بنفسجي"},
+                {hex:"800000", ink:#800000, en:"Dark red", ar:"أحمر داكن"},
+                {hex:"808000", ink:#808000, en:"Dark yellow", ar:"أصفر داكن"},
+                {hex:"808080", ink:#808080, en:"Gray 50%", ar:"رمادي ٥٠٪"},
+                {hex:"c0c0c0", ink:#c0c0c0, en:"Gray 25%", ar:"رمادي ٢٥٪"},
+                {hex:"000000", ink:#000000, en:"Black", ar:"أسود"},
+                {hex:"ffffff", ink:#ffffff, en:"White", ar:"أبيض"}
+            ]: FocusScope {
+                focus-on-tab-navigation: false; focus-on-click: false;
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                        root.selected = mod(i + (e.text == Key.DownArrow ? 4 : 12),16);
+                        return accept;
+                    }
+                    if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                        root.selected = mod(i + ((e.text == Key.LeftArrow) == root.ar ? 1 : 15),16);
+                        return accept;
+                    }
+                    return reject;
+                }
+                width: (parent.width - 24px) / 4; height: 58px;
+                x: 12px + (root.ar ? 3 - mod(i,4) : mod(i,4)) * self.width;
+                y: 50px + floor(i / 4) * 60px;
+                Button {
+                    width: parent.width - 6px; height: 36px; y: 16px;
+                    text: root.ar ? swatch.ar : swatch.en;
+                    accessible-label: self.text;
+                    property <bool> current-swatch: root.selected == i;
+                    changed current-swatch => { if self.current-swatch { self.focus(); } }
+                    init => { if i == 0 { self.focus(); } }
+                    clicked => { root.choose(swatch.hex); }
+                }
+                Rectangle {
+                    y: 2px; width: parent.width - 14px; height: 12px;
+                    background: swatch.ink; border-width: 1px; border-color: Tokens.border-strong;
+                }
+            }
+            HorizontalLayout {
+                x: 16px; width: parent.width - 32px; y: 300px; height: 36px; spacing: 12px;
+                Button { text: root.ar ? "بلا لون" : "No Color"; clicked => { root.choose("none"); } }
+                Button { text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); } }
+            }
+        }
+    }
+}

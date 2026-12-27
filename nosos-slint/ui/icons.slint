@@ -5,6 +5,11 @@
 import { IconShape } from "@maktab-kit/kit.slint";
 
 export global NososIcons {
+    out property <IconShape> highlight: { path: "M4 12 L13 3 L17 7 L8 16 Z M5 13 L2 16 H6 L7 15 M10 18 H18" };
+    out property <IconShape> indent: {
+        path: "M2 3 H18 M10 8 H18 M10 12 H18 M2 17 H18 M3 7 L6 10 L3 13",
+        mirrored: "M18 3 H2 M10 8 H2 M10 12 H2 M18 17 H2 M17 7 L14 10 L17 13",
+    };
     out property <IconShape> formatting-marks: {
         path: "M16 3.5 H8 A4 4 0 0 0 8 11.5 H9.5 M9.5 3.5 V16.5 M14 3.5 V16.5",
         mirrored: "M4 3.5 H12 A4 4 0 0 1 12 11.5 H10.5 M10.5 3.5 V16.5 M6 3.5 V16.5",
