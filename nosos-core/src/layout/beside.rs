@@ -171,12 +171,12 @@ impl Pager<'_> {
                 let (x, w) = match fl.horizontal {
                     AnchorRef::Page => (0., self.section.width),
                     AnchorRef::Margin => (l, self.section.width - l - r),
-                    AnchorRef::Paragraph => (self.left, self.width),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.left, self.width),
                 };
                 let (y, h) = match fl.vertical {
                     AnchorRef::Page => (0., self.section.height),
                     AnchorRef::Margin => (t, self.section.height - t - b),
-                    AnchorRef::Paragraph => (self.y, self.bottom - self.y),
+                    AnchorRef::Line | AnchorRef::Paragraph => (self.y, self.bottom - self.y),
                 };
                 let [dx, dy] = i.anchor.unwrap_or_default();
                 let dx = aligned(fl.align[0].as_deref(), dx, w - i.width);
@@ -222,6 +222,13 @@ impl Pager<'_> {
                 });
                 self.in_clean_block_start = false;
                 let bottom = rect.y + rect.h + fl.distance[2];
+                if matches!(
+                    fl.wrap,
+                    WrapMode::TopAndBottom | WrapMode::Square | WrapMode::Tight
+                ) && self.legacy_wrap(p, fl.vertical, dy, bottom)
+                {
+                    continue;
+                }
                 match fl.wrap {
                     WrapMode::None => (),
                     WrapMode::TopAndBottom => self.exclusions.push((top, bottom)),
@@ -538,6 +545,44 @@ mod tests {
             assert!((hit.y - before[0].floating[0].2.y - moved).abs() < 0.01);
             assert_eq!(picture(&after[0]).y, hit.y);
         }
+    }
+
+    #[test]
+
+    fn word_97_can_keep_a_negative_line_anchor_on_the_preceding_page() {
+        let mut doc = document(Side::Left, false, 120.);
+        doc.section.height = 200.;
+        doc.section.margins = [40.; 4];
+        let Block::Paragraph(p) = &mut doc.blocks[0] else {
+            panic!()
+        };
+        let image = p.runs[0].picture.as_mut().unwrap();
+        image.side = None;
+        image.anchor = Some([0., -5.]);
+        image.floating = Some(Arc::new(Float {
+            vertical: AnchorRef::Line,
+            wrap: WrapMode::TopAndBottom,
+            ..Default::default()
+        }));
+        p.runs[1].text = "Second".into();
+        doc.blocks.truncate(1);
+        doc.blocks.insert(
+            0,
+            Block::Paragraph(Box::new(Paragraph {
+                runs: vec![Run {
+                    text: "First".into(),
+                    format: Format::default(),
+                    picture: None,
+                }],
+                ..Default::default()
+            })),
+        );
+        let normal = layout(&doc).unwrap();
+        doc.compat.shape_layout_like_ww8 = true;
+        let legacy = layout(&doc).unwrap();
+        assert!(!normal[0].text.contains("Second"));
+        assert!(legacy[0].text.contains("Second"));
+        assert_eq!(picture(&legacy[0]).y, picture(&normal[0]).y);
     }
 
     #[test]

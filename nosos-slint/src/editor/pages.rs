@@ -5,11 +5,12 @@
 //! the body in the editor, on a page that shows the rest around it. When it is
 //! closed, the body comes back with the changes in it, as one step.
 use super::*;
-use crate::{MarginState, PageForm};
+use crate::{LineForm, MarginState, PageForm};
 use nosos_core::{
     edit::{digits, PageSetup, StoryAt},
     story_layout_visible, PageField, Section, Story,
 };
+use nosos_core::{LineNumbers, LineRestart};
 
 /// A page break was asked for in a header or footer.
 pub(super) const NO_BREAK_HERE: &str = "a page break cannot stand here";
@@ -583,6 +584,179 @@ impl EditorController {
         Ok(at.ok_or("page index")?.section)
     }
 
+    fn line_form(&self, index: usize) -> Result<LineForm> {
+        let doc = self.edit.document();
+        let section = self.edit.section(index);
+        let number = section.line_numbers.unwrap_or_default();
+        let h = doc.hyphenation;
+        let f = &self.paragraph()?.format;
+        let cm = |v: Option<u32>| {
+            v.map(|twips| shown(twips as f32 / 20.))
+                .unwrap_or_default()
+                .into()
+        };
+        let start = index.checked_sub(1).map_or(0, |n| doc.sections[n].0);
+        let end = doc
+            .sections
+            .get(index)
+            .map_or(doc.blocks.len(), |(end, _)| *end);
+        let mut paragraphs = doc.blocks[start..end]
+            .iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(&p.format),
+                _ => None,
+            })
+            .peekable();
+        let section_skip = paragraphs.peek().is_some()
+            && paragraphs.all(|f| f.suppress_auto_hyphens == Some(true));
+        Ok(LineForm {
+            restart: if section.line_numbers.is_none() {
+                0
+            } else {
+                match number.restart {
+                    LineRestart::Continuous => 1,
+                    LineRestart::NewPage => 2,
+                    LineRestart::NewSection => 3,
+                }
+            },
+            first: number.start.saturating_add(1).to_string().into(),
+            interval: number.count_by.to_string().into(),
+            distance: cm(number.distance),
+            whole: doc.sections.is_empty(),
+            sections: !doc.sections.is_empty(),
+            automatic: h.automatic.unwrap_or(false),
+            zone: cm(h.zone),
+            limit: h.limit.unwrap_or(0).to_string().into(),
+            skip_lines: f.suppress_line_numbers.unwrap_or(false),
+            skip_hyphens: f.suppress_auto_hyphens.unwrap_or(false),
+            section_skip,
+        })
+    }
+
+    fn ask_lines(&mut self, ui: &EditorWindow) -> Result<()> {
+        self.edit.ensure_editable()?;
+        if let Some(reason) = self.view_only {
+            return Err(reason);
+        }
+        if self.restricted {
+            return Err(RESTRICTED);
+        }
+        let index = self.section_shown()?;
+        ui.set_line_form(self.line_form(index)?);
+        ui.set_dialog("line-settings".into());
+        Ok(())
+    }
+
+    fn set_lines(&mut self, ui: &EditorWindow) -> Result<()> {
+        let index = self.section_shown()?;
+        let old = self.line_form(index)?;
+        let form = ui.get_line_form();
+        let read = |text: &str, min: u32| -> Result<u32> {
+            let value = pictures::centimeters(text).ok_or("invalid spacing")?;
+            if value.fract() != 0. || !(min as f32..=65535.).contains(&value) {
+                return Err("invalid spacing");
+            }
+            Ok(value as u32)
+        };
+        let twips = |text: &str, prior: &str, exact: Option<u32>| -> Result<Option<u32>> {
+            if text == prior {
+                return Ok(exact);
+            }
+            if text.trim().is_empty() {
+                return Ok(None);
+            }
+            let points = length(text)?;
+            if points > 1584. {
+                return Err(BAD_LENGTH);
+            }
+            Ok(Some((points * 20.).round() as u32))
+        };
+        let current = self.edit.section(index).line_numbers;
+        let numbers = if form.restart == 0 {
+            None
+        } else {
+            Some(LineNumbers {
+                start: read(&form.first, 1)? - 1,
+                count_by: read(&form.interval, 1)?,
+                distance: twips(
+                    &form.distance,
+                    &old.distance,
+                    current.and_then(|n| n.distance),
+                )?,
+                restart: match form.restart {
+                    1 => LineRestart::Continuous,
+                    2 => LineRestart::NewPage,
+                    _ => LineRestart::NewSection,
+                },
+            })
+        };
+        let mut hyph = self.edit.document().hyphenation;
+        if form.automatic != old.automatic {
+            hyph.automatic = Some(form.automatic);
+        }
+        if form.limit != old.limit {
+            hyph.limit = Some(read(&form.limit, 0)? as u16);
+        }
+        hyph.zone = twips(&form.zone, &old.zone, hyph.zone)?;
+        let patch = ParaFormatPatch {
+            suppress_line_numbers: (form.skip_lines != old.skip_lines).then_some(form.skip_lines),
+            suppress_auto_hyphens: (form.skip_hyphens != old.skip_hyphens)
+                .then_some(form.skip_hyphens),
+            ..Default::default()
+        };
+        tracing::info!(
+            section = index,
+            whole = form.whole,
+            ?numbers,
+            ?hyph,
+            "apply line settings"
+        );
+        self.transact(|e| {
+            let first = e.edit.revision();
+            let last = e.edit.document().sections.len();
+            if numbers != current || form.whole != old.whole {
+                let scope = if form.whole { 0..=last } else { index..=index };
+                e.edit.set_line_numbers(scope, numbers)?;
+            }
+            let join = |e: &mut Self, before| {
+                if first != before && e.edit.revision() != before {
+                    e.edit.join_steps();
+                }
+            };
+            let before = e.edit.revision();
+            e.edit.set_hyphenation(hyph)?;
+            join(e, before);
+            if form.section_skip != old.section_skip {
+                let before = e.edit.revision();
+                let doc = e.edit.document();
+                let begin = index.checked_sub(1).map_or(0, |i| doc.sections[i].0);
+                let end = doc
+                    .sections
+                    .get(index)
+                    .map_or(doc.blocks.len(), |(end, _)| *end);
+                if end > begin {
+                    e.edit.apply_paragraph_format(
+                        begin,
+                        end - 1,
+                        &ParaFormatPatch {
+                            suppress_auto_hyphens: Some(form.section_skip),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                join(e, before);
+            }
+            if !patch.is_empty() {
+                let before = e.edit.revision();
+                e.apply_to_paragraphs(&patch)?;
+                join(e, before);
+            }
+            Ok(())
+        })?;
+        ui.set_dialog("".into());
+        Ok(())
+    }
+
     fn ask_setup(&mut self, ui: &EditorWindow) -> Result<()> {
         if let Some(reason) = self.view_only {
             return Err(reason);
@@ -847,6 +1021,8 @@ impl EditorController {
             "page-count" => self.put_number(PageField::NumPages),
             "page-section-count" => self.put_number(PageField::SectionPages),
             "page-digits" => self.turn_digits(),
+            "line-settings" => self.close_margin().and_then(|()| self.ask_lines(ui)),
+            "line-settings-save" => self.set_lines(ui),
             "page-section-setup" | "page-setup" => {
                 self.close_margin().and_then(|()| self.ask_setup(ui))
             }

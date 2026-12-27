@@ -934,6 +934,7 @@ pub(crate) fn signs(r: &Run) -> std::borrow::Cow<'_, str> {
 }
 #[allow(clippy::too_many_arguments)]
 fn lines(
+    doc: &Document,
     p: &Paragraph,
     width: f32,
     rtl: Option<bool>,
@@ -948,6 +949,7 @@ fn lines(
 ) -> Result<Vec<OwnedRow>> {
     let lines = |cut| {
         lines_with(
+            doc,
             p,
             width,
             rtl,
@@ -986,6 +988,7 @@ enum Cut {
 }
 #[allow(clippy::too_many_arguments)]
 fn lines_with(
+    doc: &Document,
     p: &Paragraph,
     width: f32,
     rtl: Option<bool>,
@@ -1024,7 +1027,12 @@ fn lines_with(
     }
     let column_width = width;
     let width = (width - start - end).max(min);
-    let first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
+    let hyphenate = doc
+        .hyphenation
+        .automatic
+        .unwrap_or(f.hyphenate || f.suppress_auto_hyphens == Some(false))
+        && f.suppress_auto_hyphens != Some(true);
+    let mut first = f.indent[2].clamp(-(start + before).max(0.), (width - min).max(0.));
     // The source number of the last run, and the run number given to its spans.
     let mut source = (0u32, 0u32);
     // Whether the last letter was a Latin one.
@@ -1077,35 +1085,48 @@ fn lines_with(
             let sz = format.size.unwrap_or(12.);
             let shown = shown(format, &p.format);
             let prefix_end = run_text.len() - 1;
-            let prefix_w = font.try_face().map_or(0., |face| {
-                let scale = sz / face.units_per_em() as f32;
-                run_text[..prefix_end]
-                    .chars()
-                    .map(|ch| {
-                        let size = shown.scale(ch.encode_utf8(&mut [0; 4]));
-                        face.glyph_index(shown.letter(ch))
-                            .and_then(|gid| face.glyph_hor_advance(gid))
-                            .map_or(sz * 0.25, |adv| adv as f32 * scale)
-                            * size
-                    })
-                    .sum::<f32>()
-            });
-            let target = -first;
-            if target > prefix_w + 0.5 {
+            // Measure the actual shaped prefix, including ligatures, fallback
+            // fonts, and horizontal scaling. Move the leading edge inward by
+            // exactly the amount taken from the spacer after the marker.
+            let prefix = Span {
+                range: 0..prefix_end,
+                style: Style {
+                    font,
+                    size: sz,
+                    rtl: format.rtl,
+                    letter_spacing: format.letter_spacing,
+                    language: format.language,
+                    run: source.1,
+                    italic: format.italic,
+                    asked,
+                    ..shown
+                },
+            };
+            let prefix_w = nosos_text::measure(
+                &run_text[..prefix_end],
+                std::slice::from_ref(&prefix),
+                Options {
+                    width: 32000.,
+                    rtl: direction,
+                    eastern_digits: f.eastern,
+                    directed_runs: directed,
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| "paragraph limit")?
+            .width;
+            tracing::trace!(width=prefix_w,alignment=?format.marker_alignment,scale=?format.text_scale,"measured list marker");
+            if -first > prefix_w + 0.5 {
+                let available = (-first - prefix_w - 2.).max(0.);
+                first += match format.marker_alignment {
+                    MarkerAlignment::Start => 0.,
+                    MarkerAlignment::Center => available * 0.5,
+                    MarkerAlignment::End => available,
+                };
+                let target = -first;
                 spans.push(Span {
                     range: offset..offset + prefix_end,
-                    style: Style {
-                        font,
-                        size: sz,
-                        rtl: format.rtl,
-                        object_width: 0.,
-                        letter_spacing: format.letter_spacing,
-                        language: format.language,
-                        run: source.1,
-                        italic: format.italic,
-                        asked,
-                        ..shown
-                    },
+                    ..prefix
                 });
                 runs.push(idx);
                 spans.push(Span {
@@ -1209,7 +1230,16 @@ fn lines_with(
                     letter_spacing: format.letter_spacing,
                     // Each run keeps its own language. The paragraph's is
                     // only the default for runs without one.
-                    language: format.language,
+                    language: if hyphenate && !arabic {
+                        format
+                            .proofing
+                            .as_ref()
+                            .and_then(|p| p.latin.as_deref())
+                            .map(nosos_text::hyphen_language)
+                            .or(format.language)
+                    } else {
+                        format.language
+                    },
                     run: source.1,
                     italic,
                     asked: Some(Font::asked_line(font, bold, italic)),
@@ -1239,7 +1269,15 @@ fn lines_with(
         rtl: direction,
         justify: matches!(&*f.align, "justify" | "both" | "distribute"),
         eastern_digits: f.eastern,
-        hyphenate: f.hyphenate,
+        hyphenate,
+        hyphenation_zone: doc.hyphenation.zone.unwrap_or(0) as f32 / 20.,
+        consecutive_hyphen_limit: doc.hyphenation.limit.unwrap_or(0),
+        auto_space_de: f.auto_space_de.unwrap_or(false),
+        auto_space_dn: f.auto_space_dn.unwrap_or(false),
+        character_spacing: doc.compat.character_spacing.unwrap_or_default(),
+        balance_widths: doc.compat.balance_widths,
+        retain_trailing_spaces: doc.compat.underline_trailing_spaces,
+        expand_shift_return: directed && !doc.compat.do_not_expand_shift_return,
         language: f.language,
         directed_runs: directed,
         limits: nosos_text::Limits {
@@ -1550,6 +1588,7 @@ struct CachedPara {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PageStart {
     blank: bool,
+    counter: Option<LineCounter>,
     section_idx: usize,
     block_idx: usize,
     /// `true` when the page starts cleanly at the beginning of `block_idx`
@@ -1566,6 +1605,7 @@ struct PageStart {
 /// Continuation cursor at the lazy frontier of a [`DocumentLayout`].
 #[derive(Clone, Debug)]
 struct Frontier {
+    counter: Option<LineCounter>,
     section_idx: usize,
     block_idx: usize,
     first_page: usize,
@@ -1690,7 +1730,15 @@ struct Layer {
     hit: (usize, usize, Rect, f32),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineCounter {
+    section: usize,
+    page: usize,
+    number: u32,
+}
+
 struct Pager<'a> {
+    counter: Option<LineCounter>,
     running_page: Option<PageNumbers>,
     section_totals: &'a [usize],
     story_docs: std::collections::HashMap<usize, (Document, bool)>,
@@ -1825,6 +1873,7 @@ impl<'a> Pager<'a> {
                             && old.suppress_before == ps.suppress_before
                             && old.skip_first_before == ps.skip_first_before
                             && old.first_page == ps.first_page
+                            && old.counter == ps.counter
                     }) {
                         self.pages.pop();
                         self.page_lines.pop();
@@ -1944,6 +1993,7 @@ impl<'a> Pager<'a> {
                 )
             });
         match lines(
+            self.doc,
             p,
             width,
             self.section.rtl,
@@ -2904,6 +2954,7 @@ impl<'a> Pager<'a> {
         self.page_lines.push(vec![]);
         self.page_starts.push(PageStart {
             blank,
+            counter: self.counter,
             section_idx: self.section_idx,
             block_idx: self.block.unwrap_or(self.doc.blocks.len()),
             clean_boundary: self.in_clean_block_start,
@@ -3255,6 +3306,70 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
+    /// Margin labels are display items only. They don't acquire an editable
+    /// range, enter the page's text, or change the line height.
+    fn number_line(&mut self, p: &Paragraph) -> Result<()> {
+        let Some(spec) = self.section.line_numbers.filter(|s| s.count_by > 0) else {
+            self.counter = None;
+            return Ok(());
+        };
+        if p.format.suppress_line_numbers == Some(true) {
+            return Ok(());
+        }
+        let page = self.pages.len();
+        let section = self.section_idx;
+        let prior = self.counter.filter(|old| match spec.restart {
+            LineRestart::NewPage => old.page == page,
+            LineRestart::NewSection => old.section == section,
+            LineRestart::Continuous => true,
+        });
+        let number = prior.map_or(spec.start, |old| old.number).saturating_add(1);
+        self.counter = Some(LineCounter {
+            page,
+            section,
+            number,
+        });
+        if !number.is_multiple_of(spec.count_by) {
+            return Ok(());
+        }
+        tracing::trace!(section, page, number, "draw margin number");
+        let text = number.to_string();
+        let line = nosos_text::measure(
+            &text,
+            &[Span {
+                range: 0..text.len(),
+                style: Style {
+                    size: 10.,
+                    ..Default::default()
+                },
+            }],
+            Options {
+                eastern_digits: p.format.eastern,
+                ..Default::default()
+            },
+        )
+        .map_err(|_| "no fonts registered")?;
+        let distance = spec.distance.unwrap_or(240) as f32 / 20.;
+        let x = if self.section.rtl.or(self.doc.section.rtl) == Some(true) {
+            self.left + self.width + distance
+        } else {
+            self.left - distance - line.width
+        };
+        self.budget += line.glyphs.len() + 1;
+        self.page_glyphs += line.glyphs.len();
+        if self.over_budget() {
+            return Err("layout limit");
+        }
+        let page = self.page();
+        let baseline = page.lines.last().ok_or("missing span")?.baseline();
+        page.items.push(Item::Glyphs {
+            turn: crate::table::Turn::Horizontal,
+            origin: [x, baseline],
+            glyphs: line.glyphs,
+            color: [0; 3],
+        });
+        Ok(())
+    }
     fn record(&mut self, cell: Option<(usize, usize, usize, Rect)>) {
         if let (Some(block), true) = (self.block, self.editing) {
             let page = self.pages.len() - 1;
@@ -3362,6 +3477,16 @@ impl<'a> Pager<'a> {
         }
         Ok(())
     }
+    /// Word 97 lets text flow under a negative line-relative anchor if
+    /// honoring its wrap would force the anchoring paragraph off the page.
+    fn legacy_wrap(&self, p: &Paragraph, reference: AnchorRef, offset: f32, bottom: f32) -> bool {
+        self.doc.compat.shape_layout_like_ww8
+            && reference == AnchorRef::Line
+            && offset < 0.
+            && self.placed
+            && self.y + min_row(p) <= self.bottom
+            && bottom + min_row(p) > self.bottom
+    }
     fn place_anchored_graphics(&mut self, p: &Paragraph, para_y: f32) -> Result<()> {
         let Some(graphics) = p.format.graphics.as_deref() else {
             return Ok(());
@@ -3380,15 +3505,17 @@ impl<'a> Pager<'a> {
             {
                 let gx = match ref_x {
                     AnchorRef::Page => x,
-                    AnchorRef::Margin | AnchorRef::Paragraph => self.left + x,
+                    AnchorRef::Margin | AnchorRef::Paragraph | AnchorRef::Line => self.left + x,
                 };
                 let gy = match ref_y {
                     AnchorRef::Page => y,
                     AnchorRef::Margin => self.section.margins[0] + y,
-                    AnchorRef::Paragraph => para_y + y,
+                    AnchorRef::Line | AnchorRef::Paragraph => para_y + y,
                 };
                 self.draw_graphic(g, gx, gy, behind)?;
-                if wrap == WrapMode::TopAndBottom {
+                if wrap == WrapMode::TopAndBottom
+                    && !self.legacy_wrap(p, ref_y, y, gy + g.height + wrap_bottom)
+                {
                     self.exclusions
                         .push((gy - wrap_top, gy + g.height + wrap_bottom));
                 }
@@ -3673,6 +3800,9 @@ impl<'a> Pager<'a> {
                 fragment_height = 0.;
             }
             self.draw(row, p, self.left, y)?;
+            if self.block.is_some() && !paired.get(i).copied().unwrap_or(false) {
+                self.number_line(p)?;
+            }
             self.record(None);
             self.placed = true;
             i += 1
@@ -3995,12 +4125,12 @@ impl<'a> Pager<'a> {
                     let gx = match ref_x {
                         AnchorRef::Page => ax,
                         AnchorRef::Margin => self.left + ax,
-                        AnchorRef::Paragraph => x + inset + ax,
+                        AnchorRef::Line | AnchorRef::Paragraph => x + inset + ax,
                     };
                     let anchor_y = match ref_y {
                         AnchorRef::Page => ay,
                         AnchorRef::Margin => self.section.margins[0] + ay,
-                        AnchorRef::Paragraph => top + ay,
+                        AnchorRef::Line | AnchorRef::Paragraph => top + ay,
                     };
                     self.draw_graphic(g, gx, anchor_y, behind)?;
                 }
@@ -4468,6 +4598,7 @@ impl DocumentLayout {
                 Vec::new()
             },
             frontier: Frontier {
+                counter: None,
                 section_idx: 0,
                 block_idx: 0,
                 first_page: 0,
@@ -4639,6 +4770,7 @@ impl DocumentLayout {
 
         let resume_start = old_starts.first().cloned().unwrap_or(PageStart {
             blank: false,
+            counter: None,
             section_idx: 0,
             block_idx: 0,
             clean_boundary: true,
@@ -4649,6 +4781,7 @@ impl DocumentLayout {
             plain_cost: 0,
         });
         self.frontier = Frontier {
+            counter: resume_start.counter,
             section_idx: resume_start.section_idx,
             block_idx: resume_start.block_idx,
             first_page: resume_start.first_page,
@@ -4806,6 +4939,7 @@ impl DocumentLayout {
         self.page_starts.clear();
         self.total_pages = total_pages;
         self.frontier = Frontier {
+            counter: None,
             section_idx: 0,
             block_idx: 0,
             first_page: 0,
@@ -4866,6 +5000,7 @@ impl DocumentLayout {
         let (_, _, init_sec) = section_at(doc, start_sec_idx);
         let mut pager = Pager {
             body_start: (0, 0),
+            counter: self.frontier.counter,
             running_page: self.running_page,
             section_totals: &self.section_totals,
             story_docs: Default::default(),
@@ -5092,6 +5227,7 @@ impl DocumentLayout {
             Err(STOP_LAZY_PAUSE) => {
                 let ps = paused_at.expect("lazy pause boundary present");
                 self.frontier = Frontier {
+                    counter: ps.counter,
                     section_idx: ps.section_idx,
                     block_idx: ps.block_idx,
                     first_page: ps.first_page,
@@ -5135,6 +5271,7 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
 /// Measure the paragraph with the same fonts, tabs and script shaping as the page.
 pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
     let rows = lines(
+        doc,
         p,
         32000.,
         doc.section.rtl,

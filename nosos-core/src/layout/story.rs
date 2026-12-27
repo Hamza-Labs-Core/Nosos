@@ -49,6 +49,8 @@ impl<'a> Pager<'a> {
                 });
                 let doc = Document {
                     blocks: blocks.to_vec(),
+                    compat: self.doc.compat,
+                    hyphenation: self.doc.hyphenation,
                     directed_runs: self.doc.directed_runs,
                     gap: self.doc.gap,
                     default_tab_stop: self.doc.default_tab_stop,

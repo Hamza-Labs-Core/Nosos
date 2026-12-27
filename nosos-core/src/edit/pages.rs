@@ -71,6 +71,7 @@ impl PageSetup {
 /// Everything about pages that a step can change.
 #[derive(Clone, Debug)]
 pub(super) struct Pages {
+    hyphenation: crate::Hyphenation,
     design: crate::PageDesign,
     sections: Vec<(usize, Section)>,
     section: Section,
@@ -80,6 +81,7 @@ pub(super) struct Pages {
 impl Pages {
     fn of(doc: &Document) -> Self {
         Self {
+            hyphenation: doc.hyphenation,
             design: doc.design.clone(),
             sections: doc.sections.clone(),
             section: doc.section.clone(),
@@ -88,6 +90,7 @@ impl Pages {
         }
     }
     pub(super) fn swap(&mut self, doc: &mut Document) {
+        std::mem::swap(&mut self.hyphenation, &mut doc.hyphenation);
         std::mem::swap(&mut self.design, &mut doc.design);
         std::mem::swap(&mut self.sections, &mut doc.sections);
         std::mem::swap(&mut self.section, &mut doc.section);
@@ -282,6 +285,39 @@ impl EditSession {
         }
         Ok(())
     }
+    /// Word stores automatic hyphenation on the document. Paragraphs may opt out.
+    pub fn set_hyphenation(&mut self, value: crate::Hyphenation) -> Result<()> {
+        self.ensure_editable()?;
+        if value != self.doc.hyphenation {
+            let mut now = Pages::of(&self.doc);
+            now.hyphenation = value;
+            self.change_pages(now);
+        }
+        Ok(())
+    }
+
+    pub fn set_line_numbers(
+        &mut self,
+        sections: std::ops::RangeInclusive<usize>,
+        value: Option<crate::LineNumbers>,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        if sections.is_empty() || *sections.end() >= now.count() {
+            return Err("invalid section");
+        }
+        let mut changed = false;
+        for index in sections {
+            let section = now.get_mut(index);
+            changed |= section.line_numbers != value;
+            section.line_numbers = value;
+        }
+        if changed {
+            self.change_pages(now);
+        }
+        Ok(())
+    }
+
     /// Apply a column preset (1–3 equal, 4 narrow left, 5 narrow right,
     /// or zero to retain the imported widths) as one undoable change.
     pub fn set_columns(

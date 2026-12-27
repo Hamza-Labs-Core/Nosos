@@ -16,7 +16,7 @@ import { ArtForm, ArtDialog } from "artwork.slint";
 import { PictureState, PictureFrame, PictureBar } from "picture.slint";
 import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
-import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
+import { MarginState, MarginShade, MarginBar, LineForm, LineDialog, PageForm, PageDialog } from "pages.slint";
 import { CountValues, Languages, Metadata, WritingDialog } from "writing.slint";
 import { TypingForm, TypingPair, TypingDialog } from "typing.slint";
 import { ScaleStrip, TabsDialog, RulerState } from "ruler.slint";
@@ -371,6 +371,7 @@ export component DocumentEditor inherits Rectangle {
     in property <SpellingState> spelling;
     // The header or footer that is open, and the page setup in its dialog.
     in property <MarginState> margin;
+    in-out property <LineForm> line-form;
     in-out property <PageForm> page-form <=> page-dialog.form;
     in-out property <Languages> languages;
     in-out property <Metadata> metadata;
@@ -996,6 +997,8 @@ export component DocumentEditor inherits Rectangle {
         { id: 234, ar: "إحصاء الكلمات…", en: "Word count…" },
         { id: 235, ar: "خصائص المستند…", en: "Document properties…" },
         { id: 236, ar: "إزالة البيانات الشخصية", en: "Remove personal details" },
+        { id: 237, ar: "أرقام الأسطر والوصل التلقائي…", en: "Line numbers and hyphenation…" },
+        { id: 238, ar: "إدراج واصلة اختيارية", en: "Insert optional hyphen", keys: "Ctrl+-" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1236,6 +1239,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "word-count", value: "" },
         { id: "properties", value: "" },
         { id: "remove-personal", value: "" },
+        { id: "line-settings", value: "" },
+        { id: "text", value: "\u{ad}" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1567,6 +1572,14 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: self.text;
                     clicked => { root.dispatch("art-open",tool.id); }
                 }
+                if root.width >= 1130px: IconButton {
+                    x: root.at(1086px,self.width); y: 8px;
+                    enabled: !root.update-installing && !root.state.read-only;
+                    icon: NososIcons.line-numbers;
+                    text: root.ar ? "أرقام الأسطر والوصل التلقائي" : "Line numbers and hyphenation";
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("line-settings",""); }
+                }
                 if root.width >= 922px: IconButton {
                     x: root.at(878px,self.width); y: 8px;
                     enabled: !root.update-installing;
@@ -1827,6 +1840,7 @@ export component DocumentEditor inherits Rectangle {
                         else if ctrl && shift && !e.modifiers.alt && (e.text == "8" || e.text == "*" || e.text == "٨") {
                             if !e.repeat { root.dispatch("formatting-marks",""); }
                         }
+                        else if ctrl && !shift && !e.modifiers.alt && e.text == "-" { root.dispatch("text","\u{ad}"); }
                         else if root.table.shown && e.text == Key.F4 && !e.modifiers.alt { root.dispatch("table-format",""); }
                         else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
                         else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
@@ -2453,9 +2467,9 @@ export component DocumentEditor inherits Rectangle {
                             before-open => { return !root.update-installing && root.flush-composition(); }
                             p: root.p; x: 14px; y: 579px; width: 215px; height: 30px; rtl: root.ar;
                             hint: root.ar ? "العرض الأفقي" : "Horizontal scale";
-                            choices: root.ar ? ["50٪", "75٪", "90٪", "100٪", "110٪", "125٪", "150٪", "200٪"] : ["50%", "75%", "90%", "100%", "110%", "125%", "150%", "200%"];
+                            choices: root.ar ? ["50٪", "75٪", "90٪", "100٪", "110٪", "125٪", "150٪", "200٪", "300٪", "400٪", "500٪", "600٪"] : ["50%", "75%", "90%", "100%", "110%", "125%", "150%", "200%", "300%", "400%", "500%", "600%"];
                             value: root.state.text-scale + "%";
-                            picked(i,v) => { root.dispatch("text-scale",["50", "75", "90", "100", "110", "125", "150", "200"][i]); }
+                            picked(i,v) => { root.dispatch("text-scale",["50", "75", "90", "100", "110", "125", "150", "200", "300", "400", "500", "600"][i]); }
                         }
                         Caption { x: 14px; y: 614px; width: 215px; height: 17px; text: root.ar ? "تقنين الأحرف بدءًا من" : "Kerning from"; }
                         Pick {
@@ -2627,7 +2641,7 @@ export component DocumentEditor inherits Rectangle {
         }
         Rectangle { background: Tokens.scrim; TouchArea { clicked => { root.dispatch("cancel",""); } } }
         gallery := Rectangle {
-            width: 480px; height: 386px;
+            width: 480px; height: 456px;
             x: (parent.width - self.width) / 2; y: max(0px, (parent.height - self.height) / 2);
             background: Tokens.popover; border-radius: 10px;
             function apply(command: string, value: string) {
@@ -2689,8 +2703,24 @@ export component DocumentEditor inherits Rectangle {
                 color: root.p.primary; single-line: true; text: "◆"; horizontal-alignment: center;
                 accepted => { gallery.apply("list-bullet",self.text); }
             }
+            for caption[i] in (root.ar ? ["بداية العلامة","وسط العلامة","نهاية العلامة"] : ["Marker at start","Center marker","Marker at end"]): Action {
+                x: 12px + (root.ar ? 2 - i : i) * 153px; y: 338px; width: 150px; height: 30px; p: root.p;
+                label: caption;
+                clicked => { gallery.apply("list-align",["start","center","end"][i]); }
+            }
             Action {
-                x: 170px; y: 342px; width: 140px; height: 30px; p: root.p;
+                x: gallery.column(0); y: 372px; width: 226px; height: 30px; p: root.p;
+                label: root.ar ? "عرض العلامة بالنسبة المئوية" : "Set marker width (%)";
+                clicked => { gallery.apply("list-scale",marker-scale.text); }
+            }
+            marker-scale := Field {
+                x: gallery.column(1) + 56px; y: 372px; width: 114px; height: 30px;
+                accessible-role: text-input; accessible-label: root.ar ? "عرض العلامة بالنسبة المئوية" : "Marker width in percent";
+                color: root.p.primary; single-line: true; text: "100"; horizontal-alignment: center;
+                accepted => { gallery.apply("list-scale",self.text); }
+            }
+            Action {
+                x: 170px; y: 413px; width: 140px; height: 30px; p: root.p;
                 label: root.ar ? "إلغاء" : "Cancel";
                 clicked => { root.dispatch("cancel",""); }
             }
@@ -2780,7 +2810,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2949,6 +2979,17 @@ export component DocumentEditor inherits Rectangle {
             manage(cmd) => { root.dispatch(cmd,""); }
             save => { root.dispatch(self.managing ? "bookmark-add" : "link-save",""); }
             remove => { root.dispatch(self.managing ? "bookmark-delete" : "link-remove",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    if root.dialog == "line-settings": Rectangle {
+        y: 40px; height: root.height - 40px; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        LineDialog {
+            x: (parent.width - self.width)/2; y: max(4px, (parent.height - self.height)/2);
+            form <=> root.line-form;
+            notice: root.notice;
+            save => { root.dispatch("line-settings-save",""); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

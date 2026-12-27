@@ -173,6 +173,12 @@ pub struct Format {
     pub page_break: bool,
     pub break_after: bool,
     pub hyphenate: bool,
+    pub suppress_auto_hyphens: Option<bool>,
+    pub suppress_line_numbers: Option<bool>,
+    pub auto_space_de: Option<bool>,
+    pub auto_space_dn: Option<bool>,
+    /// Alignment in the hanging space, only on a generated marker.
+    pub marker_alignment: MarkerAlignment,
     pub eastern: bool,
     pub list: Arc<str>,
     /// The address a link leads to, or `#` and the name of a bookmark.
@@ -467,6 +473,7 @@ pub struct VectorPath {
 /// Reference coordinate origin for an anchored graphic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AnchorRef {
+    Line,
     Page,
     Margin,
     #[default]
@@ -644,8 +651,81 @@ pub enum Block {
     Table(Vec<Vec<Cell>>),
     Break,
 }
+/// Values in Word settings are kept in twips and retain the absence of a setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hyphenation {
+    pub automatic: Option<bool>,
+    pub zone: Option<u32>,
+    pub limit: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compatibility {
+    pub mode: Option<u16>,
+    pub underline_trailing_spaces: bool,
+    pub shape_layout_like_ww8: bool,
+    pub do_not_expand_shift_return: bool,
+    pub balance_widths: bool,
+    pub character_spacing: Option<nosos_text::CharacterSpacing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineRestart {
+    Continuous,
+    #[default]
+    NewPage,
+    NewSection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineNumbers {
+    pub count_by: u32,
+    /// Word stores the number of lines skipped before numbering starts.
+    pub start: u32,
+    /// Twips from the text column, or automatic.
+    pub distance: Option<u32>,
+    pub restart: LineRestart,
+}
+
+impl Default for LineNumbers {
+    fn default() -> Self {
+        Self {
+            count_by: 1,
+            start: 0,
+            distance: None,
+            restart: LineRestart::NewPage,
+        }
+    }
+}
+
+impl LineNumbers {
+    pub(crate) fn xml(self, p: &str) -> String {
+        let restart = match self.restart {
+            LineRestart::Continuous => "continuous",
+            LineRestart::NewPage => "newPage",
+            LineRestart::NewSection => "newSection",
+        };
+        let distance = self
+            .distance
+            .map_or_else(String::new, |d| format!(r#" {p}:distance="{d}""#));
+        format!(
+            r#"<{p}:lnNumType {p}:countBy="{}" {p}:start="{}"{distance} {p}:restart="{restart}"/>"#,
+            self.count_by, self.start
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerAlignment {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
 #[derive(Clone, Debug)]
 pub struct Section {
+    pub line_numbers: Option<LineNumbers>,
     pub first: bool,
     pub even: bool,
     pub headers: [Option<String>; 3],
@@ -748,6 +828,7 @@ impl Section {
 impl Default for Section {
     fn default() -> Self {
         Self {
+            line_numbers: None,
             first: false,
             even: false,
             headers: Default::default(),
@@ -774,6 +855,8 @@ impl Default for Section {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    pub compat: Compatibility,
+    pub hyphenation: Hyphenation,
     pub design: PageDesign,
     pub properties: properties::Properties,
     /// Also records clearing the last value in an imported file.
@@ -894,6 +977,8 @@ pub struct PictureImage {
 /// `%1` to `%9` standing for the numbers of the levels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListLevel {
+    pub alignment: MarkerAlignment,
+    pub text_scale: Option<u16>,
     pub start: usize,
     pub format: Arc<str>,
     pub text: Arc<str>,

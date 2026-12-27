@@ -385,3 +385,113 @@ export component PageDialog inherits Rectangle {
         }
     }
 }
+
+export struct LineForm {
+    restart: int, first: string, interval: string, distance: string, whole: bool,
+    automatic: bool, zone: string, limit: string,
+    skip-lines: bool, skip-hyphens: bool, section-skip: bool, sections: bool,
+}
+
+export component LineDialog inherits Rectangle {
+    in-out property <LineForm> form;
+    in property <string> notice;
+    callback save();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    pure function place(offset: length, span: length) -> length {
+        return root.ar ? root.width - offset - span : offset;
+    }
+    init => { first-number.start(); }
+    width: 540px; height: 452px;
+    background: Tokens.popover; border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        title := Label {
+            x: 18px; y: 12px; width: parent.width - 36px; height: 26px; font-weight: 600; font-size: 14px;
+            text: root.ar ? "أرقام الأسطر والوصل التلقائي" : "Line numbers and hyphenation";
+        }
+        for i in 4: Choice {
+            x: root.place(18px + i * 127px, self.width); y: 48px; width: 122px;
+            label: root.ar ? ["بلا أرقام","ترقيم متصل","لكل صفحة","لكل قسم"][i] : ["No numbers","Continuous","Each page","Each section"][i];
+            enabled: true; chosen: root.form.restart == i;
+            clicked => { root.form.restart = i; }
+        }
+        first-number := Length {
+            x: root.place(18px,self.width); y: 88px; width: 162px;
+            enabled: true; label: root.ar ? "البدء من" : "Start at"; unit: ""; unit-name: ""; value <=> root.form.first;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(188px,self.width); y: 88px; width: 162px;
+            enabled: true; label: root.ar ? "العد بمقدار" : "Count by"; unit: ""; unit-name: ""; value <=> root.form.interval;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(358px,self.width); y: 88px; width: 162px;
+            enabled: true; label: root.ar ? "البعد عن النص" : "Distance from text"; value <=> root.form.distance;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        for i in 2: Choice {
+            x: root.place(18px + i * 254px,self.width); y: 151px; width: 248px;
+            label: root.ar ? ["ترقيم المستند كله","ترقيم هذا القسم"][i] : ["Number whole document","Number this section"][i];
+            enabled: i == 0 || root.form.sections; chosen: root.form.whole == (i == 0);
+            clicked => { root.form.whole = i == 0; }
+        }
+        Rectangle { x: 18px; y: 196px; height: 1px; width: parent.width - 36px; background: Tokens.border-strong; }
+        Choice {
+            x: root.place(18px,self.width); y: 210px; width: 248px;
+            label: root.ar ? "واصلة تلقائية" : "Automatic hyphenation"; enabled: true; chosen: root.form.automatic;
+            clicked => { root.form.automatic = !root.form.automatic; }
+        }
+        Choice {
+            x: root.place(272px,self.width); y: 210px; width: 248px;
+            label: root.ar ? "منع الوصل في هذا القسم" : "Skip hyphenation in this section";
+            enabled: root.form.sections; chosen: root.form.section-skip;
+            clicked => { root.form.section-skip = !root.form.section-skip; }
+        }
+        Length {
+            x: root.place(18px,self.width); y: 248px; width: 248px;
+            enabled: true; label: root.ar ? "منطقة الوصل" : "Hyphenation zone"; value <=> root.form.zone;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Length {
+            x: root.place(272px,self.width); y: 248px; width: 248px;
+            enabled: true; label: root.ar ? "أسطر متتالية (٠ بلا حد)" : "Consecutive lines (0 for unlimited)";
+            unit: ""; unit-name: ""; value <=> root.form.limit;
+            accepted => { root.save(); } escaped => { root.cancel(); }
+        }
+        Label {
+            x: 18px; y: 310px; width: parent.width - 36px; height: 22px;
+            text: root.ar ? "الفقرات المحددة" : "Selected paragraphs";
+        }
+        Choice {
+            x: root.place(18px,self.width); y: 336px; width: 248px;
+            label: root.ar ? "إخفاء أرقام الأسطر" : "Suppress line numbers"; enabled: true; chosen: root.form.skip-lines;
+            clicked => { root.form.skip-lines = !root.form.skip-lines; }
+        }
+        Choice {
+            x: root.place(272px,self.width); y: 336px; width: 248px;
+            label: root.ar ? "منع الوصل التلقائي" : "Suppress automatic hyphenation"; enabled: true; chosen: root.form.skip-hyphens;
+            clicked => { root.form.skip-hyphens = !root.form.skip-hyphens; }
+        }
+        Label {
+            x: root.place(18px,self.width); y: 377px; width: 292px; height: 62px;
+            wrap: word-wrap; color: Tokens.info-ink;
+            text: root.notice == "" ? (root.ar ? "لا توصل الكلمات العربية. اترك المسافة فارغة للضبط التلقائي." : "Arabic words are never hyphenated. Leave distance blank for automatic spacing.") : root.notice;
+        }
+        apply := IconLabelButton {
+            primary: true; size: 32px; x: root.place(root.width - 18px - self.width,self.width); y: 392px;
+            icon: AppIcons.check; label: root.ar ? "تطبيق" : "Apply"; clicked => { root.save(); }
+        }
+        IconLabelButton {
+            size: 32px; x: root.ar ? apply.x + apply.width + 8px : apply.x - 8px - self.width; y: 392px;
+            icon: AppIcons.close; label: root.ar ? "إلغاء" : "Cancel"; clicked => { root.cancel(); }
+        }
+    }
+}

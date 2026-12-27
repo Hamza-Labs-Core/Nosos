@@ -878,3 +878,47 @@ fn chart_and_pen_export_without_a_raster_image() {
     assert!(remainder.is_empty());
     assert!(pixels.iter().any(|v| v[2] > 170 && v[0] < 80));
 }
+
+#[test]
+fn exported_line_numbers_ink_the_section_margin_without_changing_body_text() {
+    for rtl in [false, true] {
+        let mut doc = Document::default();
+        doc.section.rtl = Some(rtl);
+        doc.section.line_numbers = Some(Default::default());
+        doc.blocks.push(Block::Paragraph(Box::new(Paragraph {
+            runs: vec![Run {
+                text: "Word".into(),
+                format: Format {
+                    text_scale: Some(150),
+                    ..Default::default()
+                },
+                picture: None,
+            }],
+            ..Default::default()
+        })));
+        let print = |d| {
+            preview(&to_pdf(d, "Numbered").unwrap())
+                .page(0, 2., &Cancel::default())
+                .unwrap()
+        };
+        let on = print(doc.clone());
+        doc.section.line_numbers = None;
+        let off = print(doc);
+        let mut changed = 0;
+        for (i, (a, b)) in on
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(off.rgba.as_chunks::<4>().0)
+            .enumerate()
+        {
+            if a != b {
+                let x = i as u32 % on.width;
+                assert!(if rtl { x > on.width - 108 } else { x < 108 });
+                changed += 1;
+            }
+        }
+        assert!(changed > 5);
+    }
+}

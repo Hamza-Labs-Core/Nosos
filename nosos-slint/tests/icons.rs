@@ -136,6 +136,7 @@ const EDITOR_EN: &[&str] = &[
     "Insert shape",
     "Insert text box",
     "Draw with ink",
+    "Line numbers and hyphenation",
     "Page break",
     "Export",
     "Outline",
@@ -183,6 +184,7 @@ const EDITOR_AR: &[&str] = &[
     "إدراج شكل",
     "إدراج مربع نص",
     "الرسم بالحبر",
+    "أرقام الأسطر والوصل التلقائي",
     "فاصل صفحة",
     "تصدير",
     "المخطط",
@@ -629,6 +631,8 @@ fn ribbon_preserves_quick_commands() {
                 "إحصاء الكلمات…",
                 "خصائص المستند…",
                 "إزالة البيانات الشخصية",
+                "أرقام الأسطر والوصل التلقائي…",
+                "إدراج واصلة اختيارية",
             ]
         );
         let after: Vec<_> = model
@@ -842,6 +846,8 @@ fn ribbon_preserves_quick_commands() {
                 "Word count…",
                 "Document properties…",
                 "Remove personal details",
+                "Line numbers and hyphenation…",
+                "Insert optional hyphen",
             ]
         );
     }

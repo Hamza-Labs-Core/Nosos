@@ -95,6 +95,7 @@ fn positions(p: &str, picture: &Picture, fl: &Float) -> [String; 2] {
     [0, 1].map(|i| {
         let dir = ["positionH", "positionV"][i];
         let base = match [fl.horizontal, fl.vertical][i] {
+            AnchorRef::Line => "line",
             AnchorRef::Page => "page",
             AnchorRef::Margin => "margin",
             AnchorRef::Paragraph => ["column", "paragraph"][i],

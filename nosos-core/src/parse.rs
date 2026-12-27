@@ -584,7 +584,10 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "widowControl" => f.widow_control = Some(on(v)),
-            "suppressAutoHyphens" => f.hyphenate = !on(v),
+            "suppressAutoHyphens" => f.suppress_auto_hyphens = Some(on(v)),
+            "suppressLineNumbers" => f.suppress_line_numbers = Some(on(v)),
+            "autoSpaceDE" => f.auto_space_de = Some(on(v)),
+            "autoSpaceDN" => f.auto_space_dn = Some(on(v)),
             "contextualSpacing" => f.contextual_spacing = on(v),
             "tabs" => {
                 let mut stops: std::collections::BTreeMap<_, _> = f
@@ -1313,7 +1316,6 @@ impl<'a> Reader<'a> {
                 self.doc.has_revisions = true;
                 self.revisions.insert(attr(n, "id"), n);
             }
-            "autoHyphenation" => self.default.hyphenate = on(attr(n, "val")),
             "numeral" | "arabicNumeral" => {
                 self.default.eastern = matches!(attr(n, "val"), "hindi" | "easternArabic" | "1")
             }
@@ -2357,9 +2359,8 @@ impl<'a> Reader<'a> {
                         let reference =
                             |dir: &str| match child(a, dir).map(|v| attr(v, "relativeFrom")) {
                                 Some("margin") => AnchorRef::Margin,
-                                Some("column" | "paragraph" | "character" | "line") => {
-                                    AnchorRef::Paragraph
-                                }
+                                Some("line") => AnchorRef::Line,
+                                Some("column" | "paragraph" | "character") => AnchorRef::Paragraph,
                                 _ => AnchorRef::Page,
                             };
                         fl.horizontal = reference("positionH");
@@ -2826,12 +2827,16 @@ impl<'a> Reader<'a> {
                 }
             }
             let mut lvl_color = None;
+            let mut text_scale = None;
             // For Latin letters, and for Arabic ones.
             let mut sizes = [None; 2];
             let mut bolds = [None; 2];
             let mut italics = [None; 2];
             for src in [def, custom].into_iter().flatten() {
                 if let Some(rpr) = child(src, "rPr") {
+                    if let Ok(scale) = value(rpr, "w").trim_end_matches('%').parse::<u16>() {
+                        text_scale = Some(scale.clamp(1, 600));
+                    }
                     if let Some(c) = child(rpr, "color") {
                         let color = self.theme.ink(c);
                         if color.is_some() || attr(c, "val") == "auto" {
@@ -2858,6 +2863,12 @@ impl<'a> Reader<'a> {
             let levels: Vec<_> = [custom, def].into_iter().flatten().collect();
             let (before_text, after_text) = crate::numbering::level_xml(&levels);
             *slot = ListLevel {
+                text_scale,
+                alignment: match val("lvlJc") {
+                    "center" => MarkerAlignment::Center,
+                    "right" | "end" => MarkerAlignment::End,
+                    _ => MarkerAlignment::Start,
+                },
                 start,
                 format: val("numFmt").into(),
                 text: val("lvlText").into(),
@@ -2891,6 +2902,16 @@ impl<'a> Reader<'a> {
             };
             section.margins[side] += num(attr(m, "gutter")).unwrap_or(0.).max(0.) / 20.;
         }
+        section.line_numbers = child(n, "lnNumType").map(|ln| LineNumbers {
+            count_by: attr(ln, "countBy").parse().unwrap_or(1),
+            distance: attr(ln, "distance").parse().ok(),
+            start: attr(ln, "start").parse().unwrap_or(0),
+            restart: match attr(ln, "restart") {
+                "continuous" => LineRestart::Continuous,
+                "newSection" => LineRestart::NewSection,
+                _ => LineRestart::NewPage,
+            },
+        });
         section.first = child(n, "titlePg").is_some_and(|v| on(attr(v, "val")));
         let kind = child(n, "type").map(|v| attr(v, "val"));
         section.continuous = kind == Some("continuous");
@@ -4301,7 +4322,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         "styles.xml",
     ] {
         if word == name.starts_with("word/") {
-            if let Some(data) = parts.get(name) {
+            let data = if name == "word/settings.xml" {
+                crate::patch::settings(&parts)
+            } else {
+                parts.get(name).map(|bytes| bytes.as_ref())
+            };
+            if let Some(data) = data {
                 let (prefix, truncated) = package::bounded_xml(data, &mut budget)?;
                 reader.doc.truncated |= truncated;
                 extra_bytes.push(prefix)
@@ -4344,6 +4370,34 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             .into_iter()
             .flat_map(|c| c.children())
             .find(|c| tag(*c) == "compatSetting" && attr(*c, "name") == "compatibilityMode");
+        if let Some(settings) = settings {
+            let switch = |key| {
+                compat
+                    .and_then(|c| child(c, key))
+                    .is_some_and(|n| on(attr(n, "val")))
+            };
+            let spacing = child(settings, "characterSpacingControl")
+                .or_else(|| compat.and_then(|c| child(c, "characterSpacingControl")));
+            use nosos_text::CharacterSpacing;
+            reader.doc.compat = Compatibility {
+                mode: mode.and_then(|m| attr(m, "val").parse().ok()),
+                underline_trailing_spaces: switch("ulTrailSpace"),
+                shape_layout_like_ww8: switch("shapeLayoutLikeWW8"),
+                do_not_expand_shift_return: switch("doNotExpandShiftReturn"),
+                balance_widths: switch("balanceSingleByteDoubleByteWidth"),
+                character_spacing: spacing.map(|n| match attr(n, "val") {
+                    "compressPunctuation" => CharacterSpacing::Punctuation,
+                    "compressPunctuationAndJapaneseKana" => CharacterSpacing::PunctuationAndKana,
+                    _ => CharacterSpacing::Natural,
+                }),
+            };
+            reader.doc.hyphenation = Hyphenation {
+                automatic: child(settings, "autoHyphenation").map(|n| on(attr(n, "val"))),
+                limit: value(settings, "consecutiveHyphenLimit").parse().ok(),
+                zone: value(settings, "hyphenationZone").parse().ok(),
+            };
+            tracing::debug!(compat=?reader.doc.compat,hyphenation=?reader.doc.hyphenation,"read Word layout settings");
+        }
         reader.doc.space_after_break =
             mode.is_none_or(|m| attr(m, "val").parse::<u32>().is_ok_and(|v| v < 15));
     } else {
@@ -4793,6 +4847,7 @@ fn undrawn_placeholder(n: Node<'_>, kind: UndrawnKind) -> Option<Graphic> {
         let ref_y = match child(anchor, "positionV").map_or("", |v| attr(v, "relativeFrom")) {
             "page" => AnchorRef::Page,
             "margin" => AnchorRef::Margin,
+            "line" => AnchorRef::Line,
             _ => AnchorRef::Paragraph,
         };
         GraphicPlacement::Anchored {

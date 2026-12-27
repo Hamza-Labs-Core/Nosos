@@ -378,6 +378,8 @@ impl TabEdit {
 /// Partial paragraph-formatting update applied across one or more paragraph blocks.
 #[derive(Clone, Debug, Default)]
 pub struct ParaFormatPatch {
+    pub suppress_line_numbers: Option<bool>,
+    pub suppress_auto_hyphens: Option<bool>,
     pub tab: Option<TabEdit>,
     pub borders: [Option<Option<Border>>; 5],
     pub fill: Option<Option<Color>>,
@@ -425,6 +427,8 @@ impl ParaFormatPatch {
             && self.before.is_none()
             && self.after.is_none()
             && self.line.is_none()
+            && self.suppress_line_numbers.is_none()
+            && self.suppress_auto_hyphens.is_none()
             && self.keep_lines.is_none()
             && self.widow_control.is_none()
     }
@@ -520,6 +524,12 @@ impl ParaFormatPatch {
         }
         if let Some(line) = self.line {
             line.apply_to(f)
+        }
+        if let Some(on) = self.suppress_line_numbers {
+            f.suppress_line_numbers = Some(on);
+        }
+        if let Some(on) = self.suppress_auto_hyphens {
+            f.suppress_auto_hyphens = Some(on);
         }
         if let Some(on) = self.keep_lines {
             f.keep_lines = on

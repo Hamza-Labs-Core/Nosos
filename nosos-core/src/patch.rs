@@ -597,6 +597,10 @@ pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
+        && a.suppress_line_numbers == b.suppress_line_numbers
+        && a.suppress_auto_hyphens == b.suppress_auto_hyphens
+        && a.auto_space_de == b.auto_space_de
+        && a.auto_space_dn == b.auto_space_dn
         && widows(a) == widows(b)
         && a.page_break == b.page_break
         && (a.list == b.list || is_no_list(&a.list) && is_no_list(&b.list))
@@ -3486,6 +3490,24 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
             ));
         }
     }
+    for (tag, from, to) in [
+        (
+            "suppressLineNumbers",
+            have.suppress_line_numbers,
+            want.suppress_line_numbers,
+        ),
+        (
+            "suppressAutoHyphens",
+            have.suppress_auto_hyphens,
+            want.suppress_auto_hyphens,
+        ),
+        ("autoSpaceDE", have.auto_space_de, want.auto_space_de),
+        ("autoSpaceDN", have.auto_space_dn, want.auto_space_dn),
+    ] {
+        if from != to {
+            ops.push(to.map_or(Op::Remove(tag), |on| Op::toggle(tag, on)));
+        }
+    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }
@@ -3724,7 +3746,7 @@ pub(crate) fn restriction(bytes: &[u8]) -> Option<&'static str> {
 
 /// The settings part of the package (resolved via the main document's
 /// relationships when present, falling back to `word/settings.xml`).
-fn settings(parts: &Parts) -> Option<&[u8]> {
+pub(crate) fn settings(parts: &Parts) -> Option<&[u8]> {
     settings_part(parts).map(|(_, data)| data.as_ref())
 }
 
@@ -3955,6 +3977,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         .ok_or("page setup changes cannot be saved into this file yet")?;
     let changed = (dropped > 0 && !doc.running.is_empty())
         || !doc.stories.is_empty()
+        || doc.compat != read.compat
+        || doc.hyphenation != read.hyphenation
         || !pages::same(&doc.section, &read.section)
         || doc
             .sections
