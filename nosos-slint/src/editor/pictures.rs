@@ -294,7 +294,12 @@ impl EditorController {
                     Some(Side::Right) => "right",
                 }
                 .into(),
-                description: picture.alt.as_ref().into(),
+                description: picture
+                    .alt
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .into(),
                 width: format!("{:.1}", rect.w / CM).into(),
                 x: rect.x,
                 y: rect.y,

@@ -3521,9 +3521,11 @@ dependencies = [
 name = "nosos-render"
 version = "0.1.69"
 dependencies = [
+ "base64 0.22.1",
  "image",
  "nosos-core",
  "nosos-text",
+ "resvg",
  "tiny-skia 0.12.0",
  "zip",
 ]

@@ -281,6 +281,11 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
                 "Paragraph style",
                 "Line spacing",
                 "Text position",
+                "Underline",
+                "Underline color",
+                "Letter spacing",
+                "Horizontal scale",
+                "Kerning from",
             ],
         ),
         (
@@ -290,6 +295,11 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
                 "نمط الفقرة",
                 "تباعد الأسطر",
                 "موضع النص من السطر",
+                "التسطير",
+                "لون التسطير",
+                "تباعد الأحرف",
+                "العرض الأفقي",
+                "تقنين الأحرف بدءًا من",
             ],
         ),
     ] {
@@ -522,8 +532,9 @@ fn ribbon_preserves_quick_commands() {
             .iter()
             .map(|item| (item.id, item.en.to_string()))
             .collect();
-        for (index, (id, _)) in after.iter().enumerate() {
-            assert_eq!(*id, index as i32);
+        // Each command ID indexes the matching action in both ribbon states.
+        for (index, (id, label)) in after.iter().enumerate() {
+            assert_eq!(*id as usize, index, "{label}");
         }
         for (id, label) in before {
             assert!(
@@ -636,6 +647,37 @@ fn ribbon_preserves_quick_commands() {
                 "Clear All Formatting",
                 "Show or hide formatting marks",
                 "AutoCorrect and typing options…",
+                "Underline · None",
+                "Underline · Single",
+                "Underline · Double",
+                "Underline · Dotted",
+                "Underline · Dashed",
+                "Underline · Wavy",
+                "Underline · Thick",
+                "Underline · Words only",
+                "Underline color · Automatic",
+                "Underline color · Black",
+                "Underline color · Blue",
+                "Underline color · Red",
+                "Underline color · Green",
+                "Underline color · Purple",
+                "Letter spacing · -1 pt",
+                "Letter spacing · 0 pt",
+                "Letter spacing · 1 pt",
+                "Horizontal scale · 75%",
+                "Horizontal scale · 100%",
+                "Horizontal scale · 125%",
+                "Kerning from · Off",
+                "Kerning from · 1 pt",
+                "Kerning from · 12 pt",
+                "Change case · Sentence case",
+                "Change case · lowercase",
+                "Change case · UPPERCASE",
+                "Change case · Capitalize Each Word",
+                "Change case · tOGGLE cASE",
+                "Cycle case",
+                "Hidden text",
+                "Show hidden text",
                 "Object: Square wrap",
                 "Object: Tight wrap",
                 "Object: Through wrap",

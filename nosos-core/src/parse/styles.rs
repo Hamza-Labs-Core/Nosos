@@ -674,6 +674,8 @@ impl<'a> Open<'a> {
         // The color and the line of a link or a tracked change are not said by
         // the text.
         if had.change.is_some() || link && id.is_empty() {
+            f.underline_kind = had.underline_kind;
+            f.underline_color = had.underline_color;
             (f.color, f.underline, f.strike) = (had.color, had.underline, had.strike)
         }
         f.char_style = id.into();
@@ -762,7 +764,7 @@ macro_rules! told {
     };
 }
 /// All that a save writes of the look of text.
-pub(crate) static PARTS_OF_LOOK: [Part; 19] = [
+pub(crate) static PARTS_OF_LOOK: [Part; 21] = [
     Part {
         tag: "rFonts",
         same: |a, b| {
@@ -801,12 +803,19 @@ pub(crate) static PARTS_OF_LOOK: [Part; 19] = [
     part!("vertAlign", script),
     part!("position", raised),
     part!("spacing", letter_spacing),
+    part!("w", text_scale),
+    part!("kern", kern),
     Part {
         tag: "u",
-        same: |a, b| a.underline == b.underline && a.underline_kind == b.underline_kind,
+        same: |a, b| {
+            a.underline == b.underline
+                && a.underline_kind == b.underline_kind
+                && a.underline_color == b.underline_color
+        },
         take: |a, b| {
             a.underline = b.underline;
             a.underline_kind.clone_from(&b.underline_kind);
+            a.underline_color = b.underline_color;
         },
     },
     Part {

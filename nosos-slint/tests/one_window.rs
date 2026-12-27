@@ -728,10 +728,12 @@ fn formatting_marks_are_a_view_only_keyboard_toggle() {
 }
 
 #[test]
-fn hidden_text_and_breaks_are_editor_annotations() {
+fn formatting_marks_reveal_hidden_runs_and_annotate_breaks() {
     i_slint_backend_testing::init_no_event_loop();
     let mut first = paragraph("left");
-    first.format.hidden_text = Some(Arc::new(vec![(1, "unprinted".into())]));
+    let mut hidden = paragraph("unprinted").runs.remove(0);
+    hidden.format.hidden = true;
+    first.runs.push(hidden);
     first.format.page_break = true;
     let mut column = paragraph("\n").runs.remove(0);
     column.format.column_break = true;
@@ -746,7 +748,9 @@ fn hidden_text_and_breaks_are_editor_annotations() {
     assert!(!editor.borrow().session().full_text().contains("unprinted"));
     send(&ui, "formatting-marks", "");
     let marks = ui.get_formatting();
-    assert!(marks.iter().any(|m| m.hidden && m.label == "unprinted"));
+    assert!(ui.get_state().show_hidden);
+    // The run is shaped once in the editor, never painted again as a label.
+    assert!(!marks.iter().any(|m| m.label == "unprinted"));
     assert_eq!(
         marks.iter().filter(|m| m.label == "Column break").count(),
         2
@@ -754,6 +758,16 @@ fn hidden_text_and_breaks_are_editor_annotations() {
     for label in ["Page break", "Section break"] {
         assert!(marks.iter().any(|m| m.label == label), "{label}");
     }
+    let revision = editor.borrow().session().revision();
+    send(&ui, "show-hidden", "");
+    assert!(!ui.get_state().show_hidden && !ui.get_show_formatting());
+    send(&ui, "show-hidden", "");
+    assert!(ui.get_state().show_hidden && !ui.get_show_formatting());
+    send(&ui, "formatting-marks", "");
+    assert!(ui.get_state().show_hidden && ui.get_show_formatting());
+    send(&ui, "formatting-marks", "");
+    assert!(!ui.get_state().show_hidden && !ui.get_show_formatting());
+    assert_eq!(editor.borrow().session().revision(), revision);
 }
 
 #[test]

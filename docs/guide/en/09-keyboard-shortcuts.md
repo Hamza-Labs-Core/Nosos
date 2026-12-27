@@ -5,7 +5,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Write and move
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>→</kbd>, <kbd>←</kbd> | Move one character, to that side |
 | <kbd>Ctrl+→</kbd>, <kbd>Ctrl+←</kbd> | Move one word. On Windows and Linux the caret stops where a word starts |
 | <kbd>↑</kbd>, <kbd>↓</kbd> | Move one line |
@@ -36,10 +36,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 ## Format
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+Shift+8</kbd> | Show or hide formatting marks |
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
+| <kbd>Shift+F3</kbd> | Cycle case when Find is closed |
 | <kbd>Ctrl+U</kbd> | Underline |
 | <kbd>Ctrl+D</kbd>, <kbd>Ctrl+Shift+F</kbd> | Choose a font |
 | <kbd>Ctrl+Alt+Shift+S</kbd> | Choose a style |
@@ -60,7 +61,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Alt+Shift+↑</kbd>, <kbd>Alt+Shift+↓</kbd> | Move the row up or down |
 | <kbd>Alt+Shift+←</kbd>, <kbd>Alt+Shift+→</kbd> | Move the column to that side |
 | <kbd>Alt+Shift+Home</kbd> | Select the row |
@@ -71,7 +72,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Files
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+N</kbd> | New document |
 | <kbd>Ctrl+O</kbd> | Open a document |
 | <kbd>Ctrl+S</kbd> | Save |
@@ -83,7 +84,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Find
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl+G</kbd> | Go to a page, heading, section, comment, table or bookmark |
 | <kbd>Ctrl+F</kbd> | Find in the document |
 | <kbd>Ctrl+H</kbd> | Replace |
@@ -94,7 +95,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 ## Window and commands
 
 | Keys | Action |
-| --- | --- |
+|---|---|
 | <kbd>Ctrl</kbd> + click | Open a link |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>F1</kbd> | Open Help |
