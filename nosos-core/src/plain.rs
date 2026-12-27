@@ -133,6 +133,7 @@ fn detached(format: &mut Format, lost: &mut Vec<Lost>) {
     (format.source, format.run, format.object, format.control) = (0, 0, 0, 0);
     format.complex_field = 0;
     format.control_lines = false;
+    format.control_fixed = false;
     format.control_in_link = false;
     format.stands_in = false
 }

@@ -554,6 +554,7 @@ fn ribbon_preserves_quick_commands() {
                 "Paste options: text only",
                 "Mail merge…",
                 "Check accessibility",
+                "Fill forms and insert fields",
             ]
         );
     }

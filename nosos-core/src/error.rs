@@ -34,6 +34,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("unknown merge field", ErrorKind::Other),
     ("invalid merge template", ErrorKind::Other),
     ("unsupported editing restriction", ErrorKind::Unsupported),
+    ("invalid form control", ErrorKind::Unsupported),
     ("protected settings require Word", ErrorKind::Unsupported),
     ("invalid document comment", ErrorKind::Other),
     // Limit

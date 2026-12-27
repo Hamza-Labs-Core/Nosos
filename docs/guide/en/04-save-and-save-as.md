@@ -107,3 +107,13 @@ When opening an encrypted file, type the password and press **Enter**. Press **E
 Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press **F9** and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
 
 Nosos warns before a change removes a digital signature. Windows checks signed content against the embedded certificate when available. A valid signature alone does not establish the signer’s identity. On macOS and Linux, or when verification is unavailable, check the signature in Word. Changing the editing limit also removes signatures on save.
+
+## Fill a Word form
+
+Press **F9** or click **Protect document**, then choose **Fill forms and insert fields**. Pick the field by number and title. Its hint appears below the list. Use Tab to move, arrow keys to choose a list item or change a date, and Space to toggle a checkbox. Choose **Apply answer** for each field, then save with **Ctrl+S**.
+
+Choose **Gregorian calendar** or enter year, month and day in that order. For a Hijri date, select **Civil Hijri** and enter all three Hijri numbers. The civil calendar can differ from local moon sightings. Nosos saves the equivalent Gregorian date. Legacy Word checkboxes, lists and date fields appear alongside modern controls.
+
+To add a field, choose its type under **Insert at end of document**, enter a title and hint, and separate list choices with a vertical bar, for example `Yes|No`. Choose **Insert**. Add all fields before turning on **Forms only**. Save as DOCX to keep the controls. ODT does not support this workflow here.
+
+Nosos supports simple indexed XML element bindings. If an answer cannot be saved because its binding is unsupported, fill that field in Word.

@@ -46,6 +46,7 @@ mod accessibility;
 mod caret;
 mod cells;
 mod clipboard;
+mod controls;
 mod flow;
 mod fonts;
 mod forms;
@@ -762,6 +763,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
         "password required" => ("أدخل كلمة مرور من ١ إلى ٢٥٥ وحدة UTF-16.","Enter a password of 1–255 UTF-16 units."),
         "cannot decrypt" => ("الملف تالف أو تشفيره غير مدعوم.","The file is damaged or uses unsupported encryption."),
         "cannot encrypt" => ("تعذّر تشفير المستند. لم يُحفظ.","Encryption failed. The document was not saved."),
+        "invalid form control" => ("تحقق من التاريخ أو الخيارات. قد يكون الحقل أو ارتباطه غير مدعوم.","Check the date or options. This field or binding may be unsupported."),
         "protected settings require Word" => ("غيّر قيود التحرير المحمية في Word.","Change password-protected or advanced editing restrictions in Word."),
         "protected Word only" => ("احفظ بصيغة Word للحفاظ على الحماية.","Save as a Word document to retain protection."),
         "security changed" => ("احفظ لتطبيق الحماية. الاسترداد متوقف مع التشفير وحتى إعادة الفتح بعد تغيير القيود.","Save to apply protection. Recovery is off for encrypted files and until you reopen after changing limits."),
@@ -4140,6 +4142,9 @@ impl EditorController {
             }
             "accessibility" => {}
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
+            "controls" | "control-select" | "control-save" | "control-insert" => {
+                self.form_control(ui, cmd)?
+            }
             "comment" | "protect" | "password" | "limit" | "remove-password" => {
                 self.protect(ui, cmd, arg)?
             }
