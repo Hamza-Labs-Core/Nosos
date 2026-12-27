@@ -353,6 +353,7 @@ fn like(cell: &Cell, new_row: bool) -> Cell {
         border: cell.border,
         continuation: false,
         row_height: cell.row_height,
+        header_row: cell.header_row && !new_row,
         table_indent: cell.table_indent,
         cell_margins: cell.cell_margins,
         auto_width: cell.auto_width,

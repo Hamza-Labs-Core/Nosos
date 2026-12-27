@@ -2496,6 +2496,9 @@ impl<'a> Reader<'a> {
                     width: grid.get(col).copied().flatten(),
                     fill: color(attr(pr, "background-color")),
                     border: None,
+                    header_row: child(tr, "trPr")
+                        .and_then(|pr| child(pr, "tblHeader"))
+                        .is_some_and(|mark| on(attr(mark, "val"))),
                     row_height,
                     table_indent,
                     cell_margins,

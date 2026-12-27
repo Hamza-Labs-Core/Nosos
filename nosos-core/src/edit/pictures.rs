@@ -251,6 +251,27 @@ mod tests {
     }
 
     #[test]
+    fn checker_describes_a_picture_in_a_table_cell() {
+        let mut s = session();
+        let block = s.insert_table(0, 2, 2).unwrap();
+        let at = (block, Some((0, 1, 0)));
+        let mut pic = picture(3);
+        pic.alt = " ".into();
+        s.insert_picture_at(at, 0, pic).unwrap();
+        let mut s = reopened(&s);
+        let item = s
+            .accessibility()
+            .into_iter()
+            .find(|f| f.problem == Problem::Description)
+            .unwrap();
+        assert_eq!(item.at, at);
+        assert!(s.fix_accessibility(&item, "  ").is_err());
+        let words = "قطة & <cat>";
+        s.fix_accessibility(&item, words).unwrap();
+        assert_eq!(reopened(&s).picture_at(at, 0).unwrap().alt.as_ref(), words);
+    }
+
+    #[test]
     fn a_picture_is_kept_through_saves_and_changes() {
         let mut s = session();
         let at = s.insert_picture(DocPos::new(0, 1), picture(1)).unwrap();

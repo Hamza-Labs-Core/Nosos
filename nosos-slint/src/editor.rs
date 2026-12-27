@@ -42,6 +42,7 @@ use super::{
     EditorState, EditorWindow, OutlineItem, PaperMark,
 };
 
+mod accessibility;
 mod caret;
 mod cells;
 mod clipboard;
@@ -1707,6 +1708,9 @@ impl EditorController {
                     let words = ui.get_find_text();
                     editor.transact(|e| e.find(&ui, &words, false)).err()
                 });
+                if error.is_none() && matches!(cmd.as_str(), "accessibility" | "access-fix") {
+                    editor.show_accessibility(&ui, cmd == "accessibility");
+                }
                 editor.sync(&ui, error);
                 let asks = match cmd.as_str() {
                     "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
@@ -4134,6 +4138,8 @@ impl EditorController {
                     self.security.pending = None;
                 }
             }
+            "accessibility" => {}
+            "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
             "comment" | "protect" | "password" | "limit" | "remove-password" => {
                 self.protect(ui, cmd, arg)?
             }

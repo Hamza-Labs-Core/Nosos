@@ -214,3 +214,14 @@ A line under the ribbon tells you when an edit is not made:
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.
 
 See [What is not supported yet](10-not-supported-yet.md).
+
+## Check accessibility before sharing
+
+Press **Shift+F7** or open **Alt+Q** and choose **Check accessibility**. Use the arrow keys to choose a problem. Press **Tab** to reach **Go to** or **Apply fix**. **Go to** closes the list and selects the text, picture or first cell. Press **Shift+F7** to check again. **Esc** closes the dialog.
+
+- For a picture, type what the reader needs to know in **Picture description** before applying the fix. To read or change it later, select the picture and choose **Picture: description…** in the command field.
+- Mark the first row as a header only if it names the columns. Save as **DOCX** to keep the header and picture descriptions in Word.
+- For a skipped heading level, check the suggested level against the outline. For weak contrast, the fix chooses black or white against the text background.
+- For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
+
+Each fix refreshes the list. Close it and press **Ctrl+Z** to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.

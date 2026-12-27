@@ -553,6 +553,7 @@ fn ribbon_preserves_quick_commands() {
                 "Paste options: match destination",
                 "Paste options: text only",
                 "Mail merge…",
+                "Check accessibility",
             ]
         );
     }

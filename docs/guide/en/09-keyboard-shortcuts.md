@@ -91,6 +91,7 @@ On a Mac, press <kbd>Cmd+Option</kbd> instead of <kbd>Alt+Shift</kbd>.
 | <kbd>Ctrl</kbd> + click | Open a link |
 | <kbd>Ctrl+,</kbd> | Open Settings |
 | <kbd>F1</kbd> | Open Help |
+| <kbd>Shift+F7</kbd> | Check accessibility |
 | <kbd>F7</kbd> | Go to the next word to check for spelling |
 | <kbd>Shift+F10</kbd> | Show spelling suggestions for the word at the caret |
 | <kbd>Alt+Q</kbd> | Open the command field |

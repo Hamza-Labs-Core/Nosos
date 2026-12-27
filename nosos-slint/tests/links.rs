@@ -47,6 +47,39 @@ fn show(edit: EditSession) -> (EditorWindow, Rc<RefCell<EditorController>>) {
     ui.invoke_focus_editor();
     (ui, controller)
 }
+#[test]
+fn accessibility_list_navigates_fixes_and_refreshes() {
+    let (ui, _controller) = show(EditSession::from_document(document(&[
+        ("Intro", 1),
+        ("Details", 3),
+    ])));
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    key(&ui, Key::F7);
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(ui.get_dialog(), "accessibility");
+    assert_eq!(ui.get_access_items().row_count(), 1);
+    assert!(ui
+        .get_access_items()
+        .row_data(0)
+        .unwrap()
+        .contains("Heading 2"));
+    send(&ui, "access-go");
+    assert_eq!(ui.get_dialog(), "");
+    assert_eq!(ui.get_state().heading, 3);
+    send(&ui, "accessibility");
+    send(&ui, "access-fix");
+    assert_eq!(ui.get_access_items().row_count(), 0);
+    send(&ui, "cancel");
+    send(&ui, "undo");
+    ui.set_ui_rtl(true);
+    send(&ui, "accessibility");
+    assert!(ui.get_access_items().row_data(0).unwrap().contains("عنوان"));
+}
+
 fn send(ui: &EditorWindow, command: &str) {
     ui.invoke_dispatch(command.into(), "".into());
 }
