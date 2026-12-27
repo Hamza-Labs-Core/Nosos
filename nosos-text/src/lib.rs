@@ -452,6 +452,7 @@ pub enum TabAlignment {
 pub enum TabLeader {
     Dot,
     Hyphen,
+    Solid,
 }
 
 #[derive(Clone, Copy)]
