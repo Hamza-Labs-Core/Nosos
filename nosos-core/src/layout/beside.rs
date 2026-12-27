@@ -9,19 +9,114 @@ const NARROWEST: f32 = 72.;
 const ROUNDS: usize = 4;
 
 /// The part of the page a picture at a side takes from the text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Band {
+    contour: Option<(Rect, Arc<Float>, bool)>,
     side: Side,
     width: f32,
     top: f32,
     bottom: f32,
 }
 
+fn aligned(align: Option<&str>, offset: f32, space: f32) -> f32 {
+    match align {
+        Some("center") => space / 2.,
+        Some("end" | "bottom" | "right" | "outside") => space,
+        Some(_) => 0.,
+        None => offset,
+    }
+}
+
+impl Preset {
+    pub(crate) fn outline(&self) -> Vec<[f32; 2]> {
+        match self.geometry.as_ref() {
+            "ellipse" => (0..=64)
+                .map(|i| {
+                    let angle = i as f32 * std::f32::consts::TAU / 64.;
+                    [0.5 + 0.5 * angle.cos(), 0.5 + 0.5 * angle.sin()]
+                })
+                .collect(),
+            "diamond" => vec![[0.5, 0.], [1., 0.5], [0.5, 1.], [0., 0.5], [0.5, 0.]],
+            "triangle" => vec![[0.5, 0.], [1., 1.], [0., 1.], [0.5, 0.]],
+            _ => vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]],
+        }
+    }
+    fn item(&self, rect: Rect) -> Item {
+        let mut commands = vec![];
+        for [x, y] in self.outline() {
+            let point = [rect.x + x * rect.w, rect.y + y * rect.h];
+            commands.push(if commands.is_empty() {
+                PathCommand::MoveTo(point)
+            } else {
+                PathCommand::LineTo(point)
+            })
+        }
+        commands.push(PathCommand::Close);
+        Item::Path {
+            commands,
+            fill: self.fill,
+            stroke: self.stroke.clone(),
+        }
+    }
+}
+
+impl Band {
+    fn edges(&self, left: f32, width: f32, y: f32, h: f32) -> Option<(f32, f32, WrapSide)> {
+        let (rect, fl, rtl) = self.contour.as_ref()?;
+        if y >= self.bottom - 0.01 || y + h <= self.top + 0.01 {
+            return None;
+        }
+        let [t, r, b, l] = fl.distance;
+        let mut lo = rect.x;
+        let mut hi = rect.x + rect.w;
+        if matches!(fl.wrap, WrapMode::Tight | WrapMode::Through) && fl.polygon.len() >= 3 {
+            lo = f32::INFINITY;
+            hi = f32::NEG_INFINITY;
+            let mut prev = fl.polygon.last()?;
+            for point in fl.polygon.iter() {
+                let [ax, ay] = *prev;
+                let [bx, by] = *point;
+                prev = point;
+                let (a, d) = (rect.y + ay * rect.h, rect.y + by * rect.h);
+                if a.max(d) < y - b || a.min(d) > y + h + t {
+                    continue;
+                }
+                for v in [y - b, y + h + t] {
+                    let k = if a == d {
+                        if v > y - b {
+                            1.
+                        } else {
+                            0.
+                        }
+                    } else {
+                        ((v - a) / (d - a)).clamp(0., 1.)
+                    };
+                    let x = rect.x + rect.w * (ax + k * (bx - ax));
+                    lo = lo.min(x);
+                    hi = hi.max(x)
+                }
+            }
+        }
+        let (lo, hi) = (lo - left - l, hi - left + r);
+        if lo >= width || hi <= 0. || lo > hi {
+            return None;
+        }
+        let side = match (rtl, fl.text) {
+            (true, WrapSide::Left) => WrapSide::Right,
+            (true, WrapSide::Right) => WrapSide::Left,
+            (_, side) => side,
+        };
+        Some((lo, hi, side))
+    }
+}
+
 /// Whether a picture at a side belongs to this paragraph.
 pub(super) fn sided(p: &Paragraph) -> bool {
-    p.runs
-        .iter()
-        .any(|r| r.picture.as_ref().is_some_and(|i| i.side.is_some()))
+    p.runs.iter().any(|r| {
+        r.picture
+            .as_ref()
+            .is_some_and(|i| i.side.is_some() || i.floating.is_some())
+    })
 }
 
 impl Pager<'_> {
@@ -30,11 +125,26 @@ impl Pager<'_> {
         let of = |side| {
             self.bands
                 .iter()
-                .filter(|b| b.side == side && y < b.bottom - 0.01 && y + h > b.top + 0.01)
+                .filter(|b| {
+                    b.contour.is_none()
+                        && b.side == side
+                        && y < b.bottom - 0.01
+                        && y + h > b.top + 0.01
+                })
                 .map(|b| b.width)
                 .fold(0., f32::max)
         };
-        [of(Side::Left), of(Side::Right)]
+        let mut room = [of(Side::Left), of(Side::Right)];
+        for band in &self.bands {
+            if let Some((l, r, side)) = band.edges(self.left, self.width, y, h) {
+                if side == WrapSide::Right || (side != WrapSide::Left && l < self.width - r) {
+                    room[0] = room[0].max(r)
+                } else {
+                    room[1] = room[1].max(self.width - l)
+                }
+            }
+        }
+        room
     }
 
     /// Go below the pictures at the sides: a table does not stand beside one.
@@ -46,7 +156,79 @@ impl Pager<'_> {
 
     /// Place the pictures at the sides that belong to a paragraph.
     fn side_pictures(&mut self, p: &Paragraph) -> Result<()> {
-        for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
+        let mut next = 0;
+        for run in &p.runs {
+            let offset = next;
+            next += run.text.len();
+            let Some(i) = &run.picture else { continue };
+            if let Some(fl) = &i.floating {
+                if self.layers.len() >= PAGE_FLOATS {
+                    self.clipped = true;
+                    break;
+                }
+                let rtl = p.format.bidi.or(self.section.rtl).unwrap_or(false);
+                let [t, r, b, l] = self.section.margins;
+                let (x, w) = match fl.horizontal {
+                    AnchorRef::Page => (0., self.section.width),
+                    AnchorRef::Margin => (l, self.section.width - l - r),
+                    AnchorRef::Paragraph => (self.left, self.width),
+                };
+                let (y, h) = match fl.vertical {
+                    AnchorRef::Page => (0., self.section.height),
+                    AnchorRef::Margin => (t, self.section.height - t - b),
+                    AnchorRef::Paragraph => (self.y, self.bottom - self.y),
+                };
+                let [dx, dy] = i.anchor.unwrap_or_default();
+                let dx = aligned(fl.align[0].as_deref(), dx, w - i.width);
+                let dy = aligned(fl.align[1].as_deref(), dy, h - i.height);
+                let x = x + if rtl && fl.horizontal != AnchorRef::Page {
+                    w - i.width - dx
+                } else {
+                    dx
+                };
+                let rect = Rect {
+                    x,
+                    y: y + dy,
+                    w: i.width,
+                    h: i.height,
+                };
+                let Some(visible) = rect.visible_on(self.section) else {
+                    continue;
+                };
+                if !self.picture(visible.w * visible.h, i.data.is_some()) {
+                    continue;
+                }
+                self.budget += 10;
+                if self.over_budget() {
+                    return Err("layout limit");
+                }
+                let frame = if i.data.is_some() { rect } else { visible };
+                let item = fl.shape.as_ref().map_or_else(
+                    || Item::Image(frame, i.data.clone()),
+                    |shape| shape.item(rect),
+                );
+                self.layers.push(Layer {
+                    behind: fl.behind,
+                    z: fl.z,
+                    item,
+                    hit: (self.block.unwrap_or_default(), offset, rect, self.y),
+                });
+                self.in_clean_block_start = false;
+                let top = rect.y - fl.distance[0];
+                let bottom = rect.y + rect.h + fl.distance[2];
+                match fl.wrap {
+                    WrapMode::None => (),
+                    WrapMode::TopAndBottom => self.exclusions.push((top, bottom)),
+                    _ => self.bands.push(Band {
+                        top,
+                        bottom,
+                        side: Side::Left,
+                        width: 0.,
+                        contour: Some((rect, fl.clone(), rtl)),
+                    }),
+                }
+                continue;
+            }
             let Some(side) = i.side else { continue };
             let scale = (self.width / i.width.max(1.))
                 .min((self.bottom - self.top) / i.height.max(1.))
@@ -96,6 +278,7 @@ impl Pager<'_> {
             } else {
                 self.bands.push(Band {
                     side,
+                    contour: None,
                     width: w + GAP,
                     top,
                     bottom: top + h,
@@ -144,9 +327,22 @@ impl Pager<'_> {
         &mut self,
         p: &Paragraph,
         rows: &[OwnedRow],
+        paired: &mut Vec<bool>,
     ) -> Result<Option<Vec<OwnedRow>>> {
         if sided(p) {
             self.side_pictures(p)?;
+        }
+        self.bands.retain(|b| b.bottom > self.y);
+        // Charge contour intersection work, including repeated line fitting.
+        let edges: usize = self
+            .bands
+            .iter()
+            .filter_map(|b| b.contour.as_ref())
+            .map(|(_, fl, _)| fl.polygon.len())
+            .sum();
+        self.budget += edges.saturating_mul(self.bands.len());
+        if self.over_budget() {
+            return Err("layout limit");
         }
         self.clear_narrow(p);
         if self.bands.is_empty() {
@@ -163,14 +359,45 @@ impl Pager<'_> {
         let mut now: Vec<[f32; 2]> = vec![];
         for _ in 0..ROUNDS {
             let mut next = vec![];
+            paired.clear();
             let mut y = self.y;
             let last = heights.last().copied().unwrap_or(14.).max(1.);
             // A narrower column has more lines than this one.
-            for h in heights.iter().copied().chain(std::iter::repeat(last)) {
-                if y >= end || next.len() >= 4096 {
+            while next.len() < 4096 {
+                self.budget += edges;
+                if self.over_budget() {
+                    return Err("layout limit");
+                }
+                let h = heights.get(next.len()).copied().unwrap_or(last);
+                if y >= end {
                     break;
                 }
+                if let Some((_, bottom)) = self
+                    .exclusions
+                    .iter()
+                    .find(|(a, b)| y < *b - 0.01 && y + h > *a + 0.01)
+                {
+                    y = *bottom;
+                    continue;
+                }
+                if let [band] = self.bands.as_slice() {
+                    let tall = h.max(heights.get(next.len() + 1).copied().unwrap_or(h));
+                    if let Some((l, r, WrapSide::Both)) = band.edges(self.left, self.width, y, tall)
+                    {
+                        if l >= NARROWEST && self.width - r >= NARROWEST {
+                            let mut pair = [[0., self.width - l], [r, 0.]];
+                            if p.format.bidi.or(self.section.rtl) == Some(true) {
+                                pair.reverse()
+                            }
+                            next.extend(pair);
+                            paired.extend([true, false]);
+                            y += tall;
+                            continue;
+                        }
+                    }
+                }
                 next.push(self.taken(y, h));
+                paired.push(false);
                 y += h
             }
             while next.last() == Some(&[0.; 2]) {
@@ -235,6 +462,62 @@ mod tests {
             _ => None,
         });
         all.next().expect("a picture")
+    }
+
+    #[test]
+    fn contour_tracks_the_line_and_mirrors_the_allowed_side() {
+        for wrap in [WrapMode::Tight, WrapMode::Through] {
+            let rect = Rect {
+                x: 100.,
+                y: 20.,
+                w: 100.,
+                h: 100.,
+            };
+            let fl = Arc::new(Float {
+                wrap,
+                text: WrapSide::Left,
+                distance: [0., 4., 0., 3.],
+                polygon: vec![[0., 0.], [1., 1.], [0., 1.]].into(),
+                ..Default::default()
+            });
+            let band = Band {
+                side: Side::Left,
+                width: 0.,
+                top: 20.,
+                bottom: 120.,
+                contour: Some((rect, fl, true)),
+            };
+            assert_eq!(
+                band.edges(0., 400., 20., 25.),
+                Some((97., 129., WrapSide::Right))
+            );
+            assert_eq!(
+                band.edges(0., 400., 70., 25.),
+                Some((97., 179., WrapSide::Right))
+            );
+            assert_eq!(band.edges(0., 400., 120., 10.), None);
+        }
+    }
+
+    #[test]
+    fn middle_square_uses_both_sides_in_reading_order() {
+        for rtl in [false, true] {
+            let mut doc = document(Side::Left, rtl, 100.);
+            let Block::Paragraph(p) = &mut doc.blocks[0] else {
+                unreachable!()
+            };
+            let image = p.runs[0].picture.as_mut().unwrap();
+            image.side = None;
+            image.floating = Some(Arc::new(Float {
+                wrap: WrapMode::Square,
+                align: [Some("center".into()), None],
+                ..Default::default()
+            }));
+            let pages = layout(&doc).unwrap();
+            let lines = &pages[0].lines;
+            assert_eq!(lines[0].bounds.y, lines[1].bounds.y);
+            assert_eq!(lines[0].bounds.x > lines[1].bounds.x, rtl);
+        }
     }
 
     #[test]
