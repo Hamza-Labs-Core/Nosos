@@ -228,6 +228,7 @@ impl Cursor {
 }
 
 pub struct EditorController {
+    show_hidden: bool,
     edit: EditSession,
     source: Option<PathBuf>,
     legacy_source: bool,
@@ -429,6 +430,7 @@ const NO_WINDOW: &str = "the new window cannot be started";
 const AWAY: &str = "the caret is not on this page";
 const NO_LINK: &str = "no link at the caret";
 const LINK_REFUSED: &str = "the link is not a web or mail address";
+const HIDDEN_CUT: &str = "selection includes hidden text";
 /// Part of the page in view could not be rasterized within budget.
 const PARTIAL_RENDER: &str = "partial render";
 
@@ -747,6 +749,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "ضع المؤشر في خلية من جدول أولًا.",
             "Put the cursor in a cell of a table first.",
         ),
+        HIDDEN_CUT => (
+            "يتضمن التحديد نصًا مخفيًا. اختر إظهار النص المخفي قبل القص. لم يُقص شيء.",
+            "The selection includes hidden text. Choose Show hidden text before cutting. Nothing was cut.",
+        ),
         tables::NOT_CUT => (
             "في الخلايا المحددة ما لا يُنسخ مع النص، كصورة أو مخطط أو حاشية أو تعليق، فلم يُقص شيء.",
             "The selected cells hold something that isn't copied with the text, such as a picture, a chart, a note or a comment. Nothing was cut.",
@@ -879,7 +885,10 @@ fn doc_exceeds_page_limit(doc: &Document) -> bool {
 }
 
 fn init_layout(doc: &Document) -> Result<DocumentLayout> {
-    let mut layout = DocumentLayout::new(doc, true)?;
+    init_visible(doc, false)
+}
+fn init_visible(doc: &Document, show_hidden: bool) -> Result<DocumentLayout> {
+    let mut layout = DocumentLayout::with_hidden(doc, true, show_hidden)?;
     // Publish an exact page count and look at the entire file before enabling
     // edits. One that is too long stops early, and is shown read-only.
     layout.ensure_all(doc)?;
@@ -904,6 +913,7 @@ impl EditorController {
         };
         let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
+            show_hidden: false,
             edit,
             source,
             legacy_source: false,
@@ -1446,6 +1456,7 @@ impl EditorController {
         self.security = security::Security::default();
         self.edit = edit;
         self.layout = layout;
+        self.show_hidden = false;
         self.found = None;
         self.outline_dirty = true;
         self.cursor = Cursor::default();
@@ -1673,11 +1684,6 @@ impl EditorController {
                 }
                 if cmd == "refresh" && ui.get_dialog() != "review" {
                     review.replace(review::Preview::default());
-                }
-                if cmd == "formatting-marks" {
-                    ui.set_show_formatting(!ui.get_show_formatting());
-                    editor.show_pages(&ui);
-                    return;
                 }
                 // A word list was read. The rest of the window is as it was.
                 if cmd == "spelling-ready" {
@@ -3093,6 +3099,11 @@ impl EditorController {
                     if prev.bold != run.format.bold
                         || prev.italic != run.format.italic
                         || prev.underline != run.format.underline
+                        || prev.underline_kind != run.format.underline_kind
+                        || prev.underline_color != run.format.underline_color
+                        || prev.text_scale != run.format.text_scale
+                        || prev.kern != run.format.kern
+                        || prev.letter_spacing != run.format.letter_spacing
                         || prev.strike != run.format.strike
                         || prev.double_strike != run.format.double_strike
                         || prev.script != run.format.script
@@ -3488,6 +3499,42 @@ impl EditorController {
             }
             "bold" => run.bold = Some(!f.bold),
             "italic" => run.italic = Some(!f.italic),
+            "underline-style" => {
+                run.underline = Some(arg != "none");
+                run.underline_kind = Some(match arg {
+                    "none" | "single" => None,
+                    "double" | "dotted" | "dash" | "wave" | "thick" | "words" => Some(arg.into()),
+                    _ => return Err("unknown command"),
+                });
+            }
+            "underline-color" => {
+                run.underline = Some(true);
+                run.underline_color = Some(if arg == "auto" {
+                    None
+                } else {
+                    Some(inks::read(arg).ok_or("unknown command")?)
+                });
+            }
+            "letter-spacing" => {
+                run.letter_spacing = Some(
+                    arg.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("invalid spacing")?,
+                )
+            }
+            "text-scale" => run.text_scale = Some(arg.parse().map_err(|_| "invalid spacing")?),
+            "kerning" => {
+                run.kern = Some(
+                    (arg.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite() && *v >= 0.)
+                        .ok_or("invalid spacing")?
+                        * 2.)
+                        .round() as u16,
+                )
+            }
+            "hidden" => run.hidden = Some(!f.hidden),
             "underline" => run.underline = Some(!f.underline),
             "strike" => run.strike = Some(!(f.strike || f.double_strike)),
             "superscript" | "subscript" => {
@@ -3581,7 +3628,10 @@ impl EditorController {
         Ok(())
     }
 
-    fn copy(&mut self) -> Result<()> {
+    fn copy(&mut self, cut: bool) -> Result<()> {
+        if cut && self.viewed.is_some() {
+            return Err(AWAY);
+        }
         if let Some((page, found)) = &self.viewed {
             // What is marked on the page, not a selection out of sight.
             let text = self
@@ -3599,8 +3649,11 @@ impl EditorController {
         if self.has_picture() {
             return self.copy_picture();
         }
-        if let Some(text) = self.cells_text() {
-            let html = self.cells_html().ok_or("invalid selection")?;
+        if self.has_cells() {
+            let selected = self.selected_rows().ok_or("invalid selection")?;
+            let rows = clipboard::visible_rows(&selected, self.show_hidden, cut)?;
+            let text = Self::cells_text(&rows);
+            let html = clipboard::table_html(self.edit.document(), &rows);
             return self.write_clip(&html, &text);
         }
         let (a, b) = self.cursor.range.ordered();
@@ -3616,22 +3669,12 @@ impl EditorController {
             }
             if self.cursor.cell.is_none() {
                 if let Some(Block::Table(rows)) = self.edit.document().blocks.get(block) {
-                    html.push_str(&clipboard::table_html(self.edit.document(), rows));
-                    out.push_str(&clipboard::grid_text(rows));
+                    let rows = clipboard::visible_rows(rows, self.show_hidden, cut)?;
+                    html.push_str(&clipboard::table_html(self.edit.document(), &rows));
+                    out.push_str(&clipboard::grid_text(&rows));
                     continue;
                 }
             }
-            let s = if self.cursor.cell.is_some() {
-                self.text()?
-            } else {
-                self.edit
-                    .paragraph_text(block)
-                    .ok_or("copy one table cell at a time")?
-            };
-            let lo = if block == a.block { a.offset } else { 0 };
-            let hi = if block == b.block { b.offset } else { s.len() };
-            let from = out.len();
-            out.push_str(s.get(lo..hi).ok_or("invalid selection")?);
             let p = if self.cursor.cell.is_some() {
                 self.paragraph()?
             } else if let Block::Paragraph(p) = &self.edit.document().blocks[block] {
@@ -3639,8 +3682,18 @@ impl EditorController {
             } else {
                 return Err("invalid selection");
             };
-            clipboard::paragraph_html(&mut html, self.edit.document(), p, lo..hi);
-            let here = self.signs(block, lo..hi).into_iter();
+            let lo = if block == a.block { a.offset } else { 0 };
+            let hi = if block == b.block {
+                b.offset
+            } else {
+                p.runs.iter().map(|r| r.text.len()).sum()
+            };
+            let (p, part) = clipboard::selection(p, lo..hi, self.show_hidden, cut)?;
+            let text: String = p.runs.iter().map(|r| r.text.as_str()).collect();
+            let from = out.len();
+            out.push_str(text.get(part.clone()).ok_or("invalid selection")?);
+            clipboard::paragraph_html(&mut html, self.edit.document(), &p, part.clone());
+            let here = nosos_core::edit::signs_in(&p, part).into_iter();
             signs.extend(here.map(|(at, sign)| (from + at, sign)));
         }
         self.write_clip(&html, &out)?;
@@ -4248,6 +4301,35 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "formatting-marks" => {
+                let show = !ui.get_show_formatting();
+                if show != self.show_hidden {
+                    self.toggle_hidden()?;
+                }
+                ui.set_show_formatting(show);
+            }
+            "show-hidden" => self.toggle_hidden()?,
+            "change-case" => {
+                use nosos_core::edit::ChangeCase;
+                let mode = match arg {
+                    "cycle" | "" => ChangeCase::Cycle,
+                    "sentence" => ChangeCase::Sentence,
+                    "lower" => ChangeCase::Lower,
+                    "upper" => ChangeCase::Upper,
+                    "words" => ChangeCase::Words,
+                    "toggle" => ChangeCase::Toggle,
+                    _ => return Err("unknown command"),
+                };
+                if self.has_cells() {
+                    self.in_chosen_cells(|cell, all| {
+                        cell.change_case(all, None, mode).map(|_| ())
+                    })?;
+                } else {
+                    self.cursor.range = self.edit.change_case(range, self.cursor.cell, mode)?;
+                }
+                self.typing = None;
+            }
+
             "refresh" => {
                 if ui.get_dialog().is_empty() {
                     self.security.pending = None;
@@ -4421,7 +4503,7 @@ impl EditorController {
             }
             "cut" if self.has_cells() => self.cut_cells()?,
             "copy" | "cut" => {
-                self.copy()?;
+                self.copy(cmd == "cut")?;
                 if cmd == "cut" && self.has_picture() {
                     self.remove_picture()?;
                 } else if cmd == "cut" {
@@ -4728,6 +4810,10 @@ impl EditorController {
             }
         }
         let mut state = ui.get_state();
+        state.show_hidden = self.show_hidden;
+        if !self.show_hidden && ui.get_show_formatting() {
+            ui.set_show_formatting(false);
+        }
         state.painting = self.painter.active();
         state.paint_locked = self.painter.locked();
         state.dirty = self.dirty();
@@ -4978,6 +5064,21 @@ impl EditorController {
         state.superscript = run.script == Script::Above;
         state.subscript = run.script == Script::Below;
         state.raised = run.raised;
+        state.underline_kind = if run.underline {
+            run.underline_kind.as_deref().unwrap_or("single")
+        } else {
+            "none"
+        }
+        .into();
+        state.underline_ink = run
+            .underline_color
+            .map(inks::digits)
+            .unwrap_or_default()
+            .into();
+        state.letter_spacing = run.letter_spacing;
+        state.text_scale = i32::from(run.text_scale.unwrap_or(100));
+        state.kern = run.kern.map_or(-1., |k| f32::from(k) / 2.);
+        state.hidden_text = run.hidden;
         [state.raised_mixed, state.font_mixed, state.size_mixed, _] = self.differences(0);
         state.caps = run.caps;
         state.small_caps = run.small_caps && !run.caps;

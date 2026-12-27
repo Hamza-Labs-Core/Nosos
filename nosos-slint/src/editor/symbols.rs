@@ -5,10 +5,7 @@ use super::*;
 use crate::SymbolTile;
 use nosos_core::{edit, Sign};
 use nosos_text::Font;
-use std::{
-    ops::Range,
-    sync::{Arc, LazyLock, Mutex},
-};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// There is no character or code to change before the caret.
 pub(super) const NO_CODE: &str = "no character code at the cursor";
@@ -332,14 +329,6 @@ impl EditorController {
         self.put_readable(range, &with)
     }
 
-    pub(super) fn signs(&self, block: usize, part: Range<usize>) -> Vec<(usize, Arc<Sign>)> {
-        let para = match self.edit.document().blocks.get(block) {
-            Some(Block::Paragraph(p)) => Some(p.as_ref()),
-            _ => self.paragraph().ok(),
-        };
-        para.map_or_else(Vec::new, |p| edit::signs_in(p, part))
-    }
-
     /// `text` was put in between these two places, and it has these signs.
     pub(super) fn put_signs(
         &mut self,
@@ -502,7 +491,10 @@ mod tests {
         session.mark_signs(0, None, &[(1, sign('□', "F041")), (5, sign('□', "F042"))]);
         let mut ctrl = EditorController::new(session, None).unwrap();
         // What copy keeps, for the text "□b□", and what paste does with it.
-        keep_copied("□b□".into(), ctrl.signs(0, 1..8));
+        keep_copied(
+            "□b□".into(),
+            edit::signs_in(ctrl.paragraph().unwrap(), 1..8),
+        );
         assert!(copied("other").is_empty());
         let end = DocRange::collapsed(DocPos::new(0, 8));
         ctrl.transact(|e| {

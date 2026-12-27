@@ -2,7 +2,6 @@
 // These tests draw through the plain entry point, which is kept for hosts
 // that do not show the result to a reader.
 #![cfg(feature = "bundled-fonts")]
-#![allow(deprecated)]
 // Review reproductions. Each test asserts the CORRECT behaviour; a failure demonstrates a defect.
 use nosos_core::*;
 use nosos_text::{Font, Options, Span, Style};
@@ -39,7 +38,7 @@ fn parse(bytes: &[u8]) -> nosos_core::Result<Document> {
     let doc = nosos_core::parse(bytes)?;
     let pages = layout(&doc)?;
     for page in pages.iter().take(2) {
-        nosos_render::render(page, 0.5)?;
+        nosos_render::render_checked(page, 0.5, &std::sync::atomic::AtomicBool::new(false))?;
     }
     Ok(doc)
 }
@@ -294,7 +293,7 @@ fn bad_image_does_not_blank_page() {
         ("word/media/logo.gif", gif),
     ]);
     let pages = layout(&parse(&bytes).unwrap()).unwrap();
-    let r = nosos_render::render(&pages[0], 1.);
+    let r = nosos_render::render_checked(&pages[0], 1., &std::sync::atomic::AtomicBool::new(false));
     assert!(r.is_ok(), "page with a GIF fails to render: {:?}", r.err());
 }
 
@@ -593,7 +592,9 @@ fn golden_tolerance_misses_kashida_regression() {
             r#"<w:document {NS}><w:body>{x}<w:sectPr><w:pgSz w:w="8400" w:h="9600"/><w:pgMar w:left="900" w:right="900" w:top="800" w:bottom="800"/></w:sectPr></w:body></w:document>"#
         );
         let pages = layout(&parse(&pack(&[("word/document.xml", &w)])).unwrap()).unwrap();
-        nosos_render::render(&pages[0], 2.).unwrap()
+        nosos_render::render_checked(&pages[0], 2., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap
     };
     let a = mk(xml);
     // Regression 1: change one word ("الشمس" -> "القمر")
@@ -780,7 +781,8 @@ fn hostile_layout_time() {
 fn rendered(bytes: Vec<u8>) -> Vec<Page> {
     let pages = layout(&parse(&bytes).unwrap()).unwrap();
     for page in pages.iter().take(3) {
-        nosos_render::render(page, 0.75).unwrap();
+        nosos_render::render_checked(page, 0.75, &std::sync::atomic::AtomicBool::new(false))
+            .unwrap();
     }
     pages
 }
