@@ -1488,19 +1488,24 @@ impl EditorController {
         self.attach_with_update_hook(ui, crate::update::attach_editor)
     }
 
-    /// Attaches the editor controller to `ui` with an injectable update backend
-    /// so integration tests exercise every real production callback.
-    pub fn attach_with_updater(
+    /// Exercise the editor with an isolated update configuration and driver.
+    #[doc(hidden)]
+    pub fn attach_with_update_driver(
         self,
         ui: &EditorWindow,
         config: maktab_kit::update::UpdateConfig,
         installed: bool,
-        backend: Arc<dyn crate::update::UpdateBackend>,
+        make: impl FnOnce(
+            maktab_kit::update::UpdateConfig,
+            bool,
+            crate::update::EditorHost,
+        )
+            -> std::result::Result<crate::update::Driver, maktab_kit::update::UpdateError>,
     ) -> Rc<RefCell<Self>> {
         self.attach_with_update_hook(ui, move |ui, installing, guards| {
-            Some(crate::update::attach_editor_with_backend(
-                ui, config, installed, installing, guards, backend,
-            ))
+            crate::update::attach_editor_with_driver(
+                ui, config, installed, installing, guards, make,
+            )
         })
     }
 
