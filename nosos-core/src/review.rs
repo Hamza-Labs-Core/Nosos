@@ -46,7 +46,7 @@ impl Review {
             let para = p.format.format_revision.clone();
             if p.runs.is_empty() {
                 if let Some(info) = &para {
-                    indices.entry(info.source).or_insert_with(|| {
+                    indices.entry((part, info.source)).or_insert_with(|| {
                         let n = authors.len();
                         let color = *authors
                             .entry(info.author.clone())
