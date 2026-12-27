@@ -32,7 +32,6 @@ fn normalized(s: &str, ignore_article: bool) -> String {
             'آ' | 'إ' | 'أ' | 'ٱ' => 'ا',
             'ى' | 'ئ' => 'ي',
             'ؤ' => 'و',
-            'ة' => 'ه',
             '٠'..='٩' => char::from(b'0' + (c as u32 - 0x660) as u8),
             '۰'..='۹' => char::from(b'0' + (c as u32 - 0x6f0) as u8),
             '٫' => '.',
@@ -449,6 +448,22 @@ fn plain_cell(value: &str, rtl: bool, column: usize) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arabic_sort_distinguishes_ta_marbuta_from_heh() {
+        let mut words = ["اسكندريه", "اسكندرية"];
+        let mut key = SortKey {
+            column: 0,
+            kind: SortKind::Text,
+            descending: false,
+        };
+        sort(&mut words, &[key], |word| vec![key.value(word, true)]);
+        assert_eq!(words, ["اسكندرية", "اسكندريه"]);
+
+        key.descending = true;
+        sort(&mut words, &[key], |word| vec![key.value(word, true)]);
+        assert_eq!(words, ["اسكندريه", "اسكندرية"]);
+    }
 
     #[test]
     fn arabic_keys_and_numbers() {
