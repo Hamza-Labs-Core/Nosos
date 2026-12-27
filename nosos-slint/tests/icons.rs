@@ -708,6 +708,21 @@ fn ribbon_preserves_quick_commands() {
                 "Table: Banded columns",
                 "Table: Fixed layout",
                 "Table: AutoFit",
+                "Show or hide rulers",
+                "Tabs, indents and margins…",
+                "Insert chart…",
+                "Insert text box…",
+                "Insert shape…",
+                "Edit drawing or SmartArt text…",
+                "Crop, rotate and adjust picture…",
+                "Reset Picture",
+                "Compress Pictures…",
+                "Draw with pen…",
+                "Highlighter…",
+                "Stroke eraser",
+                "Stop drawing",
+                "Select next drawing",
+                "Select next ink stroke",
             ]
         );
     }

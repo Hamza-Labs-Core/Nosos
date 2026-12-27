@@ -17,6 +17,7 @@ import { SpellMark, SpellingState, SpellCard } from "spelling.slint";
 import { SymbolTile, SymbolDialog } from "symbols.slint";
 import { MarginState, MarginShade, MarginBar, PageForm, PageDialog } from "pages.slint";
 import { TypingForm, TypingPair, TypingDialog } from "typing.slint";
+import { ScaleStrip, TabsDialog, RulerState } from "ruler.slint";
 import { ParagraphForm, ParagraphDialog } from "paragraph.slint";
 import { FlowCanvas, PageTile, PageSpot, FormattingMark, FormattingSymbol, PaperMark, Paper, Mark, Wave, PageBar } from "flow.slint";
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
@@ -368,6 +369,11 @@ export component DocumentEditor inherits Rectangle {
     in-out property <PageForm> page-form <=> page-dialog.form;
     in-out property <TypingForm> typing-form <=> typing-dialog.form;
     in-out property <[TypingPair]> typing-pairs <=> typing-dialog.pairs;
+    in-out property <RulerState> ruler;
+    in property <image> ruler-preview;
+    private property <bool> rulers;
+    private property <int> tab-kind;
+    private property <int> tab-leader;
     in-out property <ParagraphForm> paragraph-form <=> paragraph-dialog.form;
     // The page and the point a link was asked for at, in points.
     callback link-at(int,float,float);
@@ -581,8 +587,8 @@ export component DocumentEditor inherits Rectangle {
     // Put the caret at a point of the window, for what is dropped there.
     public function point-at(x: length, y: length) {
         if root.update-installing || root.dialog != "" || !root.flush-composition() { return; }
-        let left = x - stage.absolute-position.x;
-        let down = y - stage.absolute-position.y;
+        let left = x - stage.absolute-position.x - scroll.x;
+        let down = y - stage.absolute-position.y - scroll.y;
         if left < 0px || down < 0px || left > stage.width || down > stage.height { return; }
         let spot = canvas.spot(left - scroll.content-x, down - scroll.content-y);
         if spot.inside { root.hit(spot.page, spot.x, spot.y, false); }
@@ -613,6 +619,8 @@ export component DocumentEditor inherits Rectangle {
         if PrintState.open && name != "cancel" && name != "theme" && name != "language"
             && name != "window-minimize" && name != "window-maximize" && name != "window-close" { return; }
         if !root.flush-composition() { return; }
+        if name == "rulers" { root.rulers = !root.rulers; root.focus-editor(); return; }
+        if name == "tabs" { root.dialog = "tabs"; tabs-dialog.start(); return; }
         if name == "goto" {
             root.command("refresh","");
             root.dialog = "goto";
@@ -693,6 +701,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "typing-options" { typing-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
+        else if root.dialog == "tabs" { tabs-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "field" || root.dialog == "field-code" { instruction.focus(); instruction.select-all(); }
         else if root.dialog == "goto" { goto-number.focus(); goto-number.select-all(); }
@@ -724,7 +733,7 @@ export component DocumentEditor inherits Rectangle {
             : key == "خ" || key == "×" ? "o" : key == "س" || key == "\u{64d}" ? "s" : key == "\u{650}" ? "a" : key == "ع" || key == "‘" ? "u"
             : key == "ر" || (root.ar && key == "{") ? "v" : key == "ء" ? "x" : key == "غ" || key == "إ" ? "y"
             : key == "ي" ? "d" : key == "ج" ? "[" : key == "د" ? "]"
-            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" ? "r" : key == "ح" ? "p"
+            : key == "ث" ? "e" : key == "ت" ? "j" : key == "م" ? "l" : key == "ق" || key == "ٌ" ? "r" : key == "ح" ? "p"
             : key == "ئ" || (root.ar && key == "~") ? "z" : key.to-lowercase();
     }
     pure function at(offset: length, span: length) -> length {
@@ -931,19 +940,21 @@ export component DocumentEditor inherits Rectangle {
         { id: 195, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
         { id: 196, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
         { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
-        { id: 198, ar: "إدراج مخطط…", en: "Insert chart…" },
-        { id: 199, ar: "إدراج مربع نص…", en: "Insert text box…" },
-        { id: 200, ar: "إدراج شكل…", en: "Insert shape…" },
-        { id: 201, ar: "تحرير رسم أو نص SmartArt…", en: "Edit drawing or SmartArt text…" },
-        { id: 202, ar: "اقتصاص الصورة وتدويرها وضبطها…", en: "Crop, rotate and adjust picture…" },
-        { id: 203, ar: "إعادة ضبط الصورة", en: "Reset Picture" },
-        { id: 204, ar: "ضغط الصور…", en: "Compress Pictures…" },
-        { id: 205, ar: "الرسم بالقلم…", en: "Draw with pen…" },
-        { id: 206, ar: "قلم التمييز…", en: "Highlighter…" },
-        { id: 207, ar: "ممحاة الضربات", en: "Stroke eraser" },
-        { id: 208, ar: "إيقاف الرسم", en: "Stop drawing" },
-        { id: 209, ar: "تحديد الرسم التالي", en: "Select next drawing" },
-        { id: 210, ar: "تحديد ضربة الحبر التالية", en: "Select next ink stroke" },
+        { id: 198, ar: "إظهار المساطر أو إخفاؤها", en: "Show or hide rulers", keys: "Ctrl+Shift+R" },
+        { id: 199, ar: "علامات الجدولة والمسافات البادئة والهوامش…", en: "Tabs, indents and margins…" },
+        { id: 200, ar: "إدراج مخطط…", en: "Insert chart…" },
+        { id: 201, ar: "إدراج مربع نص…", en: "Insert text box…" },
+        { id: 202, ar: "إدراج شكل…", en: "Insert shape…" },
+        { id: 203, ar: "تحرير رسم أو نص SmartArt…", en: "Edit drawing or SmartArt text…" },
+        { id: 204, ar: "اقتصاص الصورة وتدويرها وضبطها…", en: "Crop, rotate and adjust picture…" },
+        { id: 205, ar: "إعادة ضبط الصورة", en: "Reset Picture" },
+        { id: 206, ar: "ضغط الصور…", en: "Compress Pictures…" },
+        { id: 207, ar: "الرسم بالقلم…", en: "Draw with pen…" },
+        { id: 208, ar: "قلم التمييز…", en: "Highlighter…" },
+        { id: 209, ar: "ممحاة الضربات", en: "Stroke eraser" },
+        { id: 210, ar: "إيقاف الرسم", en: "Stop drawing" },
+        { id: 211, ar: "تحديد الرسم التالي", en: "Select next drawing" },
+        { id: 212, ar: "تحديد ضربة الحبر التالية", en: "Select next ink stroke" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1145,6 +1156,8 @@ export component DocumentEditor inherits Rectangle {
         { id: "table-paint", value: "vertical-bands" },
         { id: "table-paint", value: "fixed" },
         { id: "table-paint", value: "autofit" },
+        { id: "rulers", value: "" },
+        { id: "tabs", value: "" },
         { id: "art-open", value: "chart" },
         { id: "art-open", value: "box" },
         { id: "art-open", value: "shape" },
@@ -1613,8 +1626,8 @@ export component DocumentEditor inherits Rectangle {
                     // Where the caret is, or the nearest place in view. It is not
                     // on the canvas: a field there is scrolled into view when
                     // it gets the keyboard or its text.
-                    x: clamp(scroll.content-x + sheet.x + 1px + root.state.x * root.scale * 1px, 0px, stage.width) - self.cursor-x;
-                    y: clamp(scroll.content-y + sheet.y + 1px + root.state.y * root.scale * 1px, 0px, max(0px, stage.height - self.height));
+                    x: clamp(scroll.x + scroll.content-x + sheet.x + 1px + root.state.x * root.scale * 1px, 0px, stage.width) - self.cursor-x;
+                    y: clamp(scroll.y + scroll.content-y + sheet.y + 1px + root.state.y * root.scale * 1px, 0px, max(0px, stage.height - self.height));
                     width: sheet.width; height: max(1px, root.state.caret-height * root.scale * 1px);
                     color: transparent; selection-background-color: transparent;
                     selection-foreground-color: transparent; text-cursor-width: 0px;
@@ -1699,6 +1712,9 @@ export component DocumentEditor inherits Rectangle {
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        else if ctrl && shift && !e.modifiers.alt && root.letter(e.text) == "r" {
+                            if !e.repeat { root.dispatch("rulers",""); }
+                        }
                         else if ctrl && shift && !e.modifiers.alt && (e.text == "8" || e.text == "*" || e.text == "٨") {
                             if !e.repeat { root.dispatch("formatting-marks",""); }
                         }
@@ -1780,7 +1796,8 @@ export component DocumentEditor inherits Rectangle {
                     }
                 }
                 scroll := Flickable {
-                    x: 0px; y: 0px; width: stage.width; height: stage.height;
+                    x: root.rulers ? 30px : 0px; y: root.rulers ? 32px : 0px;
+                    width: stage.width - self.x; height: stage.height - self.y;
                     interactive: false;
                     content-width: max(self.width, root.canvas.w * 1px + (self.width < 850px ? 24px : 72px));
                     content-height: max(self.height, root.canvas.h * 1px + 2 * root.above);
@@ -1830,7 +1847,7 @@ export component DocumentEditor inherits Rectangle {
                             x: 1px; y: 1px;
                             width: root.shown(root.paper.width, parent.width - 2px);
                             height: root.shown(root.paper.height, parent.height - 2px);
-                            image-fit: fill; source: root.paper;
+                            image-fit: fill; source: root.rulers && root.ruler-preview.width > 0 ? root.ruler-preview : root.paper;
                             if root.margin.shown: MarginShade {
                                 margin: root.margin; scale: root.scale; page: root.page-color;
                             }
@@ -2006,6 +2023,29 @@ export component DocumentEditor inherits Rectangle {
                     go(y) => { root.touched = true; root.scroll-to(-y); }
                     turn(page) => { root.dispatch("page", clamp(page, 0, root.state.pages - 1) + ""); }
                     wheel(e) => { root.wheel(e); }
+                }
+                if root.rulers: Rectangle {
+                    clip: true;
+                    ScaleStrip {
+                        x: scroll.x + scroll.content-x + sheet.x + 1px; y: 0px;
+                        width: sheet.width - 2px; height: 32px; reach: stage.height;
+                        data: root.ruler; scale: root.scale; kind: root.tab-kind; leader: root.tab-leader;
+                        preview(op) => { root.command("ruler-preview",op); }
+                        edit(op) => { root.dispatch("ruler-edit",op); }
+                    }
+                    ScaleStrip {
+                        x: 0px; y: scroll.y + scroll.content-y + sheet.y + 1px;
+                        width: 30px; height: sheet.height - 2px; reach: stage.width; vertical: true;
+                        data: root.ruler; scale: root.scale;
+                        preview(op) => { root.command("ruler-preview",op); }
+                        edit(op) => { root.dispatch("ruler-edit",op); }
+                    }
+                    IconButton {
+                        x: 0px; y: 0px;
+                        icon: NososIcons.page-setup;
+                        text: root.ar ? "علامات الجدولة والمسافات البادئة والهوامش" : "Tabs, indents and margins";
+                        clicked => { root.dispatch("tabs",""); }
+                    }
                 }
                 // Keep the live region mounted so changes update the same accessible item.
                 Rectangle {
@@ -2379,7 +2419,7 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(item.id,""); }
             }
             Text {
-                x: root.at(382px,self.width); width: min(305px, max(0px, root.width - 345px - 390px)); overflow: elide;
+                x: root.at(412px,self.width); width: min(305px, max(0px, root.width - 345px - 420px)); overflow: elide;
                 text: root.state.font + "  ·  " + root.state.size + " pt  ·  " + (root.state.rtl ? "RTL" : "LTR");
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? right : left;
@@ -2402,9 +2442,15 @@ export component DocumentEditor inherits Rectangle {
                     : (root.ar ? "علامات التنسيق مخفية" : "Formatting marks hidden");
                 clicked => { root.dispatch("formatting-marks",""); }
             }
+            IconButton {
+                x: root.at(350px,self.width); y: 2px;
+                icon: NososIcons.ruler; text: root.ar ? "المساطر" : "Rulers";
+                shortcut: "Ctrl+Shift+R"; checked: root.rulers; accessible-checkable: true;
+                clicked => { root.dispatch("rulers",""); }
+            }
             // The file is not saved over, and why.
             if root.state.protection != "": IconButton {
-                x: root.at(350px,self.width); y: 2px;
+                x: root.at(380px,self.width); y: 2px;
                 icon: AppIcons.lock;
                 text: root.state.protection == "legacy" ?
                         (root.ar ? "مستند Word قديم. احفظ نسخة بصيغة ‎.docx أو ‎.odt. قد يختلف التنسيق" : "Older Word file. Save a .docx or .odt copy. Formatting may differ") :
@@ -2775,6 +2821,20 @@ export component DocumentEditor inherits Rectangle {
             save => { root.dispatch(self.managing ? "bookmark-add" : "link-save",""); }
             remove => { root.dispatch(self.managing ? "bookmark-delete" : "link-remove",""); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "tabs"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        tabs-dialog := TabsDialog {
+            x: (parent.width - self.width)/2; y: max(8px, (parent.height - self.height)/2);
+            open: root.dialog == "tabs" && !root.update-installing;
+            data: root.ruler; notice: root.notice; kind <=> root.tab-kind; leader <=> root.tab-leader;
+            run(cmd,arg) => {
+                if cmd == "ruler-edit" { root.command(cmd,arg); }
+                else { root.dispatch(cmd,arg); }
+            }
         }
     }
     Rectangle {

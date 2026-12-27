@@ -601,6 +601,8 @@ pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
         && a.level == b.level
         && a.bidi == b.bidi
         && a.align == b.align
+        && a.tab_stops == b.tab_stops
+        && a.tab_clears == b.tab_clears
         && a.indent == b.indent
         && a.spacing == b.spacing
         && a.auto_spacing == b.auto_spacing
@@ -3489,6 +3491,15 @@ pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
             }
         }
         ops.push(Op::Attrs("spacing", set, gone))
+    }
+    if have.tab_stops != want.tab_stops || have.tab_clears != want.tab_clears {
+        let mut xml = String::new();
+        crate::write::write_tabs(want, &mut xml);
+        ops.push(if xml.is_empty() {
+            Op::Remove("tabs")
+        } else {
+            Op::Put("tabs", xml)
+        });
     }
     if have.indent != want.indent {
         let (mut set, mut gone) = (vec![], vec![]);

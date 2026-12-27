@@ -482,7 +482,6 @@ fn same_look(a: &Paragraph, b: &Paragraph) -> bool {
         ..b.clone()
     };
     let (f, g) = (&a.format, &as_before(&a.format, &b.format));
-    let tabs = |f: &Format| format!("{:?}", f.tab_stops);
     let text = |p: &Paragraph| {
         let own = p.runs.iter().filter(|r| !r.format.generated_marker);
         own.cloned().collect::<Vec<_>>()
@@ -492,7 +491,6 @@ fn same_look(a: &Paragraph, b: &Paragraph) -> bool {
         && f.style_id == g.style_id
         && f.contextual_spacing == g.contextual_spacing
         && f.hyphenate == g.hyphenate
-        && tabs(f) == tabs(g)
         && own.len() == new.len()
         && own.iter().zip(&new).all(|(a, b)| {
             a.text == b.text
