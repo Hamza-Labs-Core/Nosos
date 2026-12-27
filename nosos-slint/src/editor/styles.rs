@@ -321,7 +321,7 @@ impl EditorController {
                     return Ok(());
                 };
                 let mut range = self.cursor.range;
-                if range.is_collapsed() && !self.has_cells() {
+                if range.is_collapsed() && !self.has_cells() && !self.multiple() {
                     let pos = range.focus;
                     let text = self.text()?;
                     if let Some((start, word)) = text
@@ -336,7 +336,7 @@ impl EditorController {
                 }
                 self.typing = None;
                 self.format_selection(range, |edit, r| edit.paint_formatting(r, &brush))?;
-                if range.is_collapsed() && !self.has_cells() {
+                if range.is_collapsed() && !self.has_cells() && !self.multiple() {
                     let mut next = self.run()?;
                     brush.apply_to(&mut next);
                     self.typing = Some(next);
@@ -356,7 +356,11 @@ impl EditorController {
                 if layer != Clear::Paragraphs {
                     self.typing = None;
                 }
-                if layer == Clear::Characters && range.is_collapsed() && !self.has_cells() {
+                if layer == Clear::Characters
+                    && range.is_collapsed()
+                    && !self.has_cells()
+                    && !self.multiple()
+                {
                     let p = self.paragraph()?.clone();
                     self.typing = Some(self.edit.typed_in_style(&p, range.focus.offset, "")?);
                 } else {
@@ -444,6 +448,9 @@ impl EditorController {
     /// nothing selected what is typed next.
     fn take_style(&mut self, key: &str) -> Result<()> {
         let range = self.cursor.range;
+        if self.multiple() {
+            return self.apply_pieces(|edit, r| edit.apply_style(r, key));
+        }
         if self.has_cells() {
             return self.in_chosen_cells(|cell, all| cell.apply_style(all, key));
         }
@@ -475,6 +482,9 @@ impl EditorController {
         range: DocRange,
         mut apply: impl FnMut(&mut EditSession, DocRange) -> Result<()>,
     ) -> Result<()> {
+        if self.multiple() {
+            return self.apply_pieces(apply);
+        }
         if self.has_cells() {
             return self.in_chosen_cells(apply);
         }
