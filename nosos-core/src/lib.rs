@@ -404,6 +404,7 @@ impl Reference {
 pub enum PageField {
     Page,
     NumPages,
+    SectionPages,
 }
 
 /// A single command in a vector path, in local graphic points.
@@ -625,6 +626,9 @@ pub struct Document {
     pub has_revisions: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
+    /// Imported running stories containing tables, in source order. Edits
+    /// in `stories` take precedence over this immutable copy.
+    pub running_blocks: std::collections::HashMap<String, Arc<[Block]>>,
     pub running: std::collections::HashMap<String, Vec<Paragraph>>,
     /// The headers and footers that were edited or made here, by the path of
     /// their part. [`running`](Self::running) has their paragraphs too.
@@ -829,6 +833,17 @@ impl Document {
         }
         all
     }
+    pub(crate) fn story_blocks(&self, key: &str) -> Option<&[Block]> {
+        if let Some(story) = self.stories.get(key) {
+            let blocks = &story.doc.blocks;
+            return blocks
+                .iter()
+                .any(|b| matches!(b, Block::Table(_)))
+                .then_some(blocks);
+        }
+        self.running_blocks.get(key).map(AsRef::as_ref)
+    }
+
     fn any_paragraph(&self, test: impl Fn(&Paragraph) -> bool) -> bool {
         self.blocks.iter().any(|block| match block {
             Block::Paragraph(p) => test(p),

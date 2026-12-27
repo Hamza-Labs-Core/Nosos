@@ -273,6 +273,7 @@ impl EditSession {
                             match kind {
                                 crate::PageField::Page => "PAGE",
                                 crate::PageField::NumPages => "NUMPAGES",
+                                crate::PageField::SectionPages => "SECTIONPAGES",
                             }
                             .into(),
                         );

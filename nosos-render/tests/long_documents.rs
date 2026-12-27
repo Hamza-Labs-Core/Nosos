@@ -1152,3 +1152,50 @@ fn skipped_columns_align_cell_hits_carets_and_selections_in_both_directions() {
         }
     }
 }
+
+#[test]
+fn rtl_letterhead_renders_grid_fills_rules_and_a_logo_on_each_page() {
+    let main = br#"<w:document xmlns:w="urn:w" xmlns:r="urn:r"><w:body><w:p><w:r><w:t>First</w:t><w:br w:type="page"/><w:t>Second</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="h"/></w:sectPr></w:body></w:document>"#;
+    let rels = br#"<Relationships><Relationship Id="h" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#;
+    let image_rels = br#"<Relationships><Relationship Id="logo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/></Relationships>"#;
+    let header = br#"<w:hdr xmlns:w="urn:w" xmlns:r="urn:r" xmlns:wp="urn:wp" xmlns:a="urn:a" xmlns:pic="urn:pic">
+<w:tbl><w:tblPr><w:bidiVisual/><w:tblBorders><w:top w:val="double" w:sz="16" w:color="00AA00"/></w:tblBorders></w:tblPr>
+<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="6000"/></w:tblGrid>
+<w:tr><w:trPr><w:trHeight w:val="1800" w:hRule="exact"/></w:trPr>
+<w:tc><w:tcPr><w:shd w:fill="AA0022"/></w:tcPr><w:p><w:r><w:drawing><wp:inline><wp:extent cx="254000" cy="254000"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="logo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p></w:tc>
+<w:tc><w:tcPr><w:shd w:fill="FFCC00"/></w:tcPr><w:p><w:r><w:t>Company</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:hdr>"#;
+    let bytes = pack_docx(&[
+        ("word/document.xml", main),
+        ("word/_rels/document.xml.rels", rels),
+        ("word/header1.xml", header),
+        ("word/_rels/header1.xml.rels", image_rels),
+        ("word/media/logo.png", &minimal_png()),
+    ]);
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    assert_eq!(pages.len(), 2);
+    for page in pages {
+        let rect = |color| {
+            page.items
+                .iter()
+                .find_map(|item| match item {
+                    nosos_core::Item::Rect(r, c) if *c == color => Some(*r),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let red = rect([170, 0, 34]);
+        let gold = rect([255, 204, 0]);
+        assert!(red.x > gold.x && (gold.w - 2. * red.w).abs() < 0.1);
+        let pix = nosos_render::render(&page, 2.).unwrap();
+        let count = |rgb: [u8; 3]| {
+            pix.pixels()
+                .iter()
+                .filter(|p| [p.red(), p.green(), p.blue()] == rgb)
+                .count()
+        };
+        assert!(count([170, 0, 34]) > 5000);
+        assert!(count([255, 204, 0]) > 10000);
+        assert!(count([0, 170, 0]) > 500);
+        assert!(count([24, 96, 168]) > 100);
+    }
+}
