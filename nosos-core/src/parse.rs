@@ -468,6 +468,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             }
             "u" => {
                 f.underline = on(v);
+                f.underline_color = color(attr(prop, "color"));
                 f.underline_kind = (f.underline && !matches!(v, "" | "single")).then(|| v.into());
             }
             "strike" => f.strike = on(v) && !toggle.is_some_and(|base| base.strike),
@@ -486,6 +487,14 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                     f.raised = (x / 2.).clamp(-200., 200.)
                 }
             }
+            "w" => {
+                f.text_scale = v
+                    .trim_end_matches('%')
+                    .parse::<u16>()
+                    .ok()
+                    .map(|s| s.clamp(1, 600))
+            }
+            "kern" => f.kern = v.parse().ok(),
             "vanish" => f.hidden = on(v) && !toggle.is_some_and(|base| base.hidden),
             "sz" => f.size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
             "szCs" => f.cs_size = num(v).map(|s| (s / 2.).clamp(crate::SIZES[0], crate::SIZES[1])),
@@ -737,7 +746,6 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-size" => {
                             f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
                         }
-                        "display" => f.hidden = v == "none",
                         "font-weight" => f.bold = v == "bold",
                         "font-style" => f.italic = v == "italic",
                         "letter-spacing" => {
@@ -750,9 +758,29 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                                 .map(|x| -x / 100.)
                                 .or_else(|| length(v))
                         }
+                        "display" => f.hidden = v == "none",
+                        "text-scale" => {
+                            f.text_scale = v
+                                .trim_end_matches('%')
+                                .parse::<u16>()
+                                .ok()
+                                .map(|s| s.clamp(1, 600))
+                        }
+                        "letter-kerning" => {
+                            f.kern = Some(if on(v) {
+                                attr(prop, "kern-half-points").parse().unwrap_or(1)
+                            } else {
+                                0
+                            })
+                        }
+                        "text-underline-color" => f.underline_color = color(v),
                         "text-underline-style" => {
                             f.underline = on(v);
                             let kind = match (v, attr(prop, "text-underline-type")) {
+                                _ if attr(prop, "text-underline-mode") == "skip-white-space" => {
+                                    "words"
+                                }
+                                _ if attr(prop, "text-underline-width") == "bold" => "thick",
                                 ("wave", "double") => "wavyDouble",
                                 (_, "double") => "double",
                                 ("wave", _) => "wave",
@@ -1930,7 +1958,27 @@ impl<'a> Reader<'a> {
                             .map(|k| attr(b, k))
                             .find(|s| !s.is_empty())
                             .unwrap_or("");
-                        let (url, ext) = self.rels.get(id).cloned().unwrap_or_default();
+                        // Prefer the embedded Office SVG. Keep the original drawing and
+                        // both relationships in the package, including its compatibility PNG.
+                        let vector = b
+                            .descendants()
+                            .find(|x| tag(*x) == "svgBlip")
+                            .and_then(|x| self.rels.get(attr(x, "embed")))
+                            .filter(|(url, external)| {
+                                if *external || url.len() > 512 || url.contains("..") {
+                                    return false;
+                                }
+                                let path = if url.starts_with('/') {
+                                    url.trim_start_matches('/').to_owned()
+                                } else {
+                                    format!("{}{url}", self.directory)
+                                };
+                                self.parts.get(&path).is_some_and(|bytes| !bytes.is_empty())
+                            });
+                        let (url, ext) = vector
+                            .or_else(|| self.rels.get(id))
+                            .cloned()
+                            .unwrap_or_default();
                         let size = n.descendants().find(|x| tag(*x) == "extent");
                         let dim = |k| size.and_then(|s| num(attr(s, k))).map(|x| x / 12700.);
                         (url, ext, dim("cx"), dim("cy"))
@@ -1979,13 +2027,20 @@ impl<'a> Reader<'a> {
                         .and_then(crate::drawing::side);
                     let alt = if !self.word {
                         n.parent_element()
-                            .and_then(|a| child(a, "desc"))
+                            .and_then(|a| child(a, "desc").or_else(|| child(a, "title")))
                             .and_then(|n| n.text())
                             .unwrap_or("")
                     } else {
                         n.descendants()
                             .find(|x| tag(*x) == "docPr")
-                            .map_or("", |x| attr(x, "descr"))
+                            .map_or("", |x| {
+                                let desc = attr(x, "descr");
+                                if desc.trim().is_empty() {
+                                    attr(x, "title")
+                                } else {
+                                    desc
+                                }
+                            })
                     };
                     let anchor = n.descendants().find(|x| tag(*x) == "anchor").map(|a| {
                         ["positionH", "positionV"].map(|dir| {
@@ -2012,36 +2067,6 @@ impl<'a> Reader<'a> {
                 }
                 _ => (),
             }
-        }
-        if f.hidden {
-            // A Word run is skipped before its text leaves are visited.
-            if text.is_empty() {
-                for leaf in n.descendants().skip(1) {
-                    match tag(leaf) {
-                        "t" if self.word => text.push_str(leaf.text().unwrap_or_default()),
-                        "tab" => text.push('\t'),
-                        "br" | "line-break" => text.push('\n'),
-                        _ if !self.word && leaf.is_text() => {
-                            text.push_str(leaf.text().unwrap_or_default())
-                        }
-                        _ => (),
-                    }
-                }
-            }
-            let shown =
-                |x: Node<'_>| matches!(tag(x), "t" | "tab" | "sym" | "drawing" | "pict" | "object");
-            p.format.undrawn |= !text.is_empty() || n.descendants().any(shown);
-            if !text.is_empty() {
-                self.charge(text.len())?;
-                let hidden = Arc::make_mut(p.format.hidden_text.get_or_insert_default());
-                let at = p.runs.len();
-                if let Some((_, previous)) = hidden.last_mut().filter(|(index, _)| *index == at) {
-                    previous.push_str(&text);
-                } else {
-                    hidden.push((at, text));
-                }
-            }
-            return Ok(());
         }
         if !text.is_empty() {
             self.charge(text.len())?;

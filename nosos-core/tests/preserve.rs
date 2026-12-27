@@ -1645,6 +1645,41 @@ fn review_ink_never_replaces_word_run_formatting() {
 }
 
 #[test]
+fn office_svg_is_preferred_and_its_preview_survives_typing() {
+    let svg =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="5"/></svg>"#;
+    let both = r#"<a:blip r:embed="rId5"><a:extLst><a:ext uri="svg"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="rId10"/></a:ext></a:extLst></a:blip>"#;
+    let drawing = inline_picture().replace(r#"<a:blip r:embed="rId5"/>"#, both);
+    let body = format!("<w:p><w:r><w:t>abc</w:t></w:r>{drawing}</w:p>");
+    let bytes = package(&body, &[("media/logo.svg", "image", "svg", svg)]);
+    let mut edit = open(&bytes);
+    let Block::Paragraph(p) = &edit.document().blocks[0] else {
+        panic!()
+    };
+    let pic = p.runs.iter().find_map(|r| r.picture.as_ref()).unwrap();
+    assert_eq!(pic.data.as_deref(), Some(svg.as_bytes()));
+    assert_eq!(&*pic.alt, "The logo");
+    edit.insert_text(DocPos::new(0, 1), "Z", None, false)
+        .unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    assert!(main_xml(&saved).contains(both));
+    for name in [
+        "word/media/image1.png",
+        "word/media/logo.svg",
+        "word/_rels/document.xml.rels",
+    ] {
+        let entry = |data: &[u8]| {
+            unzip(data)
+                .into_iter()
+                .find(|(path, _)| path == name)
+                .unwrap()
+                .1
+        };
+        assert_eq!(entry(&saved), entry(&bytes));
+    }
+}
+
+#[test]
 fn physical_edges_and_word_box_survive_edit_and_save() {
     use nosos_core::{Border, BorderStyle};
     let bytes = package(

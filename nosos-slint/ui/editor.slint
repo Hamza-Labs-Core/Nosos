@@ -33,6 +33,7 @@ export struct EditorState {
     superscript: bool, subscript: bool, caps: bool, small-caps: bool,
     // How far the text is above the line, or below 0 under it, in points.
     raised: float,
+    underline-kind: string, underline-ink: string, letter-spacing: float, text-scale: int, kern: float, hidden-text: bool, show-hidden: bool,
     // Parts of what is selected are at different heights.
     raised-mixed: bool,
     align: string, list: string, list-level: int, heading: int, font: string, size: float, spacing: float, ink: string,
@@ -777,7 +778,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 48, ar: "فتح مستند…", en: "Open a document…", keys: "Ctrl+O" },
         { id: 49, ar: "بحث في المستند…", en: "Find in document…", keys: "Ctrl+F" },
         { id: 50, ar: "النتيجة التالية", en: "Next match", keys: "F3" },
-        { id: 51, ar: "النتيجة السابقة", en: "Previous match", keys: "Shift+F3" },
+        { id: 51, ar: "النتيجة السابقة", en: "Previous match", keys: "Shift+Enter" },
         { id: 52, ar: "ملاءمة العرض", en: "Fit width" },
         { id: 53, ar: "فتح الرابط عند المؤشر…", en: "Open the link at the cursor…" },
         { id: 54, ar: "حول نصوص", en: "About Nosos" },
@@ -871,7 +872,38 @@ export component DocumentEditor inherits Rectangle {
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
         { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
         { id: 144, ar: "التصحيح التلقائي وخيارات الكتابة…", en: "AutoCorrect and typing options…" },
-        { id: 145, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
+        { id: 145, ar: "التسطير · بلا تسطير", en: "Underline · None" },
+        { id: 146, ar: "التسطير · مفرد", en: "Underline · Single" },
+        { id: 147, ar: "التسطير · مزدوج", en: "Underline · Double" },
+        { id: 148, ar: "التسطير · منقّط", en: "Underline · Dotted" },
+        { id: 149, ar: "التسطير · متقطّع", en: "Underline · Dashed" },
+        { id: 150, ar: "التسطير · متموّج", en: "Underline · Wavy" },
+        { id: 151, ar: "التسطير · سميك", en: "Underline · Thick" },
+        { id: 152, ar: "التسطير · الكلمات فقط", en: "Underline · Words only" },
+        { id: 153, ar: "لون التسطير · تلقائي", en: "Underline color · Automatic" },
+        { id: 154, ar: "لون التسطير · أسود", en: "Underline color · Black" },
+        { id: 155, ar: "لون التسطير · أزرق", en: "Underline color · Blue" },
+        { id: 156, ar: "لون التسطير · أحمر", en: "Underline color · Red" },
+        { id: 157, ar: "لون التسطير · أخضر", en: "Underline color · Green" },
+        { id: 158, ar: "لون التسطير · بنفسجي", en: "Underline color · Purple" },
+        { id: 159, ar: "تباعد الأحرف · -1 نقطة", en: "Letter spacing · -1 pt" },
+        { id: 160, ar: "تباعد الأحرف · 0 نقطة", en: "Letter spacing · 0 pt" },
+        { id: 161, ar: "تباعد الأحرف · 1 نقطة", en: "Letter spacing · 1 pt" },
+        { id: 162, ar: "العرض الأفقي · 75٪", en: "Horizontal scale · 75%" },
+        { id: 163, ar: "العرض الأفقي · 100٪", en: "Horizontal scale · 100%" },
+        { id: 164, ar: "العرض الأفقي · 125٪", en: "Horizontal scale · 125%" },
+        { id: 165, ar: "تقنين الأحرف بدءًا من · إيقاف", en: "Kerning from · Off" },
+        { id: 166, ar: "تقنين الأحرف بدءًا من · 1 نقطة", en: "Kerning from · 1 pt" },
+        { id: 167, ar: "تقنين الأحرف بدءًا من · 12 نقطة", en: "Kerning from · 12 pt" },
+        { id: 168, ar: "تغيير حالة الأحرف · حالة الجملة", en: "Change case · Sentence case" },
+        { id: 169, ar: "تغيير حالة الأحرف · أحرف صغيرة", en: "Change case · lowercase" },
+        { id: 170, ar: "تغيير حالة الأحرف · أحرف كبيرة", en: "Change case · UPPERCASE" },
+        { id: 171, ar: "تغيير حالة الأحرف · تكبير أول حرف من كل كلمة", en: "Change case · Capitalize Each Word" },
+        { id: 172, ar: "تغيير حالة الأحرف · عكس حالة الأحرف", en: "Change case · tOGGLE cASE" },
+        { id: 173, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
+        { id: 174, ar: "نص مخفي", en: "Hidden text" },
+        { id: 175, ar: "إظهار النص المخفي", en: "Show hidden text" },
+        { id: 176, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1020,6 +1052,37 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-all", value: "" },
         { id: "formatting-marks", value: "" },
         { id: "typing-options", value: "" },
+        { id: "underline-style", value: "none" },
+        { id: "underline-style", value: "single" },
+        { id: "underline-style", value: "double" },
+        { id: "underline-style", value: "dotted" },
+        { id: "underline-style", value: "dash" },
+        { id: "underline-style", value: "wave" },
+        { id: "underline-style", value: "thick" },
+        { id: "underline-style", value: "words" },
+        { id: "underline-color", value: "auto" },
+        { id: "underline-color", value: "080808" },
+        { id: "underline-color", value: "2686eb" },
+        { id: "underline-color", value: "bf3434" },
+        { id: "underline-color", value: "3f8f52" },
+        { id: "underline-color", value: "7058e8" },
+        { id: "letter-spacing", value: "-1" },
+        { id: "letter-spacing", value: "0" },
+        { id: "letter-spacing", value: "1" },
+        { id: "text-scale", value: "75" },
+        { id: "text-scale", value: "100" },
+        { id: "text-scale", value: "125" },
+        { id: "kerning", value: "0" },
+        { id: "kerning", value: "1" },
+        { id: "kerning", value: "12" },
+        { id: "change-case", value: "sentence" },
+        { id: "change-case", value: "lower" },
+        { id: "change-case", value: "upper" },
+        { id: "change-case", value: "words" },
+        { id: "change-case", value: "toggle" },
+        { id: "change-case", value: "cycle" },
+        { id: "hidden", value: "" },
+        { id: "show-hidden", value: "" },
         { id: "bookmarks", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
@@ -1569,7 +1632,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
                         else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
                         else if e.text == Key.F12 { root.dispatch("save-as",""); }
-                        else if e.text == Key.F3 { root.dispatch(shift ? "find-previous" : "find-next",""); }
+                        else if e.text == Key.F3 { root.dispatch(shift && !root.finding ? "change-case" : shift ? "find-previous" : "find-next",""); }
                         else if ctrl {
                             let key = root.letter(e.text);
                             if e.modifiers.alt && (key == "0" || key == "1" || key == "2" || key == "3" || key == "4" || key == "5" || key == "6") { root.dispatch("heading",key); }
@@ -1651,8 +1714,8 @@ export component DocumentEditor inherits Rectangle {
                         ink: root.page-ink; selection: root.page-selection;
                     }
                     for symbol in root.tile-formatting: FormattingSymbol {
-                        x: scroll.content-width / 2 + symbol.x * 1px - (symbol.hidden && symbol.rtl ? self.width : 0px); y: root.above + symbol.y * 1px;
-                        mark: symbol; scale: root.scale; ink: root.page-ink; paper: root.page-color;
+                        x: scroll.content-width / 2 + symbol.x * 1px; y: root.above + symbol.y * 1px;
+                        mark: symbol; scale: root.scale; ink: root.page-ink;
                     }
                     sheet := Paper {
                         x: scroll.content-width / 2 + root.canvas.x * 1px; y: root.above + root.canvas.y * 1px;
@@ -1673,9 +1736,9 @@ export component DocumentEditor inherits Rectangle {
                                 commands: mark.wave; dark-paper: root.paper-mode > 0;
                             }
                             for symbol in root.formatting: FormattingSymbol {
-                                x: clamp((symbol.x * root.scale * 1px) - (symbol.hidden && symbol.rtl ? self.width : 0px), 0px, max(0px, parent.width - self.width));
+                                x: clamp((symbol.x * root.scale * 1px), 0px, max(0px, parent.width - self.width));
                                 y: max(0px, symbol.y * root.scale * 1px);
-                                mark: symbol; scale: root.scale; ink: root.page-ink; paper: root.page-color;
+                                mark: symbol; scale: root.scale; ink: root.page-ink;
                             }
                             for mark in root.marks: Mark {
                                 left: mark.x * root.scale * 1px; top: mark.y * root.scale * 1px;
@@ -1967,11 +2030,11 @@ export component DocumentEditor inherits Rectangle {
                 x: root.ar ? 0px : parent.width - self.width; width: 244px;
                 Rectangle { x: root.ar ? 243px : 0px; width: 1px; background: root.p.outer; }
                 ScrollView {
-                    content-height: max(self.height, 402px);
+                    content-height: max(self.height, 802px);
                     content-width: self.width;
                     Rectangle {
                         x: root.ar ? 0px : 1px; y: 0px;
-                        width: 243px; height: max(workspace.height, 402px); background: root.p.page;
+                        width: 243px; height: max(workspace.height, 802px); background: root.p.page;
                         Caption { x: 14px; width: 215px; height: 17px; y: 13px; text: root.ar ? "الخط" : "Typography"; }
                         Pick {
                             before-open => { root.dispatch("fonts","beside"); return false; }
@@ -2056,6 +2119,68 @@ export component DocumentEditor inherits Rectangle {
                                 text: root.ar ? ["محاذاة إلى البداية","توسيط","محاذاة إلى النهاية","ضبط النص"][i] : ["Align start","Center","Align end","Justify"][i];
                                 clicked => { root.dispatch(align.id,""); }
                             }
+                        }
+                        Caption { x: 14px; y: 402px; width: 215px; height: 17px; text: root.ar ? "التسطير" : "Underline"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 420px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "التسطير" : "Underline";
+                            choices: root.ar ? ["بلا تسطير", "مفرد", "مزدوج", "منقّط", "متقطّع", "متموّج", "سميك", "الكلمات فقط"] : ["None", "Single", "Double", "Dotted", "Dashed", "Wavy", "Thick", "Words only"];
+                            value: root.state.underline-kind == "none" ? (root.ar ? "بلا تسطير" : "None") : root.state.underline-kind == "single" ? (root.ar ? "مفرد" : "Single") : root.state.underline-kind == "double" ? (root.ar ? "مزدوج" : "Double") : root.state.underline-kind == "dotted" ? (root.ar ? "منقّط" : "Dotted") : root.state.underline-kind == "dash" ? (root.ar ? "متقطّع" : "Dashed") : root.state.underline-kind == "wave" ? (root.ar ? "متموّج" : "Wavy") : root.state.underline-kind == "thick" ? (root.ar ? "سميك" : "Thick") : root.state.underline-kind == "words" ? (root.ar ? "الكلمات فقط" : "Words only") : root.state.underline-kind;
+                            picked(i,v) => { root.dispatch("underline-style",["none", "single", "double", "dotted", "dash", "wave", "thick", "words"][i]); }
+                        }
+                        Caption { x: 14px; y: 455px; width: 215px; height: 17px; text: root.ar ? "لون التسطير" : "Underline color"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 473px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "لون التسطير" : "Underline color";
+                            choices: root.ar ? ["تلقائي", "أسود", "أزرق", "أحمر", "أخضر", "بنفسجي"] : ["Automatic", "Black", "Blue", "Red", "Green", "Purple"];
+                            value: root.state.underline-ink == "auto" ? (root.ar ? "تلقائي" : "Automatic") : root.state.underline-ink == "080808" ? (root.ar ? "أسود" : "Black") : root.state.underline-ink == "2686eb" ? (root.ar ? "أزرق" : "Blue") : root.state.underline-ink == "bf3434" ? (root.ar ? "أحمر" : "Red") : root.state.underline-ink == "3f8f52" ? (root.ar ? "أخضر" : "Green") : root.state.underline-ink == "7058e8" ? (root.ar ? "بنفسجي" : "Purple") : root.state.underline-ink == "" ? (root.ar ? "تلقائي" : "Automatic") : "#" + root.state.underline-ink;
+                            picked(i,v) => { root.dispatch("underline-color",["auto", "080808", "2686eb", "bf3434", "3f8f52", "7058e8"][i]); }
+                        }
+                        Caption { x: 14px; y: 508px; width: 215px; height: 17px; text: root.ar ? "تباعد الأحرف" : "Letter spacing"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 526px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "تباعد الأحرف" : "Letter spacing";
+                            choices: root.ar ? ["-2 نقطة", "-1 نقطة", "-0.5 نقطة", "0 نقطة", "0.5 نقطة", "1 نقطة", "2 نقطة", "3 نقطة", "5 نقطة"] : ["-2 pt", "-1 pt", "-0.5 pt", "0 pt", "0.5 pt", "1 pt", "2 pt", "3 pt", "5 pt"];
+                            value: root.state.letter-spacing + (root.ar ? " نقطة" : " pt");
+                            picked(i,v) => { root.dispatch("letter-spacing",["-2", "-1", "-0.5", "0", "0.5", "1", "2", "3", "5"][i]); }
+                        }
+                        Caption { x: 14px; y: 561px; width: 215px; height: 17px; text: root.ar ? "العرض الأفقي" : "Horizontal scale"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 579px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "العرض الأفقي" : "Horizontal scale";
+                            choices: root.ar ? ["50٪", "75٪", "90٪", "100٪", "110٪", "125٪", "150٪", "200٪"] : ["50%", "75%", "90%", "100%", "110%", "125%", "150%", "200%"];
+                            value: root.state.text-scale + "%";
+                            picked(i,v) => { root.dispatch("text-scale",["50", "75", "90", "100", "110", "125", "150", "200"][i]); }
+                        }
+                        Caption { x: 14px; y: 614px; width: 215px; height: 17px; text: root.ar ? "تقنين الأحرف بدءًا من" : "Kerning from"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 632px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "تقنين الأحرف بدءًا من" : "Kerning from";
+                            choices: root.ar ? ["إيقاف", "1 نقطة", "8 نقطة", "10 نقطة", "12 نقطة", "14 نقطة", "18 نقطة", "24 نقطة"] : ["Off", "1 pt", "8 pt", "10 pt", "12 pt", "14 pt", "18 pt", "24 pt"];
+                            value: root.state.kern < 0 ? (root.ar ? "تلقائي" : "Automatic") : root.state.kern == 0 ? (root.ar ? "إيقاف" : "Off") : root.state.kern + (root.ar ? " نقطة" : " pt");
+                            picked(i,v) => { root.dispatch("kerning",["0", "1", "8", "10", "12", "14", "18", "24"][i]); }
+                        }
+                        Caption { x: 14px; y: 667px; width: 215px; height: 17px; text: root.ar ? "تغيير حالة الأحرف" : "Change case"; }
+                        Pick {
+                            before-open => { return !root.update-installing && root.flush-composition(); }
+                            p: root.p; x: 14px; y: 685px; width: 215px; height: 30px; rtl: root.ar;
+                            hint: root.ar ? "تغيير حالة الأحرف" : "Change case";
+                            choices: root.ar ? ["حالة الجملة", "أحرف صغيرة", "أحرف كبيرة", "تكبير أول حرف من كل كلمة", "عكس حالة الأحرف"] : ["Sentence case", "lowercase", "UPPERCASE", "Capitalize Each Word", "tOGGLE cASE"];
+                            value: root.ar ? "اختر الحالة" : "Choose case";
+                            picked(i,v) => { root.dispatch("change-case",["sentence", "lower", "upper", "words", "toggle"][i]); }
+                        }
+                        Button { x: 14px; y: 722px; width: 215px; height: 30px;
+                            text: (root.state.hidden-text ? "✓ " : "") + (root.ar ? "نص مخفي" : "Hidden text");
+                            clicked => { root.dispatch("hidden",""); }
+                        }
+                        Button { x: 14px; y: 758px; width: 215px; height: 30px;
+                            text: (root.state.show-hidden ? "✓ " : "") + (root.ar ? "إظهار النص المخفي" : "Show hidden text");
+                            clicked => { root.dispatch("show-hidden",""); }
                         }
                         Caption { x: 14px; width: 215px; height: 17px; y: 336px; text: root.ar ? "لون النص" : "Ink"; }
                         for swatch[i] in [
