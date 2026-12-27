@@ -12,14 +12,16 @@ use maktab_kit::print::{
     system::{JobOptions, Printer},
     Cancel, Printout,
 };
+#[path = "support/installer.rs"]
+mod installer;
+use installer::{Attach, UpdateBackend};
 use maktab_kit::update::{
     peers::{Handoff, Initiator, Progress, Stopped},
-    AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, TransferCause, TransferError,
-    UpdateConfig, UpdateError,
+    AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, UpdateConfig, UpdateError,
 };
 use nosos_core::edit::EditSession;
 use nosos_slint::{
-    update::{parse_release_public_key, UpdateBackend, RELEASE_PUB_HEX},
+    update::{parse_release_public_key, RELEASE_PUB_HEX},
     Desktop, EditorController, EditorWindow, KitText, PrintState, UpdatePhase,
 };
 use slint::{
@@ -251,69 +253,39 @@ fn sample_staged(version: &str) -> StagedUpdate {
     }
 }
 
-type CheckFn = Box<
-    dyn FnMut(
-            &UpdateConfig,
-            &AtomicBool,
-            &AtomicBool,
-        ) -> Result<Option<StagedUpdate>, TransferError>
-        + Send,
->;
 type HandoffFn = Box<dyn FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send>;
 
 struct ScriptedBackend {
     check_calls: AtomicUsize,
     handoff_calls: AtomicUsize,
     replaces_in_place: bool,
-    check_fn: Mutex<CheckFn>,
     handoff_fn: Mutex<HandoffFn>,
 }
 
 impl ScriptedBackend {
     fn new(
-        check_fn: impl FnMut(
-                &UpdateConfig,
-                &AtomicBool,
-                &AtomicBool,
-            ) -> Result<Option<StagedUpdate>, TransferError>
-            + Send
-            + 'static,
         handoff_fn: impl FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send + 'static,
     ) -> Arc<Self> {
-        Self::with_in_place(false, check_fn, handoff_fn)
+        Self::with_in_place(false, handoff_fn)
     }
 
     fn with_in_place(
         replaces_in_place: bool,
-        check_fn: impl FnMut(
-                &UpdateConfig,
-                &AtomicBool,
-                &AtomicBool,
-            ) -> Result<Option<StagedUpdate>, TransferError>
-            + Send
-            + 'static,
         handoff_fn: impl FnMut(&StagedUpdate, Lang) -> Result<(), UpdateError> + Send + 'static,
     ) -> Arc<Self> {
         Arc::new(Self {
             check_calls: AtomicUsize::new(0),
             handoff_calls: AtomicUsize::new(0),
             replaces_in_place,
-            check_fn: Mutex::new(Box::new(check_fn)),
             handoff_fn: Mutex::new(Box::new(handoff_fn)),
         })
     }
 }
 
 impl UpdateBackend for ScriptedBackend {
-    fn check_and_stage(
-        &self,
-        config: &UpdateConfig,
-        asked: &AtomicBool,
-        cancelled: &AtomicBool,
-    ) -> Result<Option<StagedUpdate>, TransferError> {
+    fn staged(&self) -> StagedUpdate {
         self.check_calls.fetch_add(1, Ordering::SeqCst);
-        let mut f = self.check_fn.lock().unwrap();
-        f(config, asked, cancelled)
+        sample_staged("0.2.0")
     }
 
     /// The windows are asked for real. Only the installer is scripted.
@@ -324,9 +296,7 @@ impl UpdateBackend for ScriptedBackend {
         lang: Lang,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Progress),
-        check: &dyn Fn() -> Result<(), UpdateError>,
     ) -> Result<Handoff<()>, Stopped> {
-        check()?;
         let run = || {
             self.handoff_calls.fetch_add(1, Ordering::SeqCst);
             (self.handoff_fn.lock().unwrap())(staged, lang)
@@ -424,15 +394,12 @@ fn delayed_handoff_freezes_typing_ime_and_rejects_palette_check() {
         let release_rx = Mutex::new(release_rx);
         let entered_tx = Mutex::new(Some(entered_tx));
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| {
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                release_rx.lock().unwrap().recv().unwrap()
-            },
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            release_rx.lock().unwrap().recv().unwrap()
+        });
 
         let ui = EditorWindow::new().unwrap();
         let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -523,15 +490,12 @@ fn handoff_failure_unfreezes_editor_and_restores_editing() {
         let release_rx = Mutex::new(release_rx);
         let entered_tx = Mutex::new(Some(entered_tx));
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| {
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                release_rx.lock().unwrap().recv().unwrap()
-            },
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            release_rx.lock().unwrap().recv().unwrap()
+        });
 
         let ui = EditorWindow::new().unwrap();
         let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -579,10 +543,7 @@ fn unsaved_work_is_asked_about_and_the_update_can_be_called_off_or_go_on() {
         let cfg = test_config(&dir);
         let doc_path = dir.join("saved.docx");
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -701,10 +662,7 @@ impl Printers for Held {
 fn an_update_during_a_print_job_asks_once_and_after_the_job() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("print-job");
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -765,10 +723,7 @@ fn text_that_is_still_composed_joins_the_document_before_the_question() {
         let dir = unique_test_dir("ime-flush-block");
         let cfg = test_config(&dir);
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -813,10 +768,7 @@ fn a_dialog_that_was_changed_is_asked_about_before_the_update() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("dialog-block");
         let cfg = test_config(&dir);
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -857,75 +809,104 @@ fn a_dialog_that_was_changed_is_asked_about_before_the_update() {
     });
 }
 
+// Signed with the test-only Ed25519 seed [1; 32]. The asset is four
+// bytes ("real") and cannot execute as a platform installer.
+const FEED: &[u8] = br#"{"body":"{\"version\":\"0.2.0\",\"published\":1760000000,\"assets\":{\"windows-x64\":{\"size\":4,\"sha256\":\"aa33996d60e89311b4d1a920dae03c6d7fa3ae1956c52662e273aad4683e577f\"}}}","signature":"5a0f48ea39319faecbf32e76be813021a096a5fc47704346371ee607768974c0cc1b26097757ae6e4d679115853fcf1e728a28922e75b1ab63d08da6e92aec06"}"#;
+
+struct Feed(std::net::TcpListener);
+
+impl Feed {
+    fn start(dir: &std::path::Path) -> (Self, UpdateConfig) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut cfg = UpdateConfig::with_dirs(
+            "Nosos",
+            "نصوص",
+            "0.1.6",
+            format!("{base}/release.json"),
+            parse_release_public_key(
+                "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+            )
+            .unwrap(),
+            dir.join("install"),
+            dir.join("staging"),
+        );
+        cfg.target = "windows-x64".into();
+        cfg.download_base_url = Some(base);
+        cfg.set_allow_insecure_loopback_for_tests(true);
+        (Self(listener), cfg)
+    }
+
+    fn request(&self) -> std::net::TcpStream {
+        use std::io::BufRead;
+        let mut stream = None;
+        wait_until(LONG, || {
+            stream = self.0.accept().ok().map(|(socket, _)| socket);
+            stream.is_some()
+        });
+        let socket = stream.unwrap();
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(LONG)).unwrap();
+        for line in std::io::BufReader::new(&socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        socket
+    }
+}
+
+fn respond(mut socket: std::net::TcpStream, body: &[u8]) {
+    use std::io::Write;
+    write!(
+        socket,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    socket.write_all(body).unwrap();
+}
+
+fn logged(path: &std::path::Path, event: &str) -> usize {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .matches(event)
+        .count()
+}
+
 #[test]
 fn cooperative_cancellation_cleans_up_without_error_banner_and_cancels_on_close() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("coop-cancel");
-        let cfg = test_config(&dir);
-
-        let entered = Arc::new(AtomicUsize::new(0));
-        let cancelled_observed = Arc::new(AtomicUsize::new(0));
-        let entered_c = entered.clone();
-        let cancelled_c = cancelled_observed.clone();
-
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, cancelled| {
-                entered_c.fetch_add(1, Ordering::SeqCst);
-                let started = Instant::now();
-                while !cancelled.load(Ordering::SeqCst) {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(5),
-                        "expected cooperative cancellation flag to be set"
-                    );
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                cancelled_c.fetch_add(1, Ordering::SeqCst);
-                Err(TransferError {
-                    error: UpdateError::Cancelled,
-                    cause: TransferCause::Stalled,
-                })
-            },
-            move |_staged, _lang| Ok(()),
-        );
-
+        let (feed, cfg) = Feed::start(&dir);
+        let log = cfg.log_file.clone().unwrap();
         let ui = EditorWindow::new().unwrap();
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
-            .attach_with_updater(&ui, cfg, false, backend.clone());
+            .attach_with_update_driver(&ui, cfg, false, nosos_slint::update::kit_driver);
         ui.show().unwrap();
         ui.window().set_size(LogicalSize::new(1360., 840.));
         ui.invoke_focus_editor();
-
-        // 1. User starts a manual check and cancels cooperatively via F6 -> Escape on the banner.
         ui.invoke_check_updates();
-        wait_until(LONG, || {
-            entered.load(Ordering::SeqCst) == 1 && ui.get_update_phase() == UpdatePhase::Checking
-        });
+        let first = feed.request();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Checking);
         key(ui.window(), Key::F6);
         assert!(ui.get_update_banner_has_focus());
         key(ui.window(), Key::Escape);
         assert!(ui.get_editor_has_focus());
-
-        wait_until(LONG, || {
-            cancelled_observed.load(Ordering::SeqCst) == 1
-                && ui.get_update_phase() == UpdatePhase::Idle
-        });
+        respond(first, FEED);
+        wait_until(LONG, || logged(&log, "check: cancelled") == 1);
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
         assert!(!ui.get_update_busy());
-        assert!(
-            ui.get_update_message().is_empty(),
-            "cooperative cancellation must not show a spurious error banner"
-        );
-
-        // 2. Starting a second check and closing the editor also signals cooperative cancellation.
+        assert!(ui.get_update_message().is_empty());
         ui.invoke_check_updates();
-        wait_until(LONG, || {
-            entered.load(Ordering::SeqCst) == 2 && ui.get_update_phase() == UpdatePhase::Checking
-        });
+        let second = feed.request();
         editor.borrow_mut().closed();
-        wait_until(LONG, || cancelled_observed.load(Ordering::SeqCst) == 2);
-
+        respond(second, FEED);
+        wait_until(LONG, || logged(&log, "check: cancelled") == 2);
         let _ = ui.hide();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir);
     });
 }
 
@@ -935,10 +916,7 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
         let dir = unique_test_dir("keyboard-banner");
         let cfg = test_config(&dir);
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
 
         let mut session = EditSession::new_blank(false);
         session.insert_table(0, 1, 2).unwrap();
@@ -954,7 +932,7 @@ fn keyboard_banner_access_moves_focus_and_restores_without_breaking_editor_tab()
         ui.window().set_size(LogicalSize::new(1360., 840.));
         ui.invoke_focus_editor();
 
-        // Stage a real Available update through the production controller.
+        // Show the staged fixture through the editor host.
         ui.invoke_check_updates();
         wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
 
@@ -1025,10 +1003,7 @@ fn a_document_in_the_install_dir_is_not_saved_there_and_does_not_block_the_updat
             nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
         std::fs::write(&install_doc, &original_bytes).unwrap();
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -1120,15 +1095,12 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         let entered1_tx = Mutex::new(Some(entered1_tx));
         let release1_rx = Mutex::new(release1_rx);
 
-        let backend1 = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| {
-                if let Some(tx) = entered1_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                release1_rx.lock().unwrap().recv().unwrap()
-            },
-        );
+        let backend1 = ScriptedBackend::new(move |_staged, _lang| {
+            if let Some(tx) = entered1_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            release1_rx.lock().unwrap().recv().unwrap()
+        });
 
         let ui1 = EditorWindow::new().unwrap();
         let editor1 = EditorController::new(EditSession::new_blank(false), None)
@@ -1185,15 +1157,12 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
         let entered2_tx = Mutex::new(Some(entered2_tx));
         let release2_rx = Mutex::new(release2_rx);
 
-        let backend2 = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| {
-                if let Some(tx) = entered2_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                release2_rx.lock().unwrap().recv().unwrap()
-            },
-        );
+        let backend2 = ScriptedBackend::new(move |_staged, _lang| {
+            if let Some(tx) = entered2_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            release2_rx.lock().unwrap().recv().unwrap()
+        });
 
         let ui2 = EditorWindow::new().unwrap();
         let editor2 = EditorController::new(EditSession::new_blank(false), None)
@@ -1229,79 +1198,128 @@ fn close_blocked_during_delayed_handoff_and_allowed_after_failure() {
 fn dismiss_invalidates_queued_successful_check_completion() {
     run_on_ui_thread(|| {
         let dir = unique_test_dir("dismiss-race");
-        let cfg = test_config(&dir);
-        let log_file = cfg.log_file.clone().unwrap();
-
-        let (returning_tx, returning_rx) = mpsc::channel::<()>();
-        let returning_tx = Mutex::new(Some(returning_tx));
-
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| {
-                if let Some(tx) = returning_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                Ok(Some(sample_staged("0.2.0")))
-            },
-            move |_staged, _lang| Ok(()),
-        );
-
+        let (feed, cfg) = Feed::start(&dir);
+        let log = cfg.log_file.clone().unwrap();
         let ui = EditorWindow::new().unwrap();
         let editor = EditorController::new(EditSession::new_blank(false), None)
             .unwrap()
-            .attach_with_updater(&ui, cfg, false, backend.clone());
-        ui.show().unwrap();
-        ui.window().set_size(LogicalSize::new(1360., 840.));
-
-        // 1. Start a manual check; worker returns Ok(Some(staged)) and queues its
-        //    event-loop completion immediately, BEFORE we pump the event loop.
+            .attach_with_update_driver(&ui, cfg, false, nosos_slint::update::kit_driver);
         ui.invoke_check_updates();
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Checking);
-        returning_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("check worker should finish and queue completion");
-        // Let the worker thread finish calling `upgrade_in_event_loop` while the UI
-        // thread still holds the event loop un-pumped.
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            ui.get_update_phase(),
-            UpdatePhase::Checking,
-            "queued completion must not have executed yet before pump()"
-        );
-
-        // 2. Dismiss right after the successful completion was queued on the event loop.
-        ui.invoke_dismiss_update();
-        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
-        assert!(!ui.get_update_busy());
-
-        // 3. Pump the event loop so the already-queued Ok(Some(staged)) callback executes.
-        wait_until(LONG, || {
-            std::fs::read_to_string(&log_file)
-                .unwrap_or_default()
-                .contains("check_stale_discarded")
-        });
-        for _ in 0..5 {
-            pump();
+        respond(feed.request(), FEED);
+        respond(feed.request(), b"real");
+        // Keep Slint stopped until Kit has staged the update.
+        let start = Instant::now();
+        while logged(&log, "check: staged") == 0 {
+            assert!(start.elapsed() < LONG);
+            std::thread::sleep(Duration::from_millis(5));
         }
-
-        // Banner MUST stay dismissed and never be restored by the stale completion.
+        assert!(ui.get_update_busy());
+        ui.invoke_dismiss_update();
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
         assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
         assert!(!ui.get_update_busy());
         assert!(ui.get_update_message().is_empty());
         assert!(ui.get_update_version().is_empty());
+        assert_eq!(logged(&log, "nosos.check_staged"), 0);
+        editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
 
-        let log_text = std::fs::read_to_string(&log_file).unwrap_or_default();
-        assert!(
-            log_text.contains("check_stale_discarded"),
-            "log: {log_text}"
-        );
-        assert!(
-            !log_text.contains("check_staged"),
-            "stale completion should never be logged or applied as staged; log: {log_text}"
-        );
+#[test]
+fn quiet_failure_stays_hidden_and_manual_retry_reaches_the_feed() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("quiet-failure");
+        let (feed, mut cfg) = Feed::start(&dir);
+        let log = cfg.log_file.clone().unwrap();
+        cfg.current_version = "0.2.0".into();
+        let ui = EditorWindow::new().unwrap();
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_update_driver(&ui, cfg, true, nosos_slint::update::kit_driver);
+        respond(feed.request(), b"invalid");
+        wait_until(LONG, || logged(&log, "check: failed") == 1);
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
+        assert!(!ui.get_update_busy());
+        ui.invoke_check_updates();
+        respond(feed.request(), FEED);
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Latest);
+        editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
 
+#[test]
+fn quiet_check_promotes_and_real_peers_ask_before_install() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("shared-update");
+        let (feed, cfg) = Feed::start(&dir);
+        let ui = EditorWindow::new().unwrap();
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_update_driver(&ui, cfg, true, nosos_slint::update::kit_driver);
+        ui.show().unwrap();
+        ui.window().set_size(LogicalSize::new(1360., 840.));
+        ui.invoke_focus_editor();
+        type_text(ui.window(), "draft");
+        let quiet = feed.request();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Idle);
+        ui.invoke_check_updates();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Checking);
+        respond(quiet, FEED);
+        let download = feed.request();
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Downloading);
+        respond(download, b"real");
+        wait_until(LONG, || ui.get_update_phase() == UpdatePhase::Available);
+        assert_eq!(ui.get_update_version(), "0.2.0");
+        ui.invoke_install_update();
+        wait_until(LONG, || ui.get_asking_update());
+        assert!(!ui.get_update_installing());
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Waiting);
+        ui.invoke_dismiss_update();
+        wait_until(LONG, || {
+            ui.get_update_phase() == UpdatePhase::Blocked && !ui.get_asking_update()
+        });
+        assert!(ui.get_state().dirty);
+        ui.invoke_check_updates();
+        assert_eq!(ui.get_update_phase(), UpdatePhase::Available);
         editor.borrow_mut().closed();
         let _ = ui.hide();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(dir);
+    });
+}
+
+#[test]
+fn manual_checks_localize_failures_and_latest_while_uninstalled_copies_stay_quiet() {
+    run_on_ui_thread(|| {
+        let dir = unique_test_dir("shared-latest");
+        let (feed, mut cfg) = Feed::start(&dir);
+        cfg.current_version = "0.2.0".into();
+        let ui = EditorWindow::new().unwrap();
+        let editor = EditorController::new(EditSession::new_blank(false), None)
+            .unwrap()
+            .attach_with_update_driver(&ui, cfg, false, nosos_slint::update::kit_driver);
+        std::thread::sleep(Duration::from_millis(200));
+        pump();
+        assert!(feed.0.accept().is_err());
+        for (body, phase) in [
+            (b"invalid".as_slice(), UpdatePhase::Failed),
+            (FEED, UpdatePhase::Latest),
+        ] {
+            ui.invoke_check_updates();
+            respond(feed.request(), body);
+            wait_until(LONG, || ui.get_update_phase() == phase);
+            let message = ui.get_update_message();
+            assert!(!message.is_empty());
+            ui.invoke_dispatch("language".into(), "".into());
+            pump();
+            assert_ne!(ui.get_update_message(), message);
+        }
+        editor.borrow_mut().closed();
+        let _ = std::fs::remove_dir_all(dir);
     });
 }
 
@@ -1327,10 +1345,7 @@ fn nested_documents_do_not_block_handoff_for_an_outside_document() {
             nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
         std::fs::write(&outside_doc, &bytes).unwrap();
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -1370,10 +1385,7 @@ fn a_document_opened_later_from_the_install_dir_does_not_block_the_update() {
             nosos_core::write::write_docx(EditSession::new_blank(false).document()).unwrap();
         std::fs::write(&document, &bytes).unwrap();
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Ok(()),
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| Ok(()));
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
         let editor = EditorController::new(EditSession::new_blank(false), None)
@@ -1413,16 +1425,13 @@ fn late_document_does_not_block_exit() {
         let entered_tx = Mutex::new(Some(entered_tx));
         let proceed_rx = Mutex::new(proceed_rx);
 
-        let backend = ScriptedBackend::new(
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| {
-                if let Some(tx) = entered_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                }
-                let _ = proceed_rx.lock().unwrap().recv();
-                Ok(())
-            },
-        );
+        let backend = ScriptedBackend::new(move |_staged, _lang| {
+            if let Some(tx) = entered_tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let _ = proceed_rx.lock().unwrap().recv();
+            Ok(())
+        });
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);
@@ -1459,11 +1468,9 @@ fn unix_in_place_relaunch_failure_shows_bilingual_dismiss_only_notice_and_blocks
         let dir = unique_test_dir("unix-relaunch-failed");
         let cfg = test_config(&dir);
 
-        let backend = ScriptedBackend::with_in_place(
-            true,
-            move |_cfg, _asked, _cancelled| Ok(Some(sample_staged("0.2.0"))),
-            move |_staged, _lang| Err(UpdateError::LaunchFailed("exec failed".into())),
-        );
+        let backend = ScriptedBackend::with_in_place(true, move |_staged, _lang| {
+            Err(UpdateError::LaunchFailed("exec failed".into()))
+        });
 
         let ui = EditorWindow::new().unwrap();
         ui.set_ui_rtl(false);

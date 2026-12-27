@@ -2,11 +2,13 @@
 //! "Update now" with several windows open. Every window is a real process of
 //! its own, as in the app: this test program, copied into an install folder
 //! and drawn without a display. Only the installer is replaced.
+#[path = "support/installer.rs"]
+mod installer;
+use installer::{Attach, UpdateBackend};
 use maktab_kit::update::{
     command_without_console,
     peers::{Handoff, Initiator, Progress, Stopped},
-    reopen, AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, TransferError, UpdateConfig,
-    UpdateError,
+    reopen, AuthenticodePolicy, Lang, ReleaseAsset, StagedUpdate, UpdateConfig, UpdateError,
 };
 use maktab_kit::{
     settings,
@@ -18,7 +20,7 @@ use nosos_core::{
 };
 use nosos_slint::{
     desktop,
-    update::{parse_release_public_key, UpdateBackend, RELEASE_PUB_HEX},
+    update::{parse_release_public_key, RELEASE_PUB_HEX},
     EditorController, EditorWindow,
 };
 use slint::{platform::WindowEvent, ComponentHandle, LogicalPosition, LogicalSize};
@@ -69,13 +71,8 @@ fn publish(path: &Path, text: &str) {
 struct Installer(PathBuf);
 
 impl UpdateBackend for Installer {
-    fn check_and_stage(
-        &self,
-        _: &UpdateConfig,
-        _: &AtomicBool,
-        _: &AtomicBool,
-    ) -> Result<Option<StagedUpdate>, TransferError> {
-        Ok(Some(StagedUpdate {
+    fn staged(&self) -> StagedUpdate {
+        StagedUpdate {
             version: NEW.into(),
             target: "windows-x64".into(),
             path: self.0.join("setup"),
@@ -85,7 +82,7 @@ impl UpdateBackend for Installer {
                 url: None,
                 filename: None,
             },
-        }))
+        }
     }
 
     fn install(
@@ -95,9 +92,7 @@ impl UpdateBackend for Installer {
         _: Lang,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(Progress),
-        check: &dyn Fn() -> Result<(), UpdateError>,
     ) -> Result<Handoff<()>, Stopped> {
-        check()?;
         let replace = || {
             if self.0.join("broken").exists() {
                 return Err(UpdateError::Io("disk".into()));
@@ -189,8 +184,13 @@ fn window() {
     if lost {
         editor = editor.some_not_reopened();
     }
-    let backend = Arc::new(Installer(root.clone()));
-    let editor = editor.attach_with_updater(&ui, config, part == "open", backend);
+    // Only "a" runs the scripted installer. All other processes use the
+    // real controller with automatic network checks disabled.
+    let editor = if part == "open" && name == "a" {
+        editor.attach_with_updater(&ui, config, false, Arc::new(Installer(root.clone())))
+    } else {
+        editor.attach_with_update_driver(&ui, config, false, nosos_slint::update::kit_driver)
+    };
     ui.show().unwrap();
     ui.window().set_size(LogicalSize::new(1360., 840.));
 
