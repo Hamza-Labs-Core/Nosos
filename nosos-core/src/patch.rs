@@ -20,7 +20,9 @@ use crate::{
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
 };
+pub mod automation;
 pub(crate) mod bookmarks;
+pub mod compare;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
@@ -882,6 +884,18 @@ fn align_closely(
     new_at: usize,
     all: &mut [Option<usize>],
 ) -> bool {
+    align_by(old, new, old_at, new_at, all, |a, b| *a == b.token)
+}
+
+/// Bounded Myers alignment shared by package patches and document review.
+fn align_by<A, B>(
+    old: &[A],
+    new: &[B],
+    old_at: usize,
+    new_at: usize,
+    all: &mut [Option<usize>],
+    equal: impl Fn(&A, &B) -> bool,
+) -> bool {
     const MAX_DIFFERENCE: usize = 1500;
     let mut out = vec![None; new.len()];
     let done = |out: Vec<Option<usize>>, all: &mut [Option<usize>]| {
@@ -891,14 +905,14 @@ fn align_closely(
         true
     };
     let mut head = 0;
-    while head < old.len() && head < new.len() && old[head] == new[head].token {
+    while head < old.len() && head < new.len() && equal(&old[head], &new[head]) {
         out[head] = Some(head);
         head += 1
     }
     let mut tail = 0;
     while tail < old.len() - head
         && tail < new.len() - head
-        && old[old.len() - 1 - tail] == new[new.len() - 1 - tail].token
+        && equal(&old[old.len() - 1 - tail], &new[new.len() - 1 - tail])
     {
         out[new.len() - 1 - tail] = Some(old.len() - 1 - tail);
         tail += 1
@@ -924,7 +938,7 @@ fn align_closely(
             } else {
                 frontier[at - 1] + 1
             };
-            while x < n && x - k < m && a[x as usize] == b[(x - k) as usize].token {
+            while x < n && x - k < m && equal(&a[x as usize], &b[(x - k) as usize]) {
                 x += 1
             }
             frontier[at] = x;
@@ -4405,8 +4419,17 @@ pub(crate) fn template(bytes: &[u8], macros: bool) -> Result<Vec<u8>> {
 /// compressed bytes, names, order and dates.
 pub(crate) fn repack(
     source: &[u8],
+    changed: BTreeMap<String, Vec<u8>>,
+    unsigned: bool,
+) -> Result<Vec<u8>> {
+    repack_filtered(source, changed, unsigned, |_| false)
+}
+
+fn repack_filtered(
+    source: &[u8],
     mut changed: BTreeMap<String, Vec<u8>>,
     unsigned: bool,
+    omit: impl Fn(&str) -> bool,
 ) -> Result<Vec<u8>> {
     use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
     let mut archive = ZipArchive::new(Cursor::new(source)).map_err(|_| "invalid zip")?;
@@ -4439,7 +4462,7 @@ pub(crate) fn repack(
             .by_index_raw(i)
             .map_err(|_| "failed to inspect docx zip entry")?;
         let name = entry.name().map_err(|_| "invalid entry name")?.into_owned();
-        if unsigned && name.to_ascii_lowercase().starts_with(SIGNATURES) {
+        if omit(&name) || unsigned && name.to_ascii_lowercase().starts_with(SIGNATURES) {
             continue;
         }
         let key = match name.len().checked_sub(5) {

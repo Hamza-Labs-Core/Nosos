@@ -223,6 +223,35 @@ pub(crate) fn half_points(points: f32) -> String {
     ((points.clamp(-200., 200.) * 2.).round() as i32).to_string()
 }
 
+/// Flatten a foreign style's inheritance into local properties. No relationship
+/// IDs, embedded objects or references to a foreign base style cross packages.
+pub(crate) fn imported_style(
+    id: &str,
+    name: &str,
+    character: bool,
+    look: &Format,
+) -> Result<String> {
+    let kind = if character { "character" } else { "paragraph" };
+    let mut xml =
+        format!(r#"<w:style w:type="{kind}" w:customStyle="1" w:styleId="{id}"><w:name w:val=""#);
+    escape_xml_attr(name, &mut xml);
+    xml.push_str(r#""/>"#);
+    if !character {
+        let styles = crate::Styles::new_document();
+        let tree = styles.tree()?;
+        let mut sheet = styled::Sheet::new(&styles, &tree);
+        let mut base = look.clone();
+        base.style_id = "".into();
+        base.restyled = true;
+        xml.push_str("<w:pPr>");
+        xml.push_str(&sheet.paragraph(&base, None));
+        xml.push_str("</w:pPr>");
+    }
+    write_run_props(look, None, &mut xml);
+    xml.push_str("</w:style>");
+    Ok(xml)
+}
+
 fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
     let mut inner = String::new();
     if let Some(id) = style {

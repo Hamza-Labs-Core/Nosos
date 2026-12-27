@@ -48,6 +48,7 @@ mod caret;
 mod cells;
 mod clipboard;
 mod controls;
+mod file_tools;
 mod flow;
 mod fonts;
 mod formatting;
@@ -231,6 +232,7 @@ impl Cursor {
 }
 
 pub struct EditorController {
+    automation: bool,
     show_hidden: bool,
     edit: EditSession,
     source: Option<PathBuf>,
@@ -919,6 +921,7 @@ impl EditorController {
         };
         let mark = source.as_deref().map(Mark::of).unwrap_or_default();
         let mut editor = Self {
+            automation: false,
             show_hidden: false,
             edit,
             source,
@@ -1204,6 +1207,10 @@ impl EditorController {
 
     fn introduce(&mut self) {
         let doc = self.edit.document();
+        self.automation = doc.has_automation();
+        if self.automation {
+            tracing::info!("Document automation preserved and disabled");
+        }
         self.security.signed = doc.is_signed();
         #[cfg(windows)]
         if self.security.signed {
@@ -1664,6 +1671,12 @@ impl EditorController {
                     }
                     return;
                 }
+                if cmd == "file-browse" {
+                    if !c.borrow().is_update_installing(&ui) {
+                        Self::browse_exchange(&c, &ui, &arg);
+                    }
+                    return;
+                }
                 if c.borrow().asks_picture(&cmd) {
                     if !c.borrow().is_update_installing(&ui) {
                         Self::pick_picture(&c, &ui, &cmd);
@@ -1774,6 +1787,11 @@ impl EditorController {
                     editor.show_accessibility(&ui, cmd == "accessibility");
                 }
                 editor.sync(&ui, error);
+                if cmd == "file-tools" && arg == "clean" && error.is_none() && editor.desktop.pick {
+                    drop(editor);
+                    Self::browse_exchange(&c, &ui, "clean");
+                    return;
+                }
                 let asks = match cmd.as_str() {
                     "save" | "save-as" | "save-close" => ui.get_dialog() == "save",
                     "export" => ui.get_dialog() == "export",
@@ -4666,6 +4684,8 @@ impl EditorController {
                     ui.set_dialog("".into());
                 }
             }
+            "file-tools" => self.show_exchange(ui, arg)?,
+            "file-apply" => self.apply_exchange(ui)?,
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
@@ -4850,6 +4870,14 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        ui.set_automation_notice(
+            if self.automation {
+                super::automation_notice(ui.get_ui_rtl())
+            } else {
+                ""
+            }
+            .into(),
+        );
         ui.set_can_comment(
             self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
         );

@@ -417,6 +417,13 @@ impl Styles {
     }
 
     /// The same with some more styles.
+    pub(crate) fn with_imports(&self, entries: Vec<(Arc<str>, Arc<str>)>) -> Result<Arc<Self>> {
+        let elements: String = entries.iter().map(|(_, xml)| &**xml).collect();
+        let mut with = self.with(&elements)?;
+        with.added.extend(entries);
+        Ok(Arc::new(with))
+    }
+
     fn with(&self, elements: &str) -> Result<Self> {
         let mut with = self.clone();
         with.names = OnceLock::new();

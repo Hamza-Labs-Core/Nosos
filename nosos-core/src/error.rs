@@ -24,6 +24,10 @@ pub enum ErrorKind {
 
 /// Every error phrase of the engine with its class.
 pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
+    ("invalid embedded file", ErrorKind::Corrupt),
+    ("invalid text file", ErrorKind::Corrupt),
+    ("comparison requires Word documents", ErrorKind::Unsupported),
+    ("comparison limit", ErrorKind::Limit),
     ("invalid legacy Word document", ErrorKind::Corrupt),
     ("legacy Word document limit", ErrorKind::Limit),
     ("unsupported compound document", ErrorKind::Unsupported),

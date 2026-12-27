@@ -99,7 +99,16 @@ impl EditSession {
     }
 
     /// Join the outer paragraphs to the text on either side of the selection.
-    pub fn paste_blocks(&mut self, range: DocRange, mut blocks: Vec<Block>) -> Result<DocPos> {
+    pub fn paste_blocks(&mut self, range: DocRange, blocks: Vec<Block>) -> Result<DocPos> {
+        self.paste_fragment(range, blocks, false)
+    }
+
+    pub(super) fn paste_fragment(
+        &mut self,
+        range: DocRange,
+        mut blocks: Vec<Block>,
+        file: bool,
+    ) -> Result<DocPos> {
         let (a, b) = range.ordered();
         let start = self.after_mark(self.clear_of_objects(self.clamp_pos(a)?, a == b));
         let end = self.after_mark(self.clear_of_objects(self.clamp_pos(b)?, true));
@@ -121,6 +130,17 @@ impl EditSession {
         let head_format = head.format.clone();
         let tail_format = tail.format.clone();
         self.prepare_fragment(&mut blocks)?;
+        // A pasted file owns its paragraph styles and writing direction. Keep
+        // both halves of an existing paragraph in the destination's style.
+        if file && !right.is_empty() {
+            blocks.push(Block::Paragraph(Box::new(Paragraph {
+                format: tail_format.clone(),
+                runs: vec![],
+            })));
+        }
+        if file && !left.is_empty() {
+            blocks.insert(0, Block::Paragraph(Box::default()));
+        }
         if !left.is_empty()
             && !matches!(blocks.first(),Some(Block::Paragraph(p)) if p.format.list.is_empty())
         {
@@ -129,7 +149,8 @@ impl EditSession {
         let single = blocks.len() == 1;
         if let Some(Block::Paragraph(p)) = blocks.first_mut() {
             if !left.is_empty()
-                || (single
+                || (!file
+                    && single
                     && p.format.list.is_empty()
                     && (!right.is_empty() || p.format.bidi.is_none()))
             {

@@ -1565,6 +1565,80 @@ impl<'a> Reader<'a> {
                         return Ok(());
                     }
                 }
+                "object"
+                    if self.word
+                        && n.descendants().any(|v| {
+                            tag(v) == "OLEObject"
+                                && (!attr(v, "id").is_empty() || !attr(v, "ProgID").is_empty())
+                        }) =>
+                {
+                    let ole = n.descendants().find(|v| tag(*v) == "OLEObject").unwrap();
+                    let target = |id: &str| {
+                        let (url, external) = self.rels.get(id)?;
+                        if *external || url.contains("..") || url.len() > 512 {
+                            return None;
+                        }
+                        let path = if url.starts_with('/') {
+                            url.trim_start_matches('/').to_owned()
+                        } else {
+                            format!("{}{}", self.directory, url.trim_start_matches("./"))
+                        };
+                        self.parts
+                            .get(&path)
+                            .map(|bytes| (url.clone(), bytes.clone()))
+                    };
+                    let payload = target(attr(ole, "id"));
+                    let filename = payload
+                        .as_ref()
+                        .and_then(|(url, _)| url.rsplit('/').next())
+                        .unwrap_or_default();
+                    let prog = attr(ole, "ProgID");
+                    let label = format!(
+                        "▣  {}  {}",
+                        if prog.is_empty() { "OLE" } else { prog },
+                        filename
+                    );
+                    let preview = n
+                        .descendants()
+                        .filter(|v| matches!(tag(*v), "imagedata" | "blip" | "svgBlip"))
+                        .find_map(|v| target(attr(v, "id")).or_else(|| target(attr(v, "embed"))));
+                    if f.object == 0 {
+                        self.object += 1;
+                        f.object = self.object;
+                    }
+                    if let Some((source, data)) = preview {
+                        let style = n
+                            .descendants()
+                            .find(|v| tag(*v) == "shape")
+                            .map_or("", |v| attr(v, "style"));
+                        let dim = |key: &str, twips: &str, default: f32| {
+                            style
+                                .split(';')
+                                .filter_map(|s| s.split_once(':'))
+                                .find(|(k, _)| k.trim() == key)
+                                .and_then(|(_, v)| length(v.trim()))
+                                .or_else(|| num(attr(n, twips)).map(|x| x / 20.))
+                                .unwrap_or(default)
+                                .clamp(1., LONGEST_SIDE)
+                        };
+                        picture = Some(Picture {
+                            data: Some(data),
+                            source,
+                            alt: label.into(),
+                            locked: true,
+                            width: dim("width", "dxaOrig", 120.),
+                            height: dim("height", "dyaOrig", 72.),
+                            ..Default::default()
+                        });
+                        text.push('\u{fffc}');
+                    } else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        f.shade = Some([229, 238, 250]);
+                        f.color = Some([22, 53, 88]);
+                        text.push_str(&label);
+                    }
+                }
                 "object" | "oleObject" | "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
                     p.format.undrawn = true;
