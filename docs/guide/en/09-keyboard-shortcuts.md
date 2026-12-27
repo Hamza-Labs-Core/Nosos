@@ -13,10 +13,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+Home</kbd>, <kbd>Ctrl+End</kbd> | Start or end of the document |
 | <kbd>Shift</kbd> + an arrow key | Select as you move |
 | <kbd>Shift</kbd> + click | Select from the caret to there |
-| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next page, previous page |
+| <kbd>Page Down</kbd>, <kbd>Page Up</kbd> | Next or previous page, or next or previous column in multi-column text |
 | <kbd>Tab</kbd>, <kbd>Shift+Tab</kbd> | Next or previous table cell, or paragraph outside a table |
 | <kbd>Enter</kbd> | New paragraph |
 | <kbd>Ctrl+Enter</kbd> | Page break |
+| <kbd>Ctrl+Shift+Enter</kbd> | Column break |
 | <kbd>Backspace</kbd>, <kbd>Delete</kbd> | Delete one character |
 | <kbd>Ctrl+Backspace</kbd>, <kbd>Ctrl+Delete</kbd> | Delete a word, before the caret or after it. On a Mac: <kbd>Option</kbd> with the same keys. A picture, a note mark or a field is selected first, and the next press deletes it |
 | <kbd>Ctrl+A</kbd> | Select all |

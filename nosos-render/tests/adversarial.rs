@@ -2,7 +2,6 @@
 // These tests draw through the plain entry point, which is kept for hosts
 // that do not show the result to a reader.
 #![cfg(feature = "bundled-fonts")]
-#![allow(deprecated)]
 // Re-review adversarial reproductions. Each asserts the CORRECT behaviour.
 use nosos_core::*;
 use nosos_text::{Font, Options, Span, Style};
@@ -176,7 +175,8 @@ fn a3_letterhead_header_image_keeps_body() {
     let t = all_text(&pages);
     assert!(matches!(pages[0].items.first(),Some(Item::Image(r,Some(_))) if r.y==0. && r.h==792.));
     assert_eq!(pages[0].lines[0].bounds.y, 72.);
-    nosos_render::render(&pages[0], 0.5).unwrap();
+    nosos_render::render_checked(&pages[0], 0.5, &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
     assert!(
         t.contains("BODY-TEXT"),
         "body lost behind a letterhead header"
@@ -558,7 +558,8 @@ fn a13_truncation_notice_on_first_page() {
 
 fn pages(data: &[u8]) -> Vec<Page> {
     let result = layout(&parse(data).unwrap()).unwrap();
-    nosos_render::render(&result[0], 0.5).unwrap();
+    nosos_render::render_checked(&result[0], 0.5, &std::sync::atomic::AtomicBool::new(false))
+        .unwrap();
     result
 }
 fn odt(content: &str) -> Vec<u8> {
@@ -867,7 +868,7 @@ fn no_clash_with_notes() {
     body.runs[0].format.note = Some("1".into());
     d.footnotes = d.footer.clone();
     let pp = layout(&d).unwrap();
-    nosos_render::render(&pp[0], 0.4).unwrap();
+    nosos_render::render_checked(&pp[0], 0.4, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let mut bounds = pp[0].lines.iter().map(|l| l.bounds).collect::<Vec<_>>();
     bounds.sort_by(|a, b| a.y.total_cmp(&b.y));
     assert!(bounds.windows(2).all(|p| p[0].y + p[0].h <= p[1].y + 0.01));

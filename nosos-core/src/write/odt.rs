@@ -19,7 +19,7 @@ fn attr(s: &str) -> String {
 
 fn words(text: &str, out: &mut String) {
     let mut rest = text;
-    while let Some(i) = rest.find([' ', '\t', '\n', '\r', '\u{c}']) {
+    while let Some(i) = rest.find([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']) {
         escape_xml_text(&rest[..i], out);
         rest = &rest[i..];
         match rest.as_bytes()[0] {
@@ -37,6 +37,20 @@ fn words(text: &str, out: &mut String) {
     escape_xml_text(rest, out);
 }
 
+fn columns(s: &crate::Section) -> String {
+    let count = s.columns.unwrap_or(1);
+    let gap = s.column_gap.unwrap_or(36.);
+    let mut xml = format!(r#"<style:columns fo:column-count="{count}" fo:column-gap="{gap}pt">"#);
+    if s.column_separator {
+        xml.push_str(r##"<style:column-sep style:style="solid" style:width="0.5pt" style:color="#000000"/>"##);
+    }
+    for &(width, end) in &s.column_sizes {
+        let weight = ((width * 20.).round() as u32).max(1);
+        write!(xml,r#"<style:column style:rel-width="{weight}*" fo:start-indent="0pt" fo:end-indent="{end}pt"/>"#).unwrap();
+    }
+    xml.push_str("</style:columns>");
+    xml
+}
 fn mode(rtl: bool) -> &'static str {
     if rtl {
         "rl-tb"
@@ -706,35 +720,61 @@ impl Writer {
 
     fn body(&mut self, doc: &Document) -> Result<String> {
         let mut out = String::new();
-        for chunk in doc
-            .blocks
-            .chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
+        let mut start = 0;
+        for (index, (end, s)) in doc
+            .sections
+            .iter()
+            .map(|(end, s)| (*end, s))
+            .chain([(doc.blocks.len(), &doc.section)])
+            .enumerate()
         {
-            match &chunk[0] {
-                Block::Paragraph(_) => self.paragraphs(
-                    doc,
-                    chunk.iter().filter_map(|b| match b {
-                        Block::Paragraph(p) => Some(&**p),
-                        _ => None,
-                    }),
-                    &mut out,
-                )?,
-                Block::Table(rows) => self.table(doc, rows, &[], &mut out)?,
-                Block::Break => self.paragraph(
-                    doc,
-                    &Paragraph {
-                        format: Format {
-                            page_break: true,
+            let blocks = doc.blocks.get(start..end).ok_or("invalid section")?;
+            start = end;
+            let wrap = index < doc.sections.len()
+                && (s.columns.is_some()
+                    || doc.section.columns.is_some()
+                    || s.rtl != doc.section.rtl);
+            if wrap {
+                let direction = mode(s.rtl.or(doc.section.rtl) == Some(true));
+                write!(self.styles,r#"<style:style style:name="Columns{index}" style:family="section"><style:section-properties style:writing-mode="{direction}">{}</style:section-properties></style:style>"#,columns(s)).unwrap();
+                write!(
+                    out,
+                    r#"<text:section text:name="Section{index}" text:style-name="Columns{index}">"#
+                )
+                .unwrap();
+            }
+            for chunk in
+                blocks.chunk_by(|a, b| matches!((a, b), (Block::Paragraph(_), Block::Paragraph(_))))
+            {
+                match &chunk[0] {
+                    Block::Paragraph(_) => self.paragraphs(
+                        doc,
+                        chunk.iter().filter_map(|b| match b {
+                            Block::Paragraph(p) => Some(&**p),
+                            _ => None,
+                        }),
+                        &mut out,
+                    )?,
+                    Block::Table(rows) => self.table(doc, rows, &[], &mut out)?,
+                    Block::Break => self.paragraph(
+                        doc,
+                        &Paragraph {
+                            format: Format {
+                                page_break: true,
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
-                        ..Default::default()
-                    },
-                    &mut out,
-                    true,
-                )?,
+                        &mut out,
+                        true,
+                    )?,
+                }
+                if out.len() + self.styles.len() > MAX_XML_ENTRY_BYTES {
+                    return Err(LIMIT);
+                }
             }
-            if out.len() + self.styles.len() > MAX_XML_ENTRY_BYTES {
-                return Err(LIMIT);
+            if wrap {
+                out.push_str("</text:section>");
             }
         }
         Ok(out)
@@ -816,8 +856,13 @@ impl Writer {
         }
         let [top, right, bottom, left] = s.margins;
         let mode = mode(s.rtl == Some(true));
+        let cols = if s.columns.is_some() {
+            columns(s)
+        } else {
+            String::new()
+        };
         Ok(format!(
-            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties{decor} fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
+            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties{decor} fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}">{cols}</style:page-layout-properties></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
             self.font_faces(),
             self.styles,
             s.width,
@@ -850,7 +895,14 @@ fn list_styles() -> String {
 // when only text changed. Match the reader's paragraph and run boundaries,
 // never search/replace strings elsewhere in the package.
 fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
-    if old.blocks.len() != doc.blocks.len() {
+    if old.sections.len() != doc.sections.len()
+        || old
+            .sections
+            .iter()
+            .zip(&doc.sections)
+            .any(|((i, a), (j, b))| i != j || !a.same_columns(b) || a.rtl != b.rtl)
+        || old.blocks.len() != doc.blocks.len()
+    {
         return None;
     }
     let tree = package::xml(source).ok()?;
@@ -1372,6 +1424,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unequal_section_columns_survive_odt_regeneration() {
+        let bytes = fixture(
+            r#"<text:section text:style-name="Pair"><text:p>inside</text:p></text:section><text:p>outside</text:p>"#,
+            r#"<office:styles><style:style style:name="Pair" style:family="section"><style:section-properties style:writing-mode="rl-tb"><style:columns fo:column-count="2"><style:column-sep style:style="solid"/><style:column style:rel-width="1*" fo:end-indent="12pt"/><style:column style:rel-width="2*" fo:start-indent="6pt"/></style:columns></style:section-properties></style:style></office:styles>"#,
+        );
+        let mut doc = crate::parse(&bytes).unwrap();
+        doc.odt_origin = None;
+        let saved = write_odt(&doc).unwrap();
+        let read = crate::parse(&saved).unwrap();
+        let section = &read.sections[0].1;
+        assert_eq!(section.rtl, Some(true));
+        assert!(section.column_separator);
+        assert_eq!(section.column_sizes[0].1, 18.);
+        assert!((section.column_sizes[1].0 / section.column_sizes[0].0 - 2.).abs() < 0.01);
+        assert_eq!(read.section.columns, None);
+    }
     #[test]
     fn unseen_blocks_do_not_silently_disappear() {
         for body in [

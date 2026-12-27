@@ -43,6 +43,7 @@ use super::{
 };
 
 mod accessibility;
+mod autocorrect;
 mod caret;
 mod cells;
 mod clipboard;
@@ -277,6 +278,8 @@ pub struct EditorController {
     copy_failure: Option<Failure>,
     /// The folder the user's choices are kept in.
     settings: Option<PathBuf>,
+    corrections: autocorrect::Options,
+    corrected: Option<(u64, Place)>,
     /// The folder recovery copies are kept in.
     copy_folder: Option<PathBuf>,
     /// Why the last save was refused, or what it left beside the file.
@@ -534,6 +537,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا يمكن تعديل هذه الكلمة هنا.",
             "This word can't be changed here.",
         ),
+        autocorrect::NOT_KEPT => ("تعذّر حفظ خيارات الكتابة.", "Could not save typing options."),
         crate::settings::WORDS_NOT_KEPT => (
             "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
             "Your dictionary could not be saved. The change holds in this window only.",
@@ -950,6 +954,8 @@ impl EditorController {
             restricted: false,
             security: security::Security::default(),
             settings: crate::settings::settings_folder(),
+            corrections: Default::default(),
+            corrected: None,
             offers: vec![],
             timer: None,
             updater: None,
@@ -1531,6 +1537,9 @@ impl EditorController {
     ) -> Rc<RefCell<Self>> {
         maktab_kit::install_page_view!(ui, Nosos, crate);
         maktab_kit::install_unsaved! { ui: ui, types: crate }
+        if settings::active() {
+            self.corrections = autocorrect::Options::load(self.settings.as_deref());
+        }
         if let Some(look) = settings::look() {
             ui.set_ui_rtl(look.rtl);
             ui.set_dark(look.dark);
@@ -1742,9 +1751,7 @@ impl EditorController {
                     .or_else(|| editor.spelling_command(&ui, &cmd, &arg));
                 let error = match apart {
                     Some(result) => result.err(),
-                    None => editor
-                        .transact(|e| e.command(&ui, cmd.as_str(), arg.as_str()))
-                        .err(),
+                    None => editor.typed_command(&ui, &cmd, &arg).err(),
                 };
                 // The next match is looked for once the page is laid out anew.
                 let error = error.or_else(|| {
@@ -1788,9 +1795,14 @@ impl EditorController {
                     }
                     return;
                 }
+                let before = editor.cursor.range.ordered().0;
+                editor.corrected = None;
                 let error = editor
                     .transact(|e| e.input_edited(text.as_str(), caret))
                     .err();
+                if error.is_none() && editor.cursor.range.focus.offset > before.offset {
+                    editor.correct(&ui, None);
+                }
                 editor.spelling.typing = true;
                 editor.sync(&ui, error);
             }
@@ -2311,6 +2323,7 @@ impl EditorController {
             warned: self.warned,
             copy_failure: self.copy_failure,
             settings: self.settings.take(),
+            corrections: std::mem::take(&mut self.corrections),
             copy_folder: self.copy_folder.take(),
             timer: self.timer.take(),
             updater: self.updater.take(),
@@ -2693,15 +2706,10 @@ impl EditorController {
     }
 
     fn marker_at(&self, block: usize, cell: Option<(usize, usize, usize)>) -> usize {
-        let para = match (self.edit.document().blocks.get(block), cell) {
-            (Some(Block::Paragraph(p)), None) => Some(&**p),
-            (Some(Block::Table(rows)), Some((r, c, p))) => {
-                let cell = rows.get(r).and_then(|row| row.get(c));
-                cell.and_then(|cell| cell.paragraphs.get(p))
-            }
-            _ => None,
-        };
-        let marks = para.into_iter().flat_map(|p| &p.runs);
+        let marks = self
+            .paragraph_at((block, cell))
+            .into_iter()
+            .flat_map(|p| &p.runs);
         marks
             .take_while(|r| r.format.generated_marker)
             .map(|r| r.text.len())
@@ -2720,6 +2728,7 @@ impl EditorController {
             .body_line((page, li))
             .ok_or("no editable text at this location")?;
         // Imported list labels are synthesized runs. Keep typed text outside them.
+        self.corrected = None;
         let requested = offset;
         let cell = src.cell.map(|(r, c, p, _)| (r, c, p));
         let offset = offset.max(self.marker_at(src.block, cell));
@@ -2775,8 +2784,7 @@ impl EditorController {
         if self
             .layout
             .page(page)
-            .and_then(|p| p.repeated_header())
-            .is_some_and(|r| r.contains(x, y))
+            .is_some_and(|p| p.in_repeated_header(x, y))
         {
             return Ok(());
         }
@@ -2806,7 +2814,7 @@ impl EditorController {
             } else {
                 0.
             };
-            dx.hypot(dy)
+            dx.hypot(dy) + self.line(s).column_distance(x)
         };
         // A drag that began in a table stays in it.
         let block = self.cursor.range.focus.block;
@@ -2983,6 +2991,7 @@ impl EditorController {
         let across = across.unwrap_or_else(|| self.line(&src).bounds.x + self.caret_x());
         if let Some(target) = self.line_beyond(row, across, forward) {
             let next = self.body_line(target).ok_or("no editable line")?;
+            let across = across + self.line(&next).column.2 - self.line(&src).column.2;
             self.go_near(target, across - self.line(&next).bounds.x, extend)?;
             self.cursor.across = Some(across);
         } else if cmd == "down"
@@ -3068,7 +3077,10 @@ impl EditorController {
     }
 
     fn range_preserves_rich_runs(&self, start: usize, end: usize) -> Result<bool> {
-        let para = self.paragraph()?;
+        Ok(Self::preserves_runs(self.paragraph()?, start, end))
+    }
+
+    fn preserves_runs(para: &Paragraph, start: usize, end: usize) -> bool {
         let mut cursor = 0usize;
         let mut first_fmt: Option<&Format> = None;
         for run in &para.runs {
@@ -3080,7 +3092,7 @@ impl EditorController {
                     || run.format.change.is_some()
                     || run.format.generated_marker
                 {
-                    return Ok(false);
+                    return false;
                 }
                 if let Some(prev) = first_fmt {
                     if prev.bold != run.format.bold
@@ -3114,7 +3126,7 @@ impl EditorController {
                         || prev.bidi != run.format.bidi
                         || prev.eastern != run.format.eastern
                     {
-                        return Ok(false);
+                        return false;
                     }
                 } else {
                     first_fmt = Some(&run.format);
@@ -3122,7 +3134,7 @@ impl EditorController {
             }
             cursor = next;
         }
-        Ok(true)
+        true
     }
 
     fn replace_paragraph_text(&mut self, arg: &str) -> Result<()> {
@@ -4305,6 +4317,9 @@ impl EditorController {
                     self.security.pending = None;
                 }
             }
+            "typing-options" | "typing-save" | "typing-add" | "typing-delete" => {
+                self.typing_options(ui, cmd, arg)?
+            }
             "goto-run" => self.navigate_number(ui, arg)?,
             "chapter-up" | "chapter-down" | "chapter-drop" | "chapter-raise" | "chapter-lower" => {
                 self.chapter(cmd, arg)?
@@ -4428,6 +4443,9 @@ impl EditorController {
             "tables" => self.table_command(ui, cmd, arg)?,
             _ if cmd == "table" || cmd.starts_with("table-") => self.table_command(ui, cmd, arg)?,
             "all" if self.all_in_table()? => {}
+            "column-break" if self.cursor.cell.is_none() && !self.in_margin() => {
+                self.replace_input(range, "\u{b}", false)?
+            }
             "break" => {
                 self.cursor = Cursor::at(DocPos::new(self.edit.insert_page_break(pos.block)?, 0));
                 self.typing = None;
@@ -4614,6 +4632,49 @@ impl EditorController {
                         return Err(LINK_REFUSED);
                     }
                 }
+            }
+            "column-down" | "column-up" => {
+                let down = cmd == "column-down";
+                let here = self.current().ok_or("no editable line")?;
+                let src = self.body_line(here).ok_or("no editable line")?;
+                let column = self.line(&src).column;
+                let mut next = here;
+                let step = |(p, i)| {
+                    if down {
+                        self.layout.next_line(p, i)
+                    } else {
+                        self.layout.prev_line(p, i)
+                    }
+                };
+                while let Some(at) = step(next) {
+                    let line = self.body_line(at).ok_or("no editable line")?;
+                    next = at;
+                    if at.0 != here.0 || self.line(&line).column != column {
+                        break;
+                    }
+                }
+                let line = self.body_line(next).ok_or("no editable line")?;
+                let goal = self.line(&line).column;
+                if down && next.0 == here.0 && goal == column {
+                    return Ok(());
+                }
+                while let Some(i) = next.1.checked_sub(1) {
+                    let Some(prev) = self.body_line((next.0, i)) else {
+                        break;
+                    };
+                    if self.line(&prev).column != goal {
+                        break;
+                    }
+                    next.1 = i;
+                }
+                let line = self.body_line(next).ok_or("no editable line")?;
+                self.go(
+                    next.0,
+                    next.1,
+                    self.line(&line).line.range.start,
+                    None,
+                    arg == "extend",
+                )?;
             }
             "page"
                 if arg.parse::<usize>().is_ok_and(|page| {
@@ -4972,6 +5033,8 @@ impl EditorController {
         state.x = row.bounds.x + self.caret_x();
         state.y = row.bounds.y;
         state.caret_height = row.bounds.h;
+        state.column_number = row.column.0 as i32 + 1;
+        state.column_count = row.column.1 as i32;
         state.bold = run.bold;
         state.italic = run.italic;
         state.underline = run.underline;

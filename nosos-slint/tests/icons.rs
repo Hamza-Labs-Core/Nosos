@@ -646,6 +646,7 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
                 "Show or hide formatting marks",
+                "AutoCorrect and typing options…",
                 "Underline · None",
                 "Underline · Single",
                 "Underline · Double",

@@ -236,7 +236,7 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                     Turn::Horizontal => {}
                 }
                 // Copies have no line and must not consume a matching body run.
-                let row = if page.repeated_items().contains(&index) {
+                let row = if page.repeated_item(index) {
                     None
                 } else {
                     letters.of(*origin, glyphs)

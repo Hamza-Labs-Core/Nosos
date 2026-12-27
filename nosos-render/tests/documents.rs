@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // These tests draw through the plain entry point, which is kept for hosts
 // that do not show the result to a reader.
-#![allow(deprecated)]
 use nosos_core::*;
 use std::io::{Cursor, Write};
 use zip::{write::SimpleFileOptions, ZipWriter};
@@ -55,7 +54,10 @@ fn ensure_fonts() {
 fn golden(name: &str, bytes: Vec<u8>) {
     ensure_fonts();
     let pages = layout(&parse(&bytes).unwrap()).unwrap();
-    let pix = nosos_render::render(&pages[0], 2.).unwrap();
+    let pix =
+        nosos_render::render_checked(&pages[0], 2., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap;
     let path = format!("{}/../docs/{name}.png", env!("CARGO_MANIFEST_DIR"));
     if std::env::var_os("UPDATE_GOLDENS").is_some() {
         pix.save_png(&path).unwrap();
@@ -190,7 +192,7 @@ fn inheritance_review_and_links() {
     assert_eq!(p.runs[2].format.change, Some(Change::Insertion));
     let pages = layout(&d).unwrap();
     let pg = &pages[0];
-    nosos_render::render(pg, 1.).unwrap();
+    nosos_render::render_checked(pg, 1., &std::sync::atomic::AtomicBool::new(false)).unwrap();
     for s in ["review", "Footer", "note"] {
         assert!(pg.text.contains(s))
     }
@@ -239,7 +241,10 @@ fn inline_png() {
     w.write_all(&png.encode_png().unwrap()).unwrap();
     let d = parse(&w.finish().unwrap().into_inner()).unwrap();
     let pages = layout(&d).unwrap();
-    let map = nosos_render::render(&pages[0], 1.).unwrap();
+    let map =
+        nosos_render::render_checked(&pages[0], 1., &std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .pixmap;
     assert_eq!(map.pixel(50, 45).unwrap().red(), 0);
 }
 #[test]

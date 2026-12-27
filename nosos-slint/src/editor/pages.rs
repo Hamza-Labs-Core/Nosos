@@ -560,6 +560,9 @@ impl EditorController {
 
     /// The section of the page on screen.
     fn section_shown(&self) -> Result<usize> {
+        if self.viewed.is_none() && !self.in_margin() {
+            return Ok(self.edit.section_of(self.cursor.range.focus.block));
+        }
         let at = self
             .layout
             .story_on(self.edit.document(), self.shown(), true);
@@ -574,7 +577,18 @@ impl EditorController {
             return Err(RESTRICTED);
         }
         let index = self.section_shown()?;
+        let section = self.edit.section(index);
         let mut form = PageForm {
+            column_preset: if section.column_sizes.is_empty() {
+                i32::from(section.columns.unwrap_or(1))
+            } else {
+                0
+            },
+            column_line: section.column_separator,
+            column_rtl: section
+                .rtl
+                .or(self.edit.document().section.rtl)
+                .unwrap_or(false),
             sections: !self.edit.document().sections.is_empty(),
             split: self.viewed.is_none() && self.cursor.range.focus.block > 0,
             ..Default::default()
@@ -608,16 +622,36 @@ impl EditorController {
         let form = ui.get_page_form();
         let old = PageSetup::of(self.edit.section(index));
         let setup = read_form(&form, &old)?;
+        let section = self.edit.section(index);
+        let prior = if section.column_sizes.is_empty() {
+            i32::from(section.columns.unwrap_or(1))
+        } else {
+            0
+        };
+        let preset = if form.column_preset == prior {
+            0
+        } else {
+            form.column_preset as u8
+        };
+        let columns = preset != 0
+            || form.column_line != section.column_separator
+            || form.column_rtl
+                != section
+                    .rtl
+                    .or(self.edit.document().section.rtl)
+                    .unwrap_or(false);
         let block = self.cursor.range.focus.block;
         let last = self.edit.document().sections.len();
         let design = read_design(&form, &self.edit.document().design)?;
         let changed = design != self.edit.document().design;
         self.transact(|e| {
+            let mut from = index;
             let geometry = setup != old || form.scope == 2 || (form.scope == 0 && last > 0);
             if geometry {
                 match form.scope {
                     2 => {
                         let index = e.edit.set_page_setup_from(block, setup)?;
+                        from = index;
                         // A page break before it is gone, and the text moved up.
                         let ends = &e.edit.document().sections;
                         let start = index.checked_sub(1).map_or(0, |i| ends[i].0);
@@ -630,6 +664,19 @@ impl EditorController {
                     _ => e.edit.set_page_setup(0..=last, setup),
                 }?;
             }
+            if columns {
+                let last = e.edit.document().sections.len();
+                let scope = match form.scope {
+                    1 => index..=index,
+                    2 => from..=last,
+                    _ => 0..=last,
+                };
+                e.edit
+                    .set_columns(scope, preset, form.column_line, form.column_rtl)?;
+                if geometry {
+                    e.edit.join_steps()
+                }
+            }
             if changed {
                 tracing::debug!(
                     watermark = design.watermark.is_some(),
@@ -638,7 +685,7 @@ impl EditorController {
                     "page design"
                 );
                 e.edit.set_page_design(design)?;
-                if geometry {
+                if geometry || columns {
                     e.edit.join_steps()
                 }
             }
