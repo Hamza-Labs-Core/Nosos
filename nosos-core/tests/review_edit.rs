@@ -89,3 +89,59 @@ fn reject_word_paragraph_mark_and_run_properties() {
     edit.decide_changes(None, false).unwrap();
     assert!(Review::new(edit.document(), View::All).entries.is_empty());
 }
+
+#[test]
+fn multi_paragraph_change_is_one_history_step() {
+    for odt in [false, true] {
+        let mut edit = sample(odt);
+        edit.split_paragraph(DocPos::new(0, 3)).unwrap();
+        edit.set_tracking(true).unwrap();
+        let original = edit.full_text();
+        edit.replace_selection(
+            DocRange::new(DocPos::new(0, 1), DocPos::new(1, 2)),
+            "X",
+            None,
+        )
+        .unwrap();
+        assert!(edit.undo());
+        assert_eq!(edit.full_text(), original);
+        assert!(edit.redo());
+        let mut edit = reopen(&edit, odt);
+        edit.decide_changes(None, false).unwrap();
+        assert_eq!(edit.full_text(), original);
+    }
+}
+#[test]
+fn odt_break_and_format_decisions_survive_reopen() {
+    let mut edit = sample(true);
+    edit.set_tracking(true).unwrap();
+    edit.split_paragraph(DocPos::new(0, 3)).unwrap();
+    let mut edit = reopen(&edit, true);
+    assert_eq!(edit.block_count(), 2);
+    edit.decide_changes(None, false).unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "one two");
+    edit.apply_run_format(
+        DocRange::new(DocPos::default(), DocPos::new(0, 3)),
+        &RunFormatPatch {
+            bold: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut edit = reopen(&edit, true);
+    assert!(!Review::new(edit.document(), View::All).entries.is_empty());
+    edit.decide_changes(None, false).unwrap();
+    assert_eq!(edit.paragraph_text(0).unwrap(), "one two");
+    edit.apply_paragraph_format(
+        0,
+        0,
+        &nosos_core::edit::ParaFormatPatch {
+            rtl: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut edit = reopen(&edit, true);
+    edit.decide_changes(None, true).unwrap();
+    assert!(Review::new(edit.document(), View::All).entries.is_empty());
+}

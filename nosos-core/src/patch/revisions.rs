@@ -34,8 +34,13 @@ fn text_run(ns: &str, props: &str, text: &str, deleted: bool) -> String {
         return String::new();
     }
     let mut words = String::new();
-    escape_xml_text(text, &mut words);
     let tag = if deleted { "delText" } else { "t" };
+    for (i, part) in text.split('\t').enumerate() {
+        if i > 0 {
+            words += &format!(r#"</w:{tag}><w:tab/><w:{tag} xml:space="preserve">"#);
+        }
+        escape_xml_text(part, &mut words);
+    }
     format!(r#"<w:r xmlns:w="{ns}">{props}<w:{tag} xml:space="preserve">{words}</w:{tag}></w:r>"#)
 }
 fn stamp(root: Node<'_>) -> Result<String> {
@@ -100,7 +105,15 @@ fn rewrite(
             return Err(UNSAFE);
         }
         let mut offset = 0;
-        for r in p.children().filter(|n| n.is_element()) {
+        // Hyperlinks can contain tracked runs. Keep the relationship and
+        // edit their run children in place.
+        for r in p.children().filter(|n| n.is_element()).flat_map(|n| {
+            if name(n) == "hyperlink" {
+                n.children().filter(|x| x.is_element()).collect::<Vec<_>>()
+            } else {
+                vec![n]
+            }
+        }) {
             if matches!(
                 name(r),
                 "pPr" | "bookmarkStart" | "bookmarkEnd" | "commentRangeStart" | "commentRangeEnd"
@@ -111,12 +124,15 @@ fn rewrite(
                 format!("[{}]", attribute(c, "id"))
             } else {
                 r.descendants()
-                    .filter(|n| matches!(name(*n), "t" | "delText"))
-                    .filter_map(|n| n.text())
+                    .filter_map(|n| match name(n) {
+                        "t" | "delText" => n.text(),
+                        "tab" => Some("\t"),
+                        _ => None,
+                    })
                     .collect::<String>()
             };
             if r.descendants()
-                .any(|n| matches!(name(n), "tab" | "br" | "drawing" | "fldChar" | "sym"))
+                .any(|n| matches!(name(n), "br" | "drawing" | "fldChar" | "sym"))
             {
                 return Err(UNSAFE);
             }
@@ -168,7 +184,7 @@ fn rewrite(
                 if r.children().filter(|n| n.is_element()).count() != 1
                     || run
                         .children()
-                        .any(|n| n.is_element() && !matches!(name(n), "rPr" | "t"))
+                        .any(|n| n.is_element() && !matches!(name(n), "rPr" | "t" | "tab"))
                 {
                     return Err(UNSAFE);
                 }
@@ -184,7 +200,7 @@ fn rewrite(
             }
             if name(r) != "r"
                 || r.children()
-                    .any(|n| n.is_element() && !matches!(name(n), "rPr" | "t"))
+                    .any(|n| n.is_element() && !matches!(name(n), "rPr" | "t" | "tab"))
             {
                 return Err(UNSAFE);
             }
@@ -244,6 +260,9 @@ impl EditSession {
     }
     pub(crate) fn record_text(&mut self, range: DocRange, text: &str) -> Result<DocPos> {
         let (a, b) = range.ordered();
+        if b.block >= self.block_count() {
+            return Err(UNSAFE);
+        }
         if range.is_collapsed() && matches!(text, "\n" | "\r" | "\r\n") {
             return self.record_break(a, true);
         }
@@ -256,9 +275,46 @@ impl EditSession {
         {
             return self.record_break(a, false);
         }
-        if text.contains(['\n', '\r', '\t']) {
-            return Err(UNSAFE);
+        if a.block != b.block || text.contains(['\n', '\r']) {
+            // Apply the fragments to an isolated package. Only the final document
+            // enters history, even when a late boundary cannot be represented.
+            let mut work = Self::from_document(self.document().clone());
+            for i in (a.block..=b.block).rev() {
+                let end = if i == b.block {
+                    b.offset
+                } else {
+                    work.paragraph_text(i).ok_or(UNSAFE)?.len()
+                };
+                let start = if i == a.block { a.offset } else { 0 };
+                if end > start {
+                    work.record_text(
+                        DocRange::new(DocPos::new(i, start), DocPos::new(i, end)),
+                        "",
+                    )?;
+                }
+                if i < b.block {
+                    let at = work.paragraph_text(i).ok_or(UNSAFE)?.len();
+                    work.record_break(DocPos::new(i, at), false)?;
+                }
+            }
+            let mut pos = a;
+            for (i, line) in text
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+                .split('\n')
+                .enumerate()
+            {
+                if i > 0 {
+                    pos = work.record_break(pos, true)?;
+                }
+                if !line.is_empty() {
+                    pos = work.record_text(DocRange::collapsed(pos), line)?;
+                }
+            }
+            self.commit_package(work)?;
+            return Ok(pos);
         }
+
         if self.document().odt_origin.is_some() {
             return odt_review::record(self, range, text);
         }
@@ -297,12 +353,73 @@ impl EditSession {
         let result = body_edit(&bytes, |raw, root| {
             let ns = root.tag_name().namespace().ok_or(UNSAFE)?;
             let mut edits = Vec::new();
+            // Match both halves of a move by range name. Word assigns
+            // different numeric ids to the source and destination.
+            let mut moves = HashSet::new();
+            if let Some(at) = target {
+                if let Some(selected) = root
+                    .descendants()
+                    .find(|n| n.range().start == at && matches!(name(*n), "moveFrom" | "moveTo"))
+                {
+                    let mut ranges = Vec::new();
+                    let mut open = HashMap::new();
+                    for n in root
+                        .descendants()
+                        .filter(|n| n.tag_name().namespace() == Some(ns))
+                    {
+                        let id = attribute(n, "id");
+                        match name(n) {
+                            "moveFromRangeStart" | "moveToRangeStart" => {
+                                open.insert(id, n);
+                            }
+                            "moveFromRangeEnd" | "moveToRangeEnd" => {
+                                if let Some(start) = open.remove(id) {
+                                    ranges.push((
+                                        attribute(start, "name"),
+                                        start.range().start..n.range().end,
+                                    ));
+                                }
+                            }
+                            _ => (),
+                        }
+                    }
+                    let key = ranges
+                        .iter()
+                        .find(|(_, range)| range.contains(&selected.range().start))
+                        .map(|(k, _)| *k)
+                        .filter(|k| !k.is_empty())
+                        .ok_or(UNSAFE)?;
+                    let pair: Vec<_> = ranges.iter().filter(|(k, _)| *k == key).collect();
+                    if pair.len() != 2 {
+                        return Err(UNSAFE);
+                    }
+                    for n in root.descendants().filter(|n| {
+                        matches!(
+                            name(*n),
+                            "moveFrom"
+                                | "moveTo"
+                                | "moveFromRangeStart"
+                                | "moveToRangeStart"
+                                | "moveFromRangeEnd"
+                                | "moveToRangeEnd"
+                        )
+                    }) {
+                        if pair
+                            .iter()
+                            .any(|(_, range)| range.contains(&n.range().start))
+                        {
+                            moves.insert(n.range().start);
+                        }
+                    }
+                }
+            }
             for n in root.descendants().filter(|n| {
                 n.tag_name().namespace() == Some(ns)
-                    && target.is_none_or(|at| n.range().start == at)
+                    && target
+                        .is_none_or(|at| n.range().start == at || moves.contains(&n.range().start))
             }) {
                 match name(n) {
-                    "ins" | "del" => {
+                    "ins" | "del" | "moveFrom" | "moveTo" => {
                         if let Some(props) = n.parent().filter(|p| name(*p) == "rPr") {
                             let p = props
                                 .parent()
@@ -311,7 +428,7 @@ impl EditSession {
                                 .filter(|p| name(*p) == "p")
                                 .ok_or(UNSAFE)?;
                             edits.push((n.range(), String::new()));
-                            if (name(n) == "ins") != accept {
+                            if matches!(name(n), "ins" | "moveTo") != accept {
                                 let next = p
                                     .next_sibling_element()
                                     .filter(|p| name(*p) == "p")
@@ -330,7 +447,7 @@ impl EditSession {
                             }
                             continue;
                         }
-                        if (name(n) == "ins") != accept {
+                        if matches!(name(n), "ins" | "moveTo") != accept {
                             edits.push((n.range(), String::new()));
                             continue;
                         }
@@ -365,7 +482,8 @@ impl EditSession {
                             edits.push((p.range(), raw[old.range()].to_owned()))
                         }
                     }
-                    "moveFrom" | "moveTo" => return Err(UNSAFE),
+                    "moveFromRangeStart" | "moveToRangeStart" | "moveFromRangeEnd"
+                    | "moveToRangeEnd" => edits.push((n.range(), String::new())),
                     _ => (),
                 }
             }
@@ -412,7 +530,7 @@ impl EditSession {
     pub(crate) fn record_break(&mut self, pos: DocPos, split: bool) -> Result<DocPos> {
         self.ensure_editable()?;
         if self.document().odt_origin.is_some() {
-            return Err(UNSAFE);
+            return odt_review::paragraph_break(self, pos, split);
         }
         let mut doc = self.document().clone();
         doc.track_changes = false;

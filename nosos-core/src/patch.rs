@@ -23,7 +23,7 @@ use crate::{
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
-mod odt_review;
+pub(crate) mod odt_review;
 pub(crate) mod pages;
 pub(crate) mod revisions;
 mod styled;

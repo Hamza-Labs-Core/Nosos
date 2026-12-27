@@ -8,7 +8,7 @@ pub fn write_template(doc: &crate::Document, macros: bool) -> crate::Result<Vec<
     }
     crate::patch::template(&write_docx(doc)?, macros)
 }
-mod odt;
+pub(crate) mod odt;
 pub use odt::write_odt;
 mod styled;
 #[cfg(not(target_arch = "wasm32"))]

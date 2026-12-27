@@ -2639,13 +2639,13 @@ export component DocumentEditor inherits Rectangle {
                     horizontal-alignment: root.ar ? right : left; color: root.p.strong;
                     accessible-role: text; accessible-label: self.text; }
                 HorizontalLayout {
-                    Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0; clicked => { root.command("thread","prev"); } }
-                    Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length; clicked => { root.command("thread","next"); } }
+                    Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0; accessible-label: root.ar ? "التعليق السابق" : "Previous Comment"; clicked => { root.command("thread","prev"); } }
+                    Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length; accessible-label: root.ar ? "التعليق التالي" : "Next Comment"; clicked => { root.command("thread","next"); } }
                 }
                 TextEdit { read-only: true; wrap: word-wrap;
                     text: root.review-items.length > 0 ? root.review-items[root.review-index] : (root.ar ? "لا تعليقات" : "No comments");
                     horizontal-alignment: root.ar ? right : left;
-                    accessible-label: self.text; }
+                    accessible-label: self.text; accessible-live-region: polite; }
                 draft := TextEdit { text <=> root.destination; wrap: word-wrap;
                     horizontal-alignment: root.ar ? right : left;
                     accessible-label: root.ar ? "نص التعليق" : "Comment text"; }
@@ -2714,9 +2714,9 @@ export component DocumentEditor inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0;
-                            clicked => { root.command("review","prev"); } }
+                            accessible-label: root.ar ? "التغيير السابق" : "Previous Change"; clicked => { root.command("review","prev"); } }
                         Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length;
-                            clicked => { root.command("review","next"); } }
+                            accessible-label: root.ar ? "التغيير التالي" : "Next Change"; clicked => { root.command("review","next"); } }
                     }
                     Text {
                         color: root.p.strong; wrap: word-wrap; overflow: elide; height: 108px;

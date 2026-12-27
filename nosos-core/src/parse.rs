@@ -1046,7 +1046,11 @@ impl<'a> Reader<'a> {
     /// every language. Zero for any other.
     fn heading_level(&self, id: &str) -> u8 {
         if id.to_lowercase().starts_with("heading") {
-            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+            return id
+                .chars()
+                .next_back()
+                .and_then(|c| c.to_digit(10))
+                .unwrap_or(1) as u8;
         }
         let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
         let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
@@ -2492,6 +2496,19 @@ impl<'a> Reader<'a> {
                 }
             }
             properties(pr, &mut f, &self.theme)
+        }
+        if !self.word {
+            if let Some(kind) = n
+                .children()
+                .filter(|x| matches!(tag(*x), "change" | "change-start"))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .find(|r| {
+                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
+                })
+                .and_then(|r| r.children().find(|n| n.is_element()))
+            {
+                f.format_revision = Some(revision(kind));
+            }
         }
         // An ODF heading says its level, or is of the first one.
         let level = attr(n, "outline-level").parse().ok();
