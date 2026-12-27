@@ -140,7 +140,7 @@ pub fn story_layout(
     Ok(layout)
 }
 
-fn lower(item: &mut Item, down: f32) {
+pub(super) fn lower(item: &mut Item, down: f32) {
     match item {
         Item::Glyphs { origin, .. } => origin[1] += down,
         Item::Rect(r, _)

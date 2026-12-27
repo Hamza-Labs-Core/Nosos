@@ -481,3 +481,34 @@ fn selected(para: &Paragraph, block: usize, from: DocPos, to: DocPos) -> Range<u
     let end = if block == to.block { to.offset } else { len };
     start.min(len)..end.clamp(start.min(len), len)
 }
+
+impl EditSession {
+    /// Local settings only. An empty key starts a new style.
+    pub fn style_definition(&self, key: &str) -> Result<StyleDefinition> {
+        if key.is_empty() {
+            return Ok(StyleDefinition::default());
+        }
+        let (styles, id) = self.styles().find(key)?;
+        crate::patch::definition::read(&styles, &id)
+    }
+
+    /// Reimport the edited package so direct properties (even those equal to
+    /// the old inherited value), table layers and character styles keep priority.
+    pub fn define_style(&mut self, key: &str, definition: &StyleDefinition) -> Result<()> {
+        self.ensure_editable()?;
+        if self.doc.odt_origin.is_some() {
+            return Err("styles require DOCX");
+        }
+        let target = if key.is_empty() {
+            None
+        } else {
+            Some(self.styles().find(key)?)
+        };
+        let doc = crate::patch::definition::apply(&self.doc, target, definition)?;
+        let next = Self::from_document(doc);
+        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+            return Err("style would change document text");
+        }
+        self.commit_package(next)
+    }
+}

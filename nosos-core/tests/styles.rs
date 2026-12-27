@@ -834,3 +834,128 @@ fn clear_layers_independently_or_as_one_edit() {
         }
     }
 }
+
+#[test]
+fn definition_edits_are_surgical_inherited_and_reversible() {
+    let prefix = r#"<w:docDefaults/><w:latentStyles/><!--keep-->"#;
+    let base = r#"<w:style w:type="paragraph" w:styleId="Base"><w:name w:val="Base"/><w:rPr><w:rFonts w:eastAsia="Keep"/><w:sz w:val="22"/><w:vanish w:val="0"/></w:rPr></w:style>"#;
+    let rest = r#"<w:style w:type="paragraph" w:styleId="Mid"><w:name w:val="Middle"/><w:basedOn w:val="Base"/></w:style><w:style w:type="paragraph" w:styleId="End"><w:name w:val="End"/><w:basedOn w:val="Mid"/></w:style><x:extra xmlns:x="urn:test"/>"#;
+    let bytes = package(
+        &format!("{prefix}{base}{rest}"),
+        r#"<w:p><w:pPr><w:pStyle w:val="End"/></w:pPr><w:r><w:t>Hello مرحبا</w:t></w:r><w:r><w:rPr><w:sz w:val="22"/></w:rPr><w:t>local</w:t></w:r></w:p>"#,
+    );
+    let mut e = EditSession::open(&bytes).unwrap();
+    let mut d = e.style_definition("=Base").unwrap();
+    d.based_on = "End".into();
+    assert!(e.define_style("=Base", &d).is_err());
+    assert!(!e.undo());
+    d.based_on.clear();
+    d.next = "Mid".into();
+    d.outline = Some(3);
+    d.latin = "Cambria".into();
+    d.arabic = "Amiri".into();
+    d.size = Some(13.5);
+    d.cs_size = Some(18.);
+    e.define_style("=Base", &d).unwrap();
+    let check = |s: &EditSession| {
+        let p = paragraphs(s.document())[0];
+        assert_eq!(p.format.heading, 3);
+        let f = &p.runs[0].format;
+        assert_eq!(
+            (&*f.font, &*f.western_font, &*f.cs_font),
+            ("Cambria", "Cambria", "Amiri")
+        );
+        assert_eq!((f.size, f.cs_size), (Some(13.5), Some(18.)));
+        assert_eq!(p.runs.last().unwrap().format.size, Some(11.));
+    };
+    check(&e);
+    // This fixture deliberately contains a foreign extension.
+    let saved_bytes = write_docx(e.document()).unwrap();
+    let again = EditSession::open(&saved_bytes).unwrap();
+    let xml = part(&saved_bytes, "word/styles.xml");
+    check(&again);
+    assert!(xml.starts_with(&format!(r#"<w:styles xmlns:w="{W}">{prefix}"#)));
+    assert!(xml.ends_with(&format!("{rest}</w:styles>")));
+    for keep in [
+        r#"w:eastAsia="Keep""#,
+        r#"<w:vanish w:val="0"/>"#,
+        r#"w:val="27""#,
+        r#"w:val="36""#,
+    ] {
+        assert!(xml.contains(keep), "{xml}");
+    }
+    assert_eq!(again.style_definition("=Base").unwrap(), d);
+    assert!(e.undo());
+    assert_eq!(
+        part(&write_docx(e.document()).unwrap(), "word/styles.xml"),
+        part(&bytes, "word/styles.xml")
+    );
+    assert!(e.redo());
+    check(&e);
+}
+
+#[test]
+fn creating_a_character_style_and_updating_its_base() {
+    let mut e = EditSession::open(&package(
+        OWN,
+        r#"<w:p><w:r><w:rPr><w:rStyle w:val="Cle"/></w:rPr><w:t>key</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let mut d = e.style_definition("").unwrap();
+    d.character = true;
+    d.name = "خاص & New".into();
+    d.based_on = "Rapport".into();
+    assert!(e.define_style("", &d).is_err());
+    d.based_on = "Cle".into();
+    e.define_style("", &d).unwrap();
+    assert!(e.define_style("", &d).is_err());
+    let k = key(&e, &d.name);
+    assert!(e.undo());
+    assert!(e.style_definition(&k).is_err());
+    assert!(e.redo());
+    let mut base = e.style_definition("=Cle").unwrap();
+    base.italic = Some(true);
+    e.define_style("=Cle", &base).unwrap();
+    assert!(paragraphs(e.document())[0].runs[0].format.italic);
+    let (again, _, xml) = saved(&e, "new-character");
+    assert!(style(&again, &d.name).look.italic);
+    assert!(xml.contains("خاص &amp; New"));
+}
+
+#[test]
+fn selection_updates_paragraph_settings_and_explicit_body_text() {
+    let mut e = EditSession::open(&package(
+        OWN,
+        r#"<w:p><w:pPr><w:pStyle w:val="Titre1"/></w:pPr><w:r><w:t>Sample</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let mut d = e.style_definition("=Titre1").unwrap();
+    let mut sample = nosos_core::Format {
+        bidi: Some(true),
+        align: "right".into(),
+        spacing: [Some(5.), Some(8.), Some(-1.5)],
+        indent: [12., 18., -6.],
+        color: Some([10, 20, 30]),
+        underline: true,
+        italic: true,
+        ..Default::default()
+    };
+    d.match_selection(&sample, &sample);
+    e.define_style("=Titre1", &d).unwrap();
+    let (again, _, xml) = saved(&e, "selection");
+    let p = paragraphs(again.document())[0];
+    assert_eq!(p.format.heading, 0);
+    assert_eq!(p.format.indent, sample.indent);
+    assert_eq!(p.format.spacing, sample.spacing);
+    assert_eq!(p.format.bidi, Some(true));
+    assert_eq!(p.runs[0].format.color, sample.color);
+    assert!(p.runs[0].format.italic && p.runs[0].format.underline);
+    assert!(xml.contains(r#"w:hanging="120""#));
+    assert!(xml.contains(r#"w:line="360""#));
+    sample.size = Some(f32::NAN);
+    d.match_selection(&sample, &sample);
+    assert!(e.define_style("=Titre1", &d).is_err());
+    d.size = Some(12.);
+    d.based_on = "Titre1".into();
+    assert!(e.define_style("=Titre1", &d).is_err());
+}

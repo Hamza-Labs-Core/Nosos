@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Tokens, Field } from "@maktab-kit/kit.slint";
+import { ComboBox, Button } from "std-widgets.slint";
+
+export struct StyleForm {
+    key: string, name: string, kind: int, base: int, following: int,
+    paragraphs: [string], characters: [string], paragraph-ids: [string], character-ids: [string],
+    outline: int, alignment: int, direction: int,
+    latin: string, arabic: string, size: string, cs-size: string,
+    ink: string, bold: int, italic: int, underline: int,
+    before: string, after: string, line: string, start-indent: string, end-indent: string, first: string,
+}
+
+component Caption inherits Text {
+    height: 18px; y: 0px;
+    color: Tokens.ink; font-size: 12px; overflow: elide;
+    horizontal-alignment: Tokens.rtl ? right : left;
+    accessible-role: none;
+}
+
+component Entry inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in-out property <string> value <=> input.text;
+    callback save();
+    callback cancel();
+    public function start() { input.focus(); input.select-all(); }
+    height: 51px;
+    Caption { width: parent.width; text: root.label; }
+    Rectangle {
+        y: 19px; width: parent.width; height: 31px;
+        background: Tokens.base; border-radius: 5px; border-width: 1px;
+        border-color: input.has-focus ? Tokens.focus : Tokens.border-control;
+        input := Field {
+            x: 7px; width: parent.width - 14px; enabled: root.active;
+            accessible-role: text-input; accessible-label: root.label;
+            horizontal-alignment: Tokens.rtl ? right : left;
+            accepted => { root.save(); }
+            pressed(e) => {
+                if e.text == Key.Escape { root.cancel(); return accept; }
+                return reject;
+            }
+        }
+    }
+}
+
+component Pick inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <[string]> choices;
+    in-out property <int> choice <=> picker.current-index;
+    height: 51px;
+    Caption { width: parent.width; text: root.label; }
+    picker := ComboBox {
+        y: 19px; width: parent.width; height: 31px;
+        enabled: root.active; model: root.choices; accessible-label: root.label;
+    }
+}
+
+export component StyleDialog inherits Rectangle {
+    in-out property <StyleForm> form;
+    in property <bool> open;
+    in property <string> notice;
+    callback save();
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <bool> para: root.form.kind == 0;
+    private property <[string]> flags: root.ar ? ["موروث","نعم","لا"] : ["Inherit","On","Off"];
+    private property <length> span: (root.width - 56px) / 3;
+    pure function place(index: int) -> length {
+        return 16px + (root.ar ? 2 - index : index) * (root.span + 12px);
+    }
+    public function start() { style-name.start(); }
+    height: root.para ? 518px : 354px;
+    background: Tokens.popover; border-color: Tokens.border-strong; border-width: 1px; border-radius: 10px;
+    accessible-role: groupbox; accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return reject;
+        }
+        title := Text {
+            x: 16px; y: 9px; height: 22px; width: parent.width - 32px;
+            horizontal-alignment: root.ar ? right : left; color: Tokens.ink; font-weight: 600;
+            text: root.form.key == "" ? (root.ar ? "نمط جديد" : "New style") : (root.ar ? "تعديل النمط" : "Modify style");
+        }
+        style-name := Entry {
+            x: root.place(0); y: 35px; width: root.span;
+            label: root.ar ? "اسم النمط" : "Style name";
+            active: root.open; value <=> root.form.name;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Pick {
+            x: root.place(1); y: 35px; width: root.span;
+            label: root.ar ? "نوع النمط" : "Style type";
+            active: root.open && root.form.key == ""; choice <=> root.form.kind;
+            choices: root.ar ? ["فقرة","حرف"] : ["Paragraph","Character"];
+            changed choice => { if root.form.key == "" { root.form.base = 0; root.form.following = 0; } }
+        }
+        Pick {
+            x: root.place(2); y: 35px; width: root.span;
+            label: root.ar ? "يستند إلى" : "Based on";
+            active: root.open; choice <=> root.form.base;
+            choices: root.para ? root.form.paragraphs : root.form.characters;
+        }
+        Entry {
+            x: root.place(0); y: 90px; width: root.span;
+            label: root.ar ? "الخط اللاتيني" : "Latin font";
+            active: root.open; value <=> root.form.latin;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(1); y: 90px; width: root.span;
+            label: root.ar ? "الحجم اللاتيني (نقطة)" : "Latin size (pt)";
+            active: root.open; value <=> root.form.size;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(2); y: 90px; width: root.span;
+            label: root.ar ? "اللون (#RRGGBB)" : "Color (#RRGGBB)";
+            active: root.open; value <=> root.form.ink;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(0); y: 145px; width: root.span;
+            label: root.ar ? "الخط العربي" : "Arabic font";
+            active: root.open; value <=> root.form.arabic;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(1); y: 145px; width: root.span;
+            label: root.ar ? "الحجم العربي (نقطة)" : "Arabic size (pt)";
+            active: root.open; value <=> root.form.cs-size;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Pick {
+            x: root.place(2); y: 145px; width: root.span;
+            label: root.ar ? "غامق" : "Bold";
+            active: root.open; choice <=> root.form.bold;
+            choices: root.flags;
+        }
+        Pick {
+            x: root.place(0); y: 200px; width: root.span;
+            label: root.ar ? "مائل" : "Italic";
+            active: root.open; choice <=> root.form.italic;
+            choices: root.flags;
+        }
+        Pick {
+            x: root.place(1); y: 200px; width: root.span;
+            label: root.ar ? "تسطير" : "Underline";
+            active: root.open; choice <=> root.form.underline;
+            choices: root.flags;
+        }
+        Pick {
+            x: root.place(2); y: 200px; width: root.span;
+            label: root.ar ? "نمط الفقرة التالية" : "Following paragraph";
+            visible: root.para; active: root.open && root.para; choice <=> root.form.following;
+            choices: root.form.paragraphs;
+        }
+        Pick {
+            x: root.place(0); y: 255px; width: root.span;
+            label: root.ar ? "مستوى المخطط" : "Outline level";
+            visible: root.para; active: root.open && root.para; choice <=> root.form.outline;
+            choices: root.ar ? ["موروث","نص أساسي","١","٢","٣","٤","٥","٦","٧","٨","٩"] : ["Inherit","Body text","Level 1","Level 2","Level 3","Level 4","Level 5","Level 6","Level 7","Level 8","Level 9"];
+        }
+        Pick {
+            x: root.place(1); y: 255px; width: root.span;
+            label: root.ar ? "المحاذاة" : "Alignment";
+            visible: root.para; active: root.open && root.para; choice <=> root.form.alignment;
+            choices: root.ar ? ["موروثة","يسار","توسيط","يمين","ضبط","بداية","نهاية","توزيع"] : ["Inherit","Left","Center","Right","Justify","Start","End","Distribute"];
+        }
+        Pick {
+            x: root.place(2); y: 255px; width: root.span;
+            label: root.ar ? "الاتجاه" : "Direction";
+            visible: root.para; active: root.open && root.para; choice <=> root.form.direction;
+            choices: root.ar ? ["موروث","من اليمين إلى اليسار","من اليسار إلى اليمين"] : ["Inherit","Right to left","Left to right"];
+        }
+        Entry {
+            x: root.place(0); y: 310px; width: root.span;
+            label: root.ar ? "مسافة قبل (نقطة)" : "Space before (pt)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.before;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(1); y: 310px; width: root.span;
+            label: root.ar ? "مسافة بعد (نقطة)" : "Space after (pt)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.after;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(2); y: 310px; width: root.span;
+            label: root.ar ? "السطر (نقطة أو مضاعف سالب)" : "Line (pt or −multiple)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.line;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(0); y: 365px; width: root.span;
+            label: root.ar ? "مسافة البداية (نقطة)" : "Start indent (pt)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.start-indent;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(1); y: 365px; width: root.span;
+            label: root.ar ? "مسافة النهاية (نقطة)" : "End indent (pt)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.end-indent;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Entry {
+            x: root.place(2); y: 365px; width: root.span;
+            label: root.ar ? "السطر الأول (سالب للتعليق)" : "First line (− for hanging)";
+            visible: root.para; active: root.open && root.para; value <=> root.form.first;
+            save => { root.save(); } cancel => { root.cancel(); }
+        }
+        Text {
+            x: 16px; y: parent.height - 91px; width: parent.width - 32px; height: 36px;
+            horizontal-alignment: root.ar ? right : left; vertical-alignment: center; wrap: word-wrap;
+            color: Tokens.info-ink; font-size: 12.5px;
+            text: root.notice != "" ? root.notice : (root.ar ? "اترك الحقل فارغًا لوراثة القيمة من النمط الأساسي." : "Leave a field blank to inherit its value from the base style.");
+            accessible-role: text; accessible-label: self.text;
+        }
+        Button {
+            x: root.ar ? 16px : parent.width - 136px; y: parent.height - 46px; width: 120px; height: 34px;
+            text: root.ar ? "حفظ" : "Save"; enabled: root.open;
+            clicked => { root.save(); }
+        }
+        Button {
+            x: root.ar ? 146px : parent.width - 266px; y: parent.height - 46px; width: 120px; height: 34px;
+            text: root.ar ? "إلغاء" : "Cancel"; enabled: root.open;
+            clicked => { root.cancel(); }
+        }
+    }
+}

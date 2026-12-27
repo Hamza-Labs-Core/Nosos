@@ -1031,3 +1031,29 @@ fn tab_enters_an_inner_table_and_announces_its_address() {
         .place
         .contains("inner table, row 1, column 2"));
 }
+
+#[test]
+fn repeat_header_is_one_keyboard_edit_and_copies_ignore_clicks() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    press(&ui, &[], Key::F4);
+    assert!(named(&ui, AccessibleRole::Button, "Repeat header rows").is_some());
+    press(&ui, &[], Key::LeftArrow);
+    press(&ui, &[], Key::Return);
+    assert!(editor_table(&editor).1[0][0].header_row);
+    send(&ui, "undo", "");
+    assert!(!editor_table(&editor).1[0][0].header_row);
+    send(&ui, "redo", "");
+    let bytes = write_docx(editor.borrow().session().document()).unwrap();
+    let mut reopened = EditSession::open(&bytes).unwrap();
+    let block = table(reopened.document()).unwrap().0;
+    assert!(table(reopened.document()).unwrap().1[0][0].header_row);
+    reopened.insert_rows(block, 1, 100, true).unwrap();
+    let (pages, _) = nosos_core::layout_for_editing(reopened.document()).unwrap();
+    let bounds = pages[1].repeated_header().unwrap();
+    let (ui, editor) = show(reopened);
+    send(&ui, "block", &block.to_string());
+    ui.invoke_hit(1, bounds.x + 10., bounds.y + 5., false);
+    ui.invoke_hit(1, bounds.x + 20., bounds.y + 5., true);
+    send(&ui, "text", "X");
+    assert!(texts(&editor)[0].contains('X'));
+}

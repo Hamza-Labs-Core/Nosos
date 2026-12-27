@@ -375,6 +375,9 @@ impl EditorController {
 
     pub(super) fn style_command(&mut self, ui: &EditorWindow, cmd: &str, arg: &str) -> Result<()> {
         match cmd {
+            "style-new" | "style-edit" | "style-update" | "style-save" => {
+                return self.manage_style(ui, cmd, arg)
+            }
             "styles" => {
                 self.edit.ensure_editable()?;
                 ui.set_design_saved(saved_design().is_some());

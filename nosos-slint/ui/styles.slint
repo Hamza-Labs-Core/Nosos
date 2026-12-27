@@ -19,6 +19,8 @@ export component StylePanel inherits Rectangle {
     // Fill the list again, for other words.
     callback show();
     callback pick(string);
+    callback manage(string, string);
+    private property <string> target: root.chosen >= 0 && root.chosen < root.styles.length ? root.styles[root.chosen].key : "";
     callback clear();
     callback cancel();
     callback design(string);
@@ -77,6 +79,9 @@ export component StylePanel inherits Rectangle {
                 if root.chosen >= 0 && root.chosen < root.styles.length { root.pick(root.styles[root.chosen].key); }
             }
             pressed(e) => {
+                if e.text == Key.Insert { root.manage("style-new",""); return accept; }
+                if e.text == Key.F2 && root.target != "" { root.manage("style-edit",root.target); return accept; }
+                if e.modifiers.control && (e.text.to-lowercase() == "u" || e.text == "ع") && root.target != "" { root.manage("style-update",root.target); return accept; }
                 if e.text == Key.Tab && !e.modifiers.shift { root.gallery = true; sets.focus(); return accept; }
                 if e.text == Key.Escape { root.cancel(); return accept; }
                 if e.text == Key.DownArrow { root.choose(root.chosen + 1); return accept; }
@@ -93,13 +98,31 @@ export component StylePanel inherits Rectangle {
         icon: NososIcons.clear-format; text: root.ar ? "مسح التنسيق" : "Clear formatting";
         clicked => { root.clear(); }
     }
+    Button {
+        visible: !root.gallery; enabled: root.open && !root.gallery;
+        x: root.ar ? 174px : 12px; y: 258px + root.told; width: 154px; height: 34px;
+        text: root.ar ? "نمط جديد (Insert)" : "New style (Insert)";
+        clicked => { root.manage("style-new",""); }
+    }
+    Button {
+        visible: !root.gallery; enabled: root.open && !root.gallery && root.target != "";
+        x: root.ar ? 12px : 174px; y: 258px + root.told; width: 154px; height: 34px;
+        text: root.ar ? "تعديل النمط (F2)" : "Modify style (F2)";
+        clicked => { root.manage("style-edit",root.target); }
+    }
+    Button {
+        visible: !root.gallery; enabled: root.open && !root.gallery && root.target != "";
+        x: 12px; y: 296px + root.told; width: 316px; height: 34px;
+        text: root.ar ? "تحديث النمط ليطابق التحديد (Ctrl+U)" : "Update style to match selection (Ctrl+U)";
+        clicked => { root.manage("style-update",root.target); }
+    }
     if root.told > 0px: Text {
         x: 12px; y: root.gallery ? 336px : 48px; width: parent.width - 24px; height: root.told - 4px; wrap: word-wrap; overflow: elide;
         text: root.notice; color: Tokens.info-ink; font-size: 12px;
         horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
     }
     Rectangle {
-        x: 12px; y: 52px + root.told; width: parent.width - 24px; height: 278px; clip: true; visible: !root.gallery;
+        x: 12px; y: 52px + root.told; width: parent.width - 24px; height: 200px; clip: true; visible: !root.gallery;
         border-radius: 6px; border-width: 1px; border-color: Tokens.border-control; background: Tokens.base;
         accessible-role: list; accessible-label: root.ar ? "الأنماط" : "Styles";
         if root.styles.length == 0: Text {
@@ -144,7 +167,15 @@ export component StylePanel inherits Rectangle {
                         horizontal-alignment: center; vertical-alignment: center; accessible-role: none;
                     }
                 }
-                touch := TouchArea { clicked => { root.pick(style.key); } }
+                touch := TouchArea {
+                    clicked => { root.pick(style.key); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.choose(i);
+                            field.focus();
+                        }
+                    }
+                }
             }
         }
     }

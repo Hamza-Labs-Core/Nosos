@@ -125,6 +125,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ),
     ("unsupported directory", ErrorKind::Unsupported),
     ("unsupported document design", ErrorKind::Unsupported),
+    ("styles require DOCX", ErrorKind::Unsupported),
     ("wrong root", ErrorKind::Unsupported),
     (
         "an object cannot be saved into this file yet",
@@ -190,6 +191,10 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
     ("refusing to serialize truncated document", ErrorKind::Other),
     ("select a paragraph", ErrorKind::Other),
     ("start position is not inside a paragraph", ErrorKind::Other),
+    ("invalid style settings", ErrorKind::Other),
+    ("style inheritance cycle", ErrorKind::Other),
+    ("style name already exists", ErrorKind::Other),
+    ("style would change document text", ErrorKind::Other),
     ("table cell out of bounds", ErrorKind::Other),
     ("target block is not a paragraph", ErrorKind::Other),
     (
