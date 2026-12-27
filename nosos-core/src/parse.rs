@@ -887,10 +887,42 @@ const SCRIPTS: [(&str, &str); 3] = [
     ("hAnsi", "hAnsiTheme"),
     ("cs", "cstheme"),
 ];
-/// What a table style says of the cell being read: the table, by where it
-/// starts, and the parts of the style that apply, the strongest last.
-#[derive(Default)]
+/// Named attributes override the equivalent positions in the legacy binary string.
+fn conditional(props: Node<'_>) -> u16 {
+    let Some(n) = child(props, "cnfStyle") else {
+        return 0;
+    };
+    let bits = attr(n, "val").as_bytes();
+    [
+        "firstRow",
+        "lastRow",
+        "firstColumn",
+        "lastColumn",
+        "oddVBand",
+        "evenVBand",
+        "oddHBand",
+        "evenHBand",
+        "firstRowFirstColumn",
+        "firstRowLastColumn",
+        "lastRowFirstColumn",
+        "lastRowLastColumn",
+    ]
+    .into_iter()
+    .enumerate()
+    .fold(0, |mask, (i, key)| {
+        let enabled = match attr(n, key) {
+            "" => bits.get(i) == Some(&b'1'),
+            v => on(v),
+        };
+        mask | (u16::from(enabled) << i)
+    })
+}
 struct CellStyle<'a> {
+    look: Arc<TableLook>,
+    at: [usize; 2],
+    of: [usize; 2],
+    cnf: u16,
+    variants: Arc<[(&'static str, Node<'a>)]>,
     table: usize,
     parts: Vec<Node<'a>>,
 }
@@ -941,12 +973,20 @@ impl Dress {
         Self {
             shade: cell.and_then(|c| child(c, "shd")).map(|s| theme.shading(s)),
             sides: sides(cell.and_then(|c| child(c, "tcBorders")), theme),
+            margins: ["top", "right", "bottom", "left"].map(|side| {
+                cell.and_then(|c| child(c, "tcMar"))
+                    .and_then(|m| edge(m, side))
+                    .and_then(|v| num(attr(v, "w")))
+                    .map(|v| (v / 20.).clamp(0., 200.))
+            }),
         }
     }
 }
 /// What one table style says itself, read once however many tables and cells
 /// use it.
 struct TableStyle<'a> {
+    props: Option<Node<'a>>,
+    layout: Option<Node<'a>>,
     based_on: &'a str,
     bands: [Option<usize>; 2],
     borders: Sides,
@@ -971,6 +1011,8 @@ impl<'a> TableStyle<'a> {
         };
         Self {
             based_on: value(style, "basedOn"),
+            props,
+            layout: props.and_then(|p| child(p, "tblLayout")),
             bands: ["tblStyleRowBandSize", "tblStyleColBandSize"].map(band),
             borders: sides(props.and_then(|p| child(p, "tblBorders")), theme),
             ground: whole.shade.or_else(|| {
@@ -2798,15 +2840,23 @@ impl<'a> Reader<'a> {
                 .ancestors()
                 .find(|v| tag(*v) == "tbl")
                 .map(|v| v.range().start);
-            if let Some(cell) = self.cell.as_ref().filter(|c| Some(c.table) == start) {
-                for part in &cell.parts {
-                    properties(*part, &mut f, &self.theme)
+            let cell = self.cell.as_ref().filter(|c| Some(c.table) == start);
+            let extra = child(n, "pPr").map_or(0, conditional);
+            let mut parts = vec![];
+            if let Some(c) = cell {
+                if extra == 0 {
+                    parts.clone_from(&c.parts)
+                } else {
+                    for name in c.look.text(c.at, c.of, c.cnf | extra) {
+                        parts.extend(c.variants.iter().filter(|v| v.0 == name).map(|v| v.1));
+                    }
                 }
             }
+            for part in &parts {
+                properties(*part, &mut f, &self.theme)
+            }
             if self.word {
-                let cell = self.cell.as_ref().filter(|c| Some(c.table) == start);
-                let parts = cell.iter().flat_map(|c| &c.parts);
-                let key = parts.map(|part| part.range().start).collect();
+                let key = parts.iter().map(|part| part.range().start).collect();
                 let under = self.unders.entry((table.to_owned(), key));
                 f.under = Some(under.or_insert_with(|| Arc::new(f.clone())).clone())
             }
@@ -3034,10 +3084,41 @@ impl<'a> Reader<'a> {
             id = style.based_on;
             chain.push(style);
         }
-        let look = Look::read(
-            props,
-            [0, 1].map(|i| chain.iter().find_map(|s| s.bands[i]).unwrap_or(0)),
-        );
+        let sizes = [0, 1].map(|i| {
+            props
+                .and_then(|p| {
+                    value(p, ["tblStyleRowBandSize", "tblStyleColBandSize"][i])
+                        .parse()
+                        .ok()
+                })
+                .or_else(|| chain.iter().find_map(|s| s.bands[i]))
+                .unwrap_or(1)
+        });
+        let look = Look::read(props, sizes);
+        let fixed_layout = if self.word {
+            props
+                .and_then(|p| child(p, "tblLayout"))
+                .or_else(|| chain.iter().find_map(|s| s.layout))
+                .and_then(|v| match attr(v, "type") {
+                    "fixed" => Some(true),
+                    "autofit" => Some(false),
+                    _ => None,
+                })
+        } else {
+            n.children()
+                .filter(|c| tag(*c) == "table-column")
+                .filter_map(|c| {
+                    self.styles
+                        .get(attr(c, "style-name"))
+                        .and_then(|s| child(*s, "table-column-properties"))
+                })
+                .filter_map(|p| match attr(p, "use-optimal-column-width") {
+                    "true" | "1" => Some(false),
+                    "false" | "0" => Some(true),
+                    _ => None,
+                })
+                .min()
+        };
         // The whole table, and the parts those styles treat specially: what a
         // style says goes before the one it is based on.
         let mut whole = Dress::default();
@@ -3078,7 +3159,11 @@ impl<'a> Reader<'a> {
             .and_then(|ind| num(attr(ind, "w")))
             .map_or(0., |x| (x / 20.).clamp(-2000., 2000.));
         let mut cell_margins = [None; 4];
-        for pr in [default_tbl_style, style, props].into_iter().flatten() {
+        for pr in default_tbl_style
+            .into_iter()
+            .chain(chain.iter().rev().filter_map(|s| s.props))
+            .chain(props)
+        {
             if let Some(mar) = child(pr, "tblCellMar") {
                 for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
                     if let Some(w) = edge(mar, side).and_then(|e| num(attr(e, "w"))) {
@@ -3113,6 +3198,7 @@ impl<'a> Reader<'a> {
             crate::table::Gallery::read(props.map_or("", |v| value(v, "tblStyle")), &look);
         let look = Arc::new(TableLook {
             word: self.word,
+            sizes,
             look,
             style: props.map_or("", |v| value(v, "tblStyle")).into(),
             borders,
@@ -3127,6 +3213,10 @@ impl<'a> Reader<'a> {
                 })
                 .collect(),
         });
+        let variants: Arc<[_]> = special
+            .iter()
+            .flat_map(|(name, nodes, _)| nodes.iter().map(move |n| (*name, *n)))
+            .collect();
         let outer = self.cell.take();
         let grid: Vec<_> = n
             .children()
@@ -3301,13 +3391,21 @@ impl<'a> Reader<'a> {
                 }
                 // The parts of the table this cell is in that say something of
                 // its text, from the weakest to the strongest.
-                let parts = look.text([rows.len(), row.len()], [row_count, cell_count]);
+                let cnf = conditional(pr) | properties.map_or(0, conditional);
+                let at = [rows.len(), row.len()];
+                let of = [row_count, cell_count];
+                let parts = look.text(at, of, cnf);
                 let text: Vec<_> = parts
                     .iter()
                     .filter_map(|name| special.iter().find(|s| s.0 == *name))
                     .flat_map(|s| s.1.iter().copied())
                     .collect();
-                self.cell = (!text.is_empty()).then(|| CellStyle {
+                self.cell = look.special.iter().any(|s| s.2).then(|| CellStyle {
+                    look: look.clone(),
+                    at,
+                    of,
+                    cnf,
+                    variants: variants.clone(),
                     table: n.range().start,
                     parts: text,
                 });
@@ -3335,6 +3433,7 @@ impl<'a> Reader<'a> {
                 };
                 let mut margins = cell_margins.unwrap_or([0., 5.4, 0., 5.4]);
                 let mut custom = false;
+                let mut direct_padding = [None; 4];
                 for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
                     if let Some(v) = child(pr, "tcMar")
                         .and_then(|m| edge(m, side))
@@ -3343,6 +3442,7 @@ impl<'a> Reader<'a> {
                         .or_else(|| length(attr(pr, &format!("padding-{side}"))))
                     {
                         margins[i] = v.clamp(0., 200.);
+                        direct_padding[i] = Some(margins[i]);
                         custom = true;
                     }
                 }
@@ -3353,6 +3453,9 @@ impl<'a> Reader<'a> {
                     keep,
                     table_margins: cell_margins,
                     custom_margins: custom,
+                    cnf,
+                    fixed_layout,
+                    direct_padding,
                     tracks: if span <= 1 {
                         vec![]
                     } else if self.word {
@@ -3439,6 +3542,7 @@ impl<'a> Reader<'a> {
                     } else {
                         let mut para = self.paragraph(p)?;
                         para.format.inner = cell.origin.inner.start;
+                        para.format.table_conditions = child(p, "pPr").map_or(0, conditional);
                         cell.paragraphs.push(para);
                     }
                 }

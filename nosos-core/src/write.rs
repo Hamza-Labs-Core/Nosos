@@ -1188,8 +1188,13 @@ pub(crate) fn gallery_styles(doc: &Document, mut exists: impl FnMut(&str) -> boo
     }
     out
 }
+pub(crate) fn layout_xml(fixed: bool) -> String {
+    let mode = if fixed { "fixed" } else { "autofit" };
+    format!(r#"<w:tblLayout w:type="{mode}"/>"#)
+}
 pub(crate) fn gallery_tags(g: crate::table::Gallery) -> [String; 2] {
-    let bits = 0x400
+    let bits = if g.vertical_bands { 0 } else { 0x400 }
+        | if g.last { 256 } else { 0 }
         | if g.header { 32 } else { 0 }
         | if g.total { 64 } else { 0 }
         | if g.first { 128 } else { 0 }
@@ -1305,6 +1310,14 @@ fn table_content<'p>(
         _ => (0, "auto"),
     };
     out.push_str(&format!(r#"<w:tblW w:w="{value}" w:type="{unit}"/>"#));
+    if let Some(fixed) = rows
+        .iter()
+        .flatten()
+        .next()
+        .and_then(|c| c.origin.fixed_layout)
+    {
+        *out += &layout_xml(fixed);
+    }
     if let Some(m) = rows
         .iter()
         .flatten()

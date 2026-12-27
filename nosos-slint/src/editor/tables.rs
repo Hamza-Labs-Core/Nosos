@@ -724,7 +724,7 @@ impl EditorController {
             .edit
             .table(block)
             .and_then(|r| r.iter().flatten().next())
-            .and_then(|c| c.origin.gallery)
+            .map(|c| c.origin.options())
             .unwrap_or_default();
         let line = (!self.tables.erase || arg == "pencil").then_some(Border {
             color: self.tables.ink.unwrap_or([32, 45, 60]),
@@ -733,18 +733,26 @@ impl EditorController {
             space: 0.,
         });
         let change = match arg {
-            "ocean" | "sage" | "sand" | "header" | "total" | "first" | "bands" => {
+            "ocean" | "sage" | "sand" | "header" | "total" | "first" | "bands" | "last"
+            | "vertical-bands" => {
                 match arg {
                     "ocean" => gallery.palette = Palette::Ocean,
                     "sage" => gallery.palette = Palette::Sage,
                     "sand" => gallery.palette = Palette::Sand,
                     "header" => gallery.header = !gallery.header,
                     "total" => gallery.total = !gallery.total,
+                    "last" => gallery.last = !gallery.last,
+                    "vertical-bands" => gallery.vertical_bands = !gallery.vertical_bands,
                     "first" => gallery.first = !gallery.first,
                     _ => gallery.bands = !gallery.bands,
                 }
-                Style(gallery)
+                if matches!(arg, "ocean" | "sage" | "sand") {
+                    Style(gallery)
+                } else {
+                    Options(gallery)
+                }
             }
+            "fixed" | "autofit" => FixedLayout(arg == "fixed"),
             "direction" => Direction(!self.mirrored(block)),
             "blue" => Shade(Some([195, 225, 255])),
             "green" => Shade(Some([193, 237, 207])),
@@ -1390,10 +1398,13 @@ impl EditorController {
             .iter()
             .flatten()
             .next()
-            .and_then(|c| c.origin.gallery)
+            .map(|c| c.origin.options())
             .unwrap_or_default();
         state.keep = table[area.down.start][0].origin.keep;
         state.first = gallery.first;
+        state.last_column = gallery.last;
+        state.vertical_bands = gallery.vertical_bands;
+        state.fixed_layout = table[area.down.start][0].origin.fixed_layout == Some(true);
         state.header = gallery.header;
         state.repeating = area.down.end <= nosos_core::table::header_rows(table);
         state.total = gallery.total;

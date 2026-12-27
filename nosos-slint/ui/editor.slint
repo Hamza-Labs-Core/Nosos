@@ -927,8 +927,16 @@ export component DocumentEditor inherits Rectangle {
         { id: 187, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
         { id: 188, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
         { id: 189, ar: "تحديد النص ذي التنسيق المماثل", en: "Select Similar Formatting" },
-        { id: 190, ar: "إظهار المساطر أو إخفاؤها", en: "Show or hide rulers", keys: "Ctrl+Shift+R" },
-        { id: 191, ar: "علامات الجدولة والمسافات البادئة والهوامش…", en: "Tabs, indents and margins…" },
+        { id: 190, ar: "الجدول: صف العنوان", en: "Table: Header row" },
+        { id: 191, ar: "الجدول: صف المجموع", en: "Table: Total row" },
+        { id: 192, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
+        { id: 193, ar: "الجدول: العمود الأول", en: "Table: First column" },
+        { id: 194, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
+        { id: 195, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
+        { id: 196, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
+        { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 198, ar: "إظهار المساطر أو إخفاؤها", en: "Show or hide rulers", keys: "Ctrl+Shift+R" },
+        { id: 199, ar: "علامات الجدولة والمسافات البادئة والهوامش…", en: "Tabs, indents and margins…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1122,6 +1130,14 @@ export component DocumentEditor inherits Rectangle {
         { id: "picture-float", value: "backward" },
         { id: "picture-float", value: "back" },
         { id: "select-similar", value: "" },
+        { id: "table-paint", value: "header" },
+        { id: "table-paint", value: "total" },
+        { id: "table-paint", value: "bands" },
+        { id: "table-paint", value: "first" },
+        { id: "table-paint", value: "last" },
+        { id: "table-paint", value: "vertical-bands" },
+        { id: "table-paint", value: "fixed" },
+        { id: "table-paint", value: "autofit" },
         { id: "rulers", value: "" },
         { id: "tabs", value: "" },
     ];
