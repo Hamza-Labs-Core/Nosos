@@ -1481,7 +1481,11 @@ pub fn layout_beside(
             level: Level::ltr(),
             font: {
                 let text = &display[offset..];
-                if text.chars().all(|c| style.letter(c) == c) {
+                // U+00AD is invisible until a break. Select the face for the
+                // dash that shape() will draw and dash_width() will measure.
+                if text == "\u{ad}" {
+                    style.font.fallback("-")?
+                } else if text.chars().all(|c| style.letter(c) == c) {
                     style.font.fallback(text)?
                 } else {
                     let shown: String = text.chars().map(|c| style.letter(c)).collect();

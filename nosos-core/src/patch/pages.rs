@@ -496,17 +496,20 @@ fn refs(s: &Section) -> [&Option<String>; 6] {
     let [d, e, f] = &s.footers;
     [a, b, c, d, e, f]
 }
-/// Whether the pages of two sections look alike.
-pub(super) fn same(a: &Section, b: &Section) -> bool {
+/// Section properties that are written directly to sectPr. Header and footer
+/// relationships are resolved separately, and even pages are a document setting.
+fn same_layout(a: &Section, b: &Section) -> bool {
     a.first == b.first
-        && a.even == b.even
         && a.rtl == b.rtl
         && a.same_columns(b)
         && a.line_numbers == b.line_numbers
         && a.continuous == b.continuous
-        && refs(a) == refs(b)
         && same_size(a, b)
         && same_margins(a, b)
+}
+/// Whether the pages of two sections look alike.
+pub(super) fn same(a: &Section, b: &Section) -> bool {
+    same_layout(a, b) && a.even == b.even && refs(a) == refs(b)
 }
 
 /// The properties of a section, from those the file has (`source`, which say
@@ -1212,14 +1215,7 @@ pub(crate) fn finish(mut package: Vec<u8>, doc: &Document) -> Result<Vec<u8>> {
         for (slot, part) in refs(want).into_iter().enumerate() {
             carried[slot].clone_from(part)
         }
-        // Even pages are a setting of the whole document.
-        let alike = set.is_empty()
-            && old.first == want.first
-            && old.rtl == want.rtl
-            && old.same_columns(want)
-            && old.continuous == want.continuous
-            && same_size(old, want)
-            && same_margins(old, want);
+        let alike = set.is_empty() && same_layout(old, want);
         let source = node.map(|n| (n, &raw[n.range()]));
         if !fresh {
             // Apps differ about a last section that has no properties, so in

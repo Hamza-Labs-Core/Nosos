@@ -209,6 +209,35 @@ fn arabic_soft_hyphens_never_draw_and_automatic_breaks_respect_limits() {
 }
 
 #[test]
+fn soft_hyphen_is_hidden_until_a_break_and_matches_a_literal_dash() {
+    common::setup();
+    // Carlito has the visible dash but no glyph for the soft hyphen itself.
+    let word = "re\u{ad}presentation";
+    let wide = measure(word, &[], Options::default()).unwrap();
+    assert!(wide.glyphs.iter().all(|g| g.byte != 2 || g.advance == 0.));
+    let lines = layout(
+        word,
+        &[],
+        Options {
+            width: 43.,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(&word[lines[0].range.clone()], "re\u{ad}");
+    assert_eq!(lines[1].range.start, lines[0].range.end);
+    let dash = lines[0].glyphs.last().unwrap();
+    let visible = measure("re-", &[], Options::default()).unwrap();
+    let expected = visible.glyphs.last().unwrap();
+    assert_eq!(
+        (dash.font, dash.id, dash.byte),
+        (expected.font, expected.id, 2)
+    );
+    assert!(dash.advance > 0.);
+    assert!((lines[0].width - visible.width).abs() < 0.01);
+}
+
+#[test]
 fn language_dictionaries_and_optional_breaks_are_independent() {
     common::setup();
     let dash = measure("-", &[], Options::default()).unwrap().glyphs[0].id;

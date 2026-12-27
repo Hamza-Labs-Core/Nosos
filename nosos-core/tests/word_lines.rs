@@ -207,6 +207,31 @@ fn settings_edits_patch_an_existing_package_and_undo() {
 }
 
 #[test]
+fn line_number_only_edits_patch_both_kinds_of_section_end() {
+    let mut doc = numbered(true, LineRestart::Continuous);
+    doc.section.line_numbers = None;
+    let mut edit = EditSession::open(&write_docx(&doc).unwrap()).unwrap();
+    let spec = LineNumbers {
+        count_by: 5,
+        start: 9,
+        distance: Some(320),
+        restart: LineRestart::NewSection,
+    };
+    // Change the paragraph section end without touching the final section.
+    edit.set_line_numbers(0..=0, Some(spec)).unwrap();
+    let saved = write_docx(edit.document()).unwrap();
+    let mut edit = EditSession::open(&saved).unwrap();
+    assert_eq!(edit.document().sections[0].1.line_numbers, Some(spec));
+    assert_eq!(edit.document().section.line_numbers, None);
+
+    edit.set_line_numbers(1..=1, Some(spec)).unwrap();
+    edit.set_line_numbers(0..=0, None).unwrap();
+    let reopened = parse(&write_docx(edit.document()).unwrap()).unwrap();
+    assert_eq!(reopened.sections[0].1.line_numbers, None);
+    assert_eq!(reopened.section.line_numbers, Some(spec));
+}
+
+#[test]
 fn marker_edits_keep_numbers_and_text_and_survive_patching() {
     use nosos_core::{edit::ListEdit, MarkerAlignment};
     let mut edit = EditSession::from_document(numbered(false, LineRestart::Continuous));
