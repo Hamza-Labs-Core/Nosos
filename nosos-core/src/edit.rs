@@ -585,6 +585,7 @@ struct TxnState {
     saved_redo: Option<VecDeque<UndoEntry>>,
     saved_undo: Option<VecDeque<UndoEntry>>,
     inverse: Vec<UndoPayload>,
+    group: Option<Vec<UndoPayload>>,
 }
 
 /// A link change covers part of a form field that sits inside a link.
@@ -785,6 +786,7 @@ impl EditSession {
             saved_redo: None,
             saved_undo: None,
             inverse: Vec::new(),
+            group: None,
         });
     }
 
@@ -1025,7 +1027,46 @@ impl EditSession {
         }
     }
 
+    /// Journal all selected pieces as one flat entry, before applying the
+    /// history limits. The enclosing editor transaction can still roll it back.
+    pub fn edit_together(&mut self, apply: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let own = self.txn.is_none();
+        if own {
+            self.begin_transaction();
+        }
+        if let Some(txn) = &mut self.txn {
+            if txn.group.is_some() {
+                return apply(self);
+            }
+            txn.group = Some(Vec::new());
+        }
+        self.break_typing_coalesce();
+        let result = apply(self);
+        if let Some(group) = self.txn.as_mut().and_then(|t| t.group.take()) {
+            if !group.is_empty() {
+                self.record_change(UndoPayload::Group(group), true);
+            }
+        }
+        if own {
+            if result.is_ok() {
+                self.commit_transaction();
+            } else {
+                self.rollback_transaction();
+            }
+        }
+        result
+    }
+
+    /// Body and cell paragraphs in document order, including RTL tables.
+    pub fn selection_paragraphs(&self) -> impl Iterator<Item = (ParagraphAt, &Paragraph)> {
+        links::paragraphs(&self.doc)
+    }
+
     fn record_change(&mut self, payload: UndoPayload, checkpoint: bool) {
+        if let Some(group) = self.txn.as_mut().and_then(|t| t.group.as_mut()) {
+            group.push(payload);
+            return;
+        }
         let change = change_from_payload(&payload);
         self.last_change = change;
         self.refresh_note_numbers();

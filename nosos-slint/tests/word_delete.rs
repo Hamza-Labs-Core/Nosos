@@ -818,3 +818,30 @@ fn note_alone_in_a_result_does_not_take_the_field() {
     assert_eq!(xml(&editor), before);
     assert!(before.contains("footnoteReference") && before.contains("AUTHOR"));
 }
+
+#[test]
+fn similar_formatting_checks_every_range_before_deleting_any() {
+    let mark = format!(
+        r#"<w:p><w:bookmarkStart w:id="7" w:name="Here"/>{}<w:bookmarkEnd w:id="7"/></w:p>"#,
+        r("one")
+    );
+    let field = complex("AUTHOR", &r("two"));
+    for key in [Key::Backspace, Key::Delete] {
+        let (ui, editor) = file(&format!("{mark}<w:p>{field}</w:p>"));
+        caret(&ui, 1);
+        send(&ui, "select-similar", "");
+        let before = xml(&editor);
+        hold(&ui, key, 4);
+        assert_eq!(xml(&editor), before);
+        assert_eq!(text(&editor), "one");
+        plain(&ui, key);
+        let saved = xml(&editor);
+        assert!(saved.contains("Here") && saved.contains("bookmarkEnd"));
+        assert!(!saved.contains("AUTHOR"));
+        assert_eq!(text(&editor), "");
+        send(&ui, "undo", "");
+        assert_eq!(xml(&editor), before);
+        plain(&ui, key);
+        assert_eq!(xml(&editor), before);
+    }
+}

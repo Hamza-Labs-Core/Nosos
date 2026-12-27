@@ -5,6 +5,9 @@
 - Click in the text to place the caret.
 - Drag over the text to select it. Hold <kbd>Shift</kbd> and press an arrow key to extend the selection.
 - Press <kbd>Ctrl+A</kbd> to select the whole document. Inside a table cell it selects the text of that cell.
+- Drag from a paragraph above a table or picture to one below it. You can also hold <kbd>Shift</kbd> and click the other end, or press <kbd>Shift+Page Down</kbd> to extend to the next page. Inside a table press <kbd>Ctrl+A</kbd> again for the table and once more for the document.
+- Hold <kbd>Ctrl</kbd> and click a word or drag over more text to add it. Hold <kbd>Alt</kbd> and drag to select a rectangle. On Windows and Linux you can also hold <kbd>Alt+Shift</kbd> and press the arrow keys.
+- Place the caret in an example and choose **Select Similar Formatting** in the ribbon or with <kbd>Alt+Q</kbd>. Nosos counts matches with the same character and paragraph formatting, including text in tables. Copy, format or delete the pieces together. Press <kbd>Ctrl+Z</kbd> once to undo the edit.
 
 ## Type
 
@@ -375,3 +378,5 @@ Follow a linked entry to its heading. After changing a heading or moving text to
 Press <kbd>Ctrl+Alt+F</kbd> or choose **Insert Footnote**. Type the note and press <kbd>Enter</kbd>. The raised number appears at the caret and the note appears at the foot of that page. To edit it, place the caret beside the number and press <kbd>Alt+F</kbd>. Press <kbd>Enter</kbd> to save and return or <kbd>Esc</kbd> to cancel. Deleting the reference renumbers the remaining notes. Press <kbd>Ctrl+Z</kbd> to undo the change.
 
 Deleting the last letter or word in a field selects it first. Press the key again to confirm. If you erase all the text inside a bookmark, links can still take you to that position.
+
+If several selected ranges include the last text of a field, the first press of <kbd>Delete</kbd> or <kbd>Backspace</kbd> leaves every range intact. Press again to confirm the deletion.

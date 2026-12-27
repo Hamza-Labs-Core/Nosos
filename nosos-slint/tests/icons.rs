@@ -340,9 +340,15 @@ fn only_choosers_show_words_and_no_button_is_named_with_its_shortcut() {
         });
         assert!(count > 40, "{count} buttons");
         assert!(found_start, "missing outline list item {outline_start}");
-        let references = if rtl { "مراجع" } else { "References" };
-        assert!(words(ui.window(), references).is_empty());
-        assert!(!drawn(ui.window(), references).is_empty());
+        let tools = if rtl {
+            ["مراجع", "تحديد النص ذي التنسيق المماثل"]
+        } else {
+            ["References", "Select Similar Formatting"]
+        };
+        for label in tools {
+            assert!(words(ui.window(), label).is_empty());
+            assert!(!drawn(ui.window(), label).is_empty());
+        }
         expected.sort();
         worded.sort();
         assert_eq!(worded, expected);
@@ -551,6 +557,7 @@ fn ribbon_preserves_quick_commands() {
                 "العنصر: تقديم خطوة",
                 "العنصر: إرسال خطوة للخلف",
                 "العنصر: إرسال إلى الخلف",
+                "تحديد النص ذي التنسيق المماثل",
                 "إدراج جدول المحتويات",
                 "تحديث جدول المحتويات",
                 "إدراج حاشية سفلية",
@@ -720,6 +727,7 @@ fn ribbon_preserves_quick_commands() {
                 "Object: Bring forward",
                 "Object: Send backward",
                 "Object: Send to back",
+                "Select Similar Formatting",
                 "Insert Table of Contents",
                 "Update Table of Contents",
                 "Insert Footnote",

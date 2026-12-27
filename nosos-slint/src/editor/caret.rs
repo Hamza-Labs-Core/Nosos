@@ -248,7 +248,7 @@ fn parts(paragraph: &Paragraph) -> Vec<(Range<usize>, Part)> {
 
 /// A result crossing a paragraph boundary survives a local deletion. Once
 /// joined, both ends are here and its last visible run needs confirmation.
-fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
+pub(super) fn takes_a_field(paragraph: &Paragraph, covers: impl Fn(Range<usize>) -> bool) -> bool {
     let mut end = 0;
     let mut fields = std::collections::HashMap::new();
     let p = &paragraph.format;
@@ -259,9 +259,7 @@ fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
             continue;
         }
         let f = &run.format;
-        let goes = part.start <= start
-            && end <= part.end
-            && f.change != Some(nosos_core::Change::Deletion);
+        let goes = covers(start..end) && f.change != Some(nosos_core::Change::Deletion);
         for (kind, id) in [f.control, f.simple_field, f.complex_field]
             .into_iter()
             .enumerate()
@@ -282,7 +280,9 @@ fn takes_a_field(paragraph: &Paragraph, part: &Range<usize>) -> bool {
 }
 
 fn taken_from(paragraph: &Paragraph, part: Range<usize>) -> Taken {
-    if takes_a_field(paragraph, &part) {
+    if takes_a_field(paragraph, |run| {
+        part.start <= run.start && run.end <= part.end
+    }) {
         Taken::Whole(part)
     } else {
         Taken::Text(part)
@@ -479,9 +479,11 @@ impl EditorController {
         let chosen = Some(chosen)
             .filter(|anchor| !extend && *anchor != self.cursor.range.focus)
             .and_then(|at| {
-                let row =
-                    self.layout
-                        .find_line_for_cursor(at.block, self.cursor.cell, at.offset)?;
+                let row = self.layout.find_line_for_cursor(
+                    at.block,
+                    self.cursor.start_cell(),
+                    at.offset,
+                )?;
                 Some(rows.spot(row, at.offset))
             });
         let (to, left_down) = match (cmd, chosen) {
