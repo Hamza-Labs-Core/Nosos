@@ -284,6 +284,11 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Save as", "حفظ باسم"),
             ("Open a document", "فتح مستند"),
             ("Find in document", "بحث في المستند"),
+            ("Compare documents", "مقارنة مستندين"),
+            ("Combine tracked changes", "دمج التغييرات المتعقّبة"),
+            ("Insert text from file", "إدراج نص من ملف"),
+            ("Save embedded file", "حفظ ملف مضمّن"),
+            ("Save Copy Without Macros", "حفظ نسخة بلا وحدات ماكرو"),
         ] {
             let label = if rtl { ar } else { en };
             assert_eq!(
@@ -676,6 +681,11 @@ fn ribbon_preserves_quick_commands() {
                 "إملاء دون اتصال",
                 "أصوات القراءة وسرعتها…",
                 "إيقاف الصوت",
+                "مقارنة مستندين…",
+                "دمج التغييرات المتعقّبة…",
+                "إدراج نص من ملف…",
+                "حفظ ملف مضمّن…",
+                "حفظ نسخة بلا وحدات ماكرو…",
             ]
         );
         let after: Vec<_> = model
@@ -914,6 +924,11 @@ fn ribbon_preserves_quick_commands() {
                 "Dictate offline",
                 "Speech voices and speed…",
                 "Stop speech",
+                "Compare documents…",
+                "Combine tracked changes…",
+                "Insert text from file…",
+                "Save embedded file…",
+                "Save Copy Without Macros…",
             ]
         );
     }

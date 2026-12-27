@@ -59,3 +59,9 @@
 3. Truncated-document guard test: truncated input refuses all edit mutations before modifying revision/dirty state.
 4. Slint session tests covering keyboard typing, Backspace/Enter, formatting toggles, Undo/Redo, and live layout/render cache invalidation.
 5. 100% green GitHub Actions CI (`--release --locked`, `clippy -D warnings`, `fuzz-check`, `cargo-deny`) + independent source-only review (`SHIP`).
+
+## 5. Automation and embedded content
+
+Nosos treats documents as data. It never executes VBA, OpenDocument Basic, Office.js add-ins or embedded OLE applications. It will not provide a general-purpose macro language, macro recorder or document-triggered automation. Predictable offline editing and the security of opening an unfamiliar file take precedence. Repeated tasks belong in built-in, user-initiated features such as reusable blocks, templates and mail merge.
+
+Normal saves keep opaque package parts. A separate command serializes current edits to a new DOCX and removes automation parts, their relationship records, macro content types and invalidated signatures. It does not remove ordinary attachments. Extraction requires an explicit warning and acknowledgement, only writes a new file chosen by the user, and never launches it. The document operations log records the action and outcome without document content, paths or reviewer names.

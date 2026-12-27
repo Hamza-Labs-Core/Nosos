@@ -509,3 +509,18 @@ Arabic letters keep their joined shapes. The same effects appear in a PDF. In Wo
 Put the cursor where the text goes. Open **More** and choose **Read aloud and dictate**. Choose **Dictate Arabic** for Arabic, or leave it clear for English. Choose **Dictate** and speak a short phrase. Use the stop button to cancel.
 
 Dictation needs microphone permission and a local recognizer for the language. Windows uses installed desktop speech recognition. On a Mac, the Swift tools and on-device recognition must be available. Linux can use the local PocketSphinx continuous recognizer for English. If a local recognizer is unavailable, Nosos explains why and leaves the document alone.
+
+## Compare two Word files
+
+Press <kbd>Alt+Q</kbd>, choose **Compare documents…** and press <kbd>Enter</kbd>. To bring together edits from reviewers working on the same original, choose **Combine tracked changes…**. Combine keeps each reviewer’s recorded name and time. It shows shared edits once.
+
+1. Choose the **Original** and **Revised** Word files. Use **Browse…** or type a path.
+2. Use <kbd>Tab</kbd> and <kbd>Space</kbd> to choose where to compare words. The choices cover body text, tables, footnotes and endnotes, and headers and footers.
+3. To skip differences such as سَلام and سلام, select **Ignore Arabic vowel marks**. Select **Ignore kashida (tatweel)** to treat سـلام and سلام alike. The revised spelling stays in the result.
+4. Choose a new DOCX name and press **Save**. Neither input file changes. The result uses the revised layout and leaves out macros and add-ins.
+
+Open **Review tracked changes…** to see the edits. In Word you can accept or reject each change.
+
+## Insert text from a file
+
+Place the cursor where the new text belongs. Press <kbd>Alt+Q</kbd> and choose **Insert text from file…**. Choose a DOCX, ODT or UTF-8 text file, then press **Insert**. Imported paragraphs keep their styling and direction. The text on either side keeps its own formatting. Objects and scripts stay in the source file. Press <kbd>Ctrl+Z</kbd> to undo the insertion.

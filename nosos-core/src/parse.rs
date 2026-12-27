@@ -1738,7 +1738,82 @@ impl<'a> Reader<'a> {
                         return Ok(());
                     }
                 }
-                "object" | "oleObject" | "control" if self.word => {
+                "object" | "OLEObject" | "oleObject" if self.word => {
+                    let Some(ole) = n.descendants().find(|v| {
+                        matches!(tag(*v), "OLEObject" | "oleObject" | "objectEmbed")
+                            && (!attr(*v, "id").is_empty() || !attr(*v, "ProgID").is_empty())
+                    }) else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        return Ok(());
+                    };
+                    let target = |id: &str| {
+                        let (url, external) = self.rels.get(id)?;
+                        if id.is_empty() || *external || url.contains("..") || url.len() > 512 {
+                            return None;
+                        }
+                        let path = if url.starts_with('/') {
+                            url.trim_start_matches('/').to_owned()
+                        } else {
+                            format!("{}{}", self.directory, url.trim_start_matches("./"))
+                        };
+                        self.parts
+                            .get(&path)
+                            .map(|bytes| (url.clone(), bytes.clone()))
+                    };
+                    let payload = target(attr(ole, "id"));
+                    let filename = payload
+                        .as_ref()
+                        .and_then(|(url, _)| url.rsplit('/').next())
+                        .unwrap_or_default();
+                    let prog = attr(ole, "ProgID");
+                    let label = format!(
+                        "▣  {}  {}",
+                        if prog.is_empty() { "OLE" } else { prog },
+                        filename
+                    );
+                    let preview = n
+                        .descendants()
+                        .filter(|v| matches!(tag(*v), "imagedata" | "blip" | "svgBlip"))
+                        .find_map(|v| target(attr(v, "id")).or_else(|| target(attr(v, "embed"))));
+                    if f.object == 0 {
+                        self.object += 1;
+                        f.object = self.object;
+                    }
+                    if let Some((source, data)) = preview {
+                        let style = n
+                            .descendants()
+                            .find(|v| tag(*v) == "shape")
+                            .map_or("", |v| attr(v, "style"));
+                        let dim = |key: &str, twips: &str, default: f32| {
+                            style
+                                .split(';')
+                                .filter_map(|s| s.split_once(':'))
+                                .find(|(k, _)| k.trim() == key)
+                                .and_then(|(_, v)| length(v.trim()))
+                                .or_else(|| num(attr(n, twips)).map(|x| x / 20.))
+                                .unwrap_or(default)
+                                .clamp(1., LONGEST_SIDE)
+                        };
+                        picture = Some(Picture {
+                            data: Some(data),
+                            source,
+                            alt: label.into(),
+                            locked: true,
+                            width: dim("width", "dxaOrig", 120.),
+                            height: dim("height", "dyaOrig", 72.),
+                            ..Default::default()
+                        });
+                        text.push('\u{fffc}');
+                    } else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        f.shade = Some([229, 238, 250]);
+                        f.color = Some([22, 53, 88]);
+                        text.push_str(&label);
+                    }
+                }
+                "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
                     p.format.undrawn = true;
                     return Ok(());
@@ -4728,6 +4803,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     }
                 }
             }
+            reader.doc.has_revisions |= tree
+                .descendants()
+                .any(|n| matches!(tag(n), "ins" | "del" | "moveTo" | "moveFrom"));
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
             if running {

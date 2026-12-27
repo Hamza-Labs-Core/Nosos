@@ -2,6 +2,8 @@
 //! Bounded office package reader and paginated document model. Geometry is in points.
 pub mod artwork;
 mod drawing;
+pub mod embedded;
+pub use patch::{automation, compare};
 pub mod edit;
 mod equation;
 mod error;

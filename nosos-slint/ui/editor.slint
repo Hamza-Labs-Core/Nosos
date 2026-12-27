@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { FileTools } from "file-tools.slint";
 import { TitleBar } from "editor-caption.slint";
 import { TemplateDialog, HighlightDialog } from "choices.slint";
 import { Button, DatePickerPopup, SpinBox, LineEdit, TextEdit, ComboBox, CheckBox, ListView, ScrollView, Palette as Scheme } from "std-widgets.slint";
@@ -337,6 +338,21 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists;
+    in property <string> automation-notice;
+    in property <string> file-task;
+    in property <string> file-error;
+    in property <[string]> embedded-names;
+    in-out property <int> embedded-index;
+    in-out property <bool> file-warning-accepted;
+    in-out property <string> file-original;
+    in-out property <string> file-revised;
+    in-out property <string> file-output;
+    in-out property <bool> ignore-marks;
+    in-out property <bool> ignore-tatweel;
+    in-out property <bool> compare-body: true;
+    in-out property <bool> compare-tables: true;
+    in-out property <bool> compare-headers: true;
+    in-out property <bool> compare-notes: true;
     in property <[string]> review-items;
     in-out property <int> review-index;
     in-out property <int> review-mode;
@@ -1088,6 +1104,11 @@ export component DocumentEditor inherits Rectangle {
         { id: 259, ar: "إملاء دون اتصال", en: "Dictate offline" },
         { id: 260, ar: "أصوات القراءة وسرعتها…", en: "Speech voices and speed…" },
         { id: 261, ar: "إيقاف الصوت", en: "Stop speech" },
+        { id: 262, ar: "مقارنة مستندين…", en: "Compare documents…" },
+        { id: 263, ar: "دمج التغييرات المتعقّبة…", en: "Combine tracked changes…" },
+        { id: 264, ar: "إدراج نص من ملف…", en: "Insert text from file…" },
+        { id: 265, ar: "حفظ ملف مضمّن…", en: "Save embedded file…" },
+        { id: 266, ar: "حفظ نسخة بلا وحدات ماكرو…", en: "Save Copy Without Macros…" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1353,6 +1374,11 @@ export component DocumentEditor inherits Rectangle {
         { id: "dictate", value: "" },
         { id: "speech", value: "" },
         { id: "speech-stop", value: "" },
+        { id: "file-tools", value: "compare" },
+        { id: "file-tools", value: "combine" },
+        { id: "file-tools", value: "insert" },
+        { id: "file-tools", value: "extract" },
+        { id: "file-tools", value: "clean" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1786,11 +1812,40 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: self.text;
                     clicked => { root.dispatch(tool.id,""); }
                 }
+                for tool[i] in [
+                    {id:"compare",icon:NososIcons.file-compare,en:"Compare documents",ar:"مقارنة مستندين"},
+                    {id:"combine",icon:NososIcons.file-combine,en:"Combine tracked changes",ar:"دمج التغييرات المتعقّبة"},
+                    {id:"insert",icon:NososIcons.file-insert,en:"Insert text from file",ar:"إدراج نص من ملف"},
+                    {id:"extract",icon:NososIcons.file-extract,en:"Save embedded file",ar:"حفظ ملف مضمّن"},
+                    {id:"clean",icon:NososIcons.file-clean,en:"Save Copy Without Macros",ar:"حفظ نسخة بلا وحدات ماكرو"}
+                ]: IconButton {
+                    x: root.at(507px + i * 34px,self.width); y: 5px;
+                    enabled: !root.update-installing;
+                    icon: tool.icon; text: root.ar ? tool.ar : tool.en;
+                    accessible-label: self.text;
+                    clicked => { root.dispatch("file-tools",tool.id); }
+                }
             }
             Rectangle { y: parent.height - 1px; height: 1px; background: Tokens.border-card; }
         }
+        automation-bar := Rectangle {
+            y: toolbar.height; height: root.automation-notice == "" ? 0px : max(40px, automation-label.preferred-height + 12px);
+            visible: root.automation-notice != ""; background: root.p.blue-bg;
+            automation-label := Text {
+                x: root.ar ? 236px : 14px; width: parent.width - 250px;
+                text: root.automation-notice; wrap: word-wrap; color: root.p.blue;
+                horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+                accessible-role: text; accessible-label: self.text; accessible-live-region: polite;
+            }
+            Button {
+                x: root.ar ? 10px : parent.width - self.width - 10px; width: 216px;
+                text: root.ar ? "حفظ نسخة بلا وحدات ماكرو" : "Save Copy Without Macros";
+                accessible-label: self.text; enabled: !root.update-installing && root.dialog == "";
+                clicked => { root.dispatch("file-tools","clean"); }
+            }
+        }
         workspace := Rectangle {
-            y: toolbar.height; height: parent.height - toolbar.height - 32px;
+            y: toolbar.height + automation-bar.height; height: parent.height - self.y - 32px;
             if root.nav-open: Rectangle {
                 width: 224px; x: root.ar ? parent.width - self.width : 0px;
                 background: Tokens.card;
@@ -3119,10 +3174,21 @@ export component DocumentEditor inherits Rectangle {
         apply => { root.dispatch("word-apply", ""); }
         cancel => { root.dispatch("cancel", ""); }
     }
+    if root.dialog == "file-tools": FileTools {
+        y: 40px; height: root.height - 40px; width: root.width;
+        busy: root.update-installing; ar: root.ar; task: root.file-task;
+        names: root.embedded-names; chosen <=> root.embedded-index;
+        accepted-warning <=> root.file-warning-accepted;
+        original <=> root.file-original; revised <=> root.file-revised; output <=> root.file-output;
+        error: root.file-error; ignore-marks <=> root.ignore-marks; ignore-tatweel <=> root.ignore-tatweel;
+        compare-body <=> root.compare-body; compare-tables <=> root.compare-tables;
+        compare-headers <=> root.compare-headers; compare-notes <=> root.compare-notes;
+        run(action,value) => { root.dispatch(action,value); }
+    }
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format" && !root.note-open && root.dialog != "art" && !root.writing-open && root.dialog != "line-settings" && root.dialog != "word-tools" && root.dialog != "speech" && root.dialog != "type-panel" && root.dialog != "view-panel" && root.dialog != "file-tools"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";

@@ -123,3 +123,11 @@ Nosos supports simple indexed XML element bindings. If an answer cannot be saved
 Press <kbd>Alt+Q</kbd> and choose **Document properties**. Use <kbd>Tab</kbd> to review the title, author, subject, keywords, comments, company and manager. Enter each custom property on a separate line, for example Project=Atlas. Choose **Apply** and save in DOCX or ODT. The author here is separate from your name for tracked changes.
 
 Before sharing, choose **Remove personal details**. This clears the author, last editor, company, manager, revision, editing time and all custom properties. Check the remaining title, subject, comments and document text yourself, including comments in the margin and tracked changes. Press <kbd>Ctrl+Z</kbd> to undo, or use **Save as** to share a separate copy.
+
+## Keep or remove macros and add-ins
+
+A notice appears when a file contains VBA, OpenDocument scripts or Office add-ins. Nosos keeps them when you save in the original format and never runs them. Save a Word document with VBA as `.docm`. A `.dotm` template opens as a new document.
+
+To share a copy, choose **Save Copy Without Macros** in the notice, or press <kbd>Alt+Q</kbd> and search for the command. Choose a new `.docx` name. The copy contains your edits and excludes macros and web add-ins. The original stays open. Other embedded files can still be present.
+
+Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. Use a template or a reusable block of text for recurring work.

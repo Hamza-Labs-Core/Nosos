@@ -45,6 +45,10 @@ fn log_update_event(log_file: Option<&Path>, level: &str, event: &str, detail: &
         "DEBUG" => tracing::debug!(event, detail, "nosos::update"),
         _ => tracing::info!(event, detail, "nosos::update"),
     }
+    append_event(log_file, level, event, detail);
+}
+
+pub(crate) fn append_event(log_file: Option<&Path>, level: &str, event: &str, detail: &str) {
     if let Some(path) = log_file {
         write_event(path, level, event, detail);
     }
