@@ -6,7 +6,7 @@ import { NososIcons } from "icons.slint";
 import { Length } from "pages.slint";
 
 export struct TableState {
-    keep: bool, repeating: bool, header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
+    keep: bool, repeating: bool, header: bool, total: bool, first: bool, bands: bool, last-column: bool, vertical-bands: bool, fixed-layout: bool, rtl-table: bool, drawing: bool,
     // The caret is in a table that can be changed.
     shown: bool,
     // Cells are selected, not text.
@@ -268,6 +268,10 @@ export component TableFormatPanel inherits Rectangle {
         { id: "size-exact", label: root.ar ? "ارتفاع محدد" : "Exact height" },
         { id: "size-table", label: root.ar ? "هوامش الجدول" : "Table margins" },
         { id: "size-cell", label: root.ar ? "هوامش الخلية" : "Cell margins" },
+        { id: "last", label: root.ar ? "العمود الأخير" : "Last column" },
+        { id: "vertical-bands", label: root.ar ? "أعمدة متناوبة" : "Banded columns" },
+        { id: "fixed", label: root.ar ? "تخطيط ثابت" : "Fixed layout" },
+        { id: "autofit", label: root.ar ? "احتواء تلقائي" : "AutoFit" },
         { id: "repeat", label: root.ar ? "تكرار صفوف العنوان" : "Repeat header rows" }
     ];
     private property <bool> entering;
@@ -277,9 +281,11 @@ export component TableFormatPanel inherits Rectangle {
         root.apply(root.actions[root.index].id + "=" + amount.value + (root.splitting ? "x" + across-field.value : ""));
     }
     pure function marked(i: int) -> bool {
-        return (i == 52 && root.table.repeating) || i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
+        return (i == 56 && root.table.repeating) || i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
             || (i == 4 && root.table.header) || (i == 5 && root.table.total)
-            || (i == 6 && root.table.bands) || (i == 7 && root.table.first);
+            || (i == 6 && root.table.bands) || (i == 7 && root.table.first)
+            || (i == 52 && root.table.last-column) || (i == 53 && root.table.vertical-bands)
+            || (i == 54 && root.table.fixed-layout) || (i == 55 && !root.table.fixed-layout);
     }
     function choose(i: int) {
         root.index = i;
@@ -292,7 +298,7 @@ export component TableFormatPanel inherits Rectangle {
             amount.start();
         } else { root.apply(root.actions[i].id); }
     }
-    width: 464px; height: 541px;
+    width: 464px; height: 576px;
     background: Tokens.popover; border-color: Tokens.border-strong; border-width: 1px; border-radius: 8px;
     accessible-role: groupbox; accessible-label: root.ar ? "تنسيق الجدول" : "Format table";
     TouchArea {}
@@ -303,9 +309,9 @@ export component TableFormatPanel inherits Rectangle {
     }
     for action[i] in root.actions: Rectangle {
         private property <int> swatch-col: mod(i, 4);
-        x: i == 52 ? 10px : 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
+        x: i == 56 ? 10px : 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
         y: 40px + floor(i / 4) * 35px;
-        width: i == 52 ? 444px : 108px; height: 31px; border-radius: 4px;
+        width: i == 56 ? 444px : 108px; height: 31px; border-radius: 4px;
         background: touch.has-hover || root.marked(i) ? Tokens.accent-soft : Tokens.base;
         border-color: i == root.index ? Tokens.accent : Tokens.border-control;
         border-width: i == root.index ? 2px : 1px;
@@ -363,10 +369,10 @@ export component TableFormatPanel inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape { root.cancel(); return accept; }
             if e.text == Key.Return || e.text == " " { root.choose(root.index); return accept; }
-            if e.text == Key.DownArrow { root.index = root.index == 52 ? 0 : root.index == 48 ? 52 : mod(root.index + 4, 52); return accept; }
-            if e.text == Key.UpArrow { root.index = root.index == 0 ? 52 : mod(root.index + 48, 52); return accept; }
-            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 53); return accept; }
-            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 52, 53); return accept; }
+            if e.text == Key.DownArrow { root.index = root.index == 56 ? 0 : root.index == 52 ? 56 : mod(root.index + 4, 56); return accept; }
+            if e.text == Key.UpArrow { root.index = root.index == 0 ? 56 : mod(root.index + 52, 56); return accept; }
+            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 57); return accept; }
+            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 56, 57); return accept; }
             return reject;
         }
     }

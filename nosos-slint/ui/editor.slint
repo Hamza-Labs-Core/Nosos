@@ -920,10 +920,18 @@ export component DocumentEditor inherits Rectangle {
         { id: 187, ar: "العنصر: إرسال خطوة للخلف", en: "Object: Send backward" },
         { id: 188, ar: "العنصر: إرسال إلى الخلف", en: "Object: Send to back" },
         { id: 189, ar: "تحديد النص ذي التنسيق المماثل", en: "Select Similar Formatting" },
-        { id: 190, ar: "إدراج جدول المحتويات", en: "Insert Table of Contents" },
-        { id: 191, ar: "تحديث جدول المحتويات", en: "Update Table of Contents" },
-        { id: 192, ar: "إدراج حاشية سفلية", en: "Insert Footnote", keys: "Ctrl+Alt+F" },
-        { id: 193, ar: "تحرير الحاشية السفلية", en: "Edit Footnote", keys: "Alt+F" },
+        { id: 190, ar: "الجدول: صف العنوان", en: "Table: Header row" },
+        { id: 191, ar: "الجدول: صف المجموع", en: "Table: Total row" },
+        { id: 192, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
+        { id: 193, ar: "الجدول: العمود الأول", en: "Table: First column" },
+        { id: 194, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
+        { id: 195, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
+        { id: 196, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
+        { id: 197, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 198, ar: "إدراج جدول المحتويات", en: "Insert Table of Contents" },
+        { id: 199, ar: "تحديث جدول المحتويات", en: "Update Table of Contents" },
+        { id: 200, ar: "إدراج حاشية سفلية", en: "Insert Footnote", keys: "Ctrl+Alt+F" },
+        { id: 201, ar: "تحرير الحاشية السفلية", en: "Edit Footnote", keys: "Alt+F" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1117,6 +1125,14 @@ export component DocumentEditor inherits Rectangle {
         { id: "picture-float", value: "backward" },
         { id: "picture-float", value: "back" },
         { id: "select-similar", value: "" },
+        { id: "table-paint", value: "header" },
+        { id: "table-paint", value: "total" },
+        { id: "table-paint", value: "bands" },
+        { id: "table-paint", value: "first" },
+        { id: "table-paint", value: "last" },
+        { id: "table-paint", value: "vertical-bands" },
+        { id: "table-paint", value: "fixed" },
+        { id: "table-paint", value: "autofit" },
         { id: "toc", value: "" },
         { id: "toc-update", value: "" },
         { id: "footnote", value: "" },
@@ -1444,7 +1460,7 @@ export component DocumentEditor inherits Rectangle {
                     width: 248px; height: 126px;
                     Rectangle {
                         background: Tokens.popover; border-color: root.p.inner; border-width: 1px; border-radius: 8px;
-                        for index[i] in [190,191,192,193]: Action {
+                        for index[i] in [198,199,200,201]: Action {
                             p: root.p; x: 3px; y: 3px + i * 30px; width: parent.width - 6px; height: 30px;
                             label: root.ar ? root.commands[index].ar : root.commands[index].en;
                             clicked => {
