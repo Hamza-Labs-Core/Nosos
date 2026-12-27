@@ -20,6 +20,7 @@ use crate::{
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
 };
+pub(crate) mod bookmarks;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
@@ -3159,8 +3160,8 @@ fn cached_field(format: &Format, result: Option<&str>) -> String {
     }
     let instruction = match format.field {
         None => escaped.as_str(),
-        Some(crate::PageField::SectionPages) => "SECTIONPAGES",
         Some(crate::PageField::NumPages) => "NUMPAGES",
+        Some(crate::PageField::SectionPages) => "SECTIONPAGES",
         _ => "PAGE",
     };
     let mut text = String::new();
@@ -3990,7 +3991,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             }
             saver.lone_piece(piece, &mut text)?
         }
-        let blank = matches!(&new[..], [Piece::Paragraph(p)] if p.runs.is_empty()
+        let blank = matches!(&new[..], [Piece::Paragraph(p)] if p.runs.is_empty() && p.format.anchors.is_none()
             && same_paragraph_format(&p.format, &Format::default()));
         if !blank {
             let range = body.range();
@@ -4007,7 +4008,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         saver.blocks(&units, &new, &ends)?
     }
     let types = no_template(&parts);
-    if saver.edits.is_empty() {
+    // Boundary edits are applied after the ordinary paragraph patches.
+    if saver.edits.is_empty() && bookmarks::unchanged(&read, doc) {
         let Some(types) = types else {
             return Ok((origin.0.to_vec(), setup));
         };
@@ -4070,6 +4072,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
+    let main = bookmarks::sync(main, Some((&read, &tree)), doc)?;
     changed.insert(path.clone(), main.into_bytes());
     let existing = parts
         .get("word/styles.xml")

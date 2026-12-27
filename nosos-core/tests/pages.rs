@@ -742,6 +742,115 @@ fn relationships_shared_by_headers_have_ids_of_their_own() {
 }
 
 #[test]
+fn table_fields_follow_the_page_and_its_section() {
+    let table = r#"<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="2000" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:shd w:fill="CC8844"/></w:tcPr><w:p><w:fldSimple w:instr="PAGE"><w:r><w:t>٩</w:t></w:r></w:fldSimple><w:r><w:t>/</w:t></w:r><w:fldSimple w:instr="NUMPAGES"><w:r><w:t>٩</w:t></w:r></w:fldSimple><w:r><w:t>/</w:t></w:r><w:fldSimple w:instr="SECTIONPAGES"><w:r><w:t>٩</w:t></w:r></w:fldSimple></w:p></w:tc></w:tr></w:tbl>"#;
+    let bytes = with_parts(&[
+        ("word/header1.xml", story("hdr", table)),
+        ("word/footer1.xml", story("ftr", table)),
+    ]);
+    let doc = parse(&bytes).unwrap();
+    for editing in [false, true] {
+        let mut layout = DocumentLayout::new(&doc, editing).unwrap();
+        layout.ensure_all(&doc).unwrap();
+        assert_eq!(layout.pages().len(), 2);
+        for (page, expected) in layout.pages().iter().zip(["١/٢/١", "٢/٢/١"]) {
+            assert_eq!(page.text.matches(expected).count(), 2, "{}", page.text);
+            let [_, h] = page.story_band(true).unwrap();
+            let [f, _] = page.story_band(false).unwrap();
+            assert!(h >= 135. && f <= page.height - 135.);
+            let body = page
+                .lines
+                .iter()
+                .find(|l| page.text[l.start..].starts_with("Part"))
+                .unwrap();
+            assert!(body.bounds.y >= h - 0.1);
+        }
+    }
+    let saved = nosos_core::write::write_docx(&doc).unwrap();
+    for name in ["word/header1.xml", "word/footer1.xml"] {
+        assert_eq!(part(&bytes, name), part(&saved, name));
+    }
+    // Both table stories inherit the outer page's numbering, even though
+    // their cells are laid out in separate one-page documents.
+    let mut restarted = doc;
+    restarted.section.page_start = Some(4);
+    restarted.section.page_format = Some("upperRoman");
+    let mut layout = DocumentLayout::new(&restarted, true).unwrap();
+    layout.ensure_all(&restarted).unwrap();
+    assert_eq!(layout.pages()[1].text.matches("IV/II/I").count(), 2);
+}
+
+#[test]
+fn odt_running_tables_keep_their_variants_and_original_styles() {
+    let content = r#"<office:document-content xmlns:office="urn:office" xmlns:text="urn:text"><office:body><office:text><text:p>Body</text:p></office:text></office:body></office:document-content>"#;
+    let mut master = String::new();
+    for name in ["header", "header-left", "header-first", "footer"] {
+        master.push_str(&format!(r#"<style:{name}><table:table><table:table-row><table:table-cell><text:p>{name}</text:p></table:table-cell><table:table-cell><text:p>Right</text:p></table:table-cell></table:table-row></table:table></style:{name}>"#));
+    }
+    let styles = format!(
+        r#"<office:document-styles xmlns:office="urn:office" xmlns:text="urn:text" xmlns:style="urn:style" xmlns:table="urn:table"><office:master-styles><style:master-page style:name="Standard">{master}</style:master-page></office:master-styles></office:document-styles>"#
+    );
+    let bytes = zip(&[
+        ("content.xml", content.into()),
+        ("styles.xml", styles.clone()),
+    ]);
+    let mut doc = parse(&bytes).unwrap();
+    assert_eq!(doc.running_blocks.len(), 4);
+    let saved = nosos_core::write::write_odt(&doc).unwrap();
+    assert_eq!(part(&saved, "styles.xml"), styles);
+    for _ in 0..2 {
+        doc.blocks.push(Block::Break);
+        doc.blocks.push(Block::Paragraph(Box::default()));
+    }
+    let pages = nosos_core::layout(&doc).unwrap();
+    assert_eq!(pages.len(), 3);
+    for (page, name) in pages.iter().zip(["header-first", "header-left", "header"]) {
+        assert!(page.text.lines().any(|line| line == name), "{}", page.text);
+        assert!(page.text.contains("footer"));
+        assert!(page.lines[1].bounds.x > page.lines[0].bounds.x);
+        assert!((page.lines[1].bounds.y - page.lines[0].bounds.y).abs() < 0.1);
+    }
+}
+
+#[test]
+fn title_even_and_odd_table_heights_are_local_to_their_pages() {
+    let body = r#"<w:body><w:p><w:r><w:t>A</w:t><w:br w:type="page"/><w:t>B</w:t><w:br w:type="page"/><w:t>C</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="first" r:id="first"/><w:headerReference w:type="even" r:id="even"/><w:headerReference w:type="default" r:id="odd"/><w:titlePg/></w:sectPr></w:body>"#;
+    let mut links = String::new();
+    let mut parts = vec![
+        ("word/document.xml", story("document", body)),
+        (
+            "word/settings.xml",
+            story("settings", "<w:evenAndOddHeaders/>"),
+        ),
+    ];
+    for (id, height, path) in [
+        ("first", 30000, "word/first.xml"),
+        ("even", 2400, "word/even.xml"),
+        ("odd", 1400, "word/odd.xml"),
+    ] {
+        links.push_str(&format!(
+            r#"<Relationship Id="{id}" Type="{R}/header" Target="{id}.xml"/>"#
+        ));
+        parts.push((path,story("hdr",&format!(r#"<w:tbl><w:tr><w:trPr><w:trHeight w:val="{height}" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:shd w:fill="663399"/></w:tcPr><w:p><w:r><w:t>{id}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#))));
+    }
+    parts.push((
+        "word/_rels/document.xml.rels",
+        format!("<Relationships>{links}</Relationships>"),
+    ));
+    let doc = parse(&zip(&parts)).unwrap();
+    let pages = nosos_core::layout(&doc).unwrap();
+    assert_eq!(pages.len(), 3);
+    for (page, label) in pages.iter().zip(["first", "even", "odd"]) {
+        assert!(page.text.contains(label), "{}", page.text);
+        let end = page.story_band(true).unwrap()[1];
+        assert!(end < page.height * 0.55);
+        assert!(page.lines.last().unwrap().bounds.y >= end - 0.1);
+    }
+    assert!(pages[0].story_band(true).unwrap()[1] > pages[1].story_band(true).unwrap()[1]);
+    assert!(pages[1].story_band(true).unwrap()[1] > pages[2].story_band(true).unwrap()[1]);
+}
+
+#[test]
 fn column_changes_are_undoable_and_patch_only_the_requested_section() {
     let bytes = report();
     let mut edit = EditSession::open(&bytes).unwrap();
@@ -803,4 +912,20 @@ fn deleting_a_section_boundary_is_undoable() {
     assert_eq!(edit.document().sections.len(), 1);
     assert!(edit.redo());
     assert!(parse(&save(&edit)).unwrap().sections.is_empty());
+}
+
+#[test]
+fn running_table_respects_hidden_text_visibility_on_each_page() {
+    let table = r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Public</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>Private</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#;
+    let bytes = with_parts(&[("word/header1.xml", story("hdr", table))]);
+    let doc = parse(&bytes).unwrap();
+    for (editing, reveal) in [(false, false), (true, false), (true, true)] {
+        let mut layout = DocumentLayout::with_hidden(&doc, editing, reveal).unwrap();
+        layout.ensure_all(&doc).unwrap();
+        assert_eq!(layout.pages().len(), 2);
+        for page in layout.pages() {
+            assert!(page.text.contains("Public"));
+            assert_eq!(page.text.contains("Private"), reveal);
+        }
+    }
 }

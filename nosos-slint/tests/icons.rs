@@ -678,6 +678,7 @@ fn ribbon_preserves_quick_commands() {
                 "Cycle case",
                 "Hidden text",
                 "Show hidden text",
+                "Bookmarks…",
                 "Insert the number of pages in this section",
                 "Section break and page numbering…",
             ]

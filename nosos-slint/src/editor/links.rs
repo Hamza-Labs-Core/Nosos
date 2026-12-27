@@ -2,6 +2,8 @@
 //! Adding, changing, removing and following links.
 use super::*;
 use crate::LinkRow;
+use slint::Model;
+pub(super) const BAD_NAME: &str = "invalid bookmark name";
 use nosos_core::{
     classify_link,
     edit::{LinkPlace, ParagraphAt, TextMatch},
@@ -58,6 +60,64 @@ fn completed(typed: &str) -> Option<String> {
 }
 
 impl EditorController {
+    pub(super) fn bookmarks(&mut self, ui: &EditorWindow, cmd: &str) -> Result<()> {
+        if matches!(cmd, "bookmarks" | "bookmarks-name" | "bookmarks-location") {
+            let mut places: Vec<_> = self
+                .edit
+                .link_places()
+                .into_iter()
+                .filter(|p| p.level == 0 && p.name.as_deref() == Some(p.title.as_str()))
+                .collect();
+            if cmd != "bookmarks-location" {
+                places.sort_by_cached_key(|p| p.title.to_lowercase());
+            }
+            ui.set_link_places(model(
+                places
+                    .into_iter()
+                    .map(|p| LinkRow {
+                        title: p.title.into(),
+                        level: 0,
+                    })
+                    .collect(),
+            ));
+            ui.set_link_place(-1);
+            ui.set_link_text("".into());
+            ui.set_link_address("".into());
+            ui.set_link_exists(false);
+            ui.set_link_text_fixed(false);
+            ui.set_dialog("bookmarks".into());
+            return Ok(());
+        }
+        let selected = usize::try_from(ui.get_link_place())
+            .ok()
+            .and_then(|i| ui.get_link_places().row_data(i))
+            .map(|r| r.title);
+        match cmd {
+            "bookmark-go" => {
+                self.follow(ui, format!("#{}", selected.ok_or(GONE)?))?;
+            }
+            "bookmark-rename" => {
+                let name = ui.get_link_text();
+                if !EditSession::valid_bookmark(&name) {
+                    return Err(BAD_NAME);
+                }
+                self.edit.rename_bookmark(&selected.ok_or(GONE)?, &name)?;
+            }
+            "bookmark-delete" => self.edit.set_bookmark(&selected.ok_or(GONE)?, None)?,
+            _ => {
+                let name = ui.get_link_text();
+                if !EditSession::valid_bookmark(&name) {
+                    return Err(BAD_NAME);
+                }
+                let pos = self.cursor.range.focus;
+                self.edit
+                    .set_bookmark(&name, Some(((pos.block, self.cursor.cell), pos.offset)))?;
+            }
+        }
+        ui.set_dialog("".into());
+        Ok(())
+    }
+
     /// The text a link would go on: the selection, or all of the link that the
     /// caret or the selection is in.
     fn link_pieces(&self) -> (Vec<TextMatch>, Option<String>) {
@@ -253,12 +313,13 @@ impl EditorController {
         let Some(name) = link.strip_prefix('#') else {
             return self.ask_link(ui, link);
         };
-        let (block, cell) = self.edit.link_target(name).ok_or(GONE)?;
+        let ((block, cell), offset) = self.edit.link_position(name).ok_or(GONE)?;
+        self.layout.ensure_all(self.edit.document())?;
         let (page, line) = self
             .layout
-            .find_line_for_cursor(block, cell, 0)
+            .find_line_for_cursor(block, cell, offset)
             .ok_or(GONE)?;
-        self.go(page, line, 0, None, false)
+        self.go(page, line, offset, None, false)
     }
 
     fn text_of(&self, at: ParagraphAt) -> String {

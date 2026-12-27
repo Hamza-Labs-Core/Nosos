@@ -487,6 +487,40 @@ fn typing_in_one_paragraph_changes_that_paragraph_only() {
 }
 
 #[test]
+fn bookmark_only_changes_and_range_edits_preserve_imported_ids() {
+    let start = r#"<w:bookmarkStart w:id="41" w:name="Place" w:colFirst="0" w:colLast="1"/>"#;
+    let end = r#"<w:bookmarkEnd w:id="41"/>"#;
+    let second = r#"<w:p><w:bookmarkStart w:id="91" w:name="_GoBack"/><w:bookmarkEnd w:id="91"/><w:r><w:t>Other</w:t></w:r></w:p>"#;
+    let bytes = package(
+        &format!("<w:p>{start}<w:r><w:t>Text</w:t></w:r>{end}</w:p>{second}"),
+        &[],
+    );
+    let mut session = open(&bytes);
+    session
+        .set_bookmark("NewMark", Some(((0, None), 2)))
+        .unwrap();
+    let added = write_docx(session.document()).unwrap();
+    let xml = main_xml(&added);
+    assert!(xml.contains(r#"<w:bookmarkStart w:id="92" w:name="NewMark"/>"#));
+    assert!(xml.contains(second));
+    let mut reopened = open(&added);
+    assert_eq!(reopened.link_position("NewMark"), Some(((0, None), 2)));
+    reopened.set_bookmark("NewMark", None).unwrap();
+    let deleted = write_docx(reopened.document()).unwrap();
+    assert!(!main_xml(&deleted).contains("NewMark"));
+    assert!(open(&deleted).link_position("NewMark").is_none());
+
+    let mut edited = open(&bytes);
+    edited
+        .insert_text(DocPos::new(0, 2), "X", None, false)
+        .unwrap();
+    let xml = main_xml(&write_docx(edited.document()).unwrap());
+    for tag in [start, end, second] {
+        assert!(xml.contains(tag), "{xml}");
+    }
+}
+
+#[test]
 fn typed_text_keeps_the_properties_the_editor_does_not_know() {
     let bytes = file("english letter");
     let mut session = open(&bytes);

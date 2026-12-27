@@ -1042,8 +1042,8 @@ fn write_para_xml(
         if let Some(kind) = field {
             let instr = match kind {
                 crate::PageField::Page => "PAGE",
-                crate::PageField::SectionPages => "SECTIONPAGES",
                 crate::PageField::NumPages => "NUMPAGES",
+                crate::PageField::SectionPages => "SECTIONPAGES",
             };
             out.push_str(&format!(r#"<w:fldSimple w:instr="{instr}">"#));
         }
@@ -1687,6 +1687,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
 
     write_sect_pr_xml(&doc.section, &num.references, &mut body);
     body.push_str("</w:body></w:document>");
+    let body = crate::patch::bookmarks::sync(body, None, doc)?;
 
     let root_rels = root_relationships(APP_REL);
     let mut doc_rels = format!(
