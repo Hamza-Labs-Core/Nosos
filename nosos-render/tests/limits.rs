@@ -401,3 +401,50 @@ fn floating_pictures_that_move_to_the_next_page_are_all_shown() {
         }
     }
 }
+
+#[test]
+fn floating_layers_straddle_the_same_text_in_print_and_edit_layout() {
+    use nosos_core::{Float, WrapMode};
+    let mut p = paragraph(words(300));
+    for (z, behind) in [(8, false), (4, true), (2, false)] {
+        let mut image = run("\u{fffc}".into());
+        image.picture = Some(Picture {
+            width: 40.,
+            height: 20.,
+            anchor: Some([z as f32, 0.]),
+            floating: Some(
+                Float {
+                    behind,
+                    z,
+                    wrap: WrapMode::None,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        });
+        p.runs.push(image);
+    }
+    let doc = document(vec![Block::Paragraph(Box::new(p))]);
+    for pages in [layout(&doc).unwrap(), layout_for_editing(&doc).unwrap().0] {
+        let page = &pages[0];
+        let images: Vec<_> = page
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| match item {
+                Item::Image(rect, _) => Some((index, rect.x)),
+                _ => None,
+            })
+            .collect();
+        let text = page
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Glyphs { .. }))
+            .unwrap();
+        assert_eq!(images.len(), 3);
+        assert!(images[0].0 < text && text < images[1].0);
+        assert!(images[1].1 < images[2].1);
+        nosos_render::render(page, 1.).unwrap();
+    }
+}

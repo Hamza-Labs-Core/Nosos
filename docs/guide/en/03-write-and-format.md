@@ -238,7 +238,9 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 - **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.
 - **Describe the picture** opens a box for the words a screen reader reads.
 - **Replace the picture** puts another file in its place and keeps its width, place and description. **Delete the picture** removes it.
-- To move a picture, cut it and paste it where you want it.
+- Select the picture and drag its center to move it. Guides show the margins, columns, page center and paragraph top. Release to finish one move.
+- Open <kbd>Alt+Q</kbd> and search for **Object**. Choose **Square wrap**, **Tight wrap**, **Through wrap**, **Top and bottom**, **Behind text** or **In front of text**. A floating object moves one point with an arrow key or ten points with <kbd>Shift</kbd> and an arrow key.
+- Choose **Move with text** to follow the paragraph or **Fix position on page** to keep the same page coordinates. **Bring forward** and **Send backward** move one layer. **Bring to front** and **Send to back** move all the way within the same text layer. Press <kbd>Ctrl+Z</kbd> to undo a change.
 
 ## Headers, footers and page numbers
 

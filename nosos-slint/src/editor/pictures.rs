@@ -9,7 +9,7 @@ use crate::{
 };
 use nosos_core::{
     edit::{ParagraphAt, NO_PICTURE_HERE, PICTURE_LOCKED},
-    Item, Picture, Rect, Side,
+    AnchorRef, Float, Item, Picture, Rect, Side, WrapMode,
 };
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -127,6 +127,27 @@ impl EditorController {
             })
             .collect();
         let mut out = vec![];
+        for &(block, offset, rect, _) in &sheet.floating {
+            let at = (block, None);
+            let Some(picture) = self.edit.picture_at(at, offset) else {
+                continue;
+            };
+            let order = if picture.floating.as_ref().is_some_and(|fl| fl.behind) {
+                0
+            } else {
+                sheet.items.len() + 1
+            };
+            if let Some(index) = drawn.iter().position(|(_, r, d)| {
+                *r == rect
+                    && picture
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| Arc::ptr_eq(data, d))
+            }) {
+                drawn.remove(index);
+            }
+            out.push((order, at, offset, rect));
+        }
         let mut last = None;
         for line in self.layout.page_lines(page) {
             if drawn.is_empty() {
@@ -146,6 +167,9 @@ impl EditorController {
                 let Some(picture) = &run.picture else {
                     continue;
                 };
+                if picture.floating.is_some() {
+                    continue;
+                }
                 let Some(data) = &picture.data else { continue };
                 // One in the text is where its mark is. The others are drawn
                 // in the order of the text.
@@ -214,7 +238,12 @@ impl EditorController {
                 };
                 // One that floats may stand behind the text, as a letterhead
                 // does: there a click is meant for the words.
-                let floats = picture.anchor.is_some() && picture.side.is_none();
+                let floats = picture
+                    .floating
+                    .as_ref()
+                    .map_or(picture.anchor.is_some() && picture.side.is_none(), |fl| {
+                        fl.behind
+                    });
                 inside(rect) && !(floats && words)
             });
         if let Some((at, offset, _)) = found {
@@ -247,10 +276,19 @@ impl EditorController {
             let picture = self.edit.picture_at(at, offset)?;
             Some(PictureState {
                 shown: true,
+                floating: picture.anchor.is_some(),
+                anchor_top: self.anchor_top(at, offset).unwrap_or(rect.y),
+                margin_left: self.section_here(at.0).margins[3],
+                margin_right: self.section_here(at.0).margins[1],
+                margin_top: self.section_here(at.0).margins[0],
+                margin_bottom: self.section_here(at.0).margins[2],
+                columns: self.section_here(at.0).columns.unwrap_or(1).max(1).into(),
+                gap: self.section_here(at.0).column_gap.unwrap_or(36.),
                 place: format!("{at:?} {offset}").into(),
                 locked: picture.locked || self.view_only.is_some() || self.restricted,
                 body: at.1.is_none(),
                 side: match picture.side {
+                    None if picture.anchor.is_some() => "floating",
                     None => "inline",
                     Some(Side::Left) => "left",
                     Some(Side::Right) => "right",
@@ -566,6 +604,7 @@ impl EditorController {
         if let Some((picture, held)) = &self.photos.copied {
             if *held == print(width, height, &pixels) {
                 let mut picture = picture.clone();
+                picture.floating = None;
                 picture.side = None;
                 picture.anchor = None;
                 let block = self.cursor.range.focus.block;
@@ -576,6 +615,138 @@ impl EditorController {
         let side = |v: usize| u32::try_from(v).map_err(|_| photo::TOO_LARGE);
         let source = Source::Pixels(side(width)?, side(height)?, pixels);
         self.take(ui, source, Purpose::Insert)
+    }
+
+    fn anchor_top(&self, at: ParagraphAt, offset: usize) -> Option<f32> {
+        let page = self.layout.page(self.shown())?;
+        page.floating
+            .iter()
+            .find(|(b, o, ..)| (*b, *o) == (at.0, offset))
+            .map(|v| v.3)
+            .or_else(|| {
+                self.layout
+                    .page_lines(self.shown())
+                    .iter()
+                    .find(|line| line.block == at.0)
+                    .map(|line| page.lines[line.line].bounds.y)
+            })
+    }
+
+    fn layer(&mut self, cmd: &str) -> Result<()> {
+        let (at, offset) = self.chosen_at().ok_or(NONE_CHOSEN)?;
+        let layer = |b, o| {
+            self.edit
+                .picture_at((b, None), o)?
+                .floating
+                .as_ref()
+                .map(|f| f.behind)
+        };
+        let behind = layer(at.0, offset).ok_or(NO_PICTURE_HERE)?;
+        let mut order: Vec<_> = self
+            .layout
+            .page(self.shown())
+            .ok_or(NONE_CHOSEN)?
+            .floating
+            .iter()
+            .filter(|(b, o, ..)| layer(*b, *o) == Some(behind))
+            .map(|(b, o, ..)| (*b, *o))
+            .collect();
+        let index = order
+            .iter()
+            .position(|v| *v == (at.0, offset))
+            .ok_or(NONE_CHOSEN)?;
+        let selected = order.remove(index);
+        let dest = match cmd {
+            "front" => order.len(),
+            "back" => 0,
+            "forward" => (index + 1).min(order.len()),
+            _ => index.saturating_sub(1),
+        };
+        order.insert(dest, selected);
+        self.edit.order_pictures(&order)
+    }
+
+    fn position(&mut self, cmd: &str, delta: [f32; 2]) -> Result<()> {
+        let (at, offset) = self.chosen_at().ok_or(NONE_CHOSEN)?;
+        if at.1.is_some() {
+            return Err(NO_PICTURE_HERE);
+        }
+        let rect = self.chosen_rect().ok_or(NONE_CHOSEN)?;
+        let top = self.anchor_top(at, offset).unwrap_or(rect.y);
+        self.change(|editor, picture| {
+            let section = editor.section_here(at.0);
+            let rtl = editor
+                .paragraph_at(at)
+                .and_then(|p| p.format.bidi)
+                .or(section.rtl)
+                == Some(true);
+            let mut fl = picture
+                .floating
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| Float {
+                    wrap: WrapMode::Square,
+                    distance: [0., 9., 0., 9.],
+                    ..Default::default()
+                });
+            match cmd {
+                "square" => fl.wrap = WrapMode::Square,
+                "tight" => fl.wrap = WrapMode::Tight,
+                "through" => fl.wrap = WrapMode::Through,
+                "above" => fl.wrap = WrapMode::TopAndBottom,
+                "behind" | "over" => {
+                    fl.wrap = WrapMode::None;
+                    fl.behind = cmd == "behind"
+                }
+                _ => (),
+            }
+            if matches!(cmd, "tight" | "through") && fl.polygon.is_empty() {
+                if let Some(img) = picture.data.as_deref().and_then(photo::pixels) {
+                    let (w, h) = img.dimensions();
+                    let mut left = vec![];
+                    let mut right = vec![];
+                    for y in (0..h).step_by(h.div_ceil(128).max(1) as usize) {
+                        let opaque = |x: &u32| img.get_pixel(*x, y)[3] > 0;
+                        if let (Some(l), Some(r)) = ((0..w).find(opaque), (0..w).rfind(opaque)) {
+                            left.push([l as f32 / w as f32, y as f32 / h as f32]);
+                            right.push([(r + 1) as f32 / w as f32, y as f32 / h as f32])
+                        }
+                    }
+                    left.extend(right.into_iter().rev());
+                    if let Some(&first) = left.first() {
+                        left.push(first)
+                    }
+                    fl.polygon = left.into()
+                }
+            }
+            if picture.floating.is_none() || matches!(cmd, "move" | "fixed" | "follow") {
+                let fixed = cmd == "fixed" || cmd == "move" && fl.vertical != AnchorRef::Paragraph;
+                let x = (rect.x + delta[0]).clamp(0., (section.width - rect.w).max(0.));
+                let y = (rect.y + delta[1]).clamp(0., (section.height - rect.h).max(0.));
+                fl.horizontal = if fixed {
+                    AnchorRef::Page
+                } else {
+                    AnchorRef::Paragraph
+                };
+                fl.vertical = fl.horizontal;
+                fl.align = Default::default();
+                fl.odt_anchor = None;
+                picture.anchor = Some(if fixed {
+                    [x, y]
+                } else {
+                    [
+                        if rtl {
+                            section.width - section.margins[1] - rect.w - x
+                        } else {
+                            x - section.margins[3]
+                        },
+                        y - top,
+                    ]
+                });
+            }
+            picture.side = None;
+            picture.floating = Some(Arc::new(fl))
+        })
     }
 
     /// The commands about pictures. Whether this was one.
@@ -619,14 +790,73 @@ impl EditorController {
                 ui.set_dialog("".into());
             }
             "picture-ready" => self.put_ready()?,
+            "picture-float" => {
+                match arg {
+                    "front" | "back" | "forward" | "backward" => self.layer(arg)?,
+                    _ => self.position(arg, [0.; 2])?,
+                }
+                let (en, ar) = match arg {
+                    "square" => ("Square wrap", "التفاف مربع"),
+                    "tight" => ("Tight wrap", "التفاف محكم"),
+                    "through" => ("Through wrap", "التفاف عبر العنصر"),
+                    "above" => ("Top and bottom", "أعلى وأسفل"),
+                    "behind" => ("Behind text", "خلف النص"),
+                    "over" => ("In front of text", "أمام النص"),
+                    "follow" => ("Move with text", "تحريك مع النص"),
+                    "fixed" => ("Fix position on page", "تثبيت الموضع في الصفحة"),
+                    "front" => ("Bring to front", "إحضار إلى المقدمة"),
+                    "forward" => ("Bring forward", "تقديم خطوة"),
+                    "backward" => ("Send backward", "إرسال خطوة للخلف"),
+                    "back" => ("Send to back", "إرسال إلى الخلف"),
+                    _ => return Err(NO_PICTURE_HERE),
+                };
+                self.hint = Some(if ui.get_ui_rtl() { ar } else { en });
+            }
+            "picture-move" => {
+                let (x, y) = arg.split_once(',').ok_or(NO_PICTURE_HERE)?;
+                let delta = [x, y].map(|s| {
+                    s.parse::<f32>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .unwrap_or_default()
+                });
+                self.position("move", delta)?;
+                self.hint = Some(if ui.get_ui_rtl() {
+                    "تم نقل العنصر"
+                } else {
+                    "Object moved"
+                });
+            }
             "drop" => self.dropped(ui, Path::new(arg))?,
             "picture-inline" => self.change(|_, picture| {
+                picture.floating = None;
                 picture.side = None;
                 picture.anchor = None;
             })?,
             "picture-left" | "picture-right" => self.change(|_, picture| {
-                // Where it stood on the page says nothing about its place
-                // beside the text.
+                let fl = Arc::make_mut(picture.floating.get_or_insert_with(|| {
+                    Arc::new(Float {
+                        distance: [0., 9., 0., 9.],
+                        ..Default::default()
+                    })
+                }));
+                fl.horizontal = AnchorRef::Paragraph;
+                fl.vertical = AnchorRef::Paragraph;
+                fl.odt_anchor = None;
+                fl.wrap = WrapMode::Square;
+                fl.behind = false;
+                fl.text = Default::default();
+                fl.align = [
+                    Some(
+                        if cmd == "picture-left" {
+                            "left"
+                        } else {
+                            "right"
+                        }
+                        .into(),
+                    ),
+                    None,
+                ];
                 if picture.side.is_none() {
                     picture.anchor = Some([0.; 2])
                 }

@@ -447,6 +447,42 @@ pub enum WrapMode {
     #[default]
     None,
     TopAndBottom,
+    Square,
+    Tight,
+    Through,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum WrapSide {
+    #[default]
+    Both,
+    Left,
+    Right,
+    Largest,
+}
+
+/// Distances are in page points. Polygon coordinates are fractions of the extent.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Float {
+    pub wrap: WrapMode,
+    pub text: WrapSide,
+    pub distance: [f32; 4],
+    pub polygon: Arc<[[f32; 2]]>,
+    pub horizontal: AnchorRef,
+    pub vertical: AnchorRef,
+    pub align: [Option<Arc<str>>; 2],
+    pub behind: bool,
+    pub z: u32,
+    pub odt_anchor: Option<Arc<str>>,
+    /// A simple DrawingML preset carried by the original document.
+    pub shape: Option<Preset>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub geometry: Arc<str>,
+    pub fill: Option<Color>,
+    pub stroke: Option<StrokeStyle>,
 }
 
 /// How a graphic is positioned relative to its paragraph or page.
@@ -511,6 +547,7 @@ pub struct Picture {
     /// picture at a side it is measured from the side and from the top of the
     /// paragraph.
     pub anchor: Option<[f32; 2]>,
+    pub floating: Option<Arc<Float>>,
     pub data: Option<Arc<[u8]>>,
     pub source: Arc<str>,
     pub width: f32,

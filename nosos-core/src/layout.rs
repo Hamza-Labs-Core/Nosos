@@ -87,6 +87,8 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub items: Vec<Item>,
+    /// Block, byte offset, frame and paragraph top in paint order.
+    pub floating: Vec<(usize, usize, Rect, f32)>,
     pub lines: Vec<TextLine>,
     pub text: String,
     /// The items that draw the header (first) and the footer: those behind
@@ -1374,6 +1376,13 @@ pub struct BodyLine {
     pub cell: Option<(usize, usize, usize, Rect)>,
 }
 
+struct Layer {
+    behind: bool,
+    z: u32,
+    item: Item,
+    hit: (usize, usize, Rect, f32),
+}
+
 struct Pager<'a> {
     editing: bool,
     block: Option<usize>,
@@ -1413,6 +1422,7 @@ struct Pager<'a> {
     /// The last block that has its place on this page with a heading above it.
     kept: Option<usize>,
     clipped: bool,
+    layers: Vec<Layer>,
     behind: Vec<Item>,
     /// Shading and borders on this page, and the cell being filled: its sides
     /// and its colour.
@@ -1678,7 +1688,10 @@ impl<'a> Pager<'a> {
     fn floats(&mut self, p: &Paragraph) -> Result<()> {
         for i in p.runs.iter().filter_map(|r| r.picture.as_ref()) {
             // Pictures at a side have a place of their own.
-            if let Some([x, y]) = i.anchor.filter(|_| i.side.is_none()) {
+            if let Some([x, y]) = i
+                .anchor
+                .filter(|_| i.side.is_none() && i.floating.is_none())
+            {
                 let (w, h) = (self.section.width, self.section.height);
                 let visible = Rect {
                     x: x.max(0.),
@@ -1722,6 +1735,18 @@ impl<'a> Pager<'a> {
     fn finish(&mut self) -> Result<()> {
         for (note, para, y) in std::mem::take(&mut self.pending) {
             self.draw(note, para, self.left, y)?;
+        }
+        self.layers.sort_by_key(|layer| (!layer.behind, layer.z));
+        for Layer {
+            behind, item, hit, ..
+        } in std::mem::take(&mut self.layers)
+        {
+            self.page().floating.push(hit);
+            if behind {
+                self.behind.push(item)
+            } else {
+                self.page().items.push(item)
+            }
         }
         if !self.behind.is_empty() {
             let moved = self.behind.len();
@@ -2181,6 +2206,7 @@ impl<'a> Pager<'a> {
             items: vec![],
             lines: vec![],
             text: String::new(),
+            floating: vec![],
             aside: Default::default(),
             repeated: None,
         });
@@ -2792,8 +2818,9 @@ impl<'a> Pager<'a> {
             rows = self.flow(p, self.width, self.bleed(), usize::MAX)?;
             enclose(&mut rows, p, around, spaces);
         }
+        let mut paired = Vec::new();
         if !self.bands.is_empty() || sided(p) {
-            if let Some(flowed) = self.wrapped(p, &rows)? {
+            if let Some(flowed) = self.wrapped(p, &rows, &mut paired)? {
                 rows = flowed;
                 enclose(&mut rows, p, around, spaces);
             }
@@ -2802,6 +2829,7 @@ impl<'a> Pager<'a> {
         let mut rows = rows.into_iter().peekable();
         let mut i = 0;
         let mut anchored_placed = false;
+        let mut fragment_height = 0f32;
         while let Some(mut row) = rows.next() {
             let mut h = row.h;
             if widow && (i == 0 || i + 2 == n) {
@@ -2857,7 +2885,11 @@ impl<'a> Pager<'a> {
             }
             self.reserve_notes(&row, p)?;
             let y = self.y;
-            self.y += row.h;
+            fragment_height = fragment_height.max(row.h);
+            if !paired.get(i).copied().unwrap_or(false) || rows.peek().is_none() {
+                self.y += fragment_height;
+                fragment_height = 0.;
+            }
             self.draw(row, p, self.left, y)?;
             self.record(None);
             self.placed = true;
@@ -4029,6 +4061,7 @@ impl DocumentLayout {
             kept: None,
             clipped: self.frontier.clipped,
             pending: vec![],
+            layers: vec![],
             behind: vec![],
             boxes: vec![],
             cell: None,
@@ -4155,10 +4188,15 @@ impl DocumentLayout {
                 let old_idx = converged_at.unwrap_or(0);
                 let mut tail = convergence_tail.take().expect("convergence tail present");
                 let delta_blocks = tail.delta_blocks;
-                let tail_pages = tail.pages.split_off(old_idx);
+                let mut tail_pages = tail.pages.split_off(old_idx);
                 let mut tail_lines = tail.page_lines.split_off(old_idx);
                 let mut tail_starts = tail.page_starts.split_off(old_idx);
                 if delta_blocks != 0 {
+                    for page in &mut tail_pages {
+                        for (block, ..) in &mut page.floating {
+                            *block = (*block as isize + delta_blocks) as usize;
+                        }
+                    }
                     for pl in &mut tail_lines {
                         for bl in pl {
                             bl.block = (bl.block as isize + delta_blocks) as usize;

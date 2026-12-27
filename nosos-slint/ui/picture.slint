@@ -4,7 +4,9 @@ import { Tokens, IconButton, EditIcons, Field } from "@maktab-kit/kit.slint";
 import { NososIcons } from "icons.slint";
 
 export struct PictureState {
-    shown: bool,
+    shown: bool, floating: bool,
+    margin-left: float, margin-right: float, margin-top: float, margin-bottom: float,
+    columns: int, gap: float, anchor-top: float,
     // Which picture of the document it is.
     place: string,
     // It stays as it is in the file, except that it can be deleted.
@@ -28,7 +30,54 @@ export component PictureFrame inherits Rectangle {
     callback resized(float);
     private property <float> factor: 1;
     private property <int> corner: -1;
-    out property <bool> dragging: corner >= 0;
+    in property <PictureState> picture;
+    in property <float> zoom;
+    in property <length> paper-width;
+    in property <length> paper-height;
+    callback reposition(float, float);
+    private property <length> dx;
+    private property <length> dy;
+    private property <length> unit-size: root.zoom * 1px;
+    private property <length> px: root.picture.x * root.unit-size;
+    private property <length> py: root.picture.y * root.unit-size;
+    private property <length> start-edge: root.picture.margin-left * root.unit-size;
+    private property <length> end-edge: root.paper-width - root.picture.margin-right * root.unit-size;
+    private property <length> gutter: root.picture.gap * root.unit-size;
+    private property <length> pitch: (root.end-edge - root.start-edge + root.gutter) / max(1, root.picture.columns);
+    out property <bool> dragging: corner >= 0 || dx != 0px || dy != 0px;
+
+    if !root.locked && root.picture.body: TouchArea {
+        width: root.width; height: root.height;
+        moved => {
+            if self.pressed {
+                root.dx = self.mouse-x - self.pressed-x;
+                root.dy = self.mouse-y - self.pressed-y;
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel {
+                let x-delta = root.dx / root.unit-size;
+                let y-delta = root.dy / root.unit-size;
+                root.dx = 0px; root.dy = 0px;
+                if e.kind == PointerEventKind.up && (abs(x-delta) >= 1 || abs(y-delta) >= 1) {
+                    root.reposition(round(x-delta), round(y-delta));
+                }
+            }
+        }
+    }
+    if root.dx != 0px || root.dy != 0px: Rectangle {
+        x: root.dx; y: root.dy; width: root.width; height: root.height;
+        border-width: 2px; border-color: Tokens.accent; background: Tokens.accent.with-alpha(0.12);
+        for guide in [root.paper-height / 2, root.picture.margin-top * root.unit-size,
+            root.paper-height - root.picture.margin-bottom * root.unit-size, root.picture.anchor-top * root.unit-size]: Rectangle {
+            x: -root.px - root.dx; y: guide - root.py - root.dy; width: root.paper-width; height: 1px;
+            background: Tokens.accent;
+        }
+        for i in min(64, root.picture.columns * 2 + 1): Rectangle {
+            x: (i == 0 ? root.paper-width / 2 : root.start-edge + floor(i / 2) * root.pitch - (mod(i, 2) == 0 ? root.gutter : 0px)) - root.px - root.dx;
+            y: -root.py - root.dy; height: root.paper-height; width: 1px; background: Tokens.accent;
+        }
+    }
 
     Rectangle {
         width: parent.width * root.factor; height: parent.height * root.factor;

@@ -627,6 +627,18 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Character Formatting",
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
+                "Object: Square wrap",
+                "Object: Tight wrap",
+                "Object: Through wrap",
+                "Object: Top and bottom",
+                "Object: Behind text",
+                "Object: In front of text",
+                "Object: Move with text",
+                "Object: Fix position on page",
+                "Object: Bring to front",
+                "Object: Bring forward",
+                "Object: Send backward",
+                "Object: Send to back",
             ]
         );
     }
