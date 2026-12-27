@@ -4590,6 +4590,26 @@ impl EditorController {
             );
         let result = self.update(ui, &mut state);
         ui.set_state(state);
+        let mut offset = 0;
+        let focus = self.cursor.range.focus.offset;
+        let description = self
+            .paragraph()
+            .ok()
+            .and_then(|p| {
+                p.runs.iter().find_map(|r| {
+                    let start = offset;
+                    offset += r.text.len();
+                    r.format
+                        .equation
+                        .as_ref()
+                        .filter(|_| (start..=offset).contains(&focus))
+                })
+            })
+            .map_or("", |m| m.speech(ui.get_ui_rtl()));
+        if !description.is_empty() && ui.get_equation_description().as_str() != description {
+            tracing::debug!("Exposed equation description at caret");
+        }
+        ui.set_equation_description(description.into());
         ui.set_picture(self.picture_state());
         ui.set_margin(self.margin_state());
         ui.set_table(self.table_state(ui.get_ui_rtl()));

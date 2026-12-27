@@ -289,6 +289,14 @@ impl Writer {
             {
                 continue;
             }
+            if let Some(m) = &rf.equation {
+                let source = m
+                    .odf
+                    .as_deref()
+                    .ok_or("an object cannot be saved into this file yet")?;
+                out.push_str(source);
+                continue;
+            }
             if let Some(pic) = &r.picture {
                 self.image(pic, out)?;
                 continue;
@@ -730,14 +738,20 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
                 n.is_text()
                     || matches!(
                         n.tag_name().name(),
-                        "s" | "tab" | "line-break" | "note" | "image" | "annotation"
+                        "s" | "tab"
+                            | "line-break"
+                            | "note"
+                            | "image"
+                            | "annotation"
+                            | "object"
+                            | "math"
                     )
             })
             .filter(|n| {
                 !n.ancestors().skip(1).take_while(|a| *a != node).any(|a| {
                     matches!(
                         a.tag_name().name(),
-                        "note" | "annotation" | "desc" | "title"
+                        "note" | "annotation" | "desc" | "title" | "object" | "math"
                     )
                 })
             });
@@ -779,7 +793,10 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
                 let leaf = leaves.next()?;
                 if one.format.object != 0 {
                     if one.text != two.text
-                        || !matches!(leaf.tag_name().name(), "note" | "image" | "annotation")
+                        || !matches!(
+                            leaf.tag_name().name(),
+                            "note" | "image" | "annotation" | "math" | "object"
+                        )
                     {
                         return None;
                     }
@@ -1014,7 +1031,7 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
             declarations.push_str("</text:sequence-decls>");
         }
         format!(
-            r#"{XML}<office:document-content {NS} xmlns:ooow="http://openoffice.org/2004/writer">{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{declarations}{body}</office:text></office:body></office:document-content>"#,
+            r#"{XML}<office:document-content {NS} xmlns:math="http://www.w3.org/1998/Math/MathML" xmlns:ooow="http://openoffice.org/2004/writer">{}<office:automatic-styles>{}{}</office:automatic-styles><office:body><office:text>{declarations}{body}</office:text></office:body></office:document-content>"#,
             writer.font_faces(),
             writer.styles,
             list_styles()
@@ -1234,6 +1251,48 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn inline_mathml_keeps_semantics_and_annotation_on_repeated_saves() {
+        let math = r#"<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msup><mi>x</mi><mn>2</mn></msup><annotation encoding="StarMath 5.0">x^2</annotation></semantics></math>"#;
+        let mut bytes = fixture(&format!("<text:p>abc{math}def</text:p>"), "");
+        for _ in 0..2 {
+            let mut edit = EditSession::open(&bytes).unwrap();
+            assert_eq!(edit.full_text().matches('\u{fffc}').count(), 1);
+            edit.insert_text(DocPos::new(0, 1), "Z", None, false)
+                .unwrap();
+            bytes = write_odt(edit.document()).unwrap();
+            let parts = package::unpack(&bytes).unwrap();
+            assert!(std::str::from_utf8(&parts["content.xml"])
+                .unwrap()
+                .contains(math));
+        }
+    }
+
+    #[test]
+    fn packaged_math_survives_edit_beside_it() {
+        let mut parts = Parts::new();
+        let math = r#"<math xmlns="http://www.w3.org/1998/Math/MathML" dir="rtl"><msqrt><mn>4</mn></msqrt></math>"#;
+        let frame = r#"<draw:frame><draw:object xlink:href="./Object 1"/></draw:frame>"#;
+        let content=format!("{XML}<office:document-content {NS}><office:body><office:text><text:p>abc{frame}</text:p></office:text></office:body></office:document-content>");
+        parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
+        parts.insert("Object 1/content.xml".into(), Arc::from(math.as_bytes()));
+        let mut edit = EditSession::open(&pack(parts).unwrap()).unwrap();
+        assert_eq!(edit.full_text(), "abc\u{fffc}");
+        assert!(crate::write::write_docx(edit.document()).is_err());
+        edit.insert_text(DocPos::new(0, 1), "Z", None, false)
+            .unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let parts = package::unpack(&saved).unwrap();
+        assert_eq!(&*parts["Object 1/content.xml"], math.as_bytes());
+        assert!(std::str::from_utf8(&parts["content.xml"])
+            .unwrap()
+            .contains(frame));
+        assert_eq!(
+            EditSession::open(&saved).unwrap().full_text(),
+            "aZbc\u{fffc}"
+        );
     }
 
     #[test]

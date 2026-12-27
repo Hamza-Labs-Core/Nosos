@@ -1288,6 +1288,51 @@ impl<'a> Reader<'a> {
             }
         } else {
             match tag(n) {
+                "oMath" | "oMathPara" | "math" | "frame" | "object"
+                    if matches!(
+                        (self.word, tag(n)),
+                        (true, "oMath" | "oMathPara") | (false, "math" | "frame" | "object")
+                    ) =>
+                {
+                    let object = child(n, "object").unwrap_or(n);
+                    let path = attr(object, "href")
+                        .trim_start_matches("./")
+                        .trim_end_matches('/');
+                    let part = if tag(object) == "object" && !path.is_empty() {
+                        self.parts.get(&format!("{path}/content.xml")).cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(bytes) = &part {
+                        self.charge(bytes.len())?;
+                    }
+                    let external = part.as_deref().and_then(|b| xml(b).ok());
+                    let root = external
+                        .as_ref()
+                        .map_or(object, roxmltree::Document::root_element);
+                    let math = if self.word || tag(root) == "math" {
+                        Some(root)
+                    } else {
+                        child(root, "math")
+                    };
+                    if let Some(math) = math {
+                        self.charge(n.range().len() + math.range().len() * 4)?;
+                        let odf =
+                            (!self.word).then(|| n.document().input_text()[n.range()].to_owned());
+                        if let Some(eq) = Equation::read(math, &f, odf) {
+                            if f.object == 0 {
+                                self.object += 1;
+                                f.object = self.object;
+                            }
+                            f.equation = Some(Arc::new(eq));
+                            text.push('\u{fffc}');
+                        }
+                    }
+                    if text.is_empty() && matches!(tag(n), "object" | "math") {
+                        p.format.undrawn = true;
+                        return Ok(());
+                    }
+                }
                 "object" | "oleObject" | "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
                     p.format.undrawn = true;

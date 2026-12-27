@@ -412,7 +412,11 @@ fn validate_lossless_docx_support(doc: &Document) -> Result<()> {
     {
         return Err("refusing lossy docx save: unsupported OpenDocument hyperlink target");
     }
-    if doc.odt_origin.is_some() && doc.any_paragraph(|p| p.format.undrawn) {
+    if doc.odt_origin.is_some()
+        && doc.any_paragraph(|p| {
+            p.format.undrawn || p.runs.iter().any(|r| r.format.equation.is_some())
+        })
+    {
         return Err("refusing lossy docx save: unsupported OpenDocument objects or hidden text");
     }
     if doc.undrawn
