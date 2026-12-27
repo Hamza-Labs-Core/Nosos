@@ -87,30 +87,30 @@ The copy that Nosos keeps for a crash is made in the same way. If you restore on
 
 ## Save rich text or a reusable template
 
-Press Ctrl+Shift+S or F12. Tab to the file type list, use the arrow keys to choose **Rich Text Format**, **Word template** or **Word macro-enabled template**, then enter a name and press Enter. You can also type the extension in the file name field.
+Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>. Press <kbd>Tab</kbd> to reach the file type list, use the arrow keys to choose **Rich Text Format**, **Word template** or **Word macro-enabled template**, then enter a name and press <kbd>Enter</kbd>. You can also type the extension in the file name field.
 
 - Use .rtf for formatted paragraphs, numbered and bulleted lists, simple tables and PNG or JPEG pictures. Nosos writes Arabic as Unicode. Keep a Word copy for macros, headers, fields and complex layouts. Saving as RTF rewrites the body and can discard unsupported content.
 - Use .dotx for a template without macros or .dotm to keep a VBA project. To update a template, open it, edit the new document and use Save As to select the original template and confirm replacement. Choose a different name to keep both.
 
 ## Save an OpenDocument file as Word
 
-Press **Ctrl+Shift+S** or **F12**, choose Word (.docx), enter a new name and press **Enter**. Reopen the copy and use the arrow keys to read the contents list with a screen reader.
+Press <kbd>Ctrl+Shift+S</kbd> or <kbd>F12</kbd>, choose Word (.docx), enter a new name and press <kbd>Enter</kbd>. Reopen the copy and use the arrow keys to read the contents list with a screen reader.
 
 Contents lists and indexes keep their saved entries, links and page numbers as ordinary text. The numbers do not update when pages move. Check them after editing. Arabic entries keep their direction, digits and tab stops. Named styles, headings, lists, tables, embedded pictures and the default header and footer carry over. If Nosos reports missing content or an unsupported object, keep the original ODT.
 
 ## Protect a Word document
 
-Press **Alt+F9** to check protection and signature status. Enter a password and choose **Set password**, then save. Use **Remove password** and save to stop encrypting the file. Keep the password somewhere safe. Nosos cannot recover it.
+Press <kbd>Alt+F9</kbd> to check protection and signature status. Enter a password and choose **Set password**, then save. Use **Remove password** and save to stop encrypting the file. Keep the password somewhere safe. Nosos cannot recover it.
 
-When opening an encrypted file, type the password and press **Enter**. Press **Esc** to cancel. Saving keeps the password. Automatic recovery is off while encrypted. Save regularly. Remove the password before exporting to a different format.
+When opening an encrypted file, type the password and press <kbd>Enter</kbd>. Press <kbd>Esc</kbd> to cancel. Saving keeps the password. Automatic recovery is off while encrypted. Save regularly. Remove the password before exporting to a different format.
 
-Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press **Alt+F9** and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
+Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press <kbd>Alt+F9</kbd> and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
 
 Nosos warns before a change removes a digital signature. Windows checks signed content against the embedded certificate when available. A valid signature alone does not establish the signer’s identity. On macOS and Linux, or when verification is unavailable, check the signature in Word. Changing the editing limit also removes signatures on save.
 
 ## Fill a Word form
 
-Press **Alt+F9** or click **Protect document**, then choose **Fill forms and insert fields**. Pick the field by number and title. Its hint appears below the list. Use Tab to move, arrow keys to choose a list item or change a date, and Space to toggle a checkbox. Choose **Apply answer** for each field, then save with **Ctrl+S**.
+Press <kbd>Alt+F9</kbd> or click **Protect document**, then choose **Fill forms and insert fields**. Pick the field by number and title. Its hint appears below the list. Use <kbd>Tab</kbd> to move, arrow keys to choose a list item or change a date, and <kbd>Space</kbd> to toggle a checkbox. Choose **Apply answer** for each field, then save with <kbd>Ctrl+S</kbd>.
 
 Choose **Gregorian calendar** or enter year, month and day in that order. For a Hijri date, select **Civil Hijri** and enter all three Hijri numbers. The civil calendar can differ from local moon sightings. Nosos saves the equivalent Gregorian date. Legacy Word checkboxes, lists and date fields appear alongside modern controls.
 
