@@ -907,8 +907,10 @@ fn exported_line_numbers_ink_the_section_margin_without_changing_body_text() {
         let mut changed = 0;
         for (i, (a, b)) in on
             .rgba
-            .chunks_exact(4)
-            .zip(off.rgba.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(off.rgba.as_chunks::<4>().0)
             .enumerate()
         {
             if a != b {
