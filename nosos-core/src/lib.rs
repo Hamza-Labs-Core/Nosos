@@ -100,7 +100,7 @@ pub struct Format {
     /// Hidden source text before a visible run. Kept outside the editable
     /// stream so it never enters layout, text export or print.
     pub hidden_text: Option<Arc<Vec<(usize, String)>>>,
-    /// A Word column break has the same editable character as a line break.
+    /// Identifies a Word column break, including legacy runs stored as a newline.
     pub column_break: bool,
     pub language: Option<&'static str>,
     /// The languages to check the spelling in.
@@ -592,12 +592,47 @@ pub struct Section {
     pub continuous: bool,
     pub columns: Option<u16>,
     pub column_gap: Option<f32>,
+    /// Width weights and trailing spaces in reading order (DOCX uses points).
+    pub column_sizes: Vec<(f32, f32)>,
+    pub column_separator: bool,
     /// Header distance from top edge (`pgMar/@header`), in points.
     pub header_distance: f32,
     /// Footer distance from bottom edge (`pgMar/@footer`), in points.
     pub footer_distance: f32,
     /// The section was made here: the file has no end of one at its end.
     pub added: bool,
+}
+impl Section {
+    pub(crate) fn same_columns(&self, other: &Self) -> bool {
+        self.columns == other.columns
+            && self.column_gap == other.column_gap
+            && self.column_separator == other.column_separator
+            && self.column_sizes == other.column_sizes
+    }
+    pub(crate) fn columns_xml(&self, p: &str) -> Option<String> {
+        let count = self.columns?;
+        let mut xml = format!(r#"<{p}:cols {p}:num="{count}""#);
+        if let Some(g) = self.column_gap {
+            xml.push_str(&format!(r#" {p}:space="{}""#, (g * 20.).round() as u32));
+        }
+        if self.column_separator {
+            xml.push_str(&format!(r#" {p}:sep="1""#));
+        }
+        if self.column_sizes.is_empty() {
+            xml.push_str("/>");
+        } else {
+            xml.push_str(&format!(r#" {p}:equalWidth="0">"#));
+            for &(w, g) in &self.column_sizes {
+                xml.push_str(&format!(
+                    r#"<{p}:col {p}:w="{}" {p}:space="{}"/>"#,
+                    (w * 20.).round() as u32,
+                    (g * 20.).round() as u32
+                ));
+            }
+            xml.push_str(&format!("</{p}:cols>"));
+        }
+        Some(xml)
+    }
 }
 impl Default for Section {
     fn default() -> Self {
@@ -613,6 +648,8 @@ impl Default for Section {
             continuous: false,
             columns: None,
             column_gap: None,
+            column_sizes: vec![],
+            column_separator: false,
             header_distance: 36.,
             footer_distance: 36.,
             added: false,

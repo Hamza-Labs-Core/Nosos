@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: MPL-2.0
+import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "@maktab-kit/kit.slint";
+
+export struct TypingForm {
+    bullets: bool, numbers: bool, quotes: bool, symbols: bool,
+    links: bool, words: bool, hamza: bool,
+}
+
+export struct TypingPair { source: string, target: string }
+
+export component TypingDialog inherits Rectangle {
+    in property <bool> open;
+    in property <bool> ar;
+    in property <string> notice;
+    in-out property <TypingForm> form;
+    in-out property <[TypingPair]> pairs;
+    callback edit(string, string);
+    callback finish(string);
+    public function start() {
+        original.text = "";
+        replacement.text = "";
+        bullets.focus();
+    }
+    background: Tokens.popover;
+    border-radius: 10px;
+    accessible-role: groupbox;
+    accessible-label: title.text;
+    TouchArea {}
+    FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.finish("cancel"); return accept; }
+            return reject;
+        }
+        VerticalLayout {
+            padding: 16px; spacing: 6px;
+            title := Text {
+                color: Tokens.ink; font-weight: 600; font-size: 16px;
+                text: root.ar ? "التصحيح التلقائي وخيارات الكتابة" : "AutoCorrect and typing options";
+            }
+            ScrollView {
+                VerticalLayout {
+                    spacing: 4px;
+                    bullets := CheckBox { enabled: root.open; checked <=> root.form.bullets; text: root.ar ? "قوائم نقطية تلقائية" : "Automatic bulleted lists"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.numbers; text: root.ar ? "قوائم مرقمة تلقائية" : "Automatic numbered lists"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.quotes; text: root.ar ? "علامات اقتباس ذكية" : "Smart quotes"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.symbols; text: root.ar ? "الشرطات والرموز والكسور" : "Dashes, symbols and fractions"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.links; text: root.ar ? "تحويل عناوين الإنترنت إلى روابط" : "Internet addresses as links"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.words; text: root.ar ? "استبدال النص أثناء الكتابة" : "Replace text as you type"; }
+                    CheckBox { enabled: root.open; checked <=> root.form.hamza; text: root.ar ? "أخطاء الهمزة والتاء المربوطة الشائعة" : "Common Arabic hamza and ta marbuta slips"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        original := LineEdit { enabled: root.open; placeholder-text: root.ar ? "استبدل كلمة" : "Replace one word"; accessible-label: self.placeholder-text; }
+                        replacement := LineEdit { enabled: root.open; placeholder-text: root.ar ? "بـ" : "With"; accessible-label: self.placeholder-text; }
+                        Button {
+                            text: root.ar ? "إضافة" : "Add";
+                            enabled: root.open && original.text != "" && original.text.replace-all(" ", "") == original.text && replacement.text != "";
+                            clicked => {
+                                root.edit("typing-add", original.text + "\u{0009}" + replacement.text);
+                                original.text = ""; replacement.text = ""; original.focus();
+                            }
+                        }
+                    }
+                    ListView {
+                        height: 112px;
+                        for pair[i] in root.pairs: HorizontalLayout {
+                            height: 34px; spacing: 6px;
+                            Text { text: pair.source; color: Tokens.ink; overflow: elide; }
+                            Text { text: pair.target; color: Tokens.ink; overflow: elide; }
+                            Button {
+                                enabled: root.open; text: root.ar ? "حذف" : "Delete";
+                                accessible-label: self.text + " " + pair.source;
+                                clicked => { root.edit("typing-delete", i + ""); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.notice != "": Text { text: root.notice; color: Tokens.ink; wrap: word-wrap; accessible-live-region: polite; }
+            HorizontalLayout {
+                alignment: end; spacing: 8px;
+                Button { enabled: root.open; text: root.ar ? "إلغاء" : "Cancel"; clicked => { root.finish("cancel"); } }
+                Button { enabled: root.open; text: root.ar ? "حفظ" : "Save"; clicked => { root.finish("typing-save"); } }
+            }
+        }
+    }
+}

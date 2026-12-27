@@ -21,6 +21,7 @@ export struct MarginState {
 
 // The page setup as it is typed, in centimeters.
 export struct PageForm {
+    column-preset: int, column-line: bool, column-rtl: bool,
     watermark: string, picture-path: string, page-color: string, border-color: string,
     width: string, height: string,
     top: string, bottom: string, left: string, right: string,
@@ -211,7 +212,7 @@ export component PageDialog inherits Rectangle {
     pure function place(offset: length, span: length) -> length {
         return root.ar ? root.width - offset - span : offset;
     }
-    width: 520px; height: 588px;
+    width: 520px; height: 630px;
     border-radius: 10px; border-width: 1px; border-color: Tokens.border-strong; background: Tokens.popover;
     accessible-role: groupbox; accessible-label: title.text;
     TouchArea {}
@@ -284,36 +285,55 @@ export component PageDialog inherits Rectangle {
             enabled: root.open; value <=> root.form.footer;
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
-        Label { x: 18px; y: 326px; width: parent.width - 36px; height: 18px; text: root.ar ? "التطبيق على" : "Apply to"; }
+        Label { x: root.place(18px, self.width); y: 331px; width: 65px; height: 22px; text: root.ar ? "الأعمدة" : "Columns"; }
+        for i in 5: Choice {
+            x: root.place(83px + i * 48px, self.width); y: 327px; width: 45px;
+            label: root.ar ? ["١","٢","٣","يسار","يمين"][i] : ["1","2","3","Left","Right"][i];
+            chosen: root.form.column-preset == i + 1; enabled: root.open;
+            clicked => { root.form.column-preset = i + 1; }
+        }
+        Choice {
+            x: root.place(325px, self.width); y: 327px; width: 93px;
+            label: root.ar ? "خط فاصل" : "Line between"; enabled: root.open;
+            chosen: root.form.column-line;
+            clicked => { root.form.column-line = !root.form.column-line; }
+        }
+        Choice {
+            x: root.place(422px, self.width); y: 327px; width: 80px;
+            label: root.ar ? "من اليمين" : "RTL"; enabled: root.open;
+            chosen: root.form.column-rtl;
+            clicked => { root.form.column-rtl = !root.form.column-rtl; }
+        }
+        Label { x: 18px; y: 368px; width: parent.width - 36px; height: 18px; text: root.ar ? "التطبيق على" : "Apply to"; }
         for i in 3: Choice {
-            x: root.place(18px + i * 164px, self.width); y: 347px; width: 156px;
+            x: root.place(18px + i * 164px, self.width); y: 389px; width: 156px;
             label: root.ar ? ["المستند كله","هذا القسم","من هنا إلى النهاية"][i] : ["Whole document","This section","From here on"][i];
             enabled: root.open && (i == 0 || (i == 1 && root.form.sections) || (i == 2 && root.form.split));
             chosen: root.form.scope == i;
             clicked => { root.form.scope = i; }
         }
-        Label { x: 18px; y: 380px; width: parent.width - 36px; height: 18px;
+        Label { x: 18px; y: 422px; width: parent.width - 36px; height: 18px;
             text: root.ar ? "لكل الصفحات · امسح الحقل للإزالة" : "All pages · Clear a field to remove it"; }
         Length {
-            x: root.place(18px, self.width); y: 400px; width: 236px;
+            x: root.place(18px, self.width); y: 442px; width: 236px;
             label: root.ar ? "نص العلامة المائية" : "Watermark text";
             enabled: root.open; value <=> root.form.watermark; unit: ""; unit-name: "";
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
         Length {
-            x: root.place(266px, self.width); y: 400px; width: 236px;
+            x: root.place(266px, self.width); y: 442px; width: 236px;
             label: root.ar ? "أو مسار ملف الصورة" : "Or picture file path";
             enabled: root.open; value <=> root.form.picture-path; unit: ""; unit-name: "";
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
         Length {
-            x: root.place(18px, self.width); y: 456px; width: 236px;
+            x: root.place(18px, self.width); y: 498px; width: 236px;
             label: root.ar ? "لون الصفحة (RRGGBB)" : "Page color (RRGGBB)";
             enabled: root.open; value <=> root.form.page-color; unit: ""; unit-name: "";
             accepted => { root.save(); } escaped => { root.cancel(); }
         }
         Length {
-            x: root.place(266px, self.width); y: 456px; width: 236px;
+            x: root.place(266px, self.width); y: 498px; width: 236px;
             label: root.ar ? "لون الإطار (RRGGBB)" : "Border color (RRGGBB)";
             enabled: root.open; value <=> root.form.border-color; unit: ""; unit-name: "";
             accepted => { root.save(); } escaped => { root.cancel(); }
