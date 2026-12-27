@@ -7,6 +7,8 @@ use crate::{
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+mod accessibility;
+pub use accessibility::{Finding, Problem};
 mod cells;
 mod links;
 pub(crate) mod lists;

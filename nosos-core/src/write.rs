@@ -1118,6 +1118,9 @@ pub(crate) fn table_xml<'p>(
     };
     for row in rows {
         out.push_str("<w:tr>");
+        if row.first().is_some_and(|cell| cell.header_row) {
+            out.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        }
         for cell in row {
             out.push_str("<w:tc><w:tcPr>");
             if let Some(w) = cell.width.filter(|v| v.is_finite() && *v > 0.0) {

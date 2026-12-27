@@ -469,7 +469,8 @@ fn same_piece(a: &Piece<'_>, b: &Piece<'_>) -> bool {
         (Piece::Table(a), Piece::Table(b)) => {
             same_table_layout(a, b)
                 && a.iter().flatten().zip(b.iter().flatten()).all(|(a, b)| {
-                    a.paragraphs.len() == b.paragraphs.len()
+                    a.header_row == b.header_row
+                        && a.paragraphs.len() == b.paragraphs.len()
                         && a.paragraphs
                             .iter()
                             .zip(&b.paragraphs)
@@ -1299,6 +1300,13 @@ impl<'a> Saver<'a> {
         }
         let table = self.elements.get(&unit.range.start).copied();
         let table = table.ok_or("the document uses markup that cannot be edited safely")?;
+        for (before, after) in read.iter().zip(new) {
+            if let (Some(a), Some(b)) = (before.first(), after.first()) {
+                if b.header_row && !a.header_row {
+                    self.mark_header(a)?;
+                }
+            }
+        }
         for (old, new) in read.iter().flatten().zip(new.iter().flatten()) {
             self.cell_text(table, old, new)?
         }
