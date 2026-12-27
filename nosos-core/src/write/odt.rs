@@ -636,6 +636,57 @@ impl Writer {
         self.page = true;
         let s = &doc.section;
         let mut master = String::new();
+        let mut decor = String::new();
+        if let Some(c) = doc.design.paper {
+            write!(
+                decor,
+                r##" fo:background-color="#{}""##,
+                crate::PageDesign::rgb(c)
+            )
+            .unwrap()
+        }
+        if let Some(c) = doc.design.border {
+            write!(
+                decor,
+                r##" fo:border="1pt solid #{}""##,
+                crate::PageDesign::rgb(c)
+            )
+            .unwrap()
+        }
+        let mut mark = String::new();
+        if let Some(m) = &doc.design.watermark {
+            let side = s.width.min(s.height) * 0.6;
+            let x = (s.width - side) / 2.;
+            let y = (s.height - side) / 2.;
+            let content = match m {
+                crate::Watermark::Text(t) => format!(
+                    r#"<draw:text-box><text:p text:style-name="NososMarkText">{}</text:p></draw:text-box>"#,
+                    attr(t)
+                ),
+                crate::Watermark::Picture(data) => {
+                    let ext = crate::drawing::kind(data)
+                        .ok_or("unsupported document design")?
+                        .0;
+                    let mut i = 0;
+                    let path = loop {
+                        let key = format!("Pictures/Watermark{i}.{ext}");
+                        if self.pictures.get(&key).is_none_or(|v| v == data) {
+                            break key;
+                        }
+                        i += 1;
+                    };
+                    self.pictures.insert(path.clone(), data.clone());
+                    format!(
+                        r#"<draw:image xlink:href="{path}" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/>"#
+                    )
+                }
+            };
+            self.styles.push_str(r##"<style:style style:name="NososMarkText" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:font-size="48pt" style:font-size-complex="48pt" fo:color="#D2D2D2"/></style:style>"##);
+            self.styles.push_str(r#"<style:style style:name="NososMark" style:family="graphic"><style:graphic-properties style:wrap="run-through" style:run-through="background" draw:textarea-vertical-align="middle" style:horizontal-rel="page" style:vertical-rel="page" draw:fill="none" draw:stroke="none"/></style:style>"#);
+            mark = format!(
+                r#"<text:p><draw:frame draw:name="Watermark" draw:style-name="NososMark" text:anchor-type="paragraph" svg:x="{x}pt" svg:y="{y}pt" svg:width="{side}pt" svg:height="{side}pt">{content}</draw:frame></text:p>"#
+            );
+        }
         for (tag, refs, fallback) in [
             ("header", &s.headers, &doc.header),
             ("footer", &s.footers, &doc.footer),
@@ -644,8 +695,11 @@ impl Writer {
                 .as_ref()
                 .and_then(|k| doc.running.get(k))
                 .unwrap_or(fallback);
-            if !ps.is_empty() {
+            if !ps.is_empty() || (tag == "header" && !mark.is_empty()) {
                 write!(master, "<style:{tag}>").unwrap();
+                if tag == "header" {
+                    master.push_str(&mark)
+                }
                 for p in ps {
                     self.paragraph(doc, p, &mut master, false)?
                 }
@@ -655,7 +709,7 @@ impl Writer {
         let [top, right, bottom, left] = s.margins;
         let mode = mode(s.rtl == Some(true));
         Ok(format!(
-            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
+            r#"{XML}<office:document-styles {NS}>{}<office:styles/><office:automatic-styles>{}<style:page-layout style:name="NososPage"><style:page-layout-properties{decor} fo:page-width="{}pt" fo:page-height="{}pt" fo:margin-top="{top}pt" fo:margin-right="{right}pt" fo:margin-bottom="{bottom}pt" fo:margin-left="{left}pt" style:writing-mode="{mode}"/></style:page-layout></office:automatic-styles><office:master-styles><style:master-page style:name="Standard" style:page-layout-name="NososPage">{master}</style:master-page></office:master-styles></office:document-styles>"#,
             self.font_faces(),
             self.styles,
             s.width,

@@ -3,6 +3,7 @@ use super::*;
 use nosos_text::{Caps, Font, Glyph, Line, Options, Span, Style, Symbols};
 use std::ops::Range;
 
+mod backdrop;
 mod beside;
 mod story;
 use beside::{sided, Band};
@@ -1951,6 +1952,10 @@ impl<'a> Pager<'a> {
         } else {
             0
         };
+        backdrop::paint(&self.doc.design, s, &mut self.behind)?;
+        if let Some(Item::Path { commands, .. }) = self.behind.last() {
+            self.points += commands.len();
+        }
         for header in [true, false] {
             let refs = if header { &s.headers } else { &s.footers };
             let default = if header {

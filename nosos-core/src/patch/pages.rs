@@ -7,7 +7,9 @@
 //! document is saved first, and then what is here: the parts of the headers,
 //! and the section properties that differ from what the file says.
 use super::*;
+mod decoration;
 use crate::numbering::W_NS;
+pub(crate) use decoration::decorate;
 
 /// A header or footer that was edited, or is new to the file.
 #[derive(Clone, Debug)]

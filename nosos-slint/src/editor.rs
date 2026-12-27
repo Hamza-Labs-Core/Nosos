@@ -715,6 +715,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "اكتب ارتفاع السطر بالنقاط، من 1 إلى 1000، مثل 18.",
             "Type the line height in points, from 1 to 1000, such as 18.",
         ),
+        pages::BAD_DESIGN => (
+            "اكتب لونًا من ست خانات مثل FFEEDD، واختر نصًا قصيرًا أو مسار صورة فقط.",
+            "Use six hex digits such as FFEEDD and either short text or a picture path.",
+        ),
         pages::BAD_LENGTH => (
             "اكتب الأطوال بالسنتيمتر، مثل 2.5.",
             "Type the lengths in centimeters, such as 2.5.",

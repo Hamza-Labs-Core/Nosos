@@ -613,3 +613,28 @@ fn print_window_captures() {
         ui.hide().unwrap();
     }
 }
+
+#[test]
+fn page_background_and_arabic_watermark_are_painted_on_paper() {
+    let mut doc = EditSession::new_blank(true).document().clone();
+    doc.design.paper = Some([255, 240, 220]);
+    doc.design.border = Some([30, 40, 50]);
+    doc.design.watermark = Some(nosos_core::Watermark::Text("مسودة".into()));
+    let job = to_pdf(doc.clone(), "Proof").unwrap();
+    let printed = preview(&job).page(0, 1., &Cancel::default()).unwrap();
+    let pages = layout_for_editing(&doc).unwrap().0;
+    let shown = nosos_render::render_checked(&pages[0], 1., &AtomicBool::new(false))
+        .unwrap()
+        .pixmap;
+    for rgba in [&printed.rgba[..], shown.data()] {
+        let near = |rgb: [u8; 3]| {
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[..3].iter().zip(rgb).all(|(a, b)| a.abs_diff(b) < 5))
+                .count()
+        };
+        assert!(near([255, 240, 220]) > 10000);
+        assert!(near([210; 3]) > 100);
+    }
+}

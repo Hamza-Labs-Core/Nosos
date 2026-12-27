@@ -8,6 +8,12 @@ use table::{resolve, CellDress, CellOrigin, Dress, Sides, TableLook, PARTS};
 use theme::{Look, Theme, ThemeNames};
 type Node<'a> = roxmltree::Node<'a, 'a>;
 pub(crate) mod styles;
+pub(crate) fn is_watermark(n: Node<'_>) -> bool {
+    tag(n) == "shape"
+        && ["PowerPlusWaterMarkObject", "WordPictureWatermark"]
+            .iter()
+            .any(|p| attr(n, "id").starts_with(*p))
+}
 fn tag(n: Node<'_>) -> &str {
     n.tag_name().name()
 }
@@ -1260,6 +1266,9 @@ impl<'a> Reader<'a> {
             if let Some((name, start)) = self.open_bookmarks.remove(attr(n, "id")) {
                 self.doc.bookmark_runs.insert(name, (start, self.run));
             }
+            return Ok(());
+        }
+        if !self.main && tag(n) == "pict" && n.descendants().any(is_watermark) {
             return Ok(());
         }
         // What stands for something other than its text is one object.
@@ -3432,6 +3441,18 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             reader.doc.section = last
         }
     }
+    if word {
+        reader.doc.design.paper =
+            child(main.root_element(), "background").and_then(|n| color(attr(n, "color")));
+        reader.doc.design.border = main
+            .descendants()
+            .find(|n| tag(*n) == "pgBorders")
+            .and_then(|n| {
+                n.children()
+                    .find(|e| e.is_element() && !matches!(attr(*e, "val"), "nil" | "none"))
+            })
+            .map(|e| color(attr(e, "color")).unwrap_or([0; 3]));
+    }
     let refs: std::collections::HashSet<_> = reader
         .doc
         .sections
@@ -3473,6 +3494,26 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             let (prefix, truncated) = package::bounded_xml(data, &mut allowance)?;
             reader.doc.truncated |= truncated;
             let tree = xml(&prefix)?;
+            if running && reader.doc.design.watermark.is_none() {
+                for shape in tree.descendants().filter(|n| is_watermark(*n)) {
+                    if let Some(t) = shape.descendants().find(|n| tag(*n) == "textpath") {
+                        reader.doc.design.watermark =
+                            Some(Watermark::Text(attr(t, "string").into()));
+                    } else if let Some(img) = shape.descendants().find(|n| tag(*n) == "imagedata") {
+                        if let Some((path, false)) = reader.rels.get(attr(img, "id")) {
+                            let key = path.strip_prefix('/').map_or_else(
+                                || format!("{}{path}", reader.directory),
+                                str::to_owned,
+                            );
+                            reader.doc.design.watermark =
+                                parts.get(&key).cloned().map(Watermark::Picture);
+                        }
+                    }
+                    if reader.doc.design.watermark.is_some() {
+                        break;
+                    }
+                }
+            }
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
             reader.auxiliary(tree.root_element(), &mut nodes);
@@ -3525,7 +3566,38 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     }
     if !word {
         for t in &extras {
+            if let Some(p) = t
+                .descendants()
+                .find(|n| tag(*n) == "page-layout-properties")
+            {
+                reader.doc.design.paper = color(attr(p, "background-color"));
+                reader.doc.design.border = attr(p, "border").split_whitespace().find_map(color);
+            }
+            let mark = |n: Node<'_>| {
+                matches!(tag(n), "frame" | "custom-shape")
+                    && ["Watermark", "PowerPlusWaterMarkObject"]
+                        .iter()
+                        .any(|prefix| attr(n, "name").starts_with(*prefix))
+            };
+            for frame in t.descendants().filter(|n| mark(*n)) {
+                if let Some(img) = frame.descendants().find(|n| tag(*n) == "image") {
+                    reader.doc.design.watermark = parts
+                        .get(attr(img, "href"))
+                        .cloned()
+                        .map(Watermark::Picture);
+                } else if let Some(text) = frame.descendants().find(|n| tag(*n) == "p") {
+                    let label: String = text
+                        .descendants()
+                        .filter(|n| n.is_text())
+                        .filter_map(|n| n.text())
+                        .collect();
+                    reader.doc.design.watermark = Some(Watermark::Text(label.into()));
+                }
+            }
             for n in t.descendants().filter(|n| tag(*n) == "p") {
+                if n.ancestors().chain(n.children()).any(mark) {
+                    continue;
+                }
                 if let Some(a) = n
                     .ancestors()
                     .find(|a| matches!(tag(*a), "header" | "footer"))

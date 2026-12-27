@@ -375,3 +375,34 @@ fn replace_all_goes_over_the_headers_in_the_same_step() {
     send(&ui, "undo", "");
     assert_eq!(now(&editor, true)[0], "");
 }
+
+#[test]
+fn page_design_validates_before_commit_and_prints() {
+    let (ui, editor) = show(report());
+    send(&ui, "page-setup", "");
+    let mut form = ui.get_page_form();
+    form.page_color = "bad".into();
+    form.watermark = "مسودة".into();
+    ui.set_page_form(form.clone());
+    send(&ui, "page-setup-save", "");
+    assert_eq!(ui.get_dialog(), "page-setup");
+    assert!(editor
+        .borrow()
+        .session()
+        .document()
+        .design
+        .watermark
+        .is_none());
+    form.page_color = "#FFEEDD".into();
+    form.border_color = "112233".into();
+    ui.set_page_form(form);
+    send(&ui, "page-setup-save", "");
+    assert_eq!(ui.get_dialog(), "");
+    let doc = editor.borrow().session().document().clone();
+    assert_eq!(doc.design.paper, Some([255, 238, 221]));
+    assert_eq!(doc.design.border, Some([17, 34, 51]));
+    let job = nosos_slint::print::to_pdf(doc, "Proof").unwrap();
+    assert!(job.pdf.starts_with(b"%PDF"));
+    send(&ui, "page-setup", "");
+    assert_eq!(ui.get_page_form().watermark, "مسودة");
+}

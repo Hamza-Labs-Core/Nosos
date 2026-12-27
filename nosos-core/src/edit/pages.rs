@@ -71,6 +71,7 @@ impl PageSetup {
 /// Everything about pages that a step can change.
 #[derive(Clone, Debug)]
 pub(super) struct Pages {
+    design: crate::PageDesign,
     sections: Vec<(usize, Section)>,
     section: Section,
     running: HashMap<String, Vec<Paragraph>>,
@@ -79,6 +80,7 @@ pub(super) struct Pages {
 impl Pages {
     fn of(doc: &Document) -> Self {
         Self {
+            design: doc.design.clone(),
             sections: doc.sections.clone(),
             section: doc.section.clone(),
             running: doc.running.clone(),
@@ -86,15 +88,22 @@ impl Pages {
         }
     }
     pub(super) fn swap(&mut self, doc: &mut Document) {
+        std::mem::swap(&mut self.design, &mut doc.design);
         std::mem::swap(&mut self.sections, &mut doc.sections);
         std::mem::swap(&mut self.section, &mut doc.section);
         std::mem::swap(&mut self.running, &mut doc.running);
         std::mem::swap(&mut self.stories, &mut doc.stories);
     }
     pub(super) fn approx_bytes(&self) -> usize {
+        let bytes = match &self.design.watermark {
+            Some(crate::Watermark::Picture(data)) => data.len(),
+            Some(crate::Watermark::Text(text)) => text.len(),
+            None => 0,
+        };
         self.sections
             .iter()
             .map(|(_, s)| approx_section_bytes(s))
+            .chain([bytes])
             .chain(self.running.values().flatten().map(approx_para_bytes))
             .fold(approx_section_bytes(&self.section), usize::saturating_add)
             .min(MAX_HISTORY_BYTES / 4)
@@ -263,6 +272,16 @@ impl EditSession {
         Ok((body, counts))
     }
 
+    /// Apply a document-wide background without changing the text selection.
+    pub fn set_page_design(&mut self, design: crate::PageDesign) -> Result<()> {
+        self.ensure_editable()?;
+        if self.doc.design != design {
+            let mut now = Pages::of(&self.doc);
+            now.design = design;
+            self.change_pages(now);
+        }
+        Ok(())
+    }
     /// Set the paper and the margins of some sections.
     pub fn set_page_setup(
         &mut self,
