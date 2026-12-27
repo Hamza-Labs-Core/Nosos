@@ -208,6 +208,15 @@ fn styles(bytes: &[u8], s: u8, p: u8, f: u8) -> Result<String> {
 }
 
 pub(crate) fn apply(doc: &Document, s: u8, p: u8, f: u8) -> Result<Document> {
+    transform(doc, p, f, |data| styles(data, s, p, f))
+}
+
+pub(super) fn transform(
+    doc: &Document,
+    p: u8,
+    f: u8,
+    edit: impl Fn(&[u8]) -> Result<String>,
+) -> Result<Document> {
     let source = crate::write::write_docx(doc)?;
     let parts = unpack(&source)?;
     let main = main_part(&parts)?.unwrap_or_else(|| "word/document.xml".into());
@@ -266,12 +275,7 @@ pub(crate) fn apply(doc: &Document, s: u8, p: u8, f: u8) -> Result<Document> {
         let text = if kind == "theme" {
             theme(old, p, f)?
         } else {
-            styles(
-                old.unwrap_or(crate::write::new_styles_xml().as_bytes()),
-                s,
-                p,
-                f,
-            )?
+            edit(old.unwrap_or(crate::write::new_styles_xml().as_bytes()))?
         };
         changed.insert(path, text.into_bytes());
     }

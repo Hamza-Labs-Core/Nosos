@@ -680,6 +680,11 @@ impl EditorController {
             ui.set_dialog("".into());
             return self.enter_cell(block, at);
         }
+        if arg == "repeat" {
+            self.edit.toggle_table_header(block, area.down)?;
+            ui.set_dialog("".into());
+            return Ok(());
+        }
         let mut gallery = self
             .edit
             .table(block)
@@ -1355,6 +1360,7 @@ impl EditorController {
         state.keep = table[area.down.start][0].origin.keep;
         state.first = gallery.first;
         state.header = gallery.header;
+        state.repeating = area.down.end <= nosos_core::table::header_rows(table);
         state.total = gallery.total;
         state.bands = gallery.bands;
         state.rtl_table = self.mirrored(area.block);
