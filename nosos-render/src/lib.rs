@@ -488,31 +488,22 @@ pub fn render_display(
                 }
             }
             Item::Leader(gap, baseline, leader, c) => {
+                let rule = if paper_colour(*c) {
+                    paper
+                } else {
+                    text_ink(*c, marker)
+                };
                 let (length, step, at) = match leader {
                     nosos_text::TabLeader::Solid => {
                         let start = gap.start + 1.;
                         let end = gap.end;
                         if end > start {
-                            canvas.line(
-                                [start, *baseline],
-                                [end, *baseline],
-                                if paper_colour(*c) {
-                                    paper
-                                } else {
-                                    ink(*c, marked)
-                                },
-                                0.7,
-                            );
+                            canvas.line([start, *baseline], [end, *baseline], rule, 0.7);
                         }
                         continue;
                     }
                     nosos_text::TabLeader::Dot => (0.9, 3.4, baseline - 0.6),
                     nosos_text::TabLeader::Hyphen => (2.9, 4., baseline - 3.),
-                };
-                let rule = if paper_colour(*c) {
-                    paper
-                } else {
-                    text_ink(*c, marker)
                 };
                 let mut pos = gap.start.max(0.) + 1.;
                 let end = gap.end.min(canvas.width);
@@ -872,6 +863,32 @@ fn black_ink_on_white_table_fill_has_contrast_in_both_themes() {
         assert!(map.pixels().iter().filter(|p| p.red() == 255).count() > map.pixels().len() / 2);
     }
     assert!(light.data() == dark.data());
+}
+
+#[test]
+fn solid_tab_leader_uses_highlight_contrast_only_on_display() {
+    ensure_test_fonts();
+    let edit = nosos_core::edit::EditSession::new_blank(false);
+    let mut page = nosos_core::layout(edit.document()).unwrap().remove(0);
+    page.width = 32.;
+    page.height = 16.;
+    page.items = vec![
+        Item::Highlight(
+            Rect {
+                x: 0.,
+                y: 0.,
+                w: 32.,
+                h: 16.,
+            },
+            [0; 3],
+        ),
+        Item::Leader(2.0..30.0, 8., nosos_text::TabLeader::Solid, [0; 3]),
+    ];
+    let stop = AtomicBool::new(false);
+    let display = render_display(&page, 4., &stop, [45; 3], |c, _| c, |c, _| c).unwrap();
+    let paper = render_checked(&page, 4., &stop).unwrap();
+    assert!(display.pixmap.pixel(64, 32).unwrap().red() > 200);
+    assert_eq!(paper.pixmap.pixel(64, 32).unwrap().red(), 0);
 }
 
 #[cfg(test)]
