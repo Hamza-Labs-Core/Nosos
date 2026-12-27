@@ -736,15 +736,22 @@ fn hidden_text_and_breaks_are_editor_annotations() {
     let mut column = paragraph("\n").runs.remove(0);
     column.format.column_break = true;
     first.runs.push(column);
+    first.runs.extend(paragraph("middle\u{b}").runs);
     first.runs.extend(paragraph("right").runs);
     let mut doc = document(vec![Block::Paragraph(Box::new(first)), body("next")]);
-    doc.sections.push((1, doc.section.clone()));
+    let mut section = doc.section.clone();
+    section.columns = Some(2);
+    doc.sections.push((1, section));
     let (ui, editor) = edit(doc);
     assert!(!editor.borrow().session().full_text().contains("unprinted"));
     send(&ui, "formatting-marks", "");
     let marks = ui.get_formatting();
     assert!(marks.iter().any(|m| m.hidden && m.label == "unprinted"));
-    for label in ["Page break", "Column break", "Section break"] {
+    assert_eq!(
+        marks.iter().filter(|m| m.label == "Column break").count(),
+        2
+    );
+    for label in ["Page break", "Section break"] {
         assert!(marks.iter().any(|m| m.label == label), "{label}");
     }
 }

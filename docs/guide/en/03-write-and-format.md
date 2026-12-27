@@ -321,6 +321,14 @@ Open **More** and choose **Page setup**. Press <kbd>Tab</kbd> to reach **Waterma
 
 For **Page color** and **Border color**, type six hexadecimal digits, such as FFF4DF for cream or 24559A for blue. Clear a field to remove that decoration. Press <kbd>Enter</kbd> to apply or <kbd>Esc</kbd> to cancel. These fields affect every page, including printed pages and PDF exports, regardless of the section choice above.
 
+## Columns
+
+Open **More** and choose **Page setup**. Under **Columns**, choose one, two or three equal columns. **Left** makes the left column narrower. **Right** makes the right column narrower. Select **Line between** to draw a vertical rule.
+
+Choose **RTL** to start on the right and continue to the left. Choose **This section** to leave surrounding sections alone, then choose **Apply**. Use <kbd>Ctrl</kbd>+<kbd>Z</kbd> to undo.
+
+Click in a column to place the caret. Drag into the next column to select text in reading order. Press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> to insert a column break. Use <kbd>Page Up</kbd> and <kbd>Page Down</kbd> to move between columns. A page break starts at the first column of the next page.
+
 ## Show formatting marks
 
 Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose **Show or hide formatting marks**. Repeat to hide them.
