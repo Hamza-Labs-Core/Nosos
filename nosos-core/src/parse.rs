@@ -537,6 +537,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "shd" if tag(n) == "rPr" => {
+                f.pattern = theme.pattern(prop);
                 f.shade = theme.shading(prop);
                 if f.shade.is_some() || f.theme.is_some() {
                     names(f).shade = f.shade.map(|c| (c, theme::attributes(prop)))
@@ -545,9 +546,11 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             "shd" if tag(n) == "pPr" => {
                 let fill = theme.shading(prop);
                 if fill.is_some() || f.frame.is_some() {
+                    frame(f).pattern = theme.pattern(prop);
                     frame(f).fill = fill
                 }
             }
+            "bdr" if tag(n) == "rPr" => f.run_border = theme.border(prop),
             "pBdr" => {
                 for side in prop.children().filter(|c| c.is_element()) {
                     let i = match tag(side) {
@@ -619,9 +622,21 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             b => b,
                         };
                         if !b.is_empty() {
-                            frame(f).borders[i] = open_border(b)
+                            frame(f).borders[i] = open_border(b).map(|mut line| {
+                                line.space = length(attr(prop, &side.replace("border", "padding")))
+                                    .or_else(|| length(attr(prop, "padding")))
+                                    .unwrap_or(0.)
+                                    .clamp(0., 31.);
+                                line
+                            })
                         }
                     }
+                }
+                if tag(prop) == "text-properties" && !attr(prop, "border").is_empty() {
+                    f.run_border = open_border(attr(prop, "border")).map(|mut b| {
+                        b.space = length(attr(prop, "padding")).unwrap_or(0.).clamp(0., 31.);
+                        b
+                    });
                 }
                 let named = |name, country| match (attr(prop, name), attr(prop, country)) {
                     (name, "" | "none") => tag_of(name),
@@ -2708,6 +2723,7 @@ impl<'a> Reader<'a> {
             .take(64)
             .collect();
         let mut through = [0usize; 64];
+        let mut covers = [(0usize, 1usize); 64];
         for tr in n.descendants().filter(|x| {
             matches!(tag(*x), "tr" | "table-row")
                 && x.ancestors()
@@ -2716,12 +2732,27 @@ impl<'a> Reader<'a> {
                     == Some(n)
         }) {
             self.charge(128)?;
+            let odt_row = self
+                .styles
+                .get(attr(tr, "style-name"))
+                .and_then(|s| child(*s, "table-row-properties"));
+            let keep = child(tr, "trPr")
+                .and_then(|pr| child(pr, "cantSplit"))
+                .is_some_and(|n| on(attr(n, "val")))
+                || odt_row.is_some_and(|n| attr(n, "keep-together") == "always");
             let row_height = child(tr, "trPr")
                 .and_then(|pr| child(pr, "trHeight"))
                 .and_then(|h| {
                     let val = num(attr(h, "val")).filter(|v| *v > 0.)? / 20.;
                     Some((val.clamp(1., 2000.), attr(h, "hRule") == "exact"))
                 });
+            let row_height = row_height.or_else(|| {
+                odt_row.and_then(|n| {
+                    length(attr(n, "row-height"))
+                        .map(|v| (v, true))
+                        .or_else(|| length(attr(n, "min-row-height")).map(|v| (v, false)))
+                })
+            });
             let row_number = (self.main && depth == 0).then(|| {
                 self.table_rows += 1;
                 if self.record_trace {
@@ -2798,6 +2829,11 @@ impl<'a> Reader<'a> {
                 .unwrap_or(1)
                 .clamp(1, 64 - col);
                 self.charge(128)?;
+                let span = if tag(c) == "covered-table-cell" && rows.len() < covers[col].0 {
+                    covers[col].1
+                } else {
+                    span
+                };
                 covered = span - 1;
                 let mut cell = Cell {
                     mirrored,
@@ -2810,7 +2846,9 @@ impl<'a> Reader<'a> {
                         .parse::<usize>()
                         .unwrap_or(1)
                         .clamp(1, 1024),
-                    width: grid.get(col).copied().flatten(),
+                    width: grid
+                        .get(col..col + span)
+                        .and_then(|s| s.iter().copied().sum()),
                     fill: color(attr(pr, "background-color")),
                     border: None,
                     header_row: child(tr, "trPr")
@@ -2822,6 +2860,9 @@ impl<'a> Reader<'a> {
                     auto_width,
                     ..Default::default()
                 };
+                if !self.word && cell.rows > 1 {
+                    covers[col] = (rows.len() + cell.rows, span);
+                }
                 let grid_width = word_grid
                     .get(col..col + span)
                     .map(|s| s.iter().sum::<f32>())
@@ -2867,7 +2908,39 @@ impl<'a> Reader<'a> {
                     true => child(pr, "shd").map(|sh| theme.shading(sh)),
                     false => Some(cell.fill),
                 };
+                let mut margins = cell_margins.unwrap_or([0., 5.4, 0., 5.4]);
+                let mut custom = false;
+                for (i, side) in ["top", "right", "bottom", "left"].iter().enumerate() {
+                    if let Some(v) = child(pr, "tcMar")
+                        .and_then(|m| edge(m, side))
+                        .and_then(|e| num(attr(e, "w")))
+                        .map(|v| v / 20.)
+                        .or_else(|| length(attr(pr, &format!("padding-{side}"))))
+                    {
+                        margins[i] = v.clamp(0., 200.);
+                        custom = true;
+                    }
+                }
+                if custom {
+                    cell.cell_margins = Some(margins);
+                }
                 cell.origin = CellOrigin {
+                    keep,
+                    table_margins: cell_margins,
+                    custom_margins: custom,
+                    tracks: if span <= 1 {
+                        vec![]
+                    } else if self.word {
+                        word_grid
+                            .get(col..col + span)
+                            .filter(|s| s.iter().all(|v| *v > 0.))
+                            .unwrap_or_default()
+                            .to_vec()
+                    } else {
+                        grid.get(col..col + span)
+                            .and_then(|s| s.iter().copied().collect::<Option<Vec<_>>>())
+                            .unwrap_or_default()
+                    },
                     gaps: gaps.clone(),
                     gallery,
                     vertical: match if self.word {

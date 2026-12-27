@@ -779,6 +779,76 @@ fn plain_text_comes_after_a_numbered_heading() {
 }
 
 #[test]
+fn painting_respects_paragraph_boundaries_and_round_trips() {
+    let body = r#"<w:p><w:pPr><w:shd w:val="clear" w:fill="ABCDEF"/><w:bidi/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:b/><w:bCs/></w:rPr><w:t>سلام</w:t></w:r></w:p><w:p><w:pPr><w:bidi w:val="0"/></w:pPr><w:r><w:t>hello</w:t></w:r></w:p>"#;
+    let mut edit = EditSession::open(&package(OWN, body)).unwrap();
+    let target = range((1, 0), (1, 5));
+    let inline = edit.copy_formatting(range((0, 0), (0, 2))).unwrap();
+    edit.paint_formatting(target, &inline).unwrap();
+    let (again, _, _) = saved(&edit, "inline-paint");
+    for doc in [edit.document(), again.document()] {
+        let p = paragraphs(doc)[1];
+        assert!(p.runs[0].format.bold);
+        assert_eq!(p.format.bidi, Some(false));
+        assert_ne!(&*p.format.align, "center");
+        assert!(p.format.frame.is_none());
+    }
+    for end in [(0, "سلام".len()), (1, 0)] {
+        let whole = edit.copy_formatting(range((0, 0), end)).unwrap();
+        edit.paint_formatting(target, &whole).unwrap();
+        let (again, _, _) = saved(&edit, "whole-paint");
+        for doc in [edit.document(), again.document()] {
+            let p = paragraphs(doc)[1];
+            assert_eq!(p.format.bidi, Some(true));
+            assert_eq!(&*p.format.align, "center");
+            assert_eq!(p.format.frame.as_ref().unwrap().fill, Some([171, 205, 239]));
+        }
+        assert!(edit.undo());
+        assert_eq!(paragraphs(edit.document())[1].format.bidi, Some(false));
+    }
+}
+
+#[test]
+fn clear_layers_independently_or_as_one_edit() {
+    use nosos_core::edit::Clear;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Rapport"/><w:shd w:val="clear" w:fill="ABCDEF"/><w:bidi/><w:ind w:left="720"/><w:jc w:val="center"/></w:pPr><w:hyperlink w:anchor="here"><w:r><w:rPr><w:i/><w:sz w:val="40"/><w:vertAlign w:val="superscript"/></w:rPr><w:t>link</w:t></w:r></w:hyperlink></w:p>"#;
+    for layer in [Clear::Characters, Clear::Paragraphs, Clear::All] {
+        let mut edit = EditSession::open(&package(OWN, body)).unwrap();
+        edit.clear_direct(range((0, 0), (0, 4)), layer).unwrap();
+        assert!(edit.undo());
+        let original = paragraphs(edit.document())[0];
+        assert!(original.runs[0].format.italic && original.format.frame.is_some());
+        assert!(edit.redo());
+        let (again, _, _) = saved(&edit, "clear-layers");
+        for doc in [edit.document(), again.document()] {
+            let p = paragraphs(doc)[0];
+            let run = &p.runs[0];
+            assert_eq!(run.text, "link");
+            assert_eq!(run.format.link.as_deref(), Some("#here"));
+            assert_eq!(p.format.bidi, Some(true));
+            assert_eq!(run.format.italic, layer == Clear::Paragraphs);
+            assert_eq!(
+                run.format.script == nosos_core::Script::Above,
+                layer == Clear::Paragraphs
+            );
+            assert_eq!(
+                run.format.size,
+                Some(if layer == Clear::Paragraphs { 20. } else { 11. })
+            );
+            assert_eq!(p.format.frame.is_some(), layer == Clear::Characters);
+            assert_eq!(
+                &*p.format.align,
+                if layer == Clear::Characters {
+                    "center"
+                } else {
+                    "both"
+                }
+            );
+        }
+    }
+}
+
+#[test]
 fn definition_edits_are_surgical_inherited_and_reversible() {
     let prefix = r#"<w:docDefaults/><w:latentStyles/><!--keep-->"#;
     let base = r#"<w:style w:type="paragraph" w:styleId="Base"><w:name w:val="Base"/><w:rPr><w:rFonts w:eastAsia="Keep"/><w:sz w:val="22"/><w:vanish w:val="0"/></w:rPr></w:style>"#;

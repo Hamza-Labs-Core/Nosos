@@ -235,6 +235,7 @@ pub struct EditorController {
     outline_blocks: Vec<usize>,
     cursor: Cursor,
     typing: Option<Format>,
+    painter: styles::Painter,
     history: HashMap<u64, Cursor>,
     zoom: i32,
     frame: Option<Frame>,
@@ -473,8 +474,8 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "Choose unmerged cells with enough room for the pasted data.",
         ),
         "paste as text here" => (
-            "الصق النص فقط هنا باستخدام Ctrl+Shift+V.",
-            "Use Ctrl+Shift+V to paste text only here.",
+            "الصق النص فقط هنا باستخدام Ctrl+Alt+V.",
+            "Use Ctrl+Alt+V to paste text only here.",
         ),
         "no recent paste" => (
             "الصق أولًا ثم اختر طريقة اللصق.",
@@ -912,6 +913,7 @@ impl EditorController {
             outline_blocks: Vec::new(),
             cursor: Cursor::default(),
             typing: None,
+            painter: Default::default(),
             history: HashMap::new(),
             zoom: 100,
             frame: None,
@@ -4512,6 +4514,10 @@ impl EditorController {
             "mail-merge" => self.merge_command(ui, arg)?,
             "symbols" | "symbol-insert" | "symbol-code" => self.symbol_command(ui, cmd, arg)?,
             "fonts" | "font-pick" | "font-size" => self.font_command(ui, cmd, arg)?,
+            "painter" | "painter-lock" | "painter-cancel" | "copy-format" | "paint"
+            | "apply-format" | "clear-characters" | "clear-paragraphs" | "clear-all" => {
+                self.paint_command(ui, cmd)?
+            }
             "style-new" | "style-edit" | "style-update" | "style-save" | "design-save"
             | "design-load" | "design-apply" | "styles" | "style" | "heading" | "clear-format" => {
                 self.style_command(ui, cmd, arg)?
@@ -4639,6 +4645,8 @@ impl EditorController {
             }
         }
         let mut state = ui.get_state();
+        state.painting = self.painter.active();
+        state.paint_locked = self.painter.locked();
         state.dirty = self.dirty();
         // The document is the same as a file on this device.
         state.stored = !state.dirty && (self.saved.is_some() || self.source.is_some());

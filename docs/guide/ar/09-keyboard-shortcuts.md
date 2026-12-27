@@ -23,7 +23,11 @@
 | <kbd>Ctrl+X</kbd> | قص |
 | <kbd>Ctrl+C</kbd> | نسخ |
 | <kbd>Ctrl+V</kbd> | لصق |
-| <kbd>Ctrl+Shift+V</kbd> | لصق كنص فقط |
+| <kbd>Ctrl+Shift+C</kbd> | نسخ تنسيق النص |
+| <kbd>Ctrl+Shift+V</kbd> | تطبيق التنسيق المنسوخ |
+| <kbd>Ctrl+Space</kbd> | مسح تنسيق الأحرف |
+| <kbd>Ctrl+Q</kbd> | مسح تنسيق الفقرات |
+| <kbd>Ctrl+Alt+V</kbd> | لصق كنص فقط |
 | <kbd>Ctrl+Z</kbd> | تراجع |
 | <kbd>Ctrl+Y</kbd>، <kbd>Ctrl+Shift+Z</kbd> | إعادة |
 | <kbd>Esc</kbd> | إغلاق مربع أو الترويسة، أو إلغاء نص لم تكتمل كتابته في لوحة الإدخال |
@@ -32,6 +36,7 @@
 
 | المفاتيح | الإجراء |
 | --- | --- |
+| <kbd>Ctrl+Shift+8</kbd> | إظهار علامات التنسيق أو إخفاؤها |
 | <kbd>Ctrl+B</kbd> | غامق |
 | <kbd>Ctrl+I</kbd> | مائل |
 | <kbd>Ctrl+U</kbd> | تسطير |

@@ -81,6 +81,12 @@ impl<'d> Sheet<'d> {
                 ),
             ))
         }
+        crate::patch::frame_ops(&have, f, &mut ops, |changes| {
+            format!(
+                "<w:pBdr>{}</w:pBdr>",
+                written(changes, crate::patch::BORDER_ORDER)
+            )
+        });
         paragraph_ops(&have, f, &mut ops);
         written(ops, &PPR)
     }

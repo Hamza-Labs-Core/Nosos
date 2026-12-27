@@ -23,7 +23,11 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 | <kbd>Ctrl+X</kbd> | Cut |
 | <kbd>Ctrl+C</kbd> | Copy |
 | <kbd>Ctrl+V</kbd> | Paste |
-| <kbd>Ctrl+Shift+V</kbd> | Paste as plain text |
+| <kbd>Ctrl+Shift+C</kbd> | Copy formatting |
+| <kbd>Ctrl+Shift+V</kbd> | Apply formatting |
+| <kbd>Ctrl+Space</kbd> | Clear character formatting |
+| <kbd>Ctrl+Q</kbd> | Clear paragraph formatting |
+| <kbd>Ctrl+Alt+V</kbd> | Paste as plain text |
 | <kbd>Ctrl+Z</kbd> | Undo |
 | <kbd>Ctrl+Y</kbd>, <kbd>Ctrl+Shift+Z</kbd> | Redo |
 | <kbd>Esc</kbd> | Close a box or the header, or cancel text your input method has not finished |
@@ -32,6 +36,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>. The shortcuts work on a
 
 | Keys | Action |
 | --- | --- |
+| <kbd>Ctrl+Shift+8</kbd> | Show or hide formatting marks |
 | <kbd>Ctrl+B</kbd> | Bold |
 | <kbd>Ctrl+I</kbd> | Italic |
 | <kbd>Ctrl+U</kbd> | Underline |

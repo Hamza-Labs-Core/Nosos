@@ -26,6 +26,7 @@ mod pictures;
 mod replace;
 mod styles;
 pub use crate::patch::definition::StyleDefinition;
+pub use styles::{Clear, Formatting};
 mod tables;
 pub use links::{LinkPlace, NOT_LINKABLE};
 pub(crate) use pages::like;
@@ -115,6 +116,8 @@ const DEFAULT_SIZE: f32 = 12.;
 /// Partial inline character-formatting update applied across a selection range.
 #[derive(Clone, Debug, Default)]
 pub struct RunFormatPatch {
+    pub border: Option<Option<Border>>,
+    pub shade: Option<Option<Color>>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
     pub underline: Option<bool>,
@@ -148,7 +151,9 @@ pub struct RunFormatPatch {
 
 impl RunFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.bold.is_none()
+        self.border.is_none()
+            && self.shade.is_none()
+            && self.bold.is_none()
             && self.italic.is_none()
             && self.underline.is_none()
             && self.strike.is_none()
@@ -254,6 +259,16 @@ impl RunFormatPatch {
             Arc::make_mut(f.theme.get_or_insert_default()).color =
                 Some((color.color, color.attributes()))
         }
+        if let Some(b) = self.border {
+            f.run_border = b
+        }
+        if let Some(shade) = self.shade {
+            f.shade = shade;
+            f.pattern = None;
+            if let Some(theme) = &mut f.theme {
+                Arc::make_mut(theme).shade = None
+            }
+        }
         if let Some(hl) = self.highlight {
             f.highlight = hl;
         }
@@ -266,6 +281,8 @@ impl RunFormatPatch {
 /// Partial paragraph-formatting update applied across one or more paragraph blocks.
 #[derive(Clone, Debug, Default)]
 pub struct ParaFormatPatch {
+    pub borders: [Option<Option<Border>>; 5],
+    pub fill: Option<Option<Color>>,
     pub rtl: Option<bool>,
     pub align: Option<Arc<str>>,
     pub heading: Option<u8>,
@@ -291,7 +308,9 @@ pub struct ParaFormatPatch {
 
 impl ParaFormatPatch {
     pub fn is_empty(&self) -> bool {
-        self.rtl.is_none()
+        self.fill.is_none()
+            && self.borders.iter().all(Option::is_none)
+            && self.rtl.is_none()
             && self.align.is_none()
             && self.heading.is_none()
             && self.list.is_none()
@@ -312,6 +331,21 @@ impl ParaFormatPatch {
         if let Some(rtl) = self.rtl {
             f.bidi = Some(rtl);
             f.rtl = rtl;
+        }
+        if self.fill.is_some() || self.borders.iter().any(Option::is_some) {
+            let frame = Arc::make_mut(f.frame.get_or_insert_default());
+            if let Some(fill) = self.fill {
+                frame.fill = fill;
+                frame.pattern = None;
+            }
+            for (line, change) in frame.borders.iter_mut().zip(self.borders) {
+                if let Some(value) = change {
+                    *line = value
+                }
+            }
+            if *frame == crate::Frame::default() {
+                f.frame = None
+            }
         }
         if let Some(ref align) = self.align {
             f.align = Arc::clone(align);
@@ -2002,6 +2036,29 @@ impl EditSession {
             let at_end = right.is_empty();
             para.runs = coalesce_runs(left);
             let mut next_fmt = para.format.clone();
+            if at_end
+                && clamped.offset == 3
+                && marker == 0
+                && para.runs.iter().all(|r| {
+                    r.picture.is_none() && r.format.equation.is_none() && r.format.link.is_none()
+                })
+            {
+                let text: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+                if matches!(text.as_str(), "---" | "===") {
+                    para.runs.clear();
+                    let frame = Arc::make_mut(para.format.frame.get_or_insert_default());
+                    frame.borders[2] = Some(Border {
+                        style: if text == "===" {
+                            BorderStyle::Double
+                        } else {
+                            BorderStyle::Single
+                        },
+                        width: 0.75,
+                        space: 1.,
+                        color: [0; 3],
+                    });
+                }
+            }
             next_fmt.page_break = false;
             next_fmt.graphics = None;
             if let Some(existing) = para.format.graphics.as_deref() {
@@ -3484,6 +3541,8 @@ fn nearest_look((left, right): (&[Run], &[Run]), paragraph: &Format) -> Format {
         proofing: f.proofing,
         highlight: f.highlight,
         shade: f.shade,
+        run_border: f.run_border,
+        pattern: f.pattern,
         ..paragraph.clone()
     }
 }
@@ -3617,6 +3676,8 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.color == b.color
         && a.color_in_theme() == b.color_in_theme()
         && a.highlight == b.highlight
+        && a.run_border == b.run_border
+        && a.pattern == b.pattern
         && a.shade == b.shade
         && a.link == b.link
         && a.change == b.change

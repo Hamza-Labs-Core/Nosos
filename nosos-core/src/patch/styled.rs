@@ -26,8 +26,8 @@ const DIRECT: [&str; 17] = [
     "outlineLvl",
 ];
 /// What text can say of its look that is not on the page.
-const UNSEEN: [&str; 9] = [
-    "outline", "shadow", "emboss", "imprint", "w", "kern", "effect", "bdr", "em",
+const UNSEEN: [&str; 8] = [
+    "outline", "shadow", "emboss", "imprint", "w", "kern", "effect", "em",
 ];
 /// The attributes that name the fonts of each script.
 const FONTS: [[&str; 2]; 3] = [

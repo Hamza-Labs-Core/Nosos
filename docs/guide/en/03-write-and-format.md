@@ -14,7 +14,7 @@
 - <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move between the cells of a table. Outside a table they go to the next or the previous paragraph. They do not type a tab.
 - <kbd>Enter</kbd> starts a paragraph in the same cell. At the start of the new paragraph, <kbd>Backspace</kbd> joins it to the previous one.
 - <kbd>Ctrl+X</kbd> cuts and <kbd>Ctrl+C</kbd> copies. Press <kbd>Ctrl+V</kbd> to keep formatting, links, lists, tables and embedded pictures from Nosos or HTML copied from Word, Excel or a browser. Nosos does not download linked pictures.
-- Press <kbd>Ctrl+Shift+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
+- Press <kbd>Ctrl+Alt+V</kbd> for text only. To change a rich paste before your next edit, press <kbd>Alt+Q</kbd>, type **Paste options**, choose **keep source formatting**, **match destination** or **text only** with the arrow keys, then press <kbd>Enter</kbd>. Matching uses the surrounding font and colour. <kbd>Ctrl+Z</kbd> undoes the paste.
 - To fill a table, place the caret in the first destination cell and paste copied cells. Leave enough unmerged cells below and across. Arabic and English stay in reading order when you copy a paragraph with its direction.
 - <kbd>Ctrl+Z</kbd> undoes your last change. <kbd>Ctrl+Y</kbd> or <kbd>Ctrl+Shift+Z</kbd> brings it back.
 
@@ -27,6 +27,16 @@ Select text first. The change applies to the selection. With nothing selected, i
 - **All capitals** and **Small capitals** show Latin letters as capitals. The text itself stays as you typed it, so you can turn them off again. They are in the format panel: click **Inspector** in the status bar.
 - **Text position** in the same panel raises text above the line or lowers it, from 1 to 10 pt, without making it smaller. Choose **On the line** to put it back. To move it by any number of points, up to 200, press <kbd>Alt+Q</kbd> and run **Raise text by 1 pt** or **Lower text by 1 pt** as often as you need: each part of the selection moves from where it is.
 - For the font, the size and the color, see the next three sections.
+
+## Copy or clear formatting
+
+Place the caret in the source text or select it. Click **Format Painter** in the ribbon, then click a word or drag across the destination text. Double-click the button to keep painting. Click it again or press <kbd>Esc</kbd> to stop.
+
+Use **Copy Formatting** (<kbd>Ctrl+Shift+C</kbd>) and **Apply Formatting** (<kbd>Ctrl+Shift+V</kbd>) to reuse formatting without changing the clipboard. The first character supplies the formatting. Select complete paragraphs to include alignment, spacing and reading direction. Copying a few words keeps the destination paragraph’s direction.
+
+- **Clear Character Formatting** (<kbd>Ctrl+Space</kbd>) restores the paragraph style for selected text or what you type next. Links remain usable.
+- **Clear Paragraph Formatting** (<kbd>Ctrl+Q</kbd>) restores paragraph settings such as indents and spacing while keeping character formatting and direction.
+- **Clear All Formatting** resets both layers in one step. With no selection it resets the current paragraph. Press <kbd>Ctrl+Z</kbd> to undo.
 
 ## Choose a font
 
@@ -95,6 +105,16 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 4. Choose **Based on** to inherit settings. Leave fields blank to keep inheriting them. A style cannot depend on itself, even through another style. Set the Latin and Arabic fonts and sizes separately. For color, enter six hexadecimal digits such as #205080.
 5. For paragraphs, choose the following style and an outline level. **Body text** removes the heading level. Enter spacing and indents in points. A negative first line gives a hanging indent. For line spacing, −1.5 means one and a half lines.
 6. Use <kbd>Tab</kbd> to move between fields. Choose **Save** or press <kbd>Esc</kbd> to cancel. Apply a new style from the list. Existing text and dependent styles update together, keeping local overrides. Use <kbd>Ctrl+Z</kbd> to undo the whole change or <kbd>Ctrl+Y</kbd> to redo it.
+
+## Borders and shading
+
+Select words or paragraphs. Press <kbd>Alt+Q</kbd>, open **Paragraph settings…** and choose **Borders and shading**. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to choose.
+
+Choose **Paragraph** for individual sides. **Left** and **Right** stay on those sides in Arabic. **Outside** surrounds matching paragraphs, **Between** separates them and **Box** does both. For a word, choose **Selected text** and **Box**.
+
+Choose a line style and enter its width and distance in points. Enter six hexadecimal digits for the line or fill colour, such as 224466. Choose **None** to remove borders or **Clear shading** to remove the fill. Choose **Apply**.
+
+On an empty line, type --- or === and press <kbd>Enter</kbd> for a single or double bottom border. Press <kbd>Ctrl+Z</kbd> to restore the characters.
 
 ## Set indents and exact spacing, and keep lines together
 
@@ -184,6 +204,16 @@ Place the caret in the last row you want to repeat, starting from the top of the
 - Choose a fill, one of nine positions, or a text direction. **Horizontal** restores ordinary text.
 - Choose a line kind and ink, then an edge or **All edges**. To remove a single edge by keyboard, choose **Erase mode** and the edge. Choose a line kind to resume drawing.
 - **Pencil** and **Eraser** act on the edge nearest your next click inside a cell. Press <kbd>Esc</kbd> to cancel before clicking.
+
+### Merge, split and resize cells
+
+Select a rectangle and press <kbd>F4</kbd>. Use the arrows to choose **Merge cells** and press <kbd>Enter</kbd>. The text stays in reading order, one paragraph after another. To divide any cell, choose **Split cells**, enter the row count, press <kbd>Enter</kbd>, enter the column count and press <kbd>Enter</kbd> again. The text stays in the first cell.
+
+Drag a vertical divider or the bottom edge of a row. In a right-to-left table, drag left to widen the column on the right. Press <kbd>Esc</kbd> to cancel or <kbd>Ctrl+Z</kbd> to undo the completed drag.
+
+For precise sizes, press <kbd>F4</kbd> and choose **Column width**, **Height at least** or **Exact height**. Type the value in points and press <kbd>Enter</kbd>. **Table margins** sets the default padding on all four sides. **Cell margins** overrides it for the selection.
+
+Use **Fit to content** or **Fit to page** for the whole table. **Equal columns** and **Equal rows** distribute the selection, or the whole table from a single cell. Choose **Keep row together** to move a row to the next page if needed. A row taller than a page can still split. Choose **Allow row split** to turn this off.
 
 ## Start a new page
 

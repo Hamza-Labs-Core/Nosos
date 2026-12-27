@@ -1126,6 +1126,29 @@ fn skipped_columns_align_cell_hits_carets_and_selections_in_both_directions() {
                 assert!((line.start..=line.start + text.len()).contains(&hit.byte));
                 assert!((area.x..=area.x + area.w).contains(&hit.x));
             }
+
+            // The second row omits the resized column. Its remaining cell
+            // must still line up with the middle column of the first row.
+            let mut edit = EditSession::from_document(doc);
+            edit.size_cells(0, 0..1, 0..1, nosos_core::table::Sizing::Width(90.))
+                .unwrap();
+            let check = |doc: &nosos_core::Document| {
+                let mut layout = DocumentLayout::new(doc, true).unwrap();
+                layout.ensure_all(doc).unwrap();
+                let bounds = |r, c| {
+                    let (page, i) = layout.find_line_for_cursor(0, Some((r, c, 0)), 0).unwrap();
+                    layout.page_lines(page)[i].cell.unwrap().3
+                };
+                let middle = bounds(0, 1);
+                let single = bounds(1, 0);
+                assert!((middle.x - single.x).abs() < 0.01);
+                assert!((middle.w - single.w).abs() < 0.01);
+            };
+            check(edit.document());
+            assert!(edit.undo());
+            check(edit.document());
+            assert!(edit.redo());
+            check(edit.document());
         }
     }
 }
