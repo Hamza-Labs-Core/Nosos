@@ -349,31 +349,37 @@ fn painter_shortcuts_and_accessible_modes() {
         send(&ui, "painter", "");
         assert!(ui.get_state().painting);
         let inner = WindowInner::from_pub(ui.window());
+        let name = if ar {
+            "نسخ التنسيق"
+        } else {
+            "Format Painter"
+        };
+        let notice = ui.get_notice();
+        assert!(
+            !notice.is_empty(),
+            "arming the painter must announce its state"
+        );
         let mut checked = false;
         let mut live = false;
         ItemRc::new_root(inner.component()).visit_descendants(|item| {
             let label = item
                 .accessible_string_property(AccessibleStringProperty::Label)
                 .unwrap_or_default();
-            if label
-                == if ar {
-                    "نسخ التنسيق"
-                } else {
-                    "Format Painter"
-                }
-            {
-                checked = item
+            // Dialogs can repeat the same notice without being live regions.
+            if item.accessible_role() == AccessibleRole::Button && label == name {
+                checked |= item
                     .accessible_string_property(AccessibleStringProperty::Checked)
                     .is_some_and(|v| v == "true");
             }
-            if !label.is_empty() && label == ui.get_notice() {
-                live = item
+            if item.accessible_role() == AccessibleRole::Text && label == notice {
+                live |= item
                     .accessible_string_property(AccessibleStringProperty::LiveRegion)
                     .is_some();
             }
             ControlFlow::<()>::Continue(())
         });
-        assert!(checked && live);
+        assert!(checked, "{name} must expose its checked state");
+        assert!(live, "missing live region for {notice}");
         send(&ui, "paint", "");
         assert!(!ui.get_state().painting);
         // Slint delivers two clicks followed by double-clicked.

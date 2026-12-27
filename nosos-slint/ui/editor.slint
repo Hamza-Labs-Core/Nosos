@@ -1152,6 +1152,8 @@ export component DocumentEditor inherits Rectangle {
                 accessible-role: button;
                 property <string> name: root.ar ? "نسخ التنسيق" : "Format Painter";
                 accessible-label: self.name;
+                accessible-enabled: !root.update-installing;
+                accessible-checkable: true;
                 accessible-checked: root.state.painting;
                 accessible-description: root.state.paint-locked ? (root.ar ? "مثبّت" : "Locked") :
                     (root.ar ? "انقر مرتين للتثبيت" : "Double-click to lock");
@@ -1768,7 +1770,9 @@ export component DocumentEditor inherits Rectangle {
                     turn(page) => { root.dispatch("page", clamp(page, 0, root.state.pages - 1) + ""); }
                     wheel(e) => { root.wheel(e); }
                 }
-                if root.notice != "" && root.dialog == "": Rectangle {
+                // Keep the live region mounted so changes update the same accessible item.
+                Rectangle {
+                    visible: root.notice != "" && root.dialog == "";
                     height: max(34px, told.preferred-height + 14px); y: 0px; background: root.p.blue-bg;
                     told := Text { accessible-live-region: polite; accessible-role: text; accessible-label: self.text; width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                 }

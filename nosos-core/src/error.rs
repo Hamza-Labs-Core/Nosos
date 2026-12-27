@@ -188,6 +188,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Other,
     ),
     ("refusing to serialize truncated document", ErrorKind::Other),
+    ("select a paragraph", ErrorKind::Other),
     ("start position is not inside a paragraph", ErrorKind::Other),
     ("table cell out of bounds", ErrorKind::Other),
     ("target block is not a paragraph", ErrorKind::Other),
