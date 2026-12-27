@@ -105,13 +105,16 @@ fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>)
             write!(s, " {key}=\"{size}pt\"").unwrap()
         }
     }
+    // Keep an explicit normal weight. Without it a Latin-only bold span
+    // inherits bold for Arabic too when the file is reopened.
+    for (key, bold) in [
+        ("fo:font-weight", f.bold),
+        ("style:font-weight-complex", f.cs_bold.unwrap_or(f.bold)),
+    ] {
+        let weight = if bold { "bold" } else { "normal" };
+        write!(s, r#" {key}="{weight}""#).unwrap();
+    }
     for (key, on, value) in [
-        ("fo:font-weight", f.bold, "bold"),
-        (
-            "style:font-weight-complex",
-            f.cs_bold.unwrap_or(f.bold),
-            "bold",
-        ),
         ("fo:font-style", f.italic, "italic"),
         (
             "style:font-style-complex",
@@ -457,7 +460,7 @@ impl Writer {
                 if let Some(comment) = doc
                     .comments
                     .get(self.comments)
-                    .filter(|_| rf.object != 0 && r.text.starts_with('['))
+                    .filter(|_| rf.comment_reference)
                 {
                     self.comments += 1;
                     out.push_str("<office:annotation>");
