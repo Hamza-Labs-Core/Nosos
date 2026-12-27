@@ -132,6 +132,7 @@ const EDITOR_EN: &[&str] = &[
     "Pages",
     "Thumbnails",
     "Inspector",
+    "Formatting marks",
     "Zoom out",
     "Zoom in",
 ];
@@ -165,6 +166,7 @@ const EDITOR_AR: &[&str] = &[
     "المخطط",
     "الصفحات",
     "تنسيق",
+    "علامات التنسيق",
     "تصغير العرض",
     "تكبير العرض",
 ];
@@ -406,10 +408,12 @@ fn directional_icons_mirror_in_arabic_only() {
     let undo = drawn(ui.window(), "Undo");
     let list = drawn(ui.window(), "Bulleted list");
     let bold = drawn(ui.window(), "Bold");
+    let marks = drawn(ui.window(), "Formatting marks");
     ui.set_ui_rtl(true);
     assert_ne!(drawn(ui.window(), "تراجع"), undo);
     assert_ne!(drawn(ui.window(), "قائمة نقطية"), list);
     assert_eq!(drawn(ui.window(), "غامق"), bold);
+    assert_ne!(drawn(ui.window(), "علامات التنسيق"), marks);
     // Undo in Arabic is the English redo, pointing the other way.
     ui.set_ui_rtl(false);
     let redo = drawn(ui.window(), "Redo");
@@ -584,6 +588,7 @@ fn ribbon_preserves_quick_commands() {
                 "Lower heading level",
                 "Review tracked changes…",
                 "Fill forms and insert fields",
+                "Show or hide formatting marks",
             ]
         );
     }

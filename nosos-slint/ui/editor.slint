@@ -2035,11 +2035,13 @@ export component DocumentEditor inherits Rectangle {
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? left : right;
             }
-            Action {
-                x: root.at(320px,self.width); y: 2px; width: 28px; height: 28px;
-                label: "¶"; p: root.p; active: root.show-formatting;
-                accessible-label: root.ar ? "علامات التنسيق" : "Formatting marks";
-                accessible-checkable: true; accessible-checked: root.show-formatting;
+            IconButton {
+                x: root.at(320px,self.width); y: 2px;
+                icon: NososIcons.formatting-marks; directional: true;
+                text: root.ar ? "علامات التنسيق" : "Formatting marks";
+                shortcut: "Ctrl+Shift+8";
+                // The command owns the toggle so keyboard and palette changes stay in sync.
+                checked: root.show-formatting; accessible-checkable: true;
                 accessible-live-region: polite;
                 accessible-value: root.show-formatting ? (root.ar ? "علامات التنسيق ظاهرة" : "Formatting marks shown")
                     : (root.ar ? "علامات التنسيق مخفية" : "Formatting marks hidden");
