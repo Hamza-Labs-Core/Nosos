@@ -980,6 +980,33 @@ fn a_long_table_over_many_pages_is_changed_as_a_whole() {
 }
 
 #[test]
+fn keyboard_reaches_table_styles_and_named_cell_tools() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    press(&ui, &[], Key::F4);
+    assert_eq!(ui.get_dialog(), "table-format");
+    for label in [
+        "Ocean",
+        "First column",
+        "Top left",
+        "Pencil",
+        "Eraser",
+        "Right to left",
+    ] {
+        assert!(
+            named(&ui, AccessibleRole::Button, label).is_some(),
+            "{label}"
+        );
+    }
+    press(&ui, &[], Key::Return);
+    assert_eq!(ui.get_dialog(), "");
+    assert!(editor_table(&editor).1[0][0].fill.is_some());
+    send(&ui, "table-paint", "direction");
+    assert!(editor_table(&editor).1[0][0].mirrored);
+    send(&ui, "undo", "");
+    assert!(!editor_table(&editor).1[0][0].mirrored);
+}
+
+#[test]
 fn tab_enters_an_inner_table_and_announces_its_address() {
     let cells = r#"<w:tc><w:p><w:r><w:t>قبل</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p><w:p/></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>بعد</w:t></w:r></w:p></w:tc>"#;
     let (ui, editor) = show(mirrored_row(r#"<w:gridCol w:w="4000"/>"#, cells));

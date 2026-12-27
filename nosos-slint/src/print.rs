@@ -223,10 +223,18 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         }
         match item {
             Item::Glyphs {
+                turn,
                 origin,
                 glyphs,
                 color,
             } if !glyphs.is_empty() => {
+                use nosos_core::table::Turn;
+                let [x, y] = *origin;
+                match turn {
+                    Turn::Down => canvas.push_transform([0., 1., -1., 0., x + y, y - x]),
+                    Turn::Up => canvas.push_transform([0., -1., 1., 0., x - y, y + x]),
+                    Turn::Horizontal => {}
+                }
                 let row = letters.of(*origin, glyphs);
                 let pieces = glyphs.chunk_by(|a, b| a.slant == b.slant);
                 for piece in pieces {
@@ -263,6 +271,9 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                     if slant {
                         canvas.pop();
                     }
+                }
+                if *turn != Turn::Horizontal {
+                    canvas.pop();
                 }
             }
             Item::Glyphs { .. } => {}

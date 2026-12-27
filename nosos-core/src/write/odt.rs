@@ -570,6 +570,17 @@ impl Writer {
                 let span = c.span.clamp(1, 64);
                 if !c.continuation {
                     let mut props = String::from("<style:table-cell-properties");
+                    use crate::table::{Turn, Vertical};
+                    let vertical = match c.origin.vertical {
+                        Vertical::Top => "top",
+                        Vertical::Center => "middle",
+                        Vertical::Bottom => "bottom",
+                    };
+                    write!(props, r#" style:vertical-align="{vertical}""#).unwrap();
+                    if c.origin.turn != Turn::Horizontal {
+                        let angle = if c.origin.turn == Turn::Down { 270 } else { 90 };
+                        write!(props, r#" style:rotation-angle="{angle}""#).unwrap();
+                    }
                     if let Some(fill) = c.fill {
                         write!(props, " fo:background-color=\"#{}\"", hex_color(fill)).unwrap()
                     }
@@ -581,7 +592,11 @@ impl Writer {
                             write!(
                                 props,
                                 " fo:border-{side}=\"{}pt {} #{}\"",
-                                b.width,
+                                if border_kind(&b) == "double" {
+                                    3. * b.width
+                                } else {
+                                    b.width
+                                },
                                 if border_kind(&b) == "single" {
                                     "solid"
                                 } else {
@@ -922,7 +937,9 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
                         return None;
                     }
                     for (x, y) in r.iter().zip(s) {
-                        if x.mirrored != y.mirrored
+                        if x.origin.turn != y.origin.turn
+                            || x.origin.vertical != y.origin.vertical
+                            || x.mirrored != y.mirrored
                             || x.span != y.span
                             || x.rows != y.rows
                             || x.width != y.width

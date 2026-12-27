@@ -6,6 +6,7 @@ import { NososIcons } from "icons.slint";
 import { Length } from "pages.slint";
 
 export struct TableState {
+    header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
     // The caret is in a table that can be changed.
     shown: bool,
     // Cells are selected, not text.
@@ -151,8 +152,8 @@ export component TableBar inherits Rectangle {
     in property <length> room;
     callback run(string);
     private property <bool> ar: Tokens.rtl;
-    private property <bool> folded: root.room < 556px;
-    width: root.folded ? 284px : 532px; height: root.folded ? 80px : 42px;
+    private property <bool> folded: root.room < 588px;
+    width: root.folded ? 284px : 564px; height: root.folded ? 80px : 42px;
     background: Tokens.popover; border-width: 1px; border-color: Tokens.border-strong; border-radius: 8px;
     drop-shadow-color: Tokens.dark ? #00000055 : #15254028; drop-shadow-blur: 12px; drop-shadow-offset-y: 3px;
     accessible-role: groupbox;
@@ -176,23 +177,24 @@ export component TableBar inherits Rectangle {
         {id: root.ar ? "table-move-left" : "table-move-right", icon: root.ar ? NososIcons.column-to-left : NososIcons.column-to-right},
         {id: "table-delete-row", icon: NososIcons.delete-row},
         {id: "table-delete-column", icon: NososIcons.delete-column},
-        {id: "table-delete", icon: NososIcons.delete-table}
+        {id: "table-delete", icon: NososIcons.delete-table},
+        {id: "table-format", icon: NososIcons.format-table}
     ]: IconButton {
         private property <int> group: floor(i / 4);
         private property <bool> below: root.folded && self.group > 1;
         private property <length> offset: 8px + self.group * 140px + mod(i, 4) * 32px - (self.below ? 280px : 0px);
         x: root.ar ? root.width - self.offset - self.width : self.offset; y: self.below ? 43px : 7px;
-        enabled: root.enabled; icon: tool.icon; destructive: self.group == 3;
+        enabled: root.enabled; icon: tool.icon; destructive: self.group == 3 && i != 15;
         text: root.ar ? [
             "إضافة صف فوق", "إضافة صف تحت", "إضافة عمود يمينًا", "إضافة عمود يسارًا",
             "تحديد الخلية", "تحديد الصف", "تحديد العمود", "تحديد الجدول",
             "نقل الصف لأعلى", "نقل الصف لأسفل", "نقل العمود يمينًا", "نقل العمود يسارًا",
-            "حذف الصف", "حذف العمود", "حذف الجدول"
+            "حذف الصف", "حذف العمود", "حذف الجدول", "تنسيق الجدول (F4)"
         ][i] : [
             "Add row above", "Add row below", "Add column left", "Add column right",
             "Select cell", "Select row", "Select column", "Select table",
             "Move row up", "Move row down", "Move column left", "Move column right",
-            "Delete row", "Delete column", "Delete table"
+            "Delete row", "Delete column", "Delete table", "Format table (F4)"
         ][i];
         clicked => { root.run(tool.id); }
     }
@@ -201,5 +203,120 @@ export component TableBar inherits Rectangle {
         visible: !(root.folded && i == 1);
         x: root.ar ? root.width - self.offset - self.width : self.offset;
         y: root.folded && i == 2 ? 46px : 10px; width: 1px; height: 22px; background: Tokens.border-card;
+    }
+}
+
+export component TableFormatPanel inherits Rectangle {
+    in property <TableState> table;
+    in property <bool> open;
+    callback apply(string);
+    callback cancel();
+    private property <bool> ar: Tokens.rtl;
+    private property <int> index: 0;
+    private property <int> line: 12;
+    private property <int> ink: 16;
+    private property <[{id: string, label: string}]> actions: [
+        { id: "ocean", label: root.ar ? "بحري" : "Ocean" },
+        { id: "sage", label: root.ar ? "زيتوني" : "Sage" },
+        { id: "sand", label: root.ar ? "رملي" : "Sand" },
+        { id: "direction", label: root.ar ? "من اليمين لليسار" : "Right to left" },
+        { id: "header", label: root.ar ? "صف العنوان" : "Header row" },
+        { id: "total", label: root.ar ? "صف المجموع" : "Total row" },
+        { id: "bands", label: root.ar ? "صفوف متناوبة" : "Banded rows" },
+        { id: "first", label: root.ar ? "العمود الأول" : "First column" },
+        { id: "blue", label: root.ar ? "تظليل أزرق" : "Blue fill" },
+        { id: "green", label: root.ar ? "تظليل أخضر" : "Green fill" },
+        { id: "gold", label: root.ar ? "تظليل ذهبي" : "Gold fill" },
+        { id: "clear", label: root.ar ? "إزالة التظليل" : "Clear fill" },
+        { id: "solid", label: root.ar ? "خط متصل" : "Solid line" },
+        { id: "double", label: root.ar ? "خط مزدوج" : "Double line" },
+        { id: "dash", label: root.ar ? "خط متقطع" : "Dashed line" },
+        { id: "dot", label: root.ar ? "خط منقط" : "Dotted line" },
+        { id: "black", label: root.ar ? "حبر أسود" : "Black ink" },
+        { id: "navy", label: root.ar ? "حبر أزرق" : "Blue ink" },
+        { id: "red", label: root.ar ? "حبر أحمر" : "Red ink" },
+        { id: "erase", label: root.ar ? "وضع المسح" : "Erase mode" },
+        { id: "top", label: root.ar ? "الحد العلوي" : "Top edge" },
+        { id: "right", label: root.ar ? "الحد الأيمن" : "Right edge" },
+        { id: "bottom", label: root.ar ? "الحد السفلي" : "Bottom edge" },
+        { id: "left", label: root.ar ? "الحد الأيسر" : "Left edge" },
+        { id: "all", label: root.ar ? "كل الحدود" : "All edges" },
+        { id: "none", label: root.ar ? "بلا حدود" : "No borders" },
+        { id: "pencil", label: root.ar ? "قلم" : "Pencil" },
+        { id: "eraser", label: root.ar ? "ممحاة" : "Eraser" },
+        { id: "top-left", label: root.ar ? "أعلى اليسار" : "Top left" },
+        { id: "top-center", label: root.ar ? "أعلى الوسط" : "Top center" },
+        { id: "top-right", label: root.ar ? "أعلى اليمين" : "Top right" },
+        { id: "horizontal", label: root.ar ? "نص أفقي" : "Horizontal" },
+        { id: "middle-left", label: root.ar ? "وسط اليسار" : "Middle left" },
+        { id: "middle-center", label: root.ar ? "الوسط" : "Center" },
+        { id: "middle-right", label: root.ar ? "وسط اليمين" : "Middle right" },
+        { id: "down", label: root.ar ? "نص لأسفل" : "Turn down" },
+        { id: "bottom-left", label: root.ar ? "أسفل اليسار" : "Bottom left" },
+        { id: "bottom-center", label: root.ar ? "أسفل الوسط" : "Bottom center" },
+        { id: "bottom-right", label: root.ar ? "أسفل اليمين" : "Bottom right" },
+        { id: "up", label: root.ar ? "نص لأعلى" : "Turn up" }
+    ];
+    public function start() { keys.focus(); }
+    pure function marked(i: int) -> bool {
+        return i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
+            || (i == 4 && root.table.header) || (i == 5 && root.table.total)
+            || (i == 6 && root.table.bands) || (i == 7 && root.table.first);
+    }
+    function choose(i: int) {
+        root.index = i;
+        if (i >= 12 && i < 16) || i == 19 { root.line = i; }
+        if i >= 16 && i < 19 { root.ink = i; }
+        root.apply(root.actions[i].id);
+    }
+    width: 464px; height: 402px;
+    background: Tokens.popover; border-color: Tokens.border-strong; border-width: 1px; border-radius: 8px;
+    accessible-role: groupbox; accessible-label: root.ar ? "تنسيق الجدول" : "Format table";
+    TouchArea {}
+    Text {
+        x: 12px; height: 38px; width: parent.width - 24px; color: Tokens.ink; font-weight: 600;
+        text: root.ar ? "تنسيق الجدول والخلايا" : "Table and cell formatting";
+        horizontal-alignment: root.ar ? right : left; vertical-alignment: center;
+    }
+    for action[i] in root.actions: Rectangle {
+        private property <int> swatch-col: mod(i, 4);
+        x: 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
+        y: 40px + floor(i / 4) * 35px;
+        width: 108px; height: 31px; border-radius: 4px;
+        background: touch.has-hover || root.marked(i) ? Tokens.accent-soft : Tokens.base;
+        border-color: i == root.index ? Tokens.accent : Tokens.border-control;
+        border-width: i == root.index ? 2px : 1px;
+        accessible-role: button;
+        accessible-label: action.label;
+        accessible-value: root.marked(i) ? (root.ar ? "محدد" : "Selected") : "";
+        accessible-action-default => { root.choose(i); }
+        if i < 3: Rectangle {
+            x: 5px; y: 5px; width: 20px; height: 21px; background: #ffffff;
+            for j in 9: Rectangle {
+                x: mod(j,3) * 7px; y: floor(j / 3) * 7px; width: 6px; height: 6px;
+                background: j < 3 ? [#8cc4f0, #8cd1b1, #f8c477][i] : j < 6 ? [#e3f1fd, #e7f5ec, #fff6e1][i] : #eeeeee;
+            }
+        }
+        Text {
+            x: i < 3 ? 24px : 2px; width: parent.width - self.x - 2px; height: parent.height;
+            text: (root.marked(i) ? "✓ " : "") + action.label;
+            horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            color: Tokens.ink; font-size: 12px; accessible-role: none;
+        }
+        touch := TouchArea { enabled: root.open; clicked => { root.choose(i); } }
+    }
+    keys := FocusScope {
+        enabled: root.open; focus-on-click: false;
+        accessible-role: list; accessible-label: root.actions[root.index].label;
+        accessible-value: root.marked(root.index) ? (root.ar ? "محدد" : "Selected") : "";
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Return || e.text == " " { root.choose(root.index); return accept; }
+            if e.text == Key.DownArrow { root.index = mod(root.index + 4, 40); return accept; }
+            if e.text == Key.UpArrow { root.index = mod(root.index + 36, 40); return accept; }
+            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 40); return accept; }
+            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 39, 40); return accept; }
+            return reject;
+        }
     }
 }

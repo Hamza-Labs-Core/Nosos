@@ -24,6 +24,8 @@ impl Rect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Glyphs {
+        /// A quarter turn about the baseline origin, in screen coordinates.
+        turn: crate::table::Turn,
         origin: [f32; 2],
         glyphs: Vec<Glyph>,
         color: Color,
@@ -173,6 +175,51 @@ struct Edge {
     /// The paragraph whose box this row carries on: its own, or the one before.
     from: usize,
 }
+/// Rotate the run origins and decorations together. Glyph outlines are
+/// transformed by the screen and print backends about the new origins.
+fn turn_line(
+    items: &mut [Item],
+    turn: crate::table::Turn,
+    [x, y]: [f32; 2],
+    advance: f32,
+    height: f32,
+) {
+    let point = |[a, b]: [f32; 2]| {
+        if turn == crate::table::Turn::Down {
+            [x + height - (b - y), y + (a - x)]
+        } else {
+            [x + (b - y), y + advance - (a - x)]
+        }
+    };
+    for item in items {
+        match item {
+            Item::Glyphs {
+                origin,
+                turn: angle,
+                ..
+            } => {
+                *angle = turn;
+                *origin = point(*origin);
+            }
+            Item::TextLine(a, b, _) => {
+                *a = point(*a);
+                *b = point(*b);
+            }
+            Item::Highlight(r, _) | Item::Link(r, _) => {
+                let [a, b] = point([r.x, r.y]);
+                let [c, d] = point([r.x + r.w, r.y + r.h]);
+                *r = Rect {
+                    x: a.min(c),
+                    y: b.min(d),
+                    w: r.h,
+                    h: r.w,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Both levels use the same width, indent and direction rules.
 fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Cell, f32, f32)> {
     let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
@@ -238,6 +285,7 @@ struct InnerLine<'c> {
 struct CellRow<'c> {
     inner: Vec<InnerLine<'c>>,
     row: Option<OwnedRow>,
+    turn: crate::table::Turn,
     paragraph: usize,
     graphics: &'c [Graphic],
     /// The height of the drawings that stand in the line.
@@ -245,7 +293,13 @@ struct CellRow<'c> {
 }
 impl CellRow<'_> {
     fn height(&self) -> f32 {
-        self.row.as_ref().map_or(0., |r| r.h) + self.inline
+        self.row.as_ref().map_or(0., |r| {
+            if self.turn != crate::table::Turn::Horizontal {
+                r.line.width.max(r.h)
+            } else {
+                r.h
+            }
+        }) + self.inline
     }
     fn glyphs(&self) -> usize {
         self.row.as_ref().map_or(0, |r| r.line.glyphs.len())
@@ -1749,6 +1803,7 @@ impl<'a> Pager<'a> {
                 }
             }
             page.items.push(Item::Glyphs {
+                turn: crate::table::Turn::Horizontal,
                 origin: [x, baseline],
                 glyphs: group.to_vec(),
                 color,
@@ -2749,6 +2804,14 @@ impl<'a> Pager<'a> {
         pending: &mut usize,
     ) -> Result<Vec<CellRow<'c>>> {
         let mut content = vec![];
+        let turned = cell.origin.turn != crate::table::Turn::Horizontal;
+        let text_width = if turned {
+            cell.row_height
+                .map_or(180., |h| h.0 - 6.)
+                .clamp(12., (self.bottom - self.top).max(12.))
+        } else {
+            width
+        };
         for (mut ps, grid) in cell.content(text) {
             if let Some(rows) = grid {
                 for cells in rows.iter().filter(|r| !r.is_empty()) {
@@ -2793,6 +2856,7 @@ impl<'a> Pager<'a> {
                         }
                         remaining -= height;
                         content.push(CellRow {
+                            turn: cell.origin.turn,
                             inner,
                             row: None,
                             paragraph: 0,
@@ -2805,7 +2869,7 @@ impl<'a> Pager<'a> {
             }
             for (i, p) in ps.iter().enumerate() {
                 let paragraph = offset + i;
-                let mut rows = self.flow(p, width.max(1.), [0.; 2], usize::MAX)?;
+                let mut rows = self.flow(p, text_width.max(1.), [0.; 2], usize::MAX)?;
                 self.place(&mut rows, p, around(i, |i| ps.get(i)));
                 *pending += rows.iter().map(|r| r.line.glyphs.len() + 10).sum::<usize>();
                 if *pending > PENDING_BUDGET {
@@ -2819,6 +2883,7 @@ impl<'a> Pager<'a> {
                     .sum();
                 if rows.is_empty() && !graphics.is_empty() {
                     content.push(CellRow {
+                        turn: cell.origin.turn,
                         inner: vec![],
                         row: None,
                         paragraph,
@@ -2836,6 +2901,7 @@ impl<'a> Pager<'a> {
                         (&[][..], 0.)
                     };
                     content.push(CellRow {
+                        turn: cell.origin.turn,
                         inner: vec![],
                         row: Some(row),
                         paragraph,
@@ -2856,7 +2922,7 @@ impl<'a> Pager<'a> {
         address: (usize, usize),
         area: Rect,
         top: f32,
-        inset: f32,
+        [inset, right]: [f32; 2],
         fill: Option<Color>,
     ) -> Result<()> {
         let Rect {
@@ -2897,23 +2963,54 @@ impl<'a> Pager<'a> {
             }
             if let Some(line) = part.line {
                 let pad = c.cell_margins.unwrap_or([3., 5., 3., 5.]);
+                let inset_top = if part.first { pad[0] } else { 0. };
+                let shift = if part.first && part.last {
+                    let spare = (height - line.height() - pad[0] - pad[2]).max(0.);
+                    c.origin.vertical.offset(spare)
+                } else {
+                    0.
+                };
                 self.draw_cell_line(
                     line,
                     root,
                     address,
                     rect,
-                    top + if part.first { pad[0] } else { 0. },
-                    pad[3],
+                    top + inset_top + shift,
+                    [pad[3], pad[1]],
                     c.fill.or(fill),
                 )?;
             }
         }
-        if let Some(r) = entry.row {
-            gy += r.h;
+        if let Some(mut r) = entry.row {
+            let start = self.page().items.len();
+            let turn = entry.turn;
+            let turned = turn != crate::table::Turn::Horizontal;
+            let advance = r.line.width;
+            let para = &root.paragraphs[entry.paragraph];
+            if turned {
+                let room = (w - right - inset - r.h).max(0.);
+                r.dx = match para.format.align.as_ref() {
+                    "center" => room / 2.,
+                    "physical-right" | "right" => room,
+                    _ => 0.,
+                };
+            }
+            let corner = [x + inset + r.dx, top];
+            let line_height = r.h;
+            gy += if turned { advance.max(r.h) } else { r.h };
             self.cell = Some(([x, x + w], fill));
-            let drawn = self.draw(r, &root.paragraphs[entry.paragraph], x + inset, top);
+            let drawn = self.draw(r, para, x + inset, top);
             self.cell = None;
             drawn?;
+            if turned {
+                turn_line(
+                    &mut self.page().items[start..],
+                    turn,
+                    corner,
+                    advance,
+                    line_height,
+                );
+            }
             let around = Rect {
                 x,
                 y: top_edge,
@@ -3191,11 +3288,18 @@ impl<'a> Pager<'a> {
                         rule(items, wide, [y + h + shift; 2], b);
                     }
                 }
-                for (part, here) in parts.iter().zip(here) {
+                for ((part, here), end) in parts.iter().zip(here).zip(ends) {
                     let (x, w, c, pad) = (part.x, part.w, part.cell, part.pad);
                     let count = here.len();
+                    let spare = if done && first_part {
+                        (y + h - under - pad[2] - end).max(0.)
+                    } else {
+                        0.
+                    };
+                    let shift = c.origin.vertical.offset(spare);
                     let mut top_edge = y;
                     for (n, (top, entry)) in here.into_iter().enumerate() {
+                        let top = top + shift;
                         let below = if n + 1 == count {
                             y + h
                         } else {
@@ -3212,7 +3316,7 @@ impl<'a> Pager<'a> {
                                 h: below - top_edge,
                             },
                             top,
-                            pad[3],
+                            [pad[3], pad[1]],
                             c.fill,
                         )?;
                         top_edge = below;

@@ -765,6 +765,85 @@ fn a_new_table_is_edited_and_saved_too() {
 }
 
 #[test]
+fn gallery_is_a_word_style_and_the_first_column_follows_reading_order() {
+    use nosos_core::table::{Gallery, Palette, TableFormat::*};
+    let mut edit = open(&styled());
+    let gallery = Gallery {
+        palette: Palette::Sage,
+        first: true,
+        total: true,
+        ..Gallery::default()
+    };
+    edit.format_table(0, 0..1, 0..1, Style(gallery)).unwrap();
+    edit.format_table(0, 0..1, 0..1, Direction(true)).unwrap();
+    let bytes = write_docx(edit.document()).unwrap();
+    let main = main_xml(&bytes);
+    assert!(main.contains(r#"<w:tblStyle w:val="NososSage"/>"#));
+    assert!(!main.contains("<w:shd"));
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+    let mut styles = String::new();
+    archive
+        .by_name("word/styles.xml")
+        .unwrap()
+        .read_to_string(&mut styles)
+        .unwrap();
+    assert!(styles.contains(r#"w:type="table" w:customStyle="1" w:styleId="NososSage""#));
+    for region in ["firstRow", "lastRow", "firstCol", "band1Horz"] {
+        assert!(styles.contains(&format!(r#"<w:tblStylePr w:type="{region}">"#)));
+    }
+    let reopened = EditSession::open(&bytes).unwrap();
+    let cells = rows(reopened.document());
+    assert!(cells[1][0].mirrored);
+    assert_eq!(cells[1][0].origin.gallery, Some(gallery));
+    assert_eq!(cells[1][0].fill, Some([191, 231, 211]));
+    assert_eq!(cells[1][1].fill, Some([231, 245, 236]));
+    assert_eq!(cells[0][1].fill, Some([140, 209, 177]));
+    assert_eq!(cells[2][1].fill, Some([172, 225, 199]));
+}
+
+#[test]
+fn shared_lines_and_turned_cells_round_trip_and_undo() {
+    use nosos_core::{
+        table::{TableFormat::*, Turn, Vertical},
+        write::write_odt,
+        Border, BorderStyle,
+    };
+    let mut edit = open(&styled());
+    let line = Border {
+        style: BorderStyle::Dashed,
+        color: [12, 34, 56],
+        width: 1.,
+        space: 0.,
+    };
+    let right = [false, true, false, false];
+    for change in [
+        Lines(right, Some(line)),
+        Shade(Some([201, 202, 203])),
+        Align(Vertical::Bottom, "center"),
+        Rotate(Turn::Up),
+    ] {
+        edit.format_table(0, 1..2, 0..1, change).unwrap();
+    }
+    edit.format_table(0, 1..2, 0..1, Lines(right, None))
+        .unwrap();
+    assert_eq!(rows(edit.document())[1][1].sides[3], None);
+    assert!(edit.undo());
+    for bytes in [
+        write_docx(edit.document()).unwrap(),
+        write_odt(edit.document()).unwrap(),
+    ] {
+        let doc = nosos_core::parse(&bytes).unwrap();
+        let row = &rows(&doc)[1];
+        assert_eq!(row[0].origin.vertical, Vertical::Bottom);
+        assert_eq!(row[0].origin.turn, Turn::Up);
+        assert_eq!(row[0].sides[1], Some(line));
+        assert_eq!(row[1].sides[3], Some(line));
+        assert_eq!(row[0].fill, Some([201, 202, 203]));
+        assert_eq!(row[0].paragraphs[0].format.align.as_ref(), "center");
+    }
+}
+
+#[test]
 fn nested_cells_keep_their_geometry_text_and_direction() {
     use nosos_core::{layout_for_editing, write::write_odt, Item};
     for rtl in [false, true] {
@@ -858,4 +937,55 @@ fn wrapped_inner_rows_continue_across_pages_without_losing_the_outer_address() {
     assert!(in_cell(0).next_back().unwrap().page > 0);
     assert_eq!(in_cell(1).count(), 1);
     assert!(in_cell(2).next().unwrap().page >= in_cell(0).next_back().unwrap().page);
+}
+
+#[test]
+fn formatting_the_outer_table_preserves_inner_cell_formatting() {
+    use nosos_core::{
+        layout_for_editing,
+        table::{Gallery, TableFormat::*, Turn, Vertical},
+        write::write_odt,
+        Item,
+    };
+    let inner = format!(
+        r#"<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="1700"/></w:tblPr>{}<w:tr>{}</w:tr></w:tbl>"#,
+        grid(1),
+        cell(
+            "child",
+            r#"<w:shd w:fill="B0DDEE"/><w:textDirection w:val="tbRl"/><w:vAlign w:val="bottom"/>"#
+        )
+    );
+    let body = format!(
+        "<w:tbl>{}<w:tr><w:tc>{inner}<w:p/></w:tc></w:tr></w:tbl>",
+        grid(1)
+    );
+    let mut edit = open(&body);
+    for change in [
+        Style(Gallery::default()),
+        Direction(true),
+        Align(Vertical::Center, "center"),
+    ] {
+        edit.format_table(0, 0..1, 0..1, change).unwrap();
+    }
+    let word = write_docx(edit.document()).unwrap();
+    assert!(main_xml(&word).contains(&inner));
+    for bytes in [word, write_odt(edit.document()).unwrap()] {
+        let doc = nosos_core::parse(&bytes).unwrap();
+        let outer = &rows(&doc)[0][0];
+        assert!(outer.mirrored);
+        assert_eq!(outer.origin.vertical, Vertical::Center);
+        assert_eq!(outer.inner_place(0), Some((1, 1)));
+        let (pages, _) = layout_for_editing(&doc).unwrap();
+        assert!(pages[0].items.iter().any(|item| matches!(
+            item,
+            Item::Glyphs {
+                turn: Turn::Down,
+                ..
+            }
+        )));
+        assert!(pages[0]
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Rect(_, [176, 221, 238]))));
+    }
 }

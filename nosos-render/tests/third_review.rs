@@ -1054,6 +1054,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
     let id = font.face().glyph_index('W').unwrap().0;
     let mut dense = layout(&Document::default()).unwrap().remove(0);
     dense.items.push(Item::Glyphs {
+        turn: Default::default(),
         origin: [100., 300.],
         glyphs: (0..300_000)
             .map(|_| Glyph {
@@ -1411,11 +1412,13 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
     };
     let mut page = layout(&Document::default()).unwrap().remove(0);
     page.items.push(Item::Glyphs {
+        turn: Default::default(),
         origin: [5000., 5000.],
         glyphs: (0..300_000).map(|_| glyph(0., 144.)).collect(),
         color: [0, 0, 0],
     });
     page.items.push(Item::Glyphs {
+        turn: Default::default(),
         origin: [100., 100.],
         glyphs: vec![glyph(0., 24.)],
         color: [0, 0, 0],
@@ -1434,6 +1437,7 @@ fn d4_render_culls_and_bounds_host_glyph_lists() {
 
     let mut page = layout(&Document::default()).unwrap().remove(0);
     page.items.push(Item::Glyphs {
+        turn: Default::default(),
         origin: [100., 300.],
         glyphs: (0..300_000).map(|_| glyph(0., 144.)).collect(),
         color: [0, 0, 0],

@@ -3919,7 +3919,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         kept,
         abstracts,
         numbers,
-        styles,
+        mut styles,
         directory,
         ..
     } = saver;
@@ -3942,6 +3942,16 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
     changed.insert(path.clone(), main.into_bytes());
+    let existing = parts
+        .get("word/styles.xml")
+        .map(|data| xml(data))
+        .transpose()?;
+    styles += &crate::write::gallery_styles(doc, |id| {
+        existing.as_ref().is_some_and(|tree| {
+            tree.descendants()
+                .any(|n| name(n) == "style" && attribute(n, "styleId") == id)
+        })
+    });
     // Parts the new text needs: link targets, lists, heading styles.
     let mut new_rels = String::new();
     let mut new_types = String::new();

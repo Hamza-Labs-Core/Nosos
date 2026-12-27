@@ -2636,6 +2636,8 @@ impl<'a> Reader<'a> {
             .collect();
         // What the parts of the style say, for the cells to be told how they
         // look, also when they get another place.
+        let gallery =
+            crate::table::Gallery::read(props.map_or("", |v| value(v, "tblStyle")), &look);
         let look = Arc::new(TableLook {
             word: self.word,
             look,
@@ -2807,6 +2809,25 @@ impl<'a> Reader<'a> {
                     false => Some(cell.fill),
                 };
                 cell.origin = CellOrigin {
+                    gallery,
+                    vertical: match if self.word {
+                        value(pr, "vAlign")
+                    } else {
+                        attr(pr, "vertical-align")
+                    } {
+                        "center" | "middle" => crate::table::Vertical::Center,
+                        "bottom" => crate::table::Vertical::Bottom,
+                        _ => crate::table::Vertical::Top,
+                    },
+                    turn: match if self.word {
+                        value(pr, "textDirection")
+                    } else {
+                        attr(pr, "rotation-angle")
+                    } {
+                        "tbRl" | "tbRlV" | "270" => crate::table::Turn::Down,
+                        "btLr" | "90" => crate::table::Turn::Up,
+                        _ => crate::table::Turn::Horizontal,
+                    },
                     look: Some(look.clone()),
                     dress: CellDress {
                         fill,

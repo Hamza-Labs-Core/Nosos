@@ -66,6 +66,10 @@ struct Moving {
 #[derive(Default)]
 pub(super) struct Tables {
     moving: Option<Moving>,
+    pen: Option<Option<nosos_core::Border>>,
+    ink: Option<nosos_core::Color>,
+    line: nosos_core::BorderStyle,
+    erase: bool,
 }
 
 /// What a press at a place does with a table.
@@ -551,6 +555,10 @@ impl EditorController {
                 ui.set_dialog("".into());
                 return Ok(());
             }
+            "table-stop" => {
+                self.tables.pen = None;
+                return Ok(());
+            }
             "table-leave" => {
                 self.cursor.cells = None;
                 return Ok(());
@@ -563,6 +571,12 @@ impl EditorController {
         let block = area.block;
         let many = self.has_cells();
         match cmd {
+            "table-format" => {
+                self.tables.pen = None;
+                ui.set_dialog("table-format".into());
+                Ok(())
+            }
+            "table-paint" => self.paint_table(ui, area, arg),
             "table-select-cell" => self.choose_area(&area, Kind::Cells),
             "table-select-row" => self.choose_area(&area, Kind::Rows),
             "table-select-column" => self.choose_area(&area, Kind::Columns),
@@ -595,6 +609,96 @@ impl EditorController {
             "table-move-right" => self.shift(&area, false, !self.mirrored(block)),
             _ => self.delete_from_table(cmd),
         }
+    }
+
+    fn paint_table(&mut self, ui: &EditorWindow, area: Area, arg: &str) -> Result<()> {
+        use nosos_core::{
+            table::{Palette, TableFormat::*, Turn, Vertical},
+            Border, BorderStyle,
+        };
+        let block = area.block;
+        let mut gallery = self
+            .edit
+            .table(block)
+            .and_then(|r| r.iter().flatten().next())
+            .and_then(|c| c.origin.gallery)
+            .unwrap_or_default();
+        let line = (!self.tables.erase || arg == "pencil").then_some(Border {
+            color: self.tables.ink.unwrap_or([32, 45, 60]),
+            style: self.tables.line,
+            width: 1.,
+            space: 0.,
+        });
+        let change = match arg {
+            "ocean" | "sage" | "sand" | "header" | "total" | "first" | "bands" => {
+                match arg {
+                    "ocean" => gallery.palette = Palette::Ocean,
+                    "sage" => gallery.palette = Palette::Sage,
+                    "sand" => gallery.palette = Palette::Sand,
+                    "header" => gallery.header = !gallery.header,
+                    "total" => gallery.total = !gallery.total,
+                    "first" => gallery.first = !gallery.first,
+                    _ => gallery.bands = !gallery.bands,
+                }
+                Style(gallery)
+            }
+            "direction" => Direction(!self.mirrored(block)),
+            "blue" => Shade(Some([195, 225, 255])),
+            "green" => Shade(Some([193, 237, 207])),
+            "gold" => Shade(Some([255, 228, 165])),
+            "clear" => Shade(None),
+            "horizontal" => Rotate(Turn::Horizontal),
+            "down" => Rotate(Turn::Down),
+            "up" => Rotate(Turn::Up),
+            "solid" | "double" | "dash" | "dot" | "erase" => {
+                self.tables.erase = arg == "erase";
+                self.tables.line = match arg {
+                    "double" => BorderStyle::Double,
+                    "dash" => BorderStyle::Dashed,
+                    "dot" => BorderStyle::Dotted,
+                    _ => BorderStyle::Single,
+                };
+                return Ok(());
+            }
+            "black" | "navy" | "red" => {
+                self.tables.ink = Some(match arg {
+                    "navy" => [22, 88, 165],
+                    "red" => [185, 35, 45],
+                    _ => [32, 45, 60],
+                });
+                return Ok(());
+            }
+            "pencil" | "eraser" => {
+                self.tables.pen = Some(if arg == "eraser" { None } else { line });
+                ui.set_dialog("".into());
+                return Ok(());
+            }
+            "all" | "none" | "top" | "right" | "bottom" | "left" => {
+                let edges = ["top", "right", "bottom", "left"]
+                    .map(|s| s == arg || matches!(arg, "all" | "none"));
+                Lines(edges, if arg == "none" { None } else { line })
+            }
+            _ => {
+                let (v, h) = arg.split_once('-').ok_or(BAD_COUNT)?;
+                let vertical = match v {
+                    "top" => Vertical::Top,
+                    "middle" => Vertical::Center,
+                    "bottom" => Vertical::Bottom,
+                    _ => return Err(BAD_COUNT),
+                };
+                let align = match h {
+                    "left" => "physical-left",
+                    "center" => "center",
+                    "right" => "physical-right",
+                    _ => return Err(BAD_COUNT),
+                };
+                Align(vertical, align)
+            }
+        };
+        self.edit
+            .format_table(block, area.down, area.wide, change)?;
+        ui.set_dialog("".into());
+        Ok(())
     }
 
     fn mirrored(&self, block: usize) -> bool {
@@ -881,6 +985,51 @@ impl EditorController {
 
     /// A press, or a drag with `extend`, on a table. Whether it was one.
     pub(super) fn hit_table(&mut self, page: usize, x: f32, y: f32, extend: bool) -> Result<bool> {
+        if !extend {
+            if let Some(line) = self.tables.pen.take() {
+                self.must_edit()?;
+                let hit = self.layout.page_lines(page).iter().find_map(|src| {
+                    let (row, at, _, rect) = src.cell?;
+                    let cell = self.edit.table(src.block)?.get(row)?.get(at)?;
+                    if !rect.contains(x, y) {
+                        return None;
+                    }
+                    let grid = self.grid(page, src.block)?;
+                    let bounds = grid.rows.iter().find(|r| r.0 == row)?;
+                    let area = Rect {
+                        y: bounds.1,
+                        h: bounds.2 - bounds.1,
+                        ..rect
+                    };
+                    if !area.contains(x, y) {
+                        return None;
+                    }
+                    let dist = [
+                        y - area.y,
+                        area.x + area.w - x,
+                        area.y + area.h - y,
+                        x - area.x,
+                    ];
+                    let side = (0..4).min_by(|&a, &b| dist[a].total_cmp(&dist[b]))?;
+                    Some((
+                        src.block,
+                        row,
+                        cell.column..cell.column + cell.span.max(1),
+                        side,
+                    ))
+                });
+                if let Some((block, row, wide, side)) = hit {
+                    let edges = std::array::from_fn(|i| i == side);
+                    self.edit.format_table(
+                        block,
+                        row..row + 1,
+                        wide,
+                        nosos_core::table::TableFormat::Lines(edges, line),
+                    )?;
+                    return Ok(true);
+                }
+            }
+        }
         if extend {
             if self.tables.moving.is_some() {
                 self.drag_over(page, x, y);
@@ -1029,6 +1178,18 @@ impl EditorController {
         }
         let table = self.edit.table(area.block).unwrap_or_default();
         let kind = self.cursor.cells.map(|chosen| chosen.kind);
+        let gallery = table
+            .iter()
+            .flatten()
+            .next()
+            .and_then(|c| c.origin.gallery)
+            .unwrap_or_default();
+        state.first = gallery.first;
+        state.header = gallery.header;
+        state.total = gallery.total;
+        state.bands = gallery.bands;
+        state.rtl_table = self.mirrored(area.block);
+        state.drawing = self.tables.pen.is_some();
         state.shown = self.can_edit();
         state.selected = kind.is_some();
         state.moving = self.tables.moving.is_some();
