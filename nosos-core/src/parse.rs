@@ -2516,22 +2516,34 @@ impl<'a> Reader<'a> {
         }
         Ok(p)
     }
-    fn table(&mut self, n: Node<'_>) -> Result<Block> {
+    fn table(&mut self, n: Node<'_>, depth: usize) -> Result<Vec<Vec<Cell>>> {
         let mut rows: Vec<Vec<Cell>> = vec![];
         let props = child(n, "tblPr");
+        let odt_props = self
+            .styles
+            .get(attr(n, "style-name"))
+            .and_then(|s| child(*s, "table-properties"));
         let mirrored = if tag(n) == "table" {
-            self.styles
-                .get(attr(n, "style-name"))
-                .and_then(|s| child(*s, "table-properties"))
-                .is_some_and(|pr| attr(pr, "writing-mode").starts_with("rl"))
+            odt_props.is_some_and(|pr| attr(pr, "writing-mode").starts_with("rl"))
         } else {
             props
                 .and_then(|v| child(v, "bidiVisual"))
                 .is_some_and(|v| on(attr(v, "val")))
         };
-        let (table_width, table_fraction) = props
-            .and_then(|v| child(v, "tblW"))
-            .map_or((None, None), dimension);
+        let (table_width, table_fraction) = if let Some(pr) = odt_props {
+            let fraction = attr(pr, "rel-width")
+                .strip_suffix('%')
+                .and_then(num)
+                .map(|x| (x / 100.).clamp(0.01, 1.));
+            (
+                length(attr(pr, "width")).filter(|_| fraction.is_none()),
+                fraction,
+            )
+        } else {
+            props
+                .and_then(|v| child(v, "tblW"))
+                .map_or((None, None), dimension)
+        };
         let auto_width = props
             .and_then(|v| child(v, "tblW"))
             .is_some_and(|w| attr(w, "type") == "auto");
@@ -2675,7 +2687,7 @@ impl<'a> Reader<'a> {
                     let val = num(attr(h, "val")).filter(|v| *v > 0.)? / 20.;
                     Some((val.clamp(1., 2000.), attr(h, "hRule") == "exact"))
                 });
-            let row_number = self.main.then(|| {
+            let row_number = (self.main && depth == 0).then(|| {
                 self.table_rows += 1;
                 if self.record_trace {
                     self.trace.rows.push(tr.range().start)
@@ -2774,7 +2786,22 @@ impl<'a> Reader<'a> {
                 });
                 let odf = open_border(attr(pr, "border"));
                 cell.border = odf.map(|b| b.color);
-                let direct = sides(child(pr, "tcBorders"), &theme);
+                let mut direct = sides(child(pr, "tcBorders"), &theme);
+                if !self.word {
+                    for (i, key) in ["border-top", "border-right", "border-bottom", "border-left"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let value = attr(pr, key);
+                        if !value.is_empty() {
+                            direct[i] = Some(open_border(value));
+                        }
+                    }
+                    // ODF names physical sides. resolve() mirrors logical sides.
+                    if mirrored {
+                        direct.swap(1, 3);
+                    }
+                }
                 let fill = match self.word {
                     true => child(pr, "shd").map(|sh| theme.shading(sh)),
                     false => Some(cell.fill),
@@ -2810,19 +2837,31 @@ impl<'a> Reader<'a> {
                         }
                     }
                 }
+                if depth > 0 {
+                    cell.origin.inner = c.range().start as u32..c.range().end as u32;
+                }
+                // Bound recursion on untrusted files. At the limit retain the
+                // remaining text, just as for other unsupported containers.
+                let is_grid = |x| depth < 4 && matches!(tag(x), "tbl" | "table");
                 for p in c.descendants().filter(|p| {
-                    matches!(tag(*p), "p" | "h")
+                    (matches!(tag(*p), "p" | "h") || is_grid(*p))
                         && !p
                             .ancestors()
                             .skip(1)
                             .take_while(|a| *a != c)
-                            .any(|a| matches!(tag(a), "p" | "h"))
+                            .any(|a| matches!(tag(a), "p" | "h") || is_grid(a))
                 }) {
-                    let mut para = self.paragraph(p)?;
-                    let mut around = p.ancestors().skip(1).take_while(|a| *a != c);
-                    let inner = around.find(|a| tag(*a) == tag(c));
-                    para.format.inner = inner.map_or(0, |a| a.id().get());
-                    cell.paragraphs.push(para)
+                    if is_grid(p) {
+                        let mut grid = self.table(p, depth + 1)?;
+                        for child in grid.iter_mut().flatten() {
+                            cell.paragraphs.append(&mut child.paragraphs);
+                        }
+                        cell.origin.nested.push(Arc::new(grid));
+                    } else {
+                        let mut para = self.paragraph(p)?;
+                        para.format.inner = cell.origin.inner.start;
+                        cell.paragraphs.push(para);
+                    }
                 }
                 row.push(cell);
                 col += span;
@@ -2841,7 +2880,7 @@ impl<'a> Reader<'a> {
                 cell.continues |= through[cell.column] > i + 1;
             }
         }
-        Ok(Block::Table(rows))
+        Ok(rows)
     }
     fn body(&mut self, n: Node<'_>) -> Result<()> {
         for x in n.children().filter(|c| c.is_element()) {
@@ -2882,7 +2921,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 "tbl" | "table" => {
-                    let t = self.table(x)?;
+                    let t = Block::Table(self.table(x, 0)?);
                     let at = self.doc.blocks.len();
                     self.doc.blocks.push(t);
                     if self.record_trace {

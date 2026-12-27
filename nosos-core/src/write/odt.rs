@@ -513,13 +513,25 @@ impl Writer {
         Ok(())
     }
 
-    fn table(&mut self, doc: &Document, rows: &[Vec<Cell>], out: &mut String) -> Result<()> {
+    fn table<'a>(
+        &mut self,
+        doc: &Document,
+        rows: &'a [Vec<Cell>],
+        mut rest: &'a [Paragraph],
+        out: &mut String,
+    ) -> Result<()> {
         self.tables += 1;
-        let mirrored = rows.iter().flatten().next().is_some_and(|c| c.mirrored);
+        let first = rows.iter().flatten().next();
+        let mirrored = first.is_some_and(|c| c.mirrored);
+        let width = match first.map(|c| (c.table_width, c.table_fraction)) {
+            Some((Some(w), _)) => format!(r#" style:width="{}pt""#, w),
+            Some((_, Some(w))) => format!(r#" style:rel-width="{}%""#, w * 100.),
+            _ => String::new(),
+        };
         let style = self.style(
             "table",
             format!(
-                r#"<style:table-properties style:writing-mode="{}"/>"#,
+                r#"<style:table-properties style:writing-mode="{}"{width}/>"#,
                 mode(mirrored)
             ),
         );
@@ -583,7 +595,13 @@ impl Writer {
                     props.push_str("/>");
                     let style = self.style("table-cell", props);
                     write!(out,r#"<table:table-cell table:style-name="{style}" table:number-columns-spanned="{span}" table:number-rows-spanned="{}">"#,c.rows.max(1)).unwrap();
-                    self.paragraphs(doc, &c.paragraphs, out)?;
+                    for (ps, grid) in c.content(c.take_text(&mut rest)) {
+                        if let Some(inner) = grid {
+                            self.table(doc, inner, ps, out)?;
+                        } else {
+                            self.paragraphs(doc, ps, out)?;
+                        }
+                    }
                     out.push_str("</table:table-cell>");
                 }
                 for _ in usize::from(!c.continuation)..span {
@@ -611,7 +629,7 @@ impl Writer {
                     }),
                     &mut out,
                 )?,
-                Block::Table(rows) => self.table(doc, rows, &mut out)?,
+                Block::Table(rows) => self.table(doc, rows, &[], &mut out)?,
                 Block::Break => self.paragraph(
                     doc,
                     &Paragraph {
