@@ -271,6 +271,10 @@ export component DocumentEditor inherits Rectangle {
     in property <[LinkRow]> link-places;
     in-out property <int> link-place <=> link-dialog.place;
     in property <bool> link-exists;
+    in-out property <[string]> access-items;
+    in-out property <int> access-index;
+    in-out property <string> access-description;
+    in-out property <[bool]> access-pictures;
     in-out property <string> merge-source;
     in-out property <string> merge-filter;
     in-out property <string> merge-field;
@@ -608,7 +612,7 @@ export component DocumentEditor inherits Rectangle {
         // What moves the caret shows it, also when it is there already.
         if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
-            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" { root.reveal(); }
+            || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" { root.reveal(); }
         if name == "page" { root.touched = true; root.scroll-to(root.page-start()); }
         else if name == "block" { root.touched = true; root.scroll-to(40px - sheet.y - root.state.y * root.scale * 1px); }
         // A field that was refused keeps the keyboard.
@@ -634,6 +638,10 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
         else if root.dialog == "symbols" { symbol-dialog.start(); }
         else if root.dialog == "merge" { source-file.focus(); }
+        else if root.dialog == "accessibility" {
+            if root.access-items.length == 0 { access-close.focus(); }
+            else { access-list.focus(); }
+        }
         else if root.dialog == "fonts" { font-panel.start(); }
         else if root.dialog == "styles" { style-panel.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
@@ -780,6 +788,7 @@ export component DocumentEditor inherits Rectangle {
         { id: 114, ar: "خيارات اللصق: مطابقة التنسيق", en: "Paste options: match destination" },
         { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
         { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
+        { id: 117, ar: "فحص إمكانية الوصول", en: "Check accessibility", keys: "Shift+F7" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -900,6 +909,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "paste-option", value: "match" },
         { id: "paste-option", value: "plain" },
         { id: "mail-merge", value: "" },
+        { id: "accessibility", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1264,7 +1274,9 @@ export component DocumentEditor inherits Rectangle {
                     accessible-label: !root.margin.shown ? (root.ar ? "نص المستند" : "Document text") :
                         root.margin.header ? (root.ar ? "نص الترويسة" : "Header text") : (root.ar ? "نص التذييل" : "Footer text");
                     accessible-value: self.text;
-                    accessible-description: root.state.list == "" ? root.table.place :
+                    accessible-description: root.picture.shown ? (root.picture.description != "" ? root.picture.description :
+                        (root.ar ? "صورة بلا وصف" : "Picture without a description")) :
+                        root.state.list == "" ? root.table.place :
                         root.table.place + (root.ar ? " مستوى القائمة " : " List level ") + root.state.list-level;
                     accessible-action-set-selection-offsets(anchor, caret) => {
                         if !root.update-installing && root.flush-composition() { root.select-offsets(anchor,caret); root.focus-editor(); }
@@ -1350,6 +1362,7 @@ export component DocumentEditor inherits Rectangle {
                         // A key that is held does not go past what it selected.
                         else if e.text == Key.Backspace { root.dispatch("backspace",((mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : "") + (e.repeat ? " held" : "")); }
                         else if e.text == Key.Delete { root.dispatch("delete",((mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : "") + (e.repeat ? " held" : "")); }
+                        else if shift && e.text == Key.F7 { root.dispatch("accessibility",""); }
                         else if e.text == Key.F7 { root.dispatch("spelling-next",""); }
                         else if e.text == Key.Menu || (shift && e.text == Key.F10) { root.dispatch("spelling-here",""); }
                         else if e.text == Key.F12 { root.dispatch("save-as",""); }
@@ -2002,7 +2015,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "merge" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "lists" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2207,6 +2220,62 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("symbols-show",""); }
             insert(code) => { root.dispatch("symbol-insert",code); }
             cancel => { root.dispatch("cancel",""); }
+        }
+    }
+    Rectangle {
+        y: 40px; height: root.height - 40px;
+        visible: root.dialog == "accessibility"; background: Tokens.scrim;
+        TouchArea { clicked => { root.dispatch("cancel",""); } }
+        FocusScope {
+            enabled: root.dialog == "accessibility" && !root.update-installing;
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+                return reject;
+            }
+            access-box := Rectangle {
+                private property <bool> any: root.access-items.length > 0;
+                private property <bool> picture: self.any && root.access-index >= 0 && root.access-pictures[root.access-index];
+                private property <string> summary: self.any ? (root.ar ? "عدد المشكلات " : "Issues found ") + root.access-items.length
+                    : (root.ar ? "لم يُعثر على مشكلات" : "No issues found");
+                background: root.p.page; border-radius: Tokens.radius;
+                width: min(parent.width, 640px); height: min(parent.height, 254px);
+                x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 16px; spacing: 8px;
+                    Text {
+                        text: (root.ar ? "فحص إمكانية الوصول · " : "Check accessibility · ") + access-box.summary;
+                        horizontal-alignment: root.ar ? right : left;
+                        color: root.p.strong; font-size: 18px;
+                        accessible-role: text; accessible-label: self.text;
+                    }
+                    access-list := ComboBox {
+                        visible: access-box.any; enabled: self.visible;
+                        model: root.access-items; current-index <=> root.access-index;
+                        accessible-label: access-box.summary;
+                        selected(value) => { root.access-description = ""; }
+                    }
+                    LineEdit {
+                        visible: access-box.picture; enabled: self.visible;
+                        text <=> root.access-description;
+                        placeholder-text: root.ar ? "وصف الصورة" : "Picture description";
+                        accessible-label: self.placeholder-text;
+                    }
+                    Text { text: root.notice; wrap: word-wrap; color: root.p.strong; accessible-role: text; accessible-label: self.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: root.ar ? "انتقال" : "Go to"; enabled: access-box.any;
+                            clicked => { root.dispatch("access-go",""); } }
+                        Button { text: root.ar ? "تطبيق الإصلاح" : "Apply fix";
+                            enabled: access-box.any && (!access-box.picture || root.access-description != "");
+                            clicked => { root.dispatch("access-fix",""); } }
+                        access-close := Button { text: root.ar ? "إغلاق" : "Close";
+                            accessible-label: access-box.summary + " · " + self.text;
+                            clicked => { root.dispatch("cancel",""); } }
+                    }
+                }
+            }
         }
     }
     Rectangle {

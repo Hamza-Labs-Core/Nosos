@@ -220,6 +220,24 @@ impl<'a> Saver<'a> {
             .ok_or(UNSAFE)
     }
 
+    /// A header is a row property, even when the cells are unchanged.
+    pub(super) fn mark_header(&mut self, cell: &Cell) -> Result<()> {
+        let row = self.part(&self.trace.rows, cell.origin.row)?;
+        self.set_header(row, [0, 0])
+    }
+
+    fn set_header(&mut self, row: Node<'a>, moves: [isize; 2]) -> Result<()> {
+        if let Some(pr) = find(row, "trPr") {
+            let text = self.row_properties(pr, moves, true, |_| true);
+            self.edits.push((pr.range(), text));
+        } else {
+            let pos = own_parts(row, "tc").next().ok_or(UNSAFE)?.range().start;
+            self.edits
+                .push((pos..pos, "<w:trPr><w:tblHeader/></w:trPr>".into()));
+        }
+        Ok(())
+    }
+
     /// Save a table whose rows or cells are not those of the file any more.
     pub(super) fn table_shape(
         &mut self,
@@ -308,10 +326,13 @@ impl<'a> Saver<'a> {
             let moves = [now[0] - was[0], (grid[1] - now[1]) - (grid[0] - was[1])];
             let number = new[i][0].origin.row;
             let model = find(*node, "trPr");
+            let add_header = new[i][0].header_row && !repeats(*node);
             if *own {
-                if moves != [0, 0] {
+                if add_header {
+                    self.set_header(*node, moves)?;
+                } else if moves != [0, 0] {
                     if let Some(pr) = model {
-                        let text = self.row_properties(pr, moves, |_| true);
+                        let text = self.row_properties(pr, moves, false, |_| true);
                         self.edits.push((pr.range(), text))
                     }
                 }
@@ -337,9 +358,11 @@ impl<'a> Saver<'a> {
                     }
                 }
                 if let Some(pr) = model {
-                    text += &self.row_properties(pr, moves, |tag| {
+                    text += &self.row_properties(pr, moves, add_header, |tag| {
                         !OWN.contains(&tag) && tag != "trPrChange" && (heads || tag != "tblHeader")
                     })
+                } else if add_header {
+                    text += "<w:trPr><w:tblHeader/></w:trPr>";
                 }
                 for cell in cells {
                     text += &self.cell_out(cell)?
@@ -654,11 +677,25 @@ impl<'a> Saver<'a> {
         &self,
         pr: Node<'a>,
         more: [isize; 2],
+        add_header: bool,
         keep: impl Fn(&str) -> bool,
     ) -> String {
         let mut kids = String::new();
+        let mut pending = add_header;
         for kid in pr.children().filter(|k| k.is_element()) {
             let tag = name(kid);
+            if pending
+                && matches!(
+                    tag,
+                    "tblHeader" | "tblCellSpacing" | "jc" | "hidden" | "ins" | "del" | "trPrChange"
+                )
+            {
+                kids += "<w:tblHeader/>";
+                pending = false;
+            }
+            if add_header && tag == "tblHeader" {
+                continue;
+            }
             let side = match tag {
                 "gridBefore" | "wBefore" => 0,
                 "gridAfter" | "wAfter" => 1,
@@ -678,6 +715,9 @@ impl<'a> Saver<'a> {
                     let _ = write!(kids, "<w:{tag} w:val=\"{count}\"/>");
                 }
             }
+        }
+        if pending {
+            kids += "<w:tblHeader/>";
         }
         if kids.is_empty() {
             return kids;

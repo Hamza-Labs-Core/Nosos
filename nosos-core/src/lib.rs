@@ -440,6 +440,8 @@ pub struct Cell {
     pub fill: Option<Color>,
     pub border: Option<Color>,
     pub continuation: bool,
+    /// Word repeats this header row on subsequent pages.
+    pub header_row: bool,
     /// Explicit row height `(points, is_exact)` from `w:trPr/w:trHeight`.
     pub row_height: Option<(f32, bool)>,
     /// Table left indent from `w:tblPr/w:tblInd`, in points.
