@@ -1031,11 +1031,12 @@ fn f3_render_can_be_cancelled() {
     );
     stop.store(false, std::sync::atomic::Ordering::Relaxed);
     assert!(nosos_render::render_checked(&page, 1., &stop).is_ok());
-    // The older entry point stops the same way.
+    // Cancellation can be requested again after a successful draw.
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    #[allow(deprecated)]
-    let old = nosos_render::render_with(&page, 1., &stop);
-    assert_eq!(old.err(), Some("cancelled"));
+    assert_eq!(
+        nosos_render::render_checked(&page, 1., &stop).err(),
+        Some("cancelled")
+    );
 }
 
 /// Content the renderer leaves out is reported, at every scale, and an
@@ -1119,10 +1120,7 @@ fn r1_omitted_content_is_reported_at_every_scale() {
         }
     }
     assert!(bad.is_empty(), "omissions misreported:\n{}", bad.join("\n"));
-    // The plain entry points still draw the same page.
-    #[allow(deprecated)]
-    let plain = nosos_render::render(&dense, 1.);
-    assert!(plain.is_ok());
+    assert!(whole(&dense, 1.).partial);
 }
 
 /// A picture that does not fit is marked and skipped on its own. The pictures
