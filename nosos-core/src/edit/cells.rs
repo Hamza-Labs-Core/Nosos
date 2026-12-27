@@ -106,7 +106,9 @@ impl EditSession {
         lists.sort();
         lists.dedup();
         lists.retain(|list| !list.is_empty());
-        let old_blocks = vec![self.doc.blocks[block].clone()];
+        // Keep the last edit for duplicate coordinates and save each original once.
+        new.sort_by_key(|&(r, c, _)| (r, c));
+        let mut old = Vec::with_capacity(new.len());
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         self.break_typing_coalesce();
         let doc = self.doc_mut();
@@ -114,19 +116,28 @@ impl EditSession {
         doc.styles = styles;
         if let Some(Block::Table(rows)) = doc.blocks.get_mut(block) {
             for (row, col, edited) in new {
-                rows[row][col].paragraphs = edited
+                let previous = std::mem::replace(&mut rows[row][col].paragraphs, edited);
+                if old.last().is_none_or(|&(r, c, _)| (r, c) != (row, col)) {
+                    old.push((row, col, previous));
+                }
             }
         }
         // The numbers go on over the whole document.
-        let markers = relabel_list_markers(doc, &lists, block..block + 1);
+        // Other cells in the same table may have been renumbered too.
+        let mut markers = relabel_list_markers(doc, &lists, 0..0);
+        markers.retain(|(at, cell, _)| {
+            *at != block
+                || cell.is_none_or(|(r, c, _)| {
+                    old.binary_search_by_key(&(r, c), |&(r, c, _)| (r, c))
+                        .is_err()
+                })
+        });
         self.text_bytes = document_text_bytes(&self.doc);
         self.word_count = document_word_count(&self.doc);
         self.record_change(
-            UndoPayload::Blocks {
-                start: block,
-                old_blocks,
-                new_len: 1,
-                old_sections: None,
+            UndoPayload::Cells {
+                block,
+                old,
                 old_text_bytes,
                 old_word_count,
                 markers,

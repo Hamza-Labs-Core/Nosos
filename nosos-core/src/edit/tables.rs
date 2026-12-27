@@ -379,11 +379,13 @@ impl EditSession {
         lists.extend(lists_of(&rows));
         lists.sort();
         lists.dedup();
-        let old_blocks = vec![self.doc.blocks[block].clone()];
         let (old_text_bytes, old_word_count) = (self.text_bytes, self.word_count);
         self.break_typing_coalesce();
         let doc = self.doc_mut();
-        doc.blocks[block] = Block::Table(rows);
+        let old_blocks = vec![std::mem::replace(
+            &mut doc.blocks[block],
+            Block::Table(rows),
+        )];
         let markers = relabel_list_markers(doc, &lists, block..block + 1);
         self.text_bytes = document_text_bytes(&self.doc);
         self.word_count = document_word_count(&self.doc);

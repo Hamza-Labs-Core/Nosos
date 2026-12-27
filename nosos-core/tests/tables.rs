@@ -1134,3 +1134,35 @@ fn a_header_that_fits_alone_leaves_the_next_page_for_the_body() {
     assert!(pages[1].repeated_header().is_none());
     assert!(pages[1].text.contains("a2") && pages[1].text.contains("c3"));
 }
+
+#[test]
+fn inserting_next_to_a_table_keeps_two_tables_in_word_in_one_step() {
+    for before in [false, true] {
+        let mut edit = open(&format!("<w:p/>{}", styled()));
+        let count = edit.document().blocks.len();
+        let at = edit.insert_table(usize::from(!before), 1, 1).unwrap();
+        assert_eq!(at, if before { 1 } else { 3 });
+        assert_eq!(edit.table(at).unwrap().len(), 1);
+        assert!(edit.undo());
+        assert_eq!(edit.document().blocks.len(), count);
+        assert_eq!(edit.table(1).unwrap().len(), 3);
+        assert!(edit.redo());
+        let bytes = write_docx(edit.document()).unwrap();
+        let xml = main_xml(&bytes);
+        let parsed = roxmltree::Document::parse(&xml).unwrap();
+        let body = parsed
+            .descendants()
+            .find(|n| n.has_tag_name("body"))
+            .unwrap();
+        let tags: Vec<_> = body
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| n.tag_name().name())
+            .collect();
+        assert_eq!(&tags[1..4], &["tbl", "p", "tbl"], "{xml}");
+        let again = EditSession::open(&bytes).unwrap();
+        assert_eq!(again.table(at).unwrap().len(), 1);
+        assert_eq!(again.table(4 - at).unwrap().len(), 3);
+        assert_eq!(again.paragraph_text(2).as_deref(), Some(""));
+    }
+}

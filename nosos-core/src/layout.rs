@@ -232,31 +232,42 @@ fn turn_line(
 
 /// Both levels use the same width, indent and direction rules.
 fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Cell, f32, f32)> {
-    let columns = cells.iter().map(|c| c.span).sum::<usize>().max(1);
+    use crate::table::RowGap;
     let first = &cells[0];
+    let [before, after] = first.origin.gaps.as_deref().copied().unwrap_or_default();
+    // Size omitted columns like spans, but emit boxes only for real cells.
+    let measure = |c: &Cell| RowGap {
+        span: c.span.max(1),
+        width: c.width,
+        relative_width: c.relative_width,
+    };
+    let parts = cells
+        .iter()
+        .map(measure)
+        .chain([before, after].into_iter().filter(|p| p.span > 0));
+    let columns = parts.clone().map(|p| p.span).sum::<usize>().max(1);
     let tbl_left = left + first.table_indent;
     let avail_w = (width - first.table_indent.max(0.)).max(1.);
     let explicit_table = first
         .table_width
         .or_else(|| first.table_fraction.map(|x| x * avail_w));
-    let fixed_prelim = |c: &Cell| c.width;
-    let fixed_sum = cells.iter().filter_map(fixed_prelim).sum::<f32>();
+    let fixed_sum = parts.clone().filter_map(|p| p.width).sum::<f32>();
     let table = if let Some(tw) = explicit_table {
         tw.clamp(1., avail_w)
-    } else if first.auto_width && fixed_sum > 0. && cells.iter().all(|c| c.width.is_some()) {
+    } else if first.auto_width && fixed_sum > 0. && parts.clone().all(|c| c.width.is_some()) {
         fixed_sum.clamp(1., avail_w)
     } else {
         avail_w
     };
-    let fixed = move |c: &Cell| c.relative_width.map(|x| table * x).or(c.width);
-    let occupied = cells.iter().filter_map(fixed).sum::<f32>();
-    let auto = cells
-        .iter()
-        .filter(|c| fixed(c).is_none())
+    let fixed = move |c: RowGap| c.relative_width.map(|x| table * x).or(c.width);
+    let occupied = parts.clone().filter_map(fixed).sum::<f32>();
+    let auto = parts
+        .clone()
+        .filter(|c| fixed(*c).is_none())
         .map(|c| c.span)
         .sum::<usize>()
         .max(1);
-    let natural = move |c: &Cell| {
+    let natural = move |c: RowGap| {
         fixed(c)
             .unwrap_or_else(|| {
                 if occupied < table {
@@ -267,11 +278,14 @@ fn row_boxes(cells: &[Cell], left: f32, width: f32) -> impl Iterator<Item = (&Ce
             })
             .max(1.)
     };
-    let total = cells.iter().map(natural).sum::<f32>();
+    let total = parts.map(natural).sum::<f32>();
 
     let mut x = tbl_left;
+    if before.span > 0 {
+        x += table * natural(before) / total;
+    }
     cells.iter().map(move |cell| {
-        let w = table * natural(cell) / total;
+        let w = table * natural(measure(cell)) / total;
         let start = if cell.mirrored {
             left + width - (x - left) - w
         } else {
