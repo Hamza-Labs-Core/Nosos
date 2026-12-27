@@ -678,6 +678,7 @@ fn ribbon_preserves_quick_commands() {
                 "Cycle case",
                 "Hidden text",
                 "Show hidden text",
+                "Bookmarks…",
                 "Show or hide rulers",
                 "Tabs, indents and margins…",
             ]

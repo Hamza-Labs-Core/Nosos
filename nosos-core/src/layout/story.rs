@@ -6,7 +6,144 @@ use crate::edit::{StoryAt, EVEN, EVERY, FIRST};
 /// A header or footer takes no more than this part of the page.
 pub const STORY_TOO_TALL: &str = "the header or footer is too tall";
 
+/// A running table uses the ordinary block pager, with no running parts
+/// of its own. Keep its display list separate from editable body lines.
+pub(super) struct Template {
+    page: Page,
+    height: f32,
+    cost: usize,
+    plain: usize,
+}
+
+impl<'a> Pager<'a> {
+    pub(super) fn draw_story(
+        &mut self,
+        blocks: &'a [Block],
+        header: bool,
+        text: &'a [Paragraph],
+    ) -> Result<()> {
+        let s = self.section;
+        let limit = (s.height * 0.45).max(32.);
+        let key: Running = (
+            blocks.as_ptr() as usize,
+            blocks.len(),
+            self.width.to_bits(),
+            limit.to_bits(),
+            s.rtl,
+            [self.left.to_bits(), s.width.to_bits()],
+        );
+        let template = if let Some(saved) = self.templates.get(&key) {
+            saved.clone()
+        } else {
+            // Copy the source blocks only once per pagination pass, including
+            // for a story whose page fields require fresh shaping.
+            let (doc, dynamic) = self.story_docs.entry(key.0).or_insert_with(|| {
+                let dynamic = text.iter().any(|p| {
+                    p.runs.iter().any(|r| r.format.field.is_some())
+                        || p.format
+                            .graphics
+                            .as_deref()
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|g| !g.textboxes.is_empty())
+                });
+                let doc = Document {
+                    blocks: blocks.to_vec(),
+                    directed_runs: self.doc.directed_runs,
+                    gap: self.doc.gap,
+                    default_tab_stop: self.doc.default_tab_stop,
+                    ..Default::default()
+                };
+                (doc, dynamic)
+            });
+            doc.section = Section {
+                width: s.width,
+                height: s.height,
+                margins: [0., s.margins[1], s.height - limit, self.left],
+                rtl: s.rtl,
+                ..Default::default()
+            };
+            let mut layout = DocumentLayout::with_hidden(doc, false, self.show_hidden)?;
+            layout.running_page = Some(self.pages.len());
+            layout.total_pages = self.total_pages;
+            layout.section_totals = self
+                .section_totals
+                .get(self.section_idx)
+                .copied()
+                .into_iter()
+                .collect();
+            layout.run_from(doc, None, None, None)?;
+            self.saw_numpages |= layout.frontier.saw_numpages;
+            self.running_shaped += layout.shaped;
+            if self.running_shaped > RUNNING_SHAPED {
+                return Err("layout limit");
+            }
+            let start = &layout.page_starts[0];
+            let template = Arc::new(Template {
+                page: layout.pages.remove(0),
+                height: layout.laid_height.clamp(0., limit),
+                cost: start.cost,
+                plain: start.plain_cost,
+            });
+            if !*dynamic {
+                self.templates.insert(key, template.clone());
+            }
+            template
+        };
+        self.clipped |= template.page.truncated;
+        self.budget += template.plain;
+        self.points += template.cost - template.plain;
+        if self.over_budget() {
+            return Err("layout limit");
+        }
+        // Keep a usable body even when both stories are taller than their bands.
+        let height = template.height;
+        let room = (self.bottom - self.top - 44.).max(0.);
+        let y = if header {
+            let start = s.header_distance.min((self.top + room - height).max(0.));
+            self.top = self.top.max(start + height).min(self.top + room);
+            start
+        } else {
+            let start = (s.height - s.footer_distance - height)
+                .max(self.bottom - room)
+                .min(s.height - height);
+            self.bottom = self.bottom.min(start).max(self.bottom - room);
+            start
+        };
+        let first = self.page().items.len();
+        for mut item in template.page.items.iter().cloned() {
+            lower(&mut item, y);
+            if let Item::Glyphs { glyphs, .. } = &item {
+                self.page_glyphs += glyphs.len();
+            }
+            if matches!(&item, Item::Image(r,data) if !self.picture(r.w*r.h,data.is_some())) {
+                continue;
+            }
+            self.page().items.push(item);
+        }
+        let page = self.page();
+        page.aside[usize::from(!header)] = [0..0, first..page.items.len()];
+        let offset = page.text.len();
+        page.text.push_str(&template.page.text);
+        page.lines
+            .extend(template.page.lines.iter().cloned().map(|mut line| {
+                line.bounds.y += y;
+                line.start += offset;
+                line
+            }));
+        Ok(())
+    }
+}
+
 impl DocumentLayout {
+    /// Number of laid out pages that start in this section.
+    pub fn section_page_count(&self, section: usize) -> usize {
+        self.page_starts
+            .iter()
+            .filter(|p| p.section_idx == section)
+            .count()
+    }
+
     /// The header or footer that a page shows.
     pub fn story_on(&self, doc: &Document, page: usize, header: bool) -> Option<StoryAt> {
         let start = self.page_starts.get(page)?;
@@ -33,14 +170,17 @@ impl Page {
         let [_, front] = &self.aside[usize::from(!header)];
         let mut band: Option<[f32; 2]> = None;
         for item in &self.items[front.clone()] {
-            if let Item::Glyphs { origin, glyphs, .. } = item {
-                let size = glyphs.first().map_or(12., |g| g.size);
-                let [top, bottom] = band.unwrap_or([f32::MAX, 0.]);
-                band = Some([
-                    top.min(origin[1] - size),
-                    bottom.max(origin[1] + size * 0.3),
-                ])
-            }
+            let (a, b) = match item {
+                Item::Glyphs { origin, glyphs, .. } => {
+                    let size = glyphs.first().map_or(12., |g| g.size);
+                    (origin[1] - size, origin[1] + size * 0.3)
+                }
+                Item::Rect(r, _) | Item::Image(r, _) => (r.y, r.y + r.h),
+                Item::Line(a, b, _) => (a[1].min(b[1]), a[1].max(b[1])),
+                _ => continue,
+            };
+            let [top, bottom] = band.unwrap_or([f32::MAX, 0.]);
+            band = Some([top.min(a), bottom.max(b)]);
         }
         band
     }
@@ -100,7 +240,11 @@ pub fn story_layout_visible(
             .map(|l| l.bounds.y + l.bounds.h)
             .fold(0., f32::max)
     };
-    let height = bottom(&layout) - doc.section.margins[0] + after;
+    let height = if story.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+        layout.laid_height
+    } else {
+        bottom(&layout) - doc.section.margins[0] + after
+    };
     if layout.pages.len() != 1 || layout.frontier.stopped || !large && height > tall * 0.45 {
         return Err(STORY_TOO_TALL);
     }

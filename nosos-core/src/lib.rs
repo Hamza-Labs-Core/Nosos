@@ -83,8 +83,18 @@ pub struct Sign {
     pub shown: char,
 }
 
+/// A zero-width boundary in the paragraph's UTF-8 text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkBoundary {
+    pub name: Arc<str>,
+    pub offset: usize,
+    /// None for a point, true for a range start, false for its end.
+    pub start: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Format {
+    pub anchors: Option<Arc<Vec<BookmarkBoundary>>>,
     /// Read-only formula occupying a single object replacement character.
     pub equation: Option<Arc<Equation>>,
     /// The sign that [`Sign::shown`] is in this text. Any other character in
@@ -413,6 +423,7 @@ impl Reference {
 pub enum PageField {
     Page,
     NumPages,
+    SectionPages,
 }
 
 /// A single command in a vector path, in local graphic points.
@@ -671,6 +682,9 @@ pub struct Document {
     pub has_revisions: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
+    /// Imported running stories containing tables, in source order. Edits
+    /// in `stories` take precedence over this immutable copy.
+    pub running_blocks: std::collections::HashMap<String, Arc<[Block]>>,
     pub running: std::collections::HashMap<String, Vec<Paragraph>>,
     /// The headers and footers that were edited or made here, by the path of
     /// their part. [`running`](Self::running) has their paragraphs too.
@@ -713,6 +727,8 @@ pub struct Document {
     /// The bookmarks of a DOCX body: the name of each and the number of the
     /// paragraph it starts in ([`Format::source`]).
     pub bookmarks: Vec<(Arc<str>, u32)>,
+    /// Source names whose live boundaries are maintained by the editor.
+    pub inline_names: std::collections::BTreeSet<String>,
     /// Original run boundaries (exclusive start, inclusive end) for REF.
     pub bookmark_runs: std::collections::BTreeMap<String, (u32, u32)>,
     /// The DOCX package this was read from. A save changes the edited
@@ -875,6 +891,17 @@ impl Document {
         }
         all
     }
+    pub(crate) fn story_blocks(&self, key: &str) -> Option<&[Block]> {
+        if let Some(story) = self.stories.get(key) {
+            let blocks = &story.doc.blocks;
+            return blocks
+                .iter()
+                .any(|b| matches!(b, Block::Table(_)))
+                .then_some(blocks);
+        }
+        self.running_blocks.get(key).map(AsRef::as_ref)
+    }
+
     fn any_paragraph(&self, test: impl Fn(&Paragraph) -> bool) -> bool {
         self.blocks.iter().any(|block| match block {
             Block::Paragraph(p) => test(p),

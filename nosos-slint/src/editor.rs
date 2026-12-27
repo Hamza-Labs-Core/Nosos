@@ -653,6 +653,7 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "لا يوجد رمز رقمي لمحرف قبل المؤشر، مثل 2713.",
             "There is no character code before the cursor, such as 2713.",
         ),
+        links::BAD_NAME => ("Use up to 40 letters, digits or underscores. Start with a letter.","ابدأ بحرف واستخدم حتى ٤٠ حرفًا أو رقمًا أو شرطة سفلية."),
         links::NO_ADDRESS => (
             "اكتب عنوانًا، أو اختر موضعًا في المستند.",
             "Type an address, or choose a place in the document.",
@@ -4564,6 +4565,8 @@ impl EditorController {
                     );
                 }
             }
+            "bookmarks" | "bookmarks-name" | "bookmarks-location" | "bookmark-go"
+            | "bookmark-delete" | "bookmark-add" | "bookmark-rename" => self.bookmarks(ui, cmd)?,
             "link-edit" => self.edit_link(ui)?,
             "ruler-edit" => self.ruler_edit(arg)?,
             "paragraph" | "paragraph-rule" | "paragraph-special" | "paragraph-save" => {

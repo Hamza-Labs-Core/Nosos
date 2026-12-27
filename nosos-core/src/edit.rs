@@ -13,7 +13,7 @@ pub use accessibility::{Finding, Problem};
 mod captions;
 pub(crate) use captions::note_index;
 mod cells;
-mod links;
+pub(crate) mod links;
 pub(crate) mod lists;
 mod paste;
 pub use lists::{list_kind, ListEdit};
@@ -1760,7 +1760,7 @@ impl EditSession {
         &mut self,
         start: DocPos,
         end: DocPos,
-        replacement_blocks: Vec<Block>,
+        mut replacement_blocks: Vec<Block>,
         mut pos: DocPos,
         listed: Option<Arc<str>>,
         mut lists: Vec<Arc<str>>,
@@ -1771,6 +1771,27 @@ impl EditSession {
             lists.extend(lists_of(&self.doc.blocks[start.block..=end.block]));
         }
         let new_len = replacement_blocks.len();
+        let old = &self.doc.blocks[start.block..=end.block];
+        let tail = match old.last() {
+            Some(Block::Paragraph(p)) => paragraph_text_bytes(p).saturating_sub(end.offset),
+            _ => 0,
+        };
+        let after = match replacement_blocks.last() {
+            Some(Block::Paragraph(p)) => paragraph_text_bytes(p).saturating_sub(tail),
+            _ => 0,
+        };
+        let (left, right) = rebase_anchors(old, start.offset, end.offset, after, breaks > 0);
+        for (i, b) in replacement_blocks.iter_mut().enumerate() {
+            if let Block::Paragraph(p) = b {
+                p.format.anchors = if i == 0 {
+                    left.clone()
+                } else if i == breaks {
+                    right.clone()
+                } else {
+                    None
+                };
+            }
+        }
         let old_text_bytes = self.text_bytes;
         let old_word_count = self.word_count;
         let old_range_bytes = blocks_text_bytes(&self.doc.blocks[start.block..=end.block]);
@@ -1966,12 +1987,20 @@ impl EditSession {
             .collect();
         let new_text = self.mark_follows(start, end, None);
         let undrawn = undrawn_in(&self.doc.blocks[start.block..=end.block]);
+        let (anchors, _) = rebase_anchors(
+            &self.doc.blocks[start.block..=end.block],
+            start.offset,
+            end.offset,
+            start.offset,
+            false,
+        );
         {
             let Document { blocks, lists, .. } = self.doc_mut();
             let Block::Paragraph(ref mut p_start) = blocks[start.block] else {
                 return Err("start position is not inside a paragraph");
             };
             p_start.format.undrawn = undrawn;
+            p_start.format.anchors = anchors;
             let del_len: usize = deletions.iter().map(|r| r.text.len()).sum();
             let mut merged_graphics: Vec<crate::Graphic> = p_start
                 .format
@@ -2208,6 +2237,29 @@ impl EditSession {
                     runs.insert(0, first.clone());
                 }
             }
+            let prefix: usize = runs
+                .iter()
+                .take_while(|r| r.format.generated_marker)
+                .map(|r| r.text.len())
+                .sum();
+            let mut moved = vec![];
+            next_fmt.anchors = None;
+            if let Some(marks) = para.format.anchors.as_mut() {
+                Arc::make_mut(marks).retain(|m| {
+                    if m.offset < clamped.offset
+                        || (m.offset == clamped.offset && m.start.is_some())
+                    {
+                        return true;
+                    }
+                    let mut m = m.clone();
+                    m.offset = m.offset - clamped.offset + prefix;
+                    moved.push(m);
+                    false
+                });
+                if !moved.is_empty() {
+                    next_fmt.anchors = Some(Arc::new(moved));
+                }
+            }
             (
                 Paragraph {
                     format: next_fmt,
@@ -2323,6 +2375,16 @@ impl EditSession {
         let mut join_offset = paragraph_text_bytes(prev) - marker_len(prev);
         // The joined paragraph's marker goes with it: its text is the item's now.
         let lists = [prev.format.list.clone(), removed.format.list.clone()];
+        if let Some(marks) = &removed.format.anchors {
+            let base = paragraph_text_bytes(prev);
+            let skip = marker_len(&removed);
+            Arc::make_mut(prev.format.anchors.get_or_insert_with(Default::default)).extend(
+                marks.iter().cloned().map(|mut m| {
+                    m.offset = base + m.offset.saturating_sub(skip);
+                    m
+                }),
+            );
+        }
         if let Some(extra) = removed.format.graphics.as_deref() {
             let base: usize = prev.runs.iter().map(|r| r.text.len()).sum();
             let mut all = prev
@@ -3440,9 +3502,48 @@ fn insert_into_paragraph(
     offset + text.len()
 }
 
+type Boundaries = Option<Arc<Vec<crate::BookmarkBoundary>>>;
+fn rebase_anchors(
+    blocks: &[Block],
+    from: usize,
+    to: usize,
+    after: usize,
+    split: bool,
+) -> (Boundaries, Boundaries) {
+    let mut left = vec![];
+    let mut right = vec![];
+    for (i, b) in blocks.iter().enumerate() {
+        let Block::Paragraph(p) = b else { continue };
+        for mut m in p.format.anchors.iter().flat_map(|v| v.iter()).cloned() {
+            if i == 0 && m.offset <= from {
+                left.push(m);
+                continue;
+            }
+            let tail = i + 1 == blocks.len() && m.offset >= to;
+            m.offset = if tail { after + m.offset - to } else { from };
+            if split && tail {
+                right.push(m)
+            } else {
+                left.push(m)
+            }
+        }
+    }
+    (
+        (!left.is_empty()).then(|| Arc::new(left)),
+        (!right.is_empty()).then(|| Arc::new(right)),
+    )
+}
+
 /// Take the drawings of a part of the text away with it, and move those after
 /// it. `kept` bytes of the part stay. With `all` every drawing stays.
 fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize, all: bool) {
+    if let Some(marks) = para.format.anchors.as_mut() {
+        for m in Arc::make_mut(marks) {
+            if m.offset > part.start {
+                m.offset = part.start + kept + m.offset.saturating_sub(part.end);
+            }
+        }
+    }
     if let Some(existing) = para.format.graphics.as_deref() {
         let left: Vec<crate::Graphic> = existing
             .iter()
@@ -3466,6 +3567,13 @@ fn cut_graphics(para: &mut Paragraph, part: std::ops::Range<usize>, kept: usize,
 
 /// Move the drawings after a place where text was put in.
 fn shift_graphics(para: &mut Paragraph, offset: usize, shift: usize) {
+    if let Some(marks) = para.format.anchors.as_mut() {
+        for m in Arc::make_mut(marks) {
+            if m.offset > offset || (m.offset == offset && m.start.is_none()) {
+                m.offset += shift;
+            }
+        }
+    }
     if let Some(existing) = para.format.graphics.as_deref() {
         let updated: Vec<crate::Graphic> = existing
             .iter()
