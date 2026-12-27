@@ -421,6 +421,12 @@ fn names(f: &mut Format) -> &mut ThemeNames {
 fn frame(f: &mut Format) -> &mut Frame {
     Arc::make_mut(f.frame.get_or_insert_default())
 }
+// ODF accepts numeric weights as well as the named values. Match the
+// threshold used for selecting a bold face in the font registry.
+fn odf_bold(weight: &str) -> bool {
+    matches!(weight, "bold" | "600" | "700" | "800" | "900")
+}
+
 fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
     for prop in n.children().filter(|p| p.is_element()) {
         let v = attr(prop, "val");
@@ -725,7 +731,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-name-complex" | "font-family-complex" => {
                             f.cs_font = v.trim_matches('\'').into()
                         }
-                        "font-weight-complex" => f.cs_bold = Some(v == "bold"),
+                        "font-weight-complex" => f.cs_bold = Some(odf_bold(v)),
                         "font-style-complex" => f.cs_italic = Some(v == "italic"),
                         "font-size-complex" => {
                             f.cs_size = length(v).map(|x| x.clamp(crate::SIZES[0], crate::SIZES[1]))
@@ -746,7 +752,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                         "font-size" => {
                             f.size = length(v).map(|s| s.clamp(crate::SIZES[0], crate::SIZES[1]))
                         }
-                        "font-weight" => f.bold = v == "bold",
+                        "font-weight" => f.bold = odf_bold(v),
                         "font-style" => f.italic = v == "italic",
                         "letter-spacing" => {
                             f.letter_spacing = length(v).unwrap_or(0.).clamp(-100., 100.)
@@ -1356,19 +1362,57 @@ impl<'a> Reader<'a> {
         }
         choice
     }
-    fn auxiliary<'b>(&mut self, n: Node<'b>, out: &mut Vec<Node<'b>>) {
+    fn auxiliary<'b>(&mut self, n: Node<'b>, out: &mut Vec<Node<'b>>, tables: bool) {
         for x in n.children().filter(|x| x.is_element()) {
             match tag(x) {
                 "p" => out.push(x),
+                "tbl" | "table" | "h" if tables => out.push(x),
                 "AlternateContent" => {
                     if let Some(v) = self.branch(x) {
-                        self.auxiliary(v, out)
+                        self.auxiliary(v, out, tables)
                     }
                 }
                 "object" | "control" | "oleObject" => (),
-                _ => self.auxiliary(x, out),
+                _ => self.auxiliary(x, out, tables),
             }
         }
+    }
+    fn running_story(&mut self, root: Node<'_>, name: &str) -> Result<Vec<Paragraph>> {
+        let mut nodes = vec![];
+        self.auxiliary(root, &mut nodes, true);
+        let mut story = Document::default();
+        for n in nodes {
+            let block = if matches!(tag(n), "tbl" | "table") {
+                self.table(n, 0).map(Block::Table)
+            } else {
+                if !self.word
+                    && n.children().any(|x| {
+                        matches!(tag(x), "frame" | "custom-shape")
+                            && ["Watermark", "PowerPlusWaterMarkObject"]
+                                .iter()
+                                .any(|prefix| attr(x, "name").starts_with(*prefix))
+                    })
+                {
+                    continue;
+                }
+                self.paragraph(n).map(|p| Block::Paragraph(Box::new(p)))
+            };
+            match block {
+                Ok(b) => story.blocks.push(b),
+                Err("document work limit") => {
+                    self.doc.truncated = true;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let text = crate::edit::paragraphs(&story);
+        if story.blocks.iter().any(|b| matches!(b, Block::Table(_))) {
+            self.doc
+                .running_blocks
+                .insert(name.into(), story.blocks.into());
+        }
+        Ok(text)
     }
     fn graphic_source(&mut self, n: Node<'_>) -> usize {
         if !self.main {
@@ -1401,17 +1445,49 @@ impl<'a> Reader<'a> {
         }
         let mut picture = None;
         let mut text = String::new();
+        if (self.main || !self.word)
+            && matches!(
+                (self.word, tag(n)),
+                (true, "bookmarkStart" | "bookmarkEnd")
+                    | (false, "bookmark" | "bookmark-start" | "bookmark-end")
+            )
+        {
+            self.charge(p.runs.len())?;
+            let (name, start) = match tag(n) {
+                "bookmarkEnd" => (
+                    self.open_bookmarks
+                        .get(attr(n, "id"))
+                        .map(|(name, _)| name.as_str())
+                        .unwrap_or_default(),
+                    Some(false),
+                ),
+                "bookmark-end" => (attr(n, "name"), Some(false)),
+                "bookmark" => (attr(n, "name"), None),
+                _ => (attr(n, "name"), Some(true)),
+            };
+            if !name.is_empty() {
+                let offset = p.runs.iter().map(|r| r.text.len()).sum();
+                Arc::make_mut(p.format.anchors.get_or_insert_with(Default::default)).push(
+                    crate::BookmarkBoundary {
+                        name: name.into(),
+                        offset,
+                        start,
+                    },
+                );
+            }
+        }
         if self.word && self.main && tag(n) == "bookmarkStart" {
+            self.doc.inline_names.insert(attr(n, "name").to_lowercase());
             self.bookmark(n);
-            self.open_bookmarks.insert(
-                attr(n, "id").into(),
-                (attr(n, "name").to_lowercase(), self.run),
-            );
+            self.open_bookmarks
+                .insert(attr(n, "id").into(), (attr(n, "name").to_owned(), self.run));
             return Ok(());
         }
         if self.word && self.main && tag(n) == "bookmarkEnd" {
             if let Some((name, start)) = self.open_bookmarks.remove(attr(n, "id")) {
-                self.doc.bookmark_runs.insert(name, (start, self.run));
+                self.doc
+                    .bookmark_runs
+                    .insert(name.to_lowercase(), (start, self.run));
             }
             return Ok(());
         }
@@ -2082,6 +2158,11 @@ impl<'a> Reader<'a> {
             self.charge(text.len())?;
             let mut around = self.fields.iter().rev().map(|field| field.3);
             f.complex_field = around.find(|number| *number != 0).unwrap_or(0);
+            if let Some(code) = &f.field_code {
+                if let Some(target) = field_link(code) {
+                    f.link = Some(target);
+                }
+            }
             if !self.word && f.field_code.is_none() {
                 f.field_code = f.reference.as_ref().map(|r| r.instruction().into());
             }
@@ -2616,7 +2697,18 @@ impl<'a> Reader<'a> {
                 .filter(|s| self.word && tag(*s) == "bookmarkStart")
                 .collect();
             for mark in marks {
-                self.bookmark(mark)
+                self.bookmark(mark);
+                let name = attr(mark, "name");
+                if !name.is_empty() {
+                    self.doc.inline_names.insert(name.to_lowercase());
+                    Arc::make_mut(f.anchors.get_or_insert_with(Default::default)).push(
+                        crate::BookmarkBoundary {
+                            name: name.into(),
+                            offset: 0,
+                            start: None,
+                        },
+                    );
+                }
             }
             if self.record_trace {
                 self.trace.paragraphs.push((n.range(), f.clone()));
@@ -2639,11 +2731,7 @@ impl<'a> Reader<'a> {
                 .filter(|m| {
                     matches!(
                         tag(*m),
-                        "bookmark"
-                            | "bookmark-start"
-                            | "reference-mark"
-                            | "reference-mark-start"
-                            | "sequence"
+                        "reference-mark" | "reference-mark-start" | "sequence"
                     )
                 })
                 .map(|m| {
@@ -3421,6 +3509,30 @@ fn url_like(s: &str) -> bool {
         || s.contains('\\')
         || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
+fn field_link(code: &str) -> Option<Arc<str>> {
+    let mut tokens = field_tokens(code).into_iter();
+    if !matches!(tokens.next(), Some(Token::Text(s)) if s.eq_ignore_ascii_case("HYPERLINK")) {
+        return None;
+    }
+    let mut address = None;
+    let mut anchor = String::new();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Switch('l') => {
+                if let Some(Token::Text(s)) = tokens.next() {
+                    anchor = s
+                }
+            }
+            Token::Switch('o' | 't' | '*') => {
+                tokens.next();
+            }
+            Token::Text(s) if address.is_none() => address = Some(Arc::<str>::from(s)),
+            _ => (),
+        }
+    }
+    link_target(address.as_ref(), &anchor)
+}
+
 /// List what a field would fetch. `nested` marks a field inside another
 /// field, whose arguments may become the address of the outer one.
 fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {
@@ -3897,7 +4009,12 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             }
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
-            reader.auxiliary(tree.root_element(), &mut nodes);
+            if running {
+                let text = reader.running_story(tree.root_element(), name)?;
+                reader.doc.running.insert(name.clone(), text);
+                continue;
+            }
+            reader.auxiliary(tree.root_element(), &mut nodes, false);
             for n in nodes {
                 if n.ancestors()
                     .any(|a| matches!(attr(a, "type"), "separator" | "continuationSeparator"))
@@ -3912,7 +4029,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     }
                     Err(e) => return Err(e),
                 };
-                if !running {
+                {
                     let id = n
                         .ancestors()
                         .find(|a| matches!(tag(*a), "comment" | "footnote" | "endnote"))
@@ -3933,9 +4050,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                         },
                     );
                 }
-                if running {
-                    reader.doc.running.entry(name.clone()).or_default().push(p)
-                } else if name == "word/endnotes.xml" {
+                if name == "word/endnotes.xml" {
                     reader.doc.endnotes.push(p)
                 } else if comments {
                     reader.doc.comments.push(p)
@@ -3975,28 +4090,56 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     reader.doc.design.watermark = Some(Watermark::Text(label.into()));
                 }
             }
-            for n in t.descendants().filter(|n| tag(*n) == "p") {
-                if n.ancestors().chain(n.children()).any(mark) {
-                    continue;
-                }
-                if let Some(a) = n
-                    .ancestors()
-                    .find(|a| matches!(tag(*a), "header" | "footer"))
-                {
-                    let p = match reader.paragraph(n) {
-                        Ok(p) => p,
-                        Err("document work limit") => {
-                            reader.doc.truncated = true;
-                            break;
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    if tag(a) == "header" {
-                        reader.doc.header.push(p)
+            for root in t.descendants().filter(|n| {
+                matches!(
+                    tag(*n),
+                    "header"
+                        | "footer"
+                        | "header-first"
+                        | "footer-first"
+                        | "header-left"
+                        | "footer-left"
+                )
+            }) {
+                let kind = tag(root);
+                let key = format!("odt:{kind}");
+                let text = reader.running_story(root, &key)?;
+                let header = kind.starts_with("header");
+                let section = &mut reader.doc.section;
+                let which = if kind.ends_with("-first") {
+                    section.first = true;
+                    1
+                } else if kind.ends_with("-left") {
+                    section.even = true;
+                    2
+                } else {
+                    if header {
+                        reader.doc.header = text.clone()
                     } else {
-                        reader.doc.footer.push(p)
+                        reader.doc.footer = text.clone()
                     }
+                    if !reader.doc.running_blocks.contains_key(&key) {
+                        continue;
+                    }
+                    0
+                };
+                let refs = if header {
+                    &mut section.headers
+                } else {
+                    &mut section.footers
+                };
+                refs[which] = Some(key.clone());
+                for (_, other) in &mut reader.doc.sections {
+                    other.first |= section.first;
+                    other.even |= section.even;
+                    let refs = if header {
+                        &mut other.headers
+                    } else {
+                        &mut other.footers
+                    };
+                    refs[which] = Some(key.clone());
                 }
+                reader.doc.running.insert(key, text);
             }
         }
     }
@@ -4032,6 +4175,8 @@ pub(crate) fn page_field_kind(instr: &str) -> Option<PageField> {
         Some(PageField::Page)
     } else if first.eq_ignore_ascii_case("NUMPAGES") {
         Some(PageField::NumPages)
+    } else if first.eq_ignore_ascii_case("SECTIONPAGES") {
+        Some(PageField::SectionPages)
     } else {
         None
     }

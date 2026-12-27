@@ -10,7 +10,7 @@ fn command_ids_match_dispatch_indices_in_both_languages() {
     for rtl in [false, true] {
         ui.set_ui_rtl(rtl);
         let commands = ui.get_commands();
-        assert!(commands.row_count() >= 184);
+        assert!(commands.row_count() >= 185);
         for (row, item) in commands.iter().enumerate() {
             assert_eq!(item.id, row as i32);
             assert!(!item.ar.is_empty() && !item.en.is_empty());

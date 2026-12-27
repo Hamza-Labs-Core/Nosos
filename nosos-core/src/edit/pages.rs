@@ -242,7 +242,7 @@ impl EditSession {
                 };
                 // The body has changed by now: a header that can't be changed
                 // is left as it is, and counted.
-                let Ok((name, story)) = self.open_story_from(&parts, at, 1, 1) else {
+                let Ok((name, story)) = self.open_story_from(&parts, at, 1, 1, 1) else {
                     counts[0] += there;
                     continue;
                 };
@@ -493,7 +493,18 @@ impl EditSession {
         page: usize,
         pages: usize,
     ) -> Result<(String, Arc<Story>)> {
-        self.open_story_from(&OnceCell::new(), at, page, pages)
+        self.open_story_with_section_count(at, page, pages, pages)
+    }
+
+    /// Open a running story with both totals from the current pagination.
+    pub fn open_story_with_section_count(
+        &self,
+        at: StoryAt,
+        page: usize,
+        pages: usize,
+        section_pages: usize,
+    ) -> Result<(String, Arc<Story>)> {
+        self.open_story_from(&OnceCell::new(), at, page, pages, section_pages)
     }
     /// The same, with the parts of the file kept for the next one.
     fn open_story_from(
@@ -502,6 +513,7 @@ impl EditSession {
         at: StoryAt,
         page: usize,
         pages: usize,
+        section_pages: usize,
     ) -> Result<(String, Arc<Story>)> {
         let read = |base: &pages::Base| {
             let parts = parts.get_or_init(|| pages::parts(&self.doc));
@@ -513,6 +525,32 @@ impl EditSession {
         let (name, mut story) = match old {
             Some(old) => match self.doc.stories.get(old) {
                 Some(story) => (old.clone(), (**story).clone()),
+                None if self.doc.odt_origin.is_some() && old.starts_with("odt:") => {
+                    let blocks = self.doc.story_blocks(old).map_or_else(
+                        || {
+                            self.doc.running[old]
+                                .iter()
+                                .cloned()
+                                .map(|p| Block::Paragraph(Box::new(p)))
+                                .collect()
+                        },
+                        <[Block]>::to_vec,
+                    );
+                    let doc = Document {
+                        blocks,
+                        gap: self.doc.gap,
+                        ..Default::default()
+                    };
+                    (
+                        old.clone(),
+                        Story {
+                            doc,
+                            base: pages::Base::Blank {
+                                rtl: section.rtl == Some(true),
+                            },
+                        },
+                    )
+                }
                 None => {
                     let base = pages::Base::Part(old.as_str().into());
                     let doc = read(&base)?;
@@ -529,12 +567,12 @@ impl EditSession {
         };
         for block in &mut story.doc.blocks {
             match block {
-                Block::Paragraph(p) => number_fields(p, page, pages),
+                Block::Paragraph(p) => number_fields(p, page, pages, section_pages),
                 Block::Table(rows) => rows
                     .iter_mut()
                     .flatten()
                     .flat_map(|cell| &mut cell.paragraphs)
-                    .for_each(|p| number_fields(p, page, pages)),
+                    .for_each(|p| number_fields(p, page, pages, section_pages)),
                 Block::Break => {}
             }
         }
@@ -760,13 +798,14 @@ pub(crate) fn like(number: usize, before: &str) -> String {
     }
 }
 /// Show the number of the page in the fields of a paragraph.
-fn number_fields(p: &mut Paragraph, page: usize, pages: usize) {
+fn number_fields(p: &mut Paragraph, page: usize, pages: usize, section_pages: usize) {
     p.runs
         .retain(|r| r.format.field.is_none() || !r.format.field_continuation);
     for r in &mut p.runs {
         match r.format.field {
             Some(PageField::Page) => r.text = like(page, &r.text),
             Some(PageField::NumPages) => r.text = like(pages, &r.text),
+            Some(PageField::SectionPages) => r.text = like(section_pages, &r.text),
             None => {}
         }
     }

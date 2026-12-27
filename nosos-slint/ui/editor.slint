@@ -658,7 +658,7 @@ export component DocumentEditor inherits Rectangle {
         else if name == "print" { root.command(name,value); return; }
         else { root.command(name,value); }
         // What moves the caret shows it, also when it is there already.
-        if name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
+        if name == "link" || name == "bookmark-go" || name == "left" || name == "right" || name == "up" || name == "down" || name == "home" || name == "end"
             || name == "word-left" || name == "word-right" || name == "document-start" || name == "document-end"
             || name == "next" || name == "previous" || name == "spelling-next" || name == "spelling-here" || name == "access-go" || name == "goto-run" || name == "chapter-up" || name == "chapter-down"
             || name == "chapter-drop" || name == "chapter-raise" || name == "chapter-lower" { root.reveal(); }
@@ -683,7 +683,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "controls" { if root.control-names.length > 0 { field-picker.focus(); } else { new-picker.focus(); } }
         else if root.protecting { secret.focus(); }
         else if root.dialog == "save" || root.dialog == "save-copy" || root.dialog == "export" || root.dialog == "author" || root.dialog == "comment" || root.dialog == "open" || root.asks-picture { filename.focus(); }
-        else if root.dialog == "link-edit" { link-dialog.start(); }
+        else if (root.dialog == "link-edit" || root.dialog == "bookmarks") { link-dialog.start(); }
         else if root.dialog == "page-setup" { page-dialog.start(); }
         else if root.dialog == "typing-options" { typing-dialog.start(); }
         else if root.dialog == "paragraph" { paragraph-dialog.start(); }
@@ -903,14 +903,15 @@ export component DocumentEditor inherits Rectangle {
         { id: 173, ar: "تبديل حالة الأحرف", en: "Cycle case", keys: "Shift+F3" },
         { id: 174, ar: "نص مخفي", en: "Hidden text" },
         { id: 175, ar: "إظهار النص المخفي", en: "Show hidden text" },
-        { id: 176, ar: "الجدول: صف العنوان", en: "Table: Header row" },
-        { id: 177, ar: "الجدول: صف المجموع", en: "Table: Total row" },
-        { id: 178, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
-        { id: 179, ar: "الجدول: العمود الأول", en: "Table: First column" },
-        { id: 180, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
-        { id: 181, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
-        { id: 182, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
-        { id: 183, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
+        { id: 176, ar: "الإشارات المرجعية…", en: "Bookmarks…" },
+        { id: 177, ar: "الجدول: صف العنوان", en: "Table: Header row" },
+        { id: 178, ar: "الجدول: صف المجموع", en: "Table: Total row" },
+        { id: 179, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
+        { id: 180, ar: "الجدول: العمود الأول", en: "Table: First column" },
+        { id: 181, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
+        { id: 182, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
+        { id: 183, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
+        { id: 184, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1090,6 +1091,7 @@ export component DocumentEditor inherits Rectangle {
         { id: "change-case", value: "cycle" },
         { id: "hidden", value: "" },
         { id: "show-hidden", value: "" },
+        { id: "bookmarks", value: "" },
         { id: "table-paint", value: "header" },
         { id: "table-paint", value: "total" },
         { id: "table-paint", value: "bands" },
@@ -1637,7 +1639,7 @@ export component DocumentEditor inherits Rectangle {
                             root.dispatch(shift || e.text == Key.Backtab ? "list-outdent" : "list-indent","");
                         }
                         else if e.text == Key.Tab || e.text == Key.Backtab { root.dispatch(shift || e.text == Key.Backtab ? "previous" : "next",""); }
-                        else if e.text == Key.Return { root.dispatch(ctrl && shift && !root.table.shown && !root.margin.shown ? "column-break" : ctrl ? "break" : "enter",""); }
+                        else if e.text == Key.Return { root.dispatch(root.state.read-only ? "link" : ctrl && shift && !root.table.shown && !root.margin.shown ? "column-break" : ctrl ? "break" : "enter",""); }
                         // By words with Ctrl, on a Mac with Option, as in the text boxes.
                         // A key that is held does not go past what it selected.
                         else if e.text == Key.Backspace { root.dispatch("backspace",((mac ? e.modifiers.alt && !ctrl : ctrl && !e.modifiers.alt) ? "word" : "") + (e.repeat ? " held" : "")); }
@@ -1827,7 +1829,7 @@ export component DocumentEditor inherits Rectangle {
                                 if spot.inside {
                                     self.selecting = true;
                                     root.hit(spot.page, spot.x, spot.y, e.modifiers.shift);
-                                    if e.modifiers.control { root.link-at(spot.page, spot.x, spot.y); }
+                                    if e.modifiers.control || root.state.read-only { root.link-at(spot.page, spot.x, spot.y); root.reveal(); }
                                 }
                             }
                             if e.button == PointerEventButton.right && spot.inside {
@@ -2465,7 +2467,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2619,18 +2621,21 @@ export component DocumentEditor inherits Rectangle {
     }
     Rectangle {
         y: 40px; height: root.height - 40px;
-        visible: root.dialog == "link-edit"; background: Tokens.scrim;
+        visible: (root.dialog == "link-edit" || root.dialog == "bookmarks"); background: Tokens.scrim;
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         link-dialog := LinkDialog {
             words-fixed: root.link-text-fixed;
             places: root.link-places;
             exists: root.link-exists;
             x: (parent.width - self.width)/2; y: (parent.height - self.height)/2;
-            open: root.dialog == "link-edit" && !root.update-installing;
+            open: (root.dialog == "link-edit" || root.dialog == "bookmarks") && !root.update-installing;
             in-margin: root.margin.shown;
             notice: root.notice;
-            save => { root.dispatch("link-save",""); }
-            remove => { root.dispatch("link-remove",""); }
+            managing: root.dialog == "bookmarks";
+            locked: root.state.read-only;
+            manage(cmd) => { root.dispatch(cmd,""); }
+            save => { root.dispatch(self.managing ? "bookmark-add" : "link-save",""); }
+            remove => { root.dispatch(self.managing ? "bookmark-delete" : "link-remove",""); }
             cancel => { root.dispatch("cancel",""); }
         }
     }

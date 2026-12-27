@@ -17,7 +17,7 @@ use nosos_slint::{
 };
 use slint::{
     platform::{Key, WindowEvent},
-    ComponentHandle,
+    ComponentHandle, Model,
 };
 use std::{
     cell::RefCell,
@@ -295,6 +295,116 @@ fn wait(ui: &EditorWindow, ready: impl Fn(&PrintState<'_>) -> bool) {
     }
 }
 
+// A literal copy of the mark sits beside the real one in both files.
+fn annotated(word: bool, include: bool) -> Document {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut part = |name: &str, xml: &str| {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(xml.as_bytes()).unwrap();
+    };
+    if word {
+        let ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let mark = if include {
+            part(
+                "word/comments.xml",
+                &format!(
+                    r#"<w:comments xmlns:w="{ns}"><w:comment w:id="1"><w:p><w:r><w:t>Private note</w:t></w:r></w:p></w:comment></w:comments>"#
+                ),
+            );
+            r#"<w:commentReference w:id="1"/>"#
+        } else {
+            ""
+        };
+        part(
+            "word/document.xml",
+            &format!(
+                r#"<w:document xmlns:w="{ns}"><w:body><w:p><w:r><w:t>Keep [1]</w:t>{mark}<w:t> here</w:t></w:r></w:p></w:body></w:document>"#
+            ),
+        );
+    } else {
+        let mark = if include {
+            "<office:annotation><text:p>Private note</text:p></office:annotation>"
+        } else {
+            ""
+        };
+        part(
+            "content.xml",
+            &format!(
+                r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Keep [*]{mark} here</text:p></office:text></office:body></office:document-content>"#
+            ),
+        );
+    }
+    nosos_core::parse(&zip.finish().unwrap().into_inner()).unwrap()
+}
+
+#[test]
+fn only_comment_marks_and_the_comment_list_leave_the_pdf() {
+    for word in [true, false] {
+        let doc = annotated(word, true);
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        assert_eq!(
+            p.runs.iter().filter(|r| r.format.comment_reference).count(),
+            1
+        );
+        assert_eq!(doc.comments.len(), 1);
+        let paper = Paper::new(doc, "Review".into());
+        let cancel = Cancel::default();
+        let pixels = |paper: &Paper, setup: &Setup| {
+            let job = paper.build(setup, &cancel).unwrap();
+            assert_eq!(job.sheets.len(), 1);
+            preview(&job).page(0, 1., &cancel).unwrap().rgba
+        };
+        let mut setup = Setup::default();
+        let original = pixels(&paper, &setup);
+        let clean = pixels(&Paper::new(annotated(word, false), "Review".into()), &setup);
+        assert!(original != clean);
+        setup.options.insert("comments", 0);
+        assert!(pixels(&paper, &setup) == clean);
+        setup.options.insert("comments", 1);
+        assert!(pixels(&paper, &setup) == original);
+    }
+}
+
+#[test]
+fn print_comments_starts_checked_in_both_languages() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let edit = EditSession::from_document(annotated(true, true));
+    let controller = EditorController::new(edit, None)
+        .unwrap()
+        .with_desktop(Desktop {
+            printers: || Arc::new(Notes),
+            ..Desktop::default()
+        })
+        .attach(&ui);
+    ui.show().unwrap();
+    let state = ui.global::<PrintState>();
+    let row = || {
+        state
+            .get_rows()
+            .iter()
+            .find(|r| r.id == "comments")
+            .unwrap()
+    };
+    for (rtl, label) in [(false, "Print comments"), (true, "طباعة التعليقات")] {
+        ui.set_ui_rtl(rtl);
+        ui.invoke_focus_editor();
+        ctrl_p(&ui);
+        wait(&ui, |s| s.get_can_save() && !s.get_busy());
+        assert_eq!(row().label, label);
+        assert!(row().shown && row().checked);
+        state.invoke_switch("comments".into(), false);
+        wait(&ui, |s| !s.get_busy() && !row().checked);
+        state.invoke_close();
+        wait(&ui, |s| !s.get_open());
+    }
+    assert!(!controller.borrow().session().is_dirty());
+}
+
 #[test]
 fn ctrl_p_prints_and_saves() {
     i_slint_backend_testing::init_no_event_loop();
@@ -324,6 +434,7 @@ fn ctrl_p_prints_and_saves() {
     wait(&ui, |s| {
         !s.get_busy() && s.get_can_print() && s.get_preview().size().width > 0
     });
+    assert!(!state.get_rows().iter().any(|row| row.id == "comments"));
     let corner = state.get_preview().to_rgba8().unwrap().as_slice()[0];
     assert_eq!((corner.r, corner.g, corner.b), (255, 255, 255));
     // Typing goes to the window and not into the document, and a file that is
@@ -710,4 +821,33 @@ fn embedded_svg_has_the_same_red_fill_on_screen_and_in_pdf() {
         .0
         .iter()
         .any(|p| p[0] > 240 && p[1] < 10));
+}
+
+#[test]
+fn local_links_have_pdf_destinations() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(
+        nosos_core::edit::DocPos::new(0, 0),
+        "follow me",
+        None,
+        false,
+    )
+    .unwrap();
+    edit.set_bookmark("Here", Some(((0, None), 7))).unwrap();
+    edit.set_link(
+        &[nosos_core::edit::TextMatch {
+            at: (0, None),
+            start: 0,
+            end: 6,
+        }],
+        None,
+        Some("#Here"),
+        None,
+    )
+    .unwrap();
+    let output = to_pdf(edit.document().clone(), "Links").unwrap();
+    let text = String::from_utf8_lossy(&output.pdf);
+    assert!(text.contains("/S /GoTo /D ["));
+    assert!(!text.contains("NOSOS.INVALID"));
+    let _ = preview(&output);
 }
