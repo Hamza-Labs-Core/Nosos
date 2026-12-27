@@ -1258,17 +1258,49 @@ impl<'a> Reader<'a> {
         }
         let mut picture = None;
         let mut text = String::new();
+        if (self.main || !self.word)
+            && matches!(
+                (self.word, tag(n)),
+                (true, "bookmarkStart" | "bookmarkEnd")
+                    | (false, "bookmark" | "bookmark-start" | "bookmark-end")
+            )
+        {
+            self.charge(p.runs.len())?;
+            let (name, start) = match tag(n) {
+                "bookmarkEnd" => (
+                    self.open_bookmarks
+                        .get(attr(n, "id"))
+                        .map(|(name, _)| name.as_str())
+                        .unwrap_or_default(),
+                    Some(false),
+                ),
+                "bookmark-end" => (attr(n, "name"), Some(false)),
+                "bookmark" => (attr(n, "name"), None),
+                _ => (attr(n, "name"), Some(true)),
+            };
+            if !name.is_empty() {
+                let offset = p.runs.iter().map(|r| r.text.len()).sum();
+                Arc::make_mut(p.format.anchors.get_or_insert_with(Default::default)).push(
+                    crate::BookmarkBoundary {
+                        name: name.into(),
+                        offset,
+                        start,
+                    },
+                );
+            }
+        }
         if self.word && self.main && tag(n) == "bookmarkStart" {
+            self.doc.inline_names.insert(attr(n, "name").to_lowercase());
             self.bookmark(n);
-            self.open_bookmarks.insert(
-                attr(n, "id").into(),
-                (attr(n, "name").to_lowercase(), self.run),
-            );
+            self.open_bookmarks
+                .insert(attr(n, "id").into(), (attr(n, "name").to_owned(), self.run));
             return Ok(());
         }
         if self.word && self.main && tag(n) == "bookmarkEnd" {
             if let Some((name, start)) = self.open_bookmarks.remove(attr(n, "id")) {
-                self.doc.bookmark_runs.insert(name, (start, self.run));
+                self.doc
+                    .bookmark_runs
+                    .insert(name.to_lowercase(), (start, self.run));
             }
             return Ok(());
         }
@@ -1914,6 +1946,11 @@ impl<'a> Reader<'a> {
             self.charge(text.len())?;
             let mut around = self.fields.iter().rev().map(|field| field.3);
             f.complex_field = around.find(|number| *number != 0).unwrap_or(0);
+            if let Some(code) = &f.field_code {
+                if let Some(target) = field_link(code) {
+                    f.link = Some(target);
+                }
+            }
             if !self.word && f.field_code.is_none() {
                 f.field_code = f.reference.as_ref().map(|r| r.instruction().into());
             }
@@ -2441,7 +2478,18 @@ impl<'a> Reader<'a> {
                 .filter(|s| self.word && tag(*s) == "bookmarkStart")
                 .collect();
             for mark in marks {
-                self.bookmark(mark)
+                self.bookmark(mark);
+                let name = attr(mark, "name");
+                if !name.is_empty() {
+                    self.doc.inline_names.insert(name.to_lowercase());
+                    Arc::make_mut(f.anchors.get_or_insert_with(Default::default)).push(
+                        crate::BookmarkBoundary {
+                            name: name.into(),
+                            offset: 0,
+                            start: None,
+                        },
+                    );
+                }
             }
             if self.record_trace {
                 self.trace.paragraphs.push((n.range(), f.clone()));
@@ -2464,11 +2512,7 @@ impl<'a> Reader<'a> {
                 .filter(|m| {
                     matches!(
                         tag(*m),
-                        "bookmark"
-                            | "bookmark-start"
-                            | "reference-mark"
-                            | "reference-mark-start"
-                            | "sequence"
+                        "reference-mark" | "reference-mark-start" | "sequence"
                     )
                 })
                 .map(|m| {
@@ -3131,6 +3175,30 @@ fn url_like(s: &str) -> bool {
         || s.contains('\\')
         || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
 }
+fn field_link(code: &str) -> Option<Arc<str>> {
+    let mut tokens = field_tokens(code).into_iter();
+    if !matches!(tokens.next(), Some(Token::Text(s)) if s.eq_ignore_ascii_case("HYPERLINK")) {
+        return None;
+    }
+    let mut address = None;
+    let mut anchor = String::new();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Switch('l') => {
+                if let Some(Token::Text(s)) = tokens.next() {
+                    anchor = s
+                }
+            }
+            Token::Switch('o' | 't' | '*') => {
+                tokens.next();
+            }
+            Token::Text(s) if address.is_none() => address = Some(Arc::<str>::from(s)),
+            _ => (),
+        }
+    }
+    link_target(address.as_ref(), &anchor)
+}
+
 /// List what a field would fetch. `nested` marks a field inside another
 /// field, whose arguments may become the address of the outer one.
 fn record_field(instruction: &str, nested: bool, urls: &mut Vec<Arc<str>>) {

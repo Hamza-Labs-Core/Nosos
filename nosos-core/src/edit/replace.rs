@@ -140,6 +140,17 @@ fn rewritten(para: &Paragraph, pieces: &[Piece]) -> Paragraph {
         at = end;
     }
     let mut format = para.format.clone();
+    if let Some(marks) = format.anchors.as_mut() {
+        for m in Arc::make_mut(marks) {
+            for piece in pieces.iter().rev() {
+                if m.offset > piece.range.start {
+                    m.offset = piece.range.start
+                        + piece.text.len()
+                        + m.offset.saturating_sub(piece.range.end);
+                }
+            }
+        }
+    }
     if let Some(graphics) = format.graphics.as_deref() {
         let moved: Vec<crate::Graphic> = graphics
             .iter()

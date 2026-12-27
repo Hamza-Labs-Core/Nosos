@@ -355,6 +355,7 @@ fn like(cell: &Cell, new_row: bool) -> Cell {
     format.graphics = None;
     format.undrawn = false;
     format.bookmarks = None;
+    format.anchors = None;
     Cell {
         column: cell.column,
         mirrored: cell.mirrored,

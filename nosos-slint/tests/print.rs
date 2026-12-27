@@ -674,3 +674,32 @@ fn repeated_table_fill_reaches_screen_and_print_on_every_page() {
         }
     }
 }
+
+#[test]
+fn local_links_have_pdf_destinations() {
+    let mut edit = EditSession::new_blank(false);
+    edit.insert_text(
+        nosos_core::edit::DocPos::new(0, 0),
+        "follow me",
+        None,
+        false,
+    )
+    .unwrap();
+    edit.set_bookmark("Here", Some(((0, None), 7))).unwrap();
+    edit.set_link(
+        &[nosos_core::edit::TextMatch {
+            at: (0, None),
+            start: 0,
+            end: 6,
+        }],
+        None,
+        Some("#Here"),
+        None,
+    )
+    .unwrap();
+    let output = to_pdf(edit.document().clone(), "Links").unwrap();
+    let text = String::from_utf8_lossy(&output.pdf);
+    assert!(text.contains("/S /GoTo /D ["));
+    assert!(!text.contains("nosos.invalid"));
+    let _ = preview(&output);
+}

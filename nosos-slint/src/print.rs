@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Printing and "Save as PDF": the pages of the editor, drawn as text and
 //! shapes in the real colours of the document.
+mod destinations;
 use crate::{EditorController, EditorWindow};
 use maktab_kit::print::{
     compose,
@@ -56,15 +57,30 @@ impl Source for Paper {
             language: arabic.then(|| "ar".into()),
             app: "Nosos".into(),
         };
+        let targets = destinations::targets(document, &layout, setup)?;
         let mut printout = compose(
             &info,
             &Drawn {
                 document,
                 layout: &layout,
+                targets: &targets,
             },
             setup,
             cancel,
         )?;
+        if !targets.is_empty() && !destinations::resolve(&mut printout.pdf, &targets) {
+            // A changed PDF backend must never leave a placeholder web address.
+            printout = compose(
+                &info,
+                &Drawn {
+                    document,
+                    layout: &layout,
+                    targets: &Default::default(),
+                },
+                setup,
+                cancel,
+            )?;
+        }
         printout.partial |= document.undrawn || layout.truncation(document) != TruncationKind::None;
         Ok(printout)
     }
@@ -107,6 +123,7 @@ fn mostly_arabic(pages: &[Page]) -> bool {
 struct Drawn<'a> {
     document: &'a Document,
     layout: &'a DocumentLayout,
+    targets: &'a destinations::Targets,
 }
 
 impl Pages for Drawn<'_> {
@@ -120,7 +137,7 @@ impl Pages for Drawn<'_> {
     }
     fn draw(&self, page: usize, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
         match self.layout.page(page) {
-            Some(page) => draw(page, canvas, cancel),
+            Some(page) => draw(page, canvas, cancel, self.targets),
             None => Ok(()),
         }
     }
@@ -208,7 +225,12 @@ fn solid([r, g, b]: Color) -> Paint {
     Paint::Solid([r, g, b, 255])
 }
 
-fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
+fn draw(
+    page: &Page,
+    canvas: &mut Canvas<'_>,
+    cancel: &Cancel,
+    targets: &destinations::Targets,
+) -> Result<()> {
     let mut letters = Letters {
         lines: &page.lines,
         line: 0,
@@ -318,7 +340,9 @@ fn draw(page: &Page, canvas: &mut Canvas<'_>, cancel: &Cancel) -> Result<()> {
                 outline(canvas, *r);
             }
             Item::Link(r, url) => {
-                if let Some(url) = crate::desktop::address(url) {
+                if let Some(target) = targets.get(url.as_ref()) {
+                    canvas.link(r.x, r.y, r.w, r.h, &target.marker)
+                } else if let Some(url) = crate::desktop::address(url) {
                     canvas.link(r.x, r.y, r.w, r.h, &url)
                 }
             }

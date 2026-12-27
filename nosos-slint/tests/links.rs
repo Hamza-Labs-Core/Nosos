@@ -563,3 +563,61 @@ fn a_default_heading_reference_tracks_edits_but_custom_words_stay_literal() {
     assert_eq!(edit.paragraph_text(0).unwrap(), "Title revised");
     assert_eq!(edit.paragraph_text(2).unwrap(), "here");
 }
+
+#[test]
+fn arabic_bookmarks_jump_inside_the_run_and_undo_as_one_change() {
+    let (ui, editor) = show(EditSession::from_document(document(&[
+        ("abcDEF", 0),
+        ("elsewhere", 0),
+    ])));
+    ui.set_ui_rtl(true);
+    ui.invoke_select_offsets(3, 3);
+    send(&ui, "bookmarks");
+    ui.set_link_text("باب".into());
+    send(&ui, "bookmark-add");
+    assert_eq!(
+        editor.borrow().session().link_position("باب"),
+        Some(((0, None), 3))
+    );
+    ui.invoke_dispatch("block".into(), "1".into());
+    send(&ui, "bookmarks");
+    send(&ui, "bookmarks-location");
+    assert_eq!(ui.get_link_places().row_count(), 1);
+    ui.set_link_place(0);
+    send(&ui, "bookmark-go");
+    assert_eq!(ui.get_state().block, 0);
+    key(&ui, "!");
+    assert!(editor.borrow().session().full_text().contains("abc!DEF"));
+    send(&ui, "bookmarks");
+    ui.set_link_place(0);
+    send(&ui, "bookmark-delete");
+    assert!(editor.borrow().session().link_position("باب").is_none());
+    send(&ui, "undo");
+    assert!(editor.borrow().session().link_position("باب").is_some());
+    ui.hide().unwrap();
+}
+
+#[test]
+fn word_field_and_missing_fragment_never_request_a_browser() {
+    let bytes = package(
+        r#"<w:p><w:fldSimple w:instr='HYPERLINK \l "Here"'><w:r><w:t>jump</w:t></w:r></w:fldSimple></w:p><w:p><w:r><w:t>abc</w:t></w:r><w:bookmarkStart w:id="1" w:name="Here"/><w:bookmarkEnd w:id="1"/><w:bookmarkStart w:id="2" w:name="_GoBack"/><w:bookmarkEnd w:id="2"/><w:r><w:t>def</w:t></w:r></w:p><w:p><w:hyperlink w:anchor="missing"><w:r><w:t>missing</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    let (ui, editor) = show(EditSession::open(&bytes).unwrap());
+    assert_eq!(editor.borrow().session().link_places().len(), 1);
+    send(&ui, "link");
+    assert_eq!(ui.get_state().block, 1);
+    assert_eq!(
+        editor.borrow().session().link_position("Here"),
+        Some(((1, None), 3))
+    );
+    let saved = write_docx(editor.borrow().session().document()).unwrap();
+    assert!(part(&saved, "word/document.xml").contains("_GoBack"));
+    ui.invoke_dispatch("block".into(), "2".into());
+    for ar in [false, true] {
+        ui.set_ui_rtl(ar);
+        send(&ui, "link");
+        assert!(!ui.get_notice().is_empty());
+        assert_eq!(ui.get_dialog(), "");
+    }
+    ui.hide().unwrap();
+}

@@ -20,6 +20,7 @@ use crate::{
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
 };
+pub(crate) mod bookmarks;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
@@ -3965,6 +3966,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
+    let main = bookmarks::sync(main, Some(&read), doc)?;
     changed.insert(path.clone(), main.into_bytes());
     let existing = parts
         .get("word/styles.xml")
