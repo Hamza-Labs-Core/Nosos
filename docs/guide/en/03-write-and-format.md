@@ -258,6 +258,8 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 
 ## Headers, footers and page numbers
 
+Tables in headers and footers keep their columns, borders, colours and pictures on screen, in print and in PDF. A tall table leaves less room for the main text. Page numbers already in a cell update on each page.
+
 - Double-click the top of a page to write its header, or the bottom to write its footer. You can also click **Header and footer** in the **More** row. The text of the page turns pale and a bar opens over the page.
 - Click **Insert page number** in the **More** row to number the pages in the middle of the footer. In the bar, **Page number** and **Number of pages** go in at the caret.
 - **Arabic digits** changes the page numbers from 123 to ١٢٣ and back.
@@ -280,7 +282,7 @@ A line under the ribbon tells you when an edit is not made:
 - Pictures in cells stay in line with the text. Click in one paragraph before inserting a picture. You can resize, describe, replace or delete it.
 - A picture that is part of a group or a drawing stays as it is. You can only delete it.
 - Nosos shows a cropped picture whole. The crop stays in the file until you replace the picture.
-- Page numbers go in a header or a footer, not in one of its tables.
+- Insert new page numbers in a paragraph outside the table.
 - Paragraphs of a cell can't be selected together yet. Change them one at a time.
 - Some edits are refused when you save, because they would delete or damage an object the page does not show, such as a chart. Nothing is written. Undo the edit, then save, or [save a copy](04-save-and-save-as.md#if-the-file-cant-take-your-changes).
 - The first change to a digitally signed document is not made. Nosos tells you that saving removes the signature. Make the change again to go on.

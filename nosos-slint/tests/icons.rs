@@ -678,6 +678,7 @@ fn ribbon_preserves_quick_commands() {
                 "Cycle case",
                 "Hidden text",
                 "Show hidden text",
+                "Bookmarks…",
                 "Object: Square wrap",
                 "Object: Tight wrap",
                 "Object: Through wrap",

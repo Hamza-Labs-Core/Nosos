@@ -224,6 +224,9 @@ fn alone(doc: &Document) -> (Document, Vec<Lost>) {
     out.external.clear();
     let mut names: HashMap<u32, Vec<Arc<str>>> = HashMap::new();
     for (name, source) in std::mem::take(&mut out.bookmarks) {
+        if doc.inline_names.contains(&name.to_lowercase()) {
+            continue;
+        }
         names.entry(source).or_default().push(name)
     }
     for block in &mut out.blocks {
