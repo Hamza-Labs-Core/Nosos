@@ -632,6 +632,14 @@ fn ribbon_preserves_quick_commands() {
                 "Clear Paragraph Formatting",
                 "Clear All Formatting",
                 "Show or hide formatting marks",
+                "Table: Header row",
+                "Table: Total row",
+                "Table: Banded rows",
+                "Table: First column",
+                "Table: Last column",
+                "Table: Banded columns",
+                "Table: Fixed layout",
+                "Table: AutoFit",
             ]
         );
     }

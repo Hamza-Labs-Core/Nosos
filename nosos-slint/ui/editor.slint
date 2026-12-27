@@ -866,6 +866,14 @@ export component DocumentEditor inherits Rectangle {
         { id: 141, ar: "مسح تنسيق الفقرات", en: "Clear Paragraph Formatting", keys: "Ctrl+Q" },
         { id: 142, ar: "مسح كل التنسيق", en: "Clear All Formatting" },
         { id: 143, ar: "إظهار علامات التنسيق أو إخفاؤها", en: "Show or hide formatting marks", keys: "Ctrl+Shift+8" },
+        { id: 144, ar: "الجدول: صف العنوان", en: "Table: Header row" },
+        { id: 145, ar: "الجدول: صف المجموع", en: "Table: Total row" },
+        { id: 146, ar: "الجدول: صفوف متناوبة", en: "Table: Banded rows" },
+        { id: 147, ar: "الجدول: العمود الأول", en: "Table: First column" },
+        { id: 148, ar: "الجدول: العمود الأخير", en: "Table: Last column" },
+        { id: 149, ar: "الجدول: أعمدة متناوبة", en: "Table: Banded columns" },
+        { id: 150, ar: "الجدول: تخطيط ثابت", en: "Table: Fixed layout" },
+        { id: 151, ar: "الجدول: احتواء تلقائي", en: "Table: AutoFit" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1013,6 +1021,14 @@ export component DocumentEditor inherits Rectangle {
         { id: "clear-paragraphs", value: "" },
         { id: "clear-all", value: "" },
         { id: "formatting-marks", value: "" },
+        { id: "table-paint", value: "header" },
+        { id: "table-paint", value: "total" },
+        { id: "table-paint", value: "bands" },
+        { id: "table-paint", value: "first" },
+        { id: "table-paint", value: "last" },
+        { id: "table-paint", value: "vertical-bands" },
+        { id: "table-paint", value: "fixed" },
+        { id: "table-paint", value: "autofit" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {

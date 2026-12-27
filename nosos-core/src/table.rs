@@ -14,6 +14,7 @@ pub(crate) type Sides = [Option<Option<Border>>; 6];
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Dress {
     pub shade: Option<Option<Color>>,
+    pub margins: [Option<f32>; 4],
     pub sides: Sides,
 }
 impl Dress {
@@ -21,6 +22,7 @@ impl Dress {
     pub fn over(self, base: Self) -> Self {
         Self {
             shade: self.shade.or(base.shade),
+            margins: std::array::from_fn(|i| self.margins[i].or(base.margins[i])),
             sides: std::array::from_fn(|i| self.sides[i].or(base.sides[i])),
         }
     }
@@ -48,6 +50,7 @@ pub(crate) const PARTS: [&str; 12] = [
 pub struct TableLook {
     pub(crate) word: bool,
     pub(crate) look: Look,
+    pub(crate) sizes: [usize; 2],
     /// The id of its style.
     pub(crate) style: Arc<str>,
     pub(crate) borders: Sides,
@@ -61,11 +64,15 @@ pub struct TableLook {
 impl TableLook {
     /// The parts of the table that say something of the text in a cell, the
     /// strongest last. `at` is the row and the column, `of` how many there are.
-    pub(crate) fn text(&self, at: [usize; 2], of: [usize; 2]) -> Vec<&'static str> {
+    pub(crate) fn text(&self, at: [usize; 2], of: [usize; 2], cnf: u16) -> Vec<&'static str> {
         if self.special.iter().all(|s| !s.2) {
             return vec![];
         }
-        let parts = self.look.parts(at, of).into_iter().map(|(name, _)| name);
+        let parts = self
+            .look
+            .parts(at, of, cnf)
+            .into_iter()
+            .map(|(name, _)| name);
         parts
             .filter(|name| self.special.iter().any(|s| s.0 == *name && s.2))
             .collect()
@@ -102,6 +109,10 @@ pub struct CellOrigin {
     pub vertical: Vertical,
     pub turn: Turn,
     pub gallery: Option<Gallery>,
+    /// Explicit layout preference. None preserves an unspecified source mode.
+    pub fixed_layout: Option<bool>,
+    pub(crate) cnf: u16,
+    pub(crate) direct_padding: [Option<f32>; 4],
     // Source byte positions identify a cell and all its descendants. Text lives
     // once, in the outer cell's editable paragraph stream.
     pub(crate) inner: Range<u32>,
@@ -118,12 +129,22 @@ pub struct CellOrigin {
     pub(crate) new_cell: bool,
 }
 impl CellOrigin {
+    pub fn options(&self) -> Gallery {
+        self.gallery.unwrap_or_else(|| {
+            self.look.as_ref().map_or_else(Gallery::default, |t| {
+                Gallery::from_look(Palette::Ocean, &t.look)
+            })
+        })
+    }
+
     pub(crate) fn same(&self, other: &Self) -> bool {
         let key = |o: &Self| (o.row, o.cell, o.new_row, o.new_cell);
         key(self) == key(other)
             && self.vertical == other.vertical
             && self.turn == other.turn
             && self.gallery == other.gallery
+            && self.fixed_layout == other.fixed_layout
+            && self.options() == other.options()
             && self.dress.fill == other.dress.fill
             && self.dress.sides == other.dress.sides
     }
@@ -153,7 +174,9 @@ pub(crate) fn resolve(rows: &mut [Vec<Cell>]) {
             let mut styled: Vec<(Dress, [bool; 4])> = vec![];
             let parts = match table.style.is_empty() {
                 true => vec![],
-                false => table.look.parts([i, j], [count, cells]),
+                false => table
+                    .look
+                    .parts([i, j], [count, cells], rows[i][j].origin.cnf),
             };
             for (name, sides) in parts {
                 if name.is_empty() {
@@ -167,7 +190,22 @@ pub(crate) fn resolve(rows: &mut [Vec<Cell>]) {
                     styled.push((part.1, sides))
                 }
             }
-            let cell = &rows[i][j];
+            let cell = &mut rows[i][j];
+            if table.word
+                && (!cell.origin.custom_margins
+                    || cell.origin.direct_padding.iter().any(Option::is_some))
+            {
+                let base = cell.origin.table_margins.unwrap_or([0., 5.4, 0., 5.4]);
+                let padding: [_; 4] = std::array::from_fn(|k| {
+                    cell.origin.direct_padding[k]
+                        .or_else(|| styled.iter().rev().find_map(|(part, _)| part.margins[k]))
+                });
+                cell.cell_margins = if padding.iter().any(Option::is_some) {
+                    Some(std::array::from_fn(|k| padding[k].unwrap_or(base[k])))
+                } else {
+                    cell.origin.table_margins
+                };
+            }
             let (says, column) = (cell.origin.dress, cell.column);
             let shade = says.fill;
             let mut fill = shade
@@ -265,8 +303,13 @@ pub(crate) fn other_parts(rows: &Rows) -> Vec<(usize, usize, Vec<&'static str>)>
             let Some(look) = &cell.origin.look else {
                 continue;
             };
-            let parts = look.text([i, j], [rows.len(), row.len()]);
-            if parts != cell.origin.text {
+            let parts = look.text([i, j], [rows.len(), row.len()], cell.origin.cnf);
+            if parts != cell.origin.text
+                || cell
+                    .paragraphs
+                    .iter()
+                    .any(|p| p.format.table_conditions != 0)
+            {
                 out.push((i, j, parts))
             }
         }
@@ -362,6 +405,7 @@ pub(crate) fn like(cell: &Cell, new_row: bool) -> Cell {
     format.restyled |= format.source != 0;
     format.source = 0;
     format.inner = 0;
+    format.table_conditions = 0;
     format.page_break = false;
     format.break_after = false;
     format.graphics = None;
@@ -392,6 +436,7 @@ pub(crate) fn like(cell: &Cell, new_row: bool) -> Cell {
         auto_width: cell.auto_width,
         origin: CellOrigin {
             nested: vec![],
+            cnf: 0,
             new_row: cell.origin.new_row || new_row,
             new_cell: true,
             ..cell.origin.clone()
@@ -727,8 +772,8 @@ impl Palette {
             Self::Sand => "NososSand",
         }
     }
-    pub(crate) fn shades(self) -> [Color; 4] {
-        match self {
+    pub(crate) fn shades(self) -> [Color; 6] {
+        let [a, b, c, d] = match self {
             Self::Ocean => [
                 [227, 241, 253],
                 [190, 222, 249],
@@ -747,11 +792,19 @@ impl Palette {
                 [248, 196, 119],
                 [255, 215, 151],
             ],
-        }
+        };
+        [a, b, c, d, b, a]
     }
 }
 pub(crate) const PALETTES: [Palette; 3] = [Palette::Ocean, Palette::Sage, Palette::Sand];
-pub(crate) const REGIONS: [&str; 4] = ["band1Horz", "firstCol", "firstRow", "lastRow"];
+pub(crate) const REGIONS: [&str; 6] = [
+    "band1Horz",
+    "firstCol",
+    "firstRow",
+    "lastRow",
+    "lastCol",
+    "band1Vert",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gallery {
@@ -760,6 +813,8 @@ pub struct Gallery {
     pub total: bool,
     pub first: bool,
     pub bands: bool,
+    pub last: bool,
+    pub vertical_bands: bool,
 }
 impl Default for Gallery {
     fn default() -> Self {
@@ -769,18 +824,60 @@ impl Default for Gallery {
             total: false,
             first: false,
             bands: true,
+            last: false,
+            vertical_bands: false,
         }
     }
 }
 impl Gallery {
     pub(crate) fn read(id: &str, look: &Look) -> Option<Self> {
-        Some(Self {
-            palette: PALETTES.into_iter().find(|p| p.id() == id)?,
+        Some(Self::from_look(
+            PALETTES.into_iter().find(|p| p.id() == id)?,
+            look,
+        ))
+    }
+    fn from_look(palette: Palette, look: &Look) -> Self {
+        Self {
+            palette,
+            last: look.columns[1],
+            vertical_bands: look.bands[1] != 0,
             header: look.rows[0],
             total: look.rows[1],
             first: look.columns[0],
             bands: look.bands[0] != 0,
-        })
+        }
+    }
+    fn flags(self, sizes: [usize; 2]) -> Look {
+        Look {
+            rows: [self.header, self.total],
+            columns: [self.first, self.last],
+            bands: [
+                if self.bands { sizes[0].max(1) } else { 0 },
+                if self.vertical_bands {
+                    sizes[1].max(1)
+                } else {
+                    0
+                },
+            ],
+        }
+    }
+    pub(crate) fn options(self, rows: &mut Rows) {
+        let Some(mut table) = rows
+            .iter()
+            .flatten()
+            .find_map(|c| c.origin.look.clone())
+            .filter(|t| !t.style.is_empty())
+        else {
+            return self.apply(rows);
+        };
+        let t = Arc::make_mut(&mut table);
+        t.look = self.flags(t.sizes);
+        for c in rows.iter_mut().flatten() {
+            c.origin.look = Some(table.clone());
+            if c.origin.gallery.is_some() {
+                c.origin.gallery = Some(self);
+            }
+        }
     }
     pub(crate) fn apply(self, rows: &mut Rows) {
         let special = REGIONS
@@ -799,11 +896,8 @@ impl Gallery {
             .collect();
         let look = Arc::new(TableLook {
             word: true,
-            look: Look {
-                rows: [self.header, self.total],
-                columns: [self.first, false],
-                bands: [usize::from(self.bands), 0],
-            },
+            sizes: [1, 1],
+            look: self.flags([1, 1]),
             style: self.palette.id().into(),
             borders: [None; 6],
             ground: None,
@@ -823,6 +917,8 @@ impl Gallery {
 #[derive(Clone, Copy, Debug)]
 pub enum TableFormat {
     Style(Gallery),
+    Options(Gallery),
+    FixedLayout(bool),
     Direction(bool),
     Shade(Option<Color>),
     /// Physical edges in top, right, bottom, left order.

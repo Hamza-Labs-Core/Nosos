@@ -513,12 +513,24 @@ impl Look {
     /// with the sides `[top, right, bottom, left]` of the cell that are on the
     /// edge of that part. `at` is the row and the column of the cell, `of` how
     /// many the table has.
-    pub(crate) fn parts(&self, at: [usize; 2], of: [usize; 2]) -> Vec<(&'static str, [bool; 4])> {
+    pub(crate) fn parts(
+        &self,
+        at: [usize; 2],
+        of: [usize; 2],
+        cnf: u16,
+    ) -> Vec<(&'static str, [bool; 4])> {
         let first = [at[0] == 0, at[1] == 0];
         let last = [at[0] + 1 == of[0], at[1] + 1 == of[1]];
         let edge = [first[0], last[1], last[0], first[1]];
-        let head = [self.rows[0] && first[0], self.columns[0] && first[1]];
-        let tail = [self.rows[1] && last[0], self.columns[1] && last[1]];
+        let flag = |i: u32| cnf & (1u16 << i) != 0;
+        let head = [
+            self.rows[0] && (first[0] || flag(0)),
+            self.columns[0] && (first[1] || flag(2)),
+        ];
+        let tail = [
+            self.rows[1] && (last[0] || flag(1)),
+            self.columns[1] && (last[1] || flag(3)),
+        ];
         let mut out = vec![("", edge)];
         let headed = [self.rows[0], self.columns[0]];
         let tailed = [self.rows[1], self.columns[1]];
@@ -536,7 +548,15 @@ impl Look {
             let (start, end) = if axis == 0 { (0, 2) } else { (3, 1) };
             sides[start] = i.is_multiple_of(size);
             sides[end] = (i + 1).is_multiple_of(size) || ends;
-            out.push((names[i / size % 2], sides))
+            let bit = if axis == 0 { 6 } else { 4 };
+            let band = if flag(bit) {
+                0
+            } else if flag(bit + 1) {
+                1
+            } else {
+                i / size % 2
+            };
+            out.push((names[band], sides))
         }
         for (is, name) in [(head[1], "firstCol"), (tail[1], "lastCol")] {
             if is {
@@ -549,10 +569,22 @@ impl Look {
             }
         }
         for (is, name) in [
-            (head[0] && head[1], "nwCell"),
-            (head[0] && tail[1], "neCell"),
-            (tail[0] && head[1], "swCell"),
-            (tail[0] && tail[1], "seCell"),
+            (
+                head[0] && head[1] || self.rows[0] && self.columns[0] && flag(8),
+                "nwCell",
+            ),
+            (
+                head[0] && tail[1] || self.rows[0] && self.columns[1] && flag(9),
+                "neCell",
+            ),
+            (
+                tail[0] && head[1] || self.rows[1] && self.columns[0] && flag(10),
+                "swCell",
+            ),
+            (
+                tail[0] && tail[1] || self.rows[1] && self.columns[1] && flag(11),
+                "seCell",
+            ),
         ] {
             if is {
                 out.push((name, [true; 4]))

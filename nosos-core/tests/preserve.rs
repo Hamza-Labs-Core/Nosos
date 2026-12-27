@@ -1697,3 +1697,31 @@ fn automatic_rule_and_enter_are_one_change() {
         );
     }
 }
+
+#[test]
+fn editing_a_cell_keeps_conditional_styles_and_table_properties_verbatim() {
+    let properties = r#"<w:tblPr><w:tblStyle w:val="Custom"/>  <w:bidiVisual/><w:tblLayout w:type="fixed"/><w:tblLook w:val="04A0" w:firstRow="1"/></w:tblPr>"#;
+    let style = r#"<w:style w:type="table" w:styleId="Custom"><w:name w:val="Custom"/><w:tblStylePr w:type="firstRow"><w:rPr><w:b/></w:rPr><w:tcPr><w:tcMar><w:left w:w="200" w:type="dxa"/></w:tcMar></w:tcPr></w:tblStylePr><w:tblStylePr w:type="nwCell"><w:tcPr><w:shd w:val="clear" w:fill="123456"/></w:tcPr></w:tblStylePr></w:style>"#;
+    let body = format!(
+        r#"<w:tbl>{properties}<w:tblGrid><w:gridCol w:w="1800"/><w:gridCol w:w="1800"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>First</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcMar><w:left w:w="60" w:type="dxa"/></w:tcMar></w:tcPr><w:p><w:r><w:t>Last</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+    );
+    let mut parts = unzip(&package(&body, &[]));
+    let styles = STYLES.replace("</w:styles>", &format!("{style}</w:styles>"));
+    parts
+        .iter_mut()
+        .find(|p| p.0 == "word/styles.xml")
+        .unwrap()
+        .1 = styles.as_bytes().to_vec();
+    let mut session = open(&zip(&parts));
+    let Block::Table(rows) = &session.document().blocks[0] else {
+        panic!()
+    };
+    assert!(rows[0][0].mirrored);
+    assert_eq!(rows[0][0].fill, Some([0x12, 0x34, 0x56]));
+    assert_eq!(rows[0][0].cell_margins.unwrap()[3], 10.);
+    assert_eq!(rows[0][1].cell_margins.unwrap()[3], 3.);
+    session.set_cell_text(0, 0, 1, "Updated").unwrap();
+    let bytes = write_docx(session.document()).unwrap();
+    assert!(main_xml(&bytes).contains(properties));
+    assert_eq!(part(&bytes, "word/styles.xml"), styles);
+}

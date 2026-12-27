@@ -65,6 +65,8 @@ impl EditSession {
             }
             if let Style(style) = change {
                 style.apply(rows);
+            } else if let Options(options) = change {
+                options.options(rows);
             }
             for (i, row) in rows.iter_mut().enumerate() {
                 for c in row {
@@ -74,6 +76,7 @@ impl EditSession {
                     let inside = down.contains(&i) && across;
                     match change {
                         Direction(rtl) => c.mirrored = rtl,
+                        FixedLayout(fixed) => c.origin.fixed_layout = Some(fixed),
                         Shade(fill) if inside => c.origin.dress.fill = Some(fill),
                         Rotate(turn) if inside => c.origin.turn = turn,
                         Align(vertical, align) if inside => {
@@ -413,13 +416,21 @@ impl EditSession {
         }
         self.styles().open(|open| {
             for (i, j, parts) in moved {
+                let of = [rows.len(), rows[i].len()];
                 let cell = &mut rows[i][j];
                 let Some(look) = cell.origin.look.clone() else {
                     continue;
                 };
                 let under = Arc::new(open.under(&look.style, &parts)?);
                 for p in cell.paragraphs.iter_mut().filter(|p| p.format.inner == 0) {
-                    open.put_over(p, &under)?
+                    if p.format.table_conditions == 0 {
+                        open.put_over(p, &under)?
+                    } else {
+                        let regions =
+                            look.text([i, j], of, cell.origin.cnf | p.format.table_conditions);
+                        let specific = Arc::new(open.under(&look.style, &regions)?);
+                        open.put_over(p, &specific)?;
+                    }
                 }
                 cell.origin.text = parts
             }
@@ -759,6 +770,7 @@ impl EditSession {
                             if c.column < wide.end && c.column + c.span.max(1) > wide.start =>
                         {
                             c.origin.custom_margins = true;
+                            c.origin.direct_padding = [Some(v); 4];
                             c.cell_margins = Some([v; 4]);
                         }
                         _ => {}
