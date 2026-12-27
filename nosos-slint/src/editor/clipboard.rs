@@ -66,6 +66,68 @@ fn css(f: &Format) -> String {
     }
     s
 }
+/// Project the selection into visible byte offsets for HTML, plain text
+/// and symbol metadata. Never cut text omitted from the clipboard.
+pub(super) fn selection(
+    p: &Paragraph,
+    range: Range<usize>,
+    show_hidden: bool,
+    cut: bool,
+) -> Result<(std::borrow::Cow<'_, Paragraph>, Range<usize>)> {
+    use std::borrow::Cow;
+    if show_hidden || !p.runs.iter().any(|r| r.format.hidden) {
+        return Ok((Cow::Borrowed(p), range));
+    }
+    let mut visible = range.clone();
+    let mut at = 0;
+    for run in &p.runs {
+        let len = run.text.len();
+        if run.format.hidden {
+            let before = range.start.saturating_sub(at).min(len);
+            let through = range.end.saturating_sub(at).min(len);
+            if cut && through > before {
+                return Err(HIDDEN_CUT);
+            }
+            visible.start -= before;
+            visible.end -= through;
+        }
+        at += len;
+    }
+    let mut filtered = p.clone();
+    filtered.runs.retain(|r| !r.format.hidden);
+    Ok((Cow::Owned(filtered), visible))
+}
+
+pub(super) fn visible_rows(
+    rows: &[Vec<Cell>],
+    show_hidden: bool,
+    cut: bool,
+) -> Result<std::borrow::Cow<'_, [Vec<Cell>]>> {
+    use std::borrow::Cow;
+    if show_hidden
+        || !rows
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.paragraphs)
+            .flat_map(|p| &p.runs)
+            .any(|r| r.format.hidden)
+    {
+        return Ok(Cow::Borrowed(rows));
+    }
+    if cut {
+        return Err(HIDDEN_CUT);
+    }
+    let mut filtered = rows.to_vec();
+    for p in filtered
+        .iter_mut()
+        .flatten()
+        .flat_map(|c| &mut c.paragraphs)
+    {
+        p.runs.retain(|r| !r.format.hidden);
+    }
+    Ok(Cow::Owned(filtered))
+}
+
 pub(super) fn paragraph_html(out: &mut String, doc: &Document, p: &Paragraph, range: Range<usize>) {
     let kind = list_kind(doc, p);
     let tag = match kind {
@@ -531,6 +593,7 @@ impl EditorController {
         let mut previous = None;
         for piece in self.pieces().iter() {
             let p = self.selected_paragraph(piece.at)?;
+            let (p, bytes) = selection(p, piece.bytes.clone(), self.show_hidden, cut)?;
             if cut && (p.format.undrawn || p.format.graphics.is_some()) {
                 return Err(tables::NOT_CUT);
             }
@@ -540,8 +603,8 @@ impl EditorController {
             };
             let mut offset = 0;
             for run in &p.runs {
-                let lo = piece.bytes.start.saturating_sub(offset);
-                let hi = piece.bytes.end.saturating_sub(offset).min(run.text.len());
+                let lo = bytes.start.saturating_sub(offset);
+                let hi = bytes.end.saturating_sub(offset).min(run.text.len());
                 offset += run.text.len();
                 if lo >= hi {
                     continue;
@@ -840,6 +903,47 @@ mod tests {
         };
         p
     }
+    #[test]
+    fn invisible_runs_are_neither_copied_nor_cut() {
+        let run = |text: &str, hidden| Run {
+            text: text.into(),
+            format: Format {
+                hidden,
+                ..Default::default()
+            },
+            picture: None,
+        };
+        let p = Paragraph {
+            runs: vec![run("a", false), run("مخفي", true), run("b", false)],
+            ..Default::default()
+        };
+        let end = "aمخفيb".len();
+        let (visible, range) = selection(&p, 0..end, false, false).unwrap();
+        assert_eq!(range, 0..2);
+        assert_eq!(text_of(&visible), "ab");
+        assert!(matches!(
+            selection(&p, 0..end, false, true),
+            Err(HIDDEN_CUT)
+        ));
+        assert_eq!(selection(&p, end - 1..end, false, true).unwrap().1, 1..2);
+        assert_eq!(
+            text_of(&selection(&p, 0..end, true, true).unwrap().0),
+            "aمخفيb"
+        );
+        let rows = vec![vec![Cell {
+            paragraphs: vec![p],
+            ..Default::default()
+        }]];
+        let doc = EditSession::new_blank(false);
+        let copied = visible_rows(&rows, false, false).unwrap();
+        assert_eq!(grid_text(&copied), "ab");
+        assert!(!table_html(doc.document(), &copied).contains("مخفي"));
+        assert!(matches!(visible_rows(&rows, false, true), Err(HIDDEN_CUT)));
+        let shown = visible_rows(&rows, true, true).unwrap();
+        assert_eq!(grid_text(&shown), "aمخفيb");
+        assert!(table_html(doc.document(), &shown).contains("مخفي"));
+    }
+
     #[test]
     fn word_fragment_preserves_arabic_and_link_across_copy_and_docx() {
         let html = r#"Version:1.0

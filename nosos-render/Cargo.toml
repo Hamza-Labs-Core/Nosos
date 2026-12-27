@@ -11,6 +11,8 @@ default=["bundled-fonts"]
 bundled-fonts=["nosos-core/bundled-fonts","nosos-text/bundled-fonts"]
 
 [dependencies]
+base64="0.22"
+resvg={version="0.49",default-features=false,features=["text","raster-images"]}
 nosos-core.workspace=true
 nosos-text.workspace=true
 tiny-skia="0.12"

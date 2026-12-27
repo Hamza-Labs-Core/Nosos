@@ -12,7 +12,7 @@ export struct PageTile { page: int, x: float, y: float, w: float, h: float, imag
 // and 3 takes the selected ones, to drag them.
 export struct PageSpot { page: int, x: float, y: float, inside: bool, grip: int }
 export struct FormattingMark {
-    x: float, y: float, size: float, label: string, rtl: bool, hidden: bool,
+    x: float, y: float, size: float, label: string, rtl: bool,
 }
 
 // The marks live on the editor canvas only. Draw the directional signs
@@ -21,13 +21,11 @@ export component FormattingSymbol inherits Rectangle {
     in property <FormattingMark> mark;
     in property <float> scale;
     in property <color> ink;
-    in property <color> paper;
     private property <length> em: root.mark.size * root.scale * 1px;
     private property <string> sign: root.mark.label;
-    private property <bool> vector: !root.mark.hidden && (root.sign == "¶" || root.sign == "↵" || root.sign == "→");
-    width: root.vector || (!root.mark.hidden && (root.sign == "·" || root.sign == "°")) ? root.em : caption.preferred-width;
+    private property <bool> vector: root.sign == "¶" || root.sign == "↵" || root.sign == "→";
+    width: root.vector || root.sign == "·" || root.sign == "°" ? root.em : caption.preferred-width;
     height: root.em;
-    background: root.mark.hidden ? root.paper : transparent;
     accessible-role: none;
     caption := Text {
         visible: !root.vector;
@@ -46,12 +44,7 @@ export component FormattingSymbol inherits Rectangle {
             "M2 2 V7 H10 M7 4 L10 7 L7 10" : "M10 2 V7 H2 M5 4 L2 7 L5 10") :
             (root.mark.rtl ? "M11 6 H1 M5 2 L1 6 L5 10" : "M1 6 H11 M7 2 L11 6 L7 10");
     }
-    if root.mark.hidden: Rectangle {
-        y: parent.height; height: 1px;
-        for dot[i] in min(1024, ceil(root.width / 3px)): Rectangle {
-            x: i * 3px; width: 1px; height: 1px; background: root.ink;
-        }
-    }
+
 }
 
 // A selected part of a line, a match, or the number of a list row. `deep` where

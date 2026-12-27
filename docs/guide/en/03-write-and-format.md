@@ -41,6 +41,19 @@ Use **Copy Formatting** (<kbd>Ctrl+Shift+C</kbd>) and **Apply Formatting** (<kbd
 - **Clear Paragraph Formatting** (<kbd>Ctrl+Q</kbd>) restores paragraph settings such as indents and spacing while keeping character formatting and direction.
 - **Clear All Formatting** resets both layers in one step. With no selection it resets the current paragraph. Press <kbd>Ctrl+Z</kbd> to undo.
 
+## Underlining and character spacing
+
+Select text and open **Inspector**, or press <kbd>Alt+Q</kbd> to search the commands.
+
+- Choose **Underline** for a single, double, dotted, dashed, wavy or thick line. **Words only** skips spaces. **Underline color** sets the line separately. **Automatic** follows the text color.
+- **Letter spacing** uses points. Positive values expand text and negative values condense it. Arabic letters stay joined. Expansion uses kashida at suitable joins or adds room between words.
+- **Horizontal scale** changes the width of letters. Choose 100% for normal width. **Kerning from** sets the smallest font size at which the font adjusts pairs such as AV.
+- **Hidden text** hides the selection. **Show hidden text** reveals it on screen with a dotted line. It stays in the file and is omitted from print and PDF. Copy skips hidden text while it is concealed. To cut a selection that includes it, reveal the text first.
+
+## Change case
+
+Select text or place the caret in a word. Press <kbd>Shift+F3</kbd> to cycle through word capitals, uppercase and lowercase when Find is closed. In **Change case**, choose **Sentence case**, **lowercase**, **UPPERCASE**, **Capitalize Each Word** or **tOGGLE cASE**. Arabic stays unchanged. Press <kbd>Ctrl+Z</kbd> once to undo the change.
+
 ## Choose a font
 
 1. Click the font box, or press <kbd>Ctrl+D</kbd>. The list has every font of the computer, each name written in its own font. The ones you chose last are on top.
@@ -236,6 +249,7 @@ To follow a link, hold <kbd>Ctrl</kbd> and click it. A link inside the document 
 ## Insert a picture
 
 - Click **Insert picture** in the **More** row and choose a PNG, JPEG, GIF or BMP file. You can also drop the file on the page, or copy a picture and press <kbd>Ctrl+V</kbd>.
+- Embedded SVG, EMF, EMF+ and WMF pictures appear on the page, in print and in PDF files. If a picture is damaged or too complex, you may see a box instead. Press <kbd>Shift+F7</kbd> to find pictures missing a description and add one for screen readers.
 - Click a picture to select it. A bar opens over the page.
 - Drag a corner to size it, or type the width in centimeters in the bar. The picture keeps its shape.
 - **In line with text**, **Left, text beside it** and **Right, text beside it** set its place.
@@ -333,7 +347,7 @@ Click in a column to place the caret. Drag into the next column to select text i
 
 ## Show formatting marks
 
-Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose **Show or hide formatting marks**. Repeat to hide them.
+Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also press <kbd>Alt+Q</kbd> and choose **Show or hide formatting marks**. Repeat to hide them. **Show hidden text** can also reveal hidden runs on their own. Hiding them turns off the marks too.
 
 A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.
 

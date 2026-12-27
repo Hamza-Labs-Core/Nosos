@@ -13,7 +13,9 @@ fn command_ids_index_their_actions_in_both_languages() {
             assert_eq!(command.id, index as i32, "{}", command.en);
         }
         let typing = commands.row_data(144).unwrap();
-        let similar = commands.row_data(145).unwrap();
+        assert_eq!(commands.row_data(145).unwrap().en, "Underline · None");
+        assert_eq!(commands.row_data(175).unwrap().en, "Show hidden text");
+        let similar = commands.row_data(176).unwrap();
         assert_eq!(typing.en, "AutoCorrect and typing options…");
         assert_eq!(similar.en, "Select Similar Formatting");
         assert_eq!(similar.ar, "تحديد النص ذي التنسيق المماثل");

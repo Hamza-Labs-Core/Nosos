@@ -130,6 +130,54 @@ impl EditorController {
         })
     }
 
+    pub(super) fn change_selected_case(
+        &mut self,
+        mode: nosos_core::edit::ChangeCase,
+    ) -> Result<()> {
+        let mut pieces = self.pieces().to_vec();
+        // Work backwards so Unicode expansions leave earlier offsets valid.
+        self.edit.edit_together(|edit| {
+            for part in pieces.iter_mut().rev().filter(|p| !p.bytes.is_empty()) {
+                let (block, cell) = part.at;
+                let range = DocRange::new(
+                    DocPos::new(block, part.bytes.start),
+                    DocPos::new(block, part.bytes.end),
+                );
+                part.bytes.end = edit.change_case(range, cell, mode)?.focus.offset;
+            }
+            Ok(())
+        })?;
+        if self.cursor.multi {
+            let mut shift = 0isize;
+            let mut previous = None;
+            for (part, old) in pieces.iter_mut().zip(self.pieces.iter()) {
+                if previous != Some(part.at) {
+                    shift = 0;
+                }
+                previous = Some(part.at);
+                let delta = part.bytes.end as isize - old.bytes.end as isize;
+                part.bytes.start = part.bytes.start.saturating_add_signed(shift);
+                part.bytes.end = part.bytes.end.saturating_add_signed(shift);
+                shift += delta;
+            }
+            if let Some(first) = pieces.first() {
+                self.cursor = Cursor::at(DocPos::new(first.at.0, first.bytes.end));
+                self.cursor.range.anchor.offset = first.bytes.start;
+                self.cursor.cell = first.at.1;
+                self.cursor.multi = true;
+                self.pieces = pieces.into();
+            }
+        } else if let Some(last) = pieces.last() {
+            let range = &mut self.cursor.range;
+            if range.anchor.block > range.focus.block {
+                range.anchor.offset = last.bytes.end;
+            } else {
+                range.focus.offset = last.bytes.end;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn replace_pieces(&mut self, value: &str) -> Result<()> {
         let pieces = self.pieces();
         let Some(first) = pieces.first() else {
@@ -409,6 +457,20 @@ mod tests {
     }
 
     #[test]
+    fn cross_table_copy_and_cut_follow_hidden_text_visibility() {
+        let mut e = document();
+        e.select_document().unwrap();
+        e.transact(|e| e.format("hidden", "")).unwrap();
+        assert!(matches!(e.fragment(true), Err(HIDDEN_CUT)));
+        let visible = e.fragment(false).unwrap();
+        assert!(EditSession::from_document(visible)
+            .selection_paragraphs()
+            .all(|(_, p)| p.runs.is_empty()));
+        e.show_hidden = true;
+        assert!(e.fragment(true).is_ok());
+    }
+
+    #[test]
     fn backwards_into_cell_preserves_the_unselected_prefix() {
         let mut e = document();
         e.cursor = Cursor {
@@ -460,6 +522,23 @@ mod tests {
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[0].bytes, 0..4);
         assert_eq!(pieces[1].bytes, 7..9);
+    }
+
+    #[test]
+    fn case_conversion_moves_later_pieces_in_the_same_paragraph() {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "ı gap abc", None, false)
+            .unwrap();
+        let mut e = EditorController::new(edit, None).unwrap();
+        let at = (0, None);
+        e.pieces = normalize(vec![Piece { at, bytes: 0..2 }, Piece { at, bytes: 7..10 }]);
+        e.cursor.multi = true;
+        e.transact(|e| e.change_selected_case(nosos_core::edit::ChangeCase::Upper))
+            .unwrap();
+        assert_eq!(e.text().unwrap(), "I gap ABC");
+        assert_eq!(e.pieces[1].bytes, 6..9);
+        assert!(e.edit.undo());
+        assert_eq!(e.text().unwrap(), "ı gap abc");
     }
 
     #[test]

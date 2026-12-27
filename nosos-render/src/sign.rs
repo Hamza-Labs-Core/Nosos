@@ -37,7 +37,7 @@ pub fn sign(text: &str, side: u32) -> Option<Pixmap> {
             continue;
         }
         let k = glyph.size * glyph.fit / f32::from(face.units_per_em());
-        let place = Transform::from_row(k, 0., 0., -k, glyph.x, glyph.y);
+        let place = Transform::from_row(k * glyph.width_factor, 0., 0., -k, glyph.x, glyph.y);
         paths.extend(outline.0.finish().and_then(|path| path.transform(place)));
     }
     let all = paths.iter().map(Path::bounds).reduce(|a, b| {

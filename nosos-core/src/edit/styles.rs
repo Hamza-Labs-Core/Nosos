@@ -263,7 +263,11 @@ impl EditSession {
                 let len: usize = para.runs.iter().map(|r| r.text.len()).sum();
                 let part = selected(para, block, from, to);
                 if caret || part.start <= marker && part.end == len {
-                    for run in para.runs.iter_mut().filter(|r| takes_style(&r.format)) {
+                    for run in para
+                        .runs
+                        .iter_mut()
+                        .filter(|r| takes_style(&r.format) && !(caret && r.format.hidden))
+                    {
                         open.restyle_text(&para.format, "", &mut run.format)?
                     }
                     return open.clear_paragraph(para, lists);
@@ -529,7 +533,9 @@ impl EditSession {
         };
         let doc = crate::patch::definition::apply(&self.doc, target, definition)?;
         let next = Self::from_document(doc);
-        if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
+        if next.block_count() != self.block_count()
+            || next.joined_text(true) != self.joined_text(true)
+        {
             return Err("style would change document text");
         }
         self.commit_package(next)
