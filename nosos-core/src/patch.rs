@@ -589,8 +589,7 @@ fn end_tag(raw: &str) -> String {
 
 /// Whether two paragraph formats say the same of the paragraph itself.
 pub(crate) fn same_paragraph_format(a: &Format, b: &Format) -> bool {
-    a.frame == b.frame
-        && a.heading == b.heading
+    a.heading == b.heading
         && a.keep == b.keep
         && a.keep_lines == b.keep_lines
         && widows(a) == widows(b)
@@ -3357,25 +3356,6 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
 /// The same for what a paragraph says of itself, but for its style, its list
 /// and its mark.
 pub(crate) fn paragraph_ops(have: &Format, want: &Format, ops: &mut Vec<Op>) {
-    if have.frame != want.frame {
-        let frame = want.frame.as_deref().cloned().unwrap_or_default();
-        let mut borders = String::new();
-        crate::write::write_frame(
-            &crate::Frame {
-                fill: None,
-                ..frame
-            },
-            &mut borders,
-        );
-        ops.push(if borders.is_empty() {
-            Op::Remove("pBdr")
-        } else {
-            Op::Put("pBdr", borders)
-        });
-        ops.push(frame.fill.map_or(Op::Remove("shd"), |fill| {
-            Op::Put("shd", crate::write::shading_xml(fill))
-        }));
-    }
     if have.page_break != want.page_break {
         ops.push(Op::toggle("pageBreakBefore", want.page_break))
     }
@@ -4006,7 +3986,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
             }
             saver.lone_piece(piece, &mut text)?
         }
-        let blank = matches!(&new[..], [Piece::Paragraph(p)] if p.runs.is_empty()
+        let blank = matches!(&new[..], [Piece::Paragraph(p)] if p.runs.is_empty() && p.format.anchors.is_none()
             && same_paragraph_format(&p.format, &Format::default()));
         if !blank {
             let range = body.range();
@@ -4023,7 +4003,8 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         saver.blocks(&units, &new, &ends)?
     }
     let types = no_template(&parts);
-    if saver.edits.is_empty() {
+    // Boundary edits are applied after the ordinary paragraph patches.
+    if saver.edits.is_empty() && bookmarks::unchanged(&read, doc) {
         let Some(types) = types else {
             return Ok((origin.0.to_vec(), setup));
         };
@@ -4086,7 +4067,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }
-    let main = bookmarks::sync(main, Some(&read), doc)?;
+    let main = bookmarks::sync(main, Some((&read, &tree)), doc)?;
     changed.insert(path.clone(), main.into_bytes());
     let existing = parts
         .get("word/styles.xml")

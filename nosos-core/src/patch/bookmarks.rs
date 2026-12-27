@@ -24,14 +24,44 @@ fn index(doc: &Document) -> Positions {
     result
 }
 
-pub(crate) fn sync(raw: String, old: Option<&Document>, doc: &Document) -> Result<String> {
-    let before = old.map(index).unwrap_or_default();
+pub(super) fn unchanged(old: &Document, doc: &Document) -> bool {
+    paragraphs(old)
+        .map(|(_, p)| &p.format.anchors)
+        .eq(paragraphs(doc).map(|(_, p)| &p.format.anchors))
+}
+
+pub(crate) fn sync(
+    raw: String,
+    old: Option<(&Document, &roxmltree::Document<'_>)>,
+    doc: &Document,
+) -> Result<String> {
+    let before = old.map(|(d, _)| index(d)).unwrap_or_default();
     let after = index(doc);
     if before == after {
         return Ok(raw);
     }
     let tree = xml(raw.as_bytes())?;
     let mut highest = 0;
+    // A text edit may move either end of a range. Retain both original
+    // tags, including their ID and extension attributes. Reserve IDs even
+    // when the paragraph patch has already dropped the original tags.
+    let mut starts = HashMap::new();
+    let mut ends = HashMap::new();
+    if let Some((_, source)) = old {
+        for node in source
+            .descendants()
+            .filter(|n| matches!(name(*n), "bookmarkStart" | "bookmarkEnd"))
+        {
+            let id = attribute(node, "id");
+            highest = highest.max(id.parse::<u64>().unwrap_or_default());
+            let tag = &source.input_text()[node.range()];
+            if name(node) == "bookmarkStart" {
+                starts.insert(attribute(node, "name"), (id, tag));
+            } else {
+                ends.insert(id, tag);
+            }
+        }
+    }
     let mut removed = HashSet::new();
     let mut edits = vec![];
     let mut nodes = vec![];
@@ -61,10 +91,21 @@ pub(crate) fn sync(raw: String, old: Option<&Document>, doc: &Document) -> Resul
         if before.get(key) == Some(points) {
             continue;
         }
-        highest = highest.checked_add(1).ok_or("invalid selection")?;
         let mut begin = String::new();
         let mut end = String::new();
-        crate::write::bookmark_xml(key, highest, &mut begin, &mut end);
+        if let Some(&(id, tag)) = starts.get(key.as_str()) {
+            begin.push_str(tag);
+            if let Some(tag) = ends.get(id) {
+                end.push_str(tag);
+            } else {
+                end.push_str("<w:bookmarkEnd w:id=\"");
+                escape_xml_attr(id, &mut end);
+                end.push_str("\"/>");
+            }
+        } else {
+            highest = highest.checked_add(1).ok_or("invalid selection")?;
+            crate::write::bookmark_xml(key, highest, &mut begin, &mut end);
+        }
         for &(i, offset, start) in points {
             let at = by_para.entry(i).or_default().entry(offset).or_default();
             if start != Some(false) {
