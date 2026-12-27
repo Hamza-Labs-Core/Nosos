@@ -327,3 +327,13 @@ Choose **¶** on the status bar or press <kbd>Ctrl+Shift+8</kbd>. You can also p
 A dot (·) marks a space and a ring (°) marks a non-breaking space. An arrow marks a tab, a bent arrow marks a line break, and ¶ marks the end of a paragraph. The signs follow the direction of the text. Labels identify page, column and section breaks. Hidden text appears with a dotted underline.
 
 The marks and hidden text appear only on screen. They stay out of print and PDF. Switching the view leaves your document and its saved formatting unchanged.
+
+## Rulers and tab stops
+
+Press <kbd>Ctrl+Shift+R</kbd> to show or hide the rulers. The numbers are points. Zero is at the right margin for right-to-left text. Start follows the text direction.
+
+Drag a margin at the edge of the white strip. The upper triangle sets the first line. The lower start triangle moves the other lines, and the small block below it moves them together. The opposite triangle sets the end indent. Follow the guide and release to apply. Press <kbd>Ctrl+Z</kbd> to undo one drag.
+
+Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
+
+Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.

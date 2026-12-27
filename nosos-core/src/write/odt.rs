@@ -188,7 +188,34 @@ fn paragraph_properties(f: &Format, rtl: bool) -> String {
             write!(s, " fo:{key}=\"{value}\"").unwrap()
         }
     }
-    s.push_str("/>");
+    if let Some(stops) = &f.tab_stops {
+        use nosos_text::{TabAlignment, TabLeader};
+        s.push_str("><style:tab-stops>");
+        for stop in &**stops {
+            let kind = match stop.alignment {
+                TabAlignment::Left => "left",
+                TabAlignment::Right => "right",
+                TabAlignment::Center => "center",
+                TabAlignment::Decimal => r#"char" style:char="."#,
+                TabAlignment::Bar => r#"left" xmlns:nosos="urn:nosos:tabs:1" nosos:bar="true"#,
+            };
+            let leader = match stop.leader {
+                None => "",
+                Some(TabLeader::Dot) => r#" style:leader-style="dotted" style:leader-text=".""#,
+                Some(TabLeader::Hyphen) => r#" style:leader-style="dash" style:leader-text="-""#,
+                Some(TabLeader::Solid) => r#" style:leader-style="solid""#,
+            };
+            write!(
+                s,
+                r#"<style:tab-stop style:position="{}pt" style:type="{kind}"{leader}/>"#,
+                stop.position
+            )
+            .unwrap();
+        }
+        s.push_str("</style:tab-stops></style:paragraph-properties>");
+    } else {
+        s.push_str("/>");
+    }
     s
 }
 
@@ -815,8 +842,54 @@ fn list_styles() -> String {
     s
 }
 
+// Keep named styles, page decorations and headers when only margins changed.
+fn patch_margins(source: &[u8], old: &Document, doc: &Document, goal: &str) -> Option<String> {
+    if old.section.margins == doc.section.margins {
+        return None;
+    }
+    let mut updated = old.clone();
+    updated.section.margins = doc.section.margins;
+    if Writer::default().page_styles(&updated).ok()? != goal {
+        return None;
+    }
+    let tree = package::xml(source).ok()?;
+    let mut layouts = tree
+        .descendants()
+        .filter(|n| n.tag_name().name() == "page-layout-properties");
+    let node = layouts.next()?;
+    if layouts.next().is_some() {
+        return None;
+    }
+    let mut result = tree.input_text().to_owned();
+    let mut missing = String::new();
+    let mut changes = Vec::new();
+    for (side, value) in ["top", "right", "bottom", "left"]
+        .into_iter()
+        .zip(doc.section.margins)
+    {
+        let key = format!("margin-{side}");
+        if let Some(a) = node.attributes().find(|a| a.name() == key) {
+            changes.push((a.range_value(), format!("{value}pt")));
+        } else {
+            node.lookup_namespace_uri(Some("fo"))?;
+            write!(missing, r#" fo:{key}="{value}pt""#).unwrap();
+        }
+    }
+    changes.sort_by_key(|(range, _)| range.start);
+    for (range, text) in changes.into_iter().rev() {
+        result.replace_range(range, &text);
+    }
+    let start = node.range().start;
+    let at = start
+        + result
+            .get(start..)?
+            .find([' ', '\t', '\r', '\n', '/', '>'])?;
+    result.insert_str(at, &missing);
+    Some(result)
+}
+
 // Keep the source XML (including extensions, fields and style definitions)
-// when only text changed. Match the reader's paragraph and run boundaries,
+// when only text or ruler settings changed. Match the reader's paragraph and run boundaries,
 // never search/replace strings elsewhere in the package.
 fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
     if old.blocks.len() != doc.blocks.len() {
@@ -837,16 +910,87 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
     // New space and line-break elements must use a bound prefix.
     tree.root_element().lookup_namespace_uri(Some("text"))?;
     let mut at = 0;
+    let styles: std::collections::HashMap<_, _> = tree
+        .descendants()
+        .filter(|n| n.tag_name().name() == "style")
+        .filter_map(|n| Some((n.attributes().find(|v| v.name() == "name")?.value(), n)))
+        .collect();
+    let mut added = String::new();
     let mut paragraph = |a: &Paragraph, b: &Paragraph| -> Option<()> {
         let node = nodes.next()?;
         if a.format.list != b.format.list
             || a.format.level != b.format.level
             || a.format.heading != b.format.heading
             || a.format.bidi != b.format.bidi
-            || paragraph_properties(&a.format, false) != paragraph_properties(&b.format, false)
             || a.format.bookmarks != b.format.bookmarks
         {
             return None;
+        }
+        let mut updated = a.format.clone();
+        updated.indent = b.format.indent;
+        updated.tab_stops.clone_from(&b.format.tab_stops);
+        if paragraph_properties(&updated, false) != paragraph_properties(&b.format, false) {
+            return None;
+        }
+        if updated.indent != a.format.indent || updated.tab_stops != a.format.tab_stops {
+            // Give only this paragraph a new automatic style. Retain the original
+            // style for all other users, including untouched spans and fields.
+            let name = format!("NososRuler{}", node.range().start);
+            if styles.contains_key(name.as_str()) {
+                return None;
+            }
+            let old_style = node.attributes().find(|v| v.name() == "style-name");
+            let parent = old_style.as_ref().map_or("", |v| v.value());
+            let mut props = paragraph_properties(&updated, doc.section.rtl == Some(true));
+            for (i, key) in ["margin-left", "margin-right", "text-indent"]
+                .into_iter()
+                .enumerate()
+            {
+                if updated.indent[i] == 0. && a.format.indent[i] != 0. {
+                    props.insert_str(
+                        "<style:paragraph-properties".len(),
+                        &format!(r#" fo:{key}="0pt""#),
+                    );
+                }
+            }
+            if updated.tab_stops.is_none() && a.format.tab_stops.is_some() {
+                props.truncate(props.len() - 2);
+                props.push_str("><style:tab-stops/></style:paragraph-properties>");
+            }
+            let base = styles.get(parent).copied();
+            let inherited = base
+                .and_then(|n| n.attributes().find(|v| v.name() == "parent-style-name"))
+                .map_or(if base.is_some() { "" } else { parent }, |v| v.value());
+            write!(added,r#"<style:style xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" style:name="{name}" style:family="paragraph""#).unwrap();
+            if !inherited.is_empty() {
+                write!(added, r#" style:parent-style-name="{}""#, attr(inherited)).unwrap();
+            }
+            added.push('>');
+            added.push_str(&props);
+            if let Some(base) = base {
+                for child in base
+                    .children()
+                    .filter(|n| n.is_element() && n.tag_name().name() != "paragraph-properties")
+                {
+                    added.push_str(xml.get(child.range())?);
+                }
+            }
+            added.push_str("</style:style>");
+            if let Some(style) = old_style {
+                let range = style.range_value();
+                result.push_str(xml.get(at..range.start)?);
+                result.push_str(&name);
+                at = range.end;
+            } else {
+                let start = node.range().start;
+                let end = start
+                    + xml
+                        .get(node.range())?
+                        .find([' ', '\t', '\r', '\n', '/', '>'])?;
+                result.push_str(xml.get(at..end)?);
+                write!(result, r#" text:style-name="{name}""#).unwrap();
+                at = end;
+            }
         }
         let normalized = |p: &Paragraph| {
             // Authorship of untracked typing is editor state, not formatting.
@@ -1019,6 +1163,17 @@ fn patch_text(source: &[u8], old: &Document, doc: &Document) -> Option<String> {
         return None;
     }
     result.push_str(xml.get(at..)?);
+    if !added.is_empty() {
+        if let Some(end) = result.find("</office:automatic-styles>") {
+            result.insert_str(end, &added);
+        } else {
+            let body = result.find("<office:body")?;
+            result.insert_str(
+                body,
+                &format!("<office:automatic-styles>{added}</office:automatic-styles>"),
+            );
+        }
+    }
     Some(result)
 }
 
@@ -1128,7 +1283,13 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
     let same_pages = old
         .as_ref()
         .is_some_and(|d| original.page_styles(d).as_ref() == Ok(&styles));
-    if !same_pages || !parts.contains_key("styles.xml") {
+    let margins = old
+        .as_ref()
+        .and_then(|d| patch_margins(parts.get("styles.xml")?, d, doc, &styles));
+    let keep_content = same_pages || margins.is_some();
+    if let Some(xml) = margins {
+        parts.insert("styles.xml".into(), Arc::from(xml.into_bytes()));
+    } else if !same_pages || !parts.contains_key("styles.xml") {
         parts.insert("styles.xml".into(), Arc::from(styles.into_bytes()));
     }
     writer.page = false;
@@ -1137,7 +1298,7 @@ pub fn write_odt(doc: &Document) -> Result<Vec<u8>> {
     writer.styles.clear();
     let patched = old
         .as_ref()
-        .filter(|_| same_pages)
+        .filter(|_| keep_content)
         .and_then(|d| patch_text(parts.get("content.xml")?, d, doc));
     let content = if let Some(xml) = patched {
         xml
@@ -1212,6 +1373,86 @@ mod tests {
         parts.insert("content.xml".into(), Arc::from(content.as_bytes()));
         parts.insert("styles.xml".into(), Arc::from(styles.as_bytes()));
         pack(parts).unwrap()
+    }
+
+    #[test]
+    fn margin_edit_keeps_named_styles_and_body() {
+        use crate::edit::PageSetup;
+        let styles = r#"<office:styles><style:style style:name="Body" style:family="paragraph"/></office:styles><office:automatic-styles><style:page-layout style:name="A"><style:page-layout-properties fo:page-width="600pt" fo:page-height="800pt" fo:margin="72pt"/></style:page-layout></office:automatic-styles>"#;
+        let bytes = fixture(r#"<text:p text:style-name="Body">One</text:p>"#, styles);
+        let mut edit = EditSession::open(&bytes).unwrap();
+        let mut setup = PageSetup::of(edit.section(0));
+        setup.margins = [84., 60., 48., 72.];
+        edit.set_page_setup(0..=0, setup).unwrap();
+        let saved = write_odt(edit.document()).unwrap();
+        let parts = package::unpack(&saved).unwrap();
+        assert_eq!(
+            parts["content.xml"],
+            package::unpack(&bytes).unwrap()["content.xml"]
+        );
+        assert!(std::str::from_utf8(&parts["styles.xml"])
+            .unwrap()
+            .contains(r#"style:name="Body""#));
+        assert_eq!(
+            crate::parse(&saved).unwrap().section.margins,
+            [84., 60., 48., 72.]
+        );
+    }
+
+    #[test]
+    fn ruler_stops_keep_the_other_paragraph_verbatim() {
+        use crate::edit::{ParaFormatPatch, TabEdit};
+        use nosos_text::{TabAlignment, TabLeader, TabStop};
+        let other = r#"<text:p xml:id="stay">Unchanged</text:p>"#;
+        let bytes = fixture(&format!("<text:p>Text</text:p>{other}"), "");
+        let mut edit = EditSession::open(&bytes).unwrap();
+        for (i, alignment) in [
+            TabAlignment::Left,
+            TabAlignment::Right,
+            TabAlignment::Center,
+            TabAlignment::Decimal,
+            TabAlignment::Bar,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stop = TabStop {
+                position: (i + 1) as f32 * 36.,
+                alignment,
+                leader: [
+                    None,
+                    Some(TabLeader::Dot),
+                    Some(TabLeader::Hyphen),
+                    Some(TabLeader::Solid),
+                    None,
+                ][i],
+            };
+            edit.apply_paragraph_format(
+                0,
+                0,
+                &ParaFormatPatch {
+                    tab: Some(TabEdit::Set {
+                        previous: None,
+                        stop,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let saved = write_odt(edit.document()).unwrap();
+        let parts = package::unpack(&saved).unwrap();
+        assert!(std::str::from_utf8(&parts["content.xml"])
+            .unwrap()
+            .contains(other));
+        let doc = crate::parse(&saved).unwrap();
+        let Block::Paragraph(p) = &doc.blocks[0] else {
+            panic!()
+        };
+        let Block::Paragraph(old) = &edit.document().blocks[0] else {
+            panic!()
+        };
+        assert_eq!(p.format.tab_stops, old.format.tab_stops);
     }
 
     #[test]
