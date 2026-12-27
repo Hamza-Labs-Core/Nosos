@@ -1499,7 +1499,8 @@ impl EditorController {
             maktab_kit::update::UpdateConfig,
             bool,
             crate::update::EditorHost,
-        ) -> Result<crate::update::Driver, maktab_kit::update::UpdateError>,
+        )
+            -> std::result::Result<crate::update::Driver, maktab_kit::update::UpdateError>,
     ) -> Rc<RefCell<Self>> {
         self.attach_with_update_hook(ui, move |ui, installing, guards| {
             crate::update::attach_editor_with_driver(
