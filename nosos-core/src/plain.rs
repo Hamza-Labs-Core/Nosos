@@ -166,10 +166,13 @@ fn clean(p: &mut Paragraph, names: &mut HashMap<u32, Vec<Arc<str>>>, lost: &mut 
             r.text = r.text.replace('\u{fffc}', "");
             return !r.text.is_empty();
         }
-        if picture.locked || picture.anchor.is_some() && picture.side.is_none() {
+        if picture.locked
+            || picture.anchor.is_some() && picture.side.is_none() && picture.floating.is_none()
+        {
             // It goes in the line of text it belongs to.
             lost.push(Lost::Drawings);
             picture.anchor = None;
+            picture.floating = None;
             picture.locked = false
         }
         true
