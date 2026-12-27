@@ -977,7 +977,8 @@ fn header_space_even_and_footnote() {
             .bounds
     };
     assert!(b(0, "body").y >= b(0, "odd").y + b(0, "odd").h);
-    assert!(b(0, "[9] bottom").y > 500.);
+    // The label counts the references; it is not the id in the file.
+    assert!(b(0, "1 bottom").y > 500.);
     assert!(pages[1].text.contains("even"));
 }
 #[test]
@@ -992,7 +993,7 @@ fn numbering_overrides() {
 }
 
 #[test]
-fn endnote_reference_page() {
+fn endnote_at_the_end_of_the_document() {
     let data=word("<w:p><w:r><w:t>first</w:t><w:endnoteReference w:id='7'/><w:br w:type='page'/><w:t>second</w:t></w:r></w:p>");
     let pages = rendered(pack(&[
         ("word/document.xml", &data),
@@ -1001,10 +1002,11 @@ fn endnote_reference_page() {
             "<endnotes><endnote id='7'><p><r><t>reference</t></r></p></endnote></endnotes>",
         ),
     ]));
-    assert!(
-        pages[0].text.contains("reference"),
-        "note moved to the last page"
-    );
+    // Word's default place for endnotes.
+    assert!(!pages[0].text.contains("reference"));
+    let last = &pages.last().unwrap().text;
+    let body = last.find("second").unwrap();
+    assert!(last.find("i reference").unwrap() > body, "{last}");
 }
 #[test]
 fn table_notes_on_reference_page() {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { Button, CheckBox, ComboBox, LineEdit, SpinBox } from "std-widgets.slint";
-import { Tokens } from "@maktab-kit/kit.slint";
+import { Tokens, Field } from "@maktab-kit/kit.slint";
 
 export struct ResearchForm {
     mode: string, choice: int, note-kind: int, number-style: int, start: int, restart: int, place: int,
@@ -40,15 +40,14 @@ component MathInput inherits VerticalLayout {
     Rectangle {
         height: 40px; background: Tokens.base; border-color: input.has-focus ? Tokens.focus : Tokens.border-control;
         border-width: 1px; border-radius: 6px;
-        input := TextInput {
-            x: 8px; width: parent.width - 16px; text <=> root.form.formula; single-line: true;
+        input := Field {
+            x: 8px; width: parent.width - 16px; text <=> root.form.formula;
             accessible-role: text-input; accessible-label: root.ar ? "نص المعادلة" : "Equation input";
-            color: Tokens.ink; font-size: 16px; vertical-alignment: center;
-            horizontal-alignment: root.form.rtl ? right : left;
+            font-size: 16px; horizontal-alignment: root.form.rtl ? right : left;
             init => { self.focus(); self.select-all(); }
             edited => { root.run("preview"); }
             accepted => { root.run("apply-equation"); }
-            key-pressed(e) => {
+            pressed(e) => {
                 if e.text == Key.DownArrow { gallery.focus(); return accept; }
                 return reject;
             }
