@@ -81,6 +81,14 @@ pub(crate) struct CellDress {
     pub plain: Option<Border>,
 }
 
+/// Omitted columns participate in row sizing but have no content or hit area.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowGap {
+    pub span: usize,
+    pub width: Option<f32>,
+    pub relative_width: Option<f32>,
+}
+
 /// Where a cell came from: the numbers of its row and of itself among those of
 /// the source, from one. Zero is for a table that the source does not have.
 #[derive(Clone, Debug, Default)]
@@ -90,6 +98,7 @@ pub struct CellOrigin {
     pub(crate) tracks: Vec<f32>,
     pub table_margins: Option<[f32; 4]>,
     pub custom_margins: bool,
+    pub(crate) gaps: Option<Arc<[RowGap; 2]>>,
     pub vertical: Vertical,
     pub turn: Turn,
     pub gallery: Option<Gallery>,
@@ -550,6 +559,7 @@ pub(crate) fn insert_columns(rows: &mut Rows, at: usize, count: usize, after: bo
             cell.relative_width = cell.relative_width.map(|w| w * before.max(1.) / now)
         }
     }
+    resize_gaps(rows);
     settle(rows)
 }
 
@@ -589,7 +599,49 @@ pub(crate) fn delete_columns(rows: &mut Rows, range: Range<usize>) {
             cell.table_width = cell.table_width.map(|w| (w * left / before).max(1.))
         }
     }
+    resize_gaps(rows);
     settle(rows)
+}
+
+/// Column edits can add or remove columns in the omitted part of a row.
+/// Use the same column widths as the grid written back to the file.
+fn resize_gaps(rows: &mut Rows) {
+    if !rows.iter().flatten().any(|cell| cell.origin.gaps.is_some()) {
+        return;
+    }
+    let fixed = widths(rows, |c| c.width);
+    let relative = widths(rows, |c| c.relative_width);
+    for row in rows {
+        let Some((first, last)) = row.first().zip(row.last()) else {
+            continue;
+        };
+        let Some(gaps) = &first.origin.gaps else {
+            continue;
+        };
+        let resize = |range: Range<usize>, gap: RowGap| {
+            let width = fixed[range.clone()].iter().copied().sum::<Option<f32>>();
+            let fraction = relative[range.clone()].iter().copied().sum::<Option<f32>>();
+            if width.is_none() && fraction.is_none() && gap.span == range.len() {
+                return gap;
+            }
+            RowGap {
+                span: range.len(),
+                width,
+                relative_width: fraction,
+            }
+        };
+        let end = last.column + last.span.max(1);
+        let before = resize(0..first.column, gaps[0]);
+        let after = if gaps[1].span == 0 {
+            gaps[1]
+        } else {
+            resize(end..fixed.len(), gaps[1])
+        };
+        let gaps = Arc::new([before, after]);
+        for cell in row {
+            cell.origin.gaps = Some(gaps.clone());
+        }
+    }
 }
 
 /// Move rows to stand before the row `to`. Both are whole: they cut no cell
@@ -882,4 +934,5 @@ pub(crate) fn apply_grid(rows: &mut Rows, grid: &[f32]) {
         c.table_fraction = None;
         c.auto_width = false;
     }
+    resize_gaps(rows);
 }

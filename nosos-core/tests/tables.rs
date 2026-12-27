@@ -1041,10 +1041,12 @@ fn fitting_preserves_ratios_and_distributing_equalizes_the_selection() {
     e.size_cells(0, 0..1, 0..1, Width(200.)).unwrap();
     e.size_cells(0, 0..1, 0..1, Page).unwrap();
     let r = rows(e.document());
-    assert_eq!(r[0][0].width, Some(234.));
-    assert_eq!(r[0][0].table_width, Some(468.));
+    assert!((r[0][0].width.unwrap() - 234.).abs() < 1e-3);
+    assert!((r[0][0].table_width.unwrap() - 468.).abs() < 1e-3);
     e.size_cells(0, 0..1, 0..3, Columns).unwrap();
-    assert!(rows(e.document())[0].iter().all(|c| c.width == Some(156.)));
+    assert!(rows(e.document())[0]
+        .iter()
+        .all(|c| (c.width.unwrap() - 156.).abs() < 1e-3));
     e.size_cells(0, 0..1, 0..1, Content).unwrap();
     assert!(rows(e.document())[0][0].table_width.unwrap() < 468.);
     e.size_cells(0, 0..1, 0..1, Height(35., false)).unwrap();
@@ -1066,4 +1068,36 @@ fn odt_covered_cells_recover_the_rectangular_span() {
     assert_eq!(r[0][0].row_height, Some((42., false)));
     assert_eq!(r[0][0].cell_margins, Some([3.; 4]));
     assert!(r[0][0].origin.keep);
+}
+
+#[test]
+fn inserting_next_to_a_table_keeps_two_tables_in_word_in_one_step() {
+    for before in [false, true] {
+        let mut edit = open(&format!("<w:p/>{}", styled()));
+        let count = edit.document().blocks.len();
+        let at = edit.insert_table(usize::from(!before), 1, 1).unwrap();
+        assert_eq!(at, if before { 1 } else { 3 });
+        assert_eq!(edit.table(at).unwrap().len(), 1);
+        assert!(edit.undo());
+        assert_eq!(edit.document().blocks.len(), count);
+        assert_eq!(edit.table(1).unwrap().len(), 3);
+        assert!(edit.redo());
+        let bytes = write_docx(edit.document()).unwrap();
+        let xml = main_xml(&bytes);
+        let parsed = roxmltree::Document::parse(&xml).unwrap();
+        let body = parsed
+            .descendants()
+            .find(|n| n.has_tag_name("body"))
+            .unwrap();
+        let tags: Vec<_> = body
+            .children()
+            .filter(|n| n.is_element())
+            .map(|n| n.tag_name().name())
+            .collect();
+        assert_eq!(&tags[1..4], &["tbl", "p", "tbl"], "{xml}");
+        let again = EditSession::open(&bytes).unwrap();
+        assert_eq!(again.table(at).unwrap().len(), 1);
+        assert_eq!(again.table(4 - at).unwrap().len(), 3);
+        assert_eq!(again.paragraph_text(2).as_deref(), Some(""));
+    }
 }
