@@ -554,6 +554,14 @@ fn ribbon_preserves_quick_commands() {
                 "Paste options: text only",
                 "Mail merge…",
                 "Check accessibility",
+                "Insert figure caption above",
+                "Insert figure caption below",
+                "Insert table caption above",
+                "Insert table caption below",
+                "Insert list of figures",
+                "Insert list of tables",
+                "Insert cross-reference…",
+                "Update captions, references and lists",
             ]
         );
     }

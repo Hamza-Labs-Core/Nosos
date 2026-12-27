@@ -789,6 +789,14 @@ export component DocumentEditor inherits Rectangle {
         { id: 115, ar: "خيارات اللصق: النص فقط", en: "Paste options: text only" },
         { id: 116, ar: "دمج المراسلات…", en: "Mail merge…" },
         { id: 117, ar: "فحص إمكانية الوصول", en: "Check accessibility", keys: "Shift+F7" },
+        { id: 118, ar: "إدراج تسمية شكل أعلى العنصر", en: "Insert figure caption above" },
+        { id: 119, ar: "إدراج تسمية شكل أسفل العنصر", en: "Insert figure caption below" },
+        { id: 120, ar: "إدراج تسمية جدول أعلى العنصر", en: "Insert table caption above" },
+        { id: 121, ar: "إدراج تسمية جدول أسفل العنصر", en: "Insert table caption below" },
+        { id: 122, ar: "إدراج قائمة الأشكال", en: "Insert list of figures" },
+        { id: 123, ar: "إدراج قائمة الجداول", en: "Insert list of tables" },
+        { id: 124, ar: "إدراج إحالة مرجعية…", en: "Insert cross-reference…" },
+        { id: 125, ar: "تحديث التسميات والإحالات والقوائم", en: "Update captions, references and lists" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -910,6 +918,14 @@ export component DocumentEditor inherits Rectangle {
         { id: "paste-option", value: "plain" },
         { id: "mail-merge", value: "" },
         { id: "accessibility", value: "" },
+        { id: "caption", value: "figure-above" },
+        { id: "caption", value: "figure-below" },
+        { id: "caption", value: "table-above" },
+        { id: "caption", value: "table-below" },
+        { id: "figure-list", value: "figure" },
+        { id: "figure-list", value: "table" },
+        { id: "link-edit", value: "" },
+        { id: "references-update", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1581,7 +1597,7 @@ export component DocumentEditor inherits Rectangle {
                 }
                 if root.notice != "" && root.dialog == "": Rectangle {
                     height: max(34px, told.preferred-height + 14px); y: 0px; background: root.p.blue-bg;
-                    told := Text { width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    told := Text { accessible-role: text; accessible-label: self.text; width: parent.width - 16px; text: root.notice; wrap: word-wrap; color: root.p.blue; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 if root.margin.shown && !root.picture.shown && root.dialog == "": MarginBar {
                     x: (parent.width - self.width) / 2;

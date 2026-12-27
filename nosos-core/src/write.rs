@@ -103,11 +103,12 @@ pub(crate) fn is_safe_link(url: &str) -> bool {
     is_safe_external_link(url) || url.len() > 1 && url.starts_with('#')
 }
 
-/// A bookmark at one place, with nothing in it.
-pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String) {
+/// Keep a range so Word REF fields can display the target text.
+pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String, ends: &mut String) {
     out.push_str(&format!("<w:bookmarkStart w:id=\"{id}\" w:name=\""));
     escape_xml_attr(name, out);
-    out.push_str(&format!("\"/><w:bookmarkEnd w:id=\"{id}\"/>"));
+    out.push_str("\"/>");
+    ends.push_str(&format!("<w:bookmarkEnd w:id=\"{id}\"/>"));
 }
 
 fn hex_color(c: Color) -> String {
@@ -942,10 +943,21 @@ fn write_para_xml(
         out.push_str(&ppr);
         out.push_str("</w:pPr>");
     }
+    let mut ends = String::new();
+    let mut caption_end = String::new();
     for name in p.format.bookmarks.as_deref().unwrap_or(&[]) {
         // Both halves of a split paragraph have its names.
         if num.bookmarks.insert(name.to_lowercase()) {
-            bookmark_xml(name, num.bookmarks.len() as u64, out)
+            bookmark_xml(
+                name,
+                num.bookmarks.len() as u64,
+                out,
+                if name.starts_with("_NososCaption") {
+                    &mut caption_end
+                } else {
+                    &mut ends
+                },
+            )
         }
     }
 
@@ -966,6 +978,11 @@ fn write_para_xml(
                 hyperlinks.push((id, url.to_string()));
             }
             None => {}
+        }
+        if let Some(reference) = &run.format.reference {
+            out.push_str(r#"<w:fldSimple w:instr=""#);
+            escape_xml_attr(&reference.instruction(), out);
+            out.push_str(r#"">"#);
         }
         let field = run.format.field.filter(|_| run.picture.is_none());
         if let Some(kind) = field {
@@ -1046,13 +1063,19 @@ fn write_para_xml(
         }
         flush_seg(&mut seg, out);
         out.push_str("</w:r>");
-        if field.is_some() {
+        if field.is_some() || run.format.reference.is_some() {
             out.push_str("</w:fldSimple>")
         }
         if safe_link.is_some() {
             out.push_str("</w:hyperlink>");
         }
+        if matches!(run.format.reference, Some(crate::Reference::Sequence(_))) {
+            out.push_str(&caption_end);
+            caption_end.clear();
+        }
     }
+    out.push_str(&caption_end);
+    out.push_str(&ends);
     if f.break_after {
         out.push_str(r#"<w:r><w:br w:type="page"/></w:r>"#)
     }

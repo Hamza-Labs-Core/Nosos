@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 mod accessibility;
 pub use accessibility::{Finding, Problem};
+mod captions;
+pub(crate) use captions::note_index;
 mod cells;
 mod links;
 pub(crate) mod lists;
@@ -3048,6 +3050,15 @@ fn approx_format_heap_bytes(f: &Format) -> usize {
         .saturating_add(f.list.len())
         .saturating_add(f.note.as_ref().map_or(0, |s| s.len()))
         .saturating_add(f.link.as_ref().map_or(0, |s| s.len()))
+        .saturating_add(match &f.reference {
+            Some(
+                crate::Reference::Target(s)
+                | crate::Reference::Sequence(s)
+                | crate::Reference::Note(s)
+                | crate::Reference::Figures(s),
+            ) => s.len(),
+            None => 0,
+        })
 }
 
 fn approx_para_bytes(p: &Paragraph) -> usize {
@@ -3292,6 +3303,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
         };
     }
     f.complex_field = 0;
+    f.reference = None;
     f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
@@ -3414,6 +3426,7 @@ fn inherited<const N: usize>(
         .unwrap_or_else(|| nearest_look(around, paragraph));
     f.generated_marker = false;
     f.complex_field = 0;
+    f.reference = None;
     f.symbol = None;
     f.stands_in = false;
     f.change_author = Some(author());
@@ -3516,6 +3529,7 @@ pub(crate) fn formats_match(a: &Format, b: &Format) -> bool {
         && a.control == b.control
         && a.complex_field == b.complex_field
         && a.generated_marker == b.generated_marker
+        && a.reference == b.reference
         && a.field == b.field
         && a.letter_spacing.to_bits() == b.letter_spacing.to_bits()
         && a.restyled == b.restyled

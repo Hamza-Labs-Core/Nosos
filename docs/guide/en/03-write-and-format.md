@@ -225,3 +225,12 @@ Press **Shift+F7** or open **Alt+Q** and choose **Check accessibility**. Use the
 - For Arabic text, review the paragraph direction and language separately. Check mixed-language passages before changing them.
 
 Each fix refreshes the list. Close it and press **Ctrl+Z** to undo one fix. The checker covers body paragraphs and table cells. It cannot judge whether a description is useful.
+
+## Number figures and tables
+
+1. Place the cursor in the picture’s paragraph or a table cell. Press <kbd>Alt+Q</kbd>, search for **Insert figure caption below** or **Insert table caption above**, and press <kbd>Enter</kbd>. Both labels offer both positions. Type a space and a description after the number.
+2. To write “see Figure 3”, type “see ” and press <kbd>Ctrl+K</kbd> or run **Insert cross-reference…**. Leave the link text blank. Tab to the list, use the arrow keys to choose a caption, heading, note or bookmark, and confirm. Custom link text stays as you typed it. Use **Open the link at the cursor…** to jump there.
+3. Run **Insert list of figures** or **Insert list of tables** after the paragraph where you want the list. Each label has its own counter. The Arabic interface inserts **شكل ١** and **جدول ١**.
+4. Inserting a caption refreshes the numbers, references and lists. After editing descriptions or deleting captions, run **Update captions, references and lists**. Press <kbd>Ctrl+Z</kbd> to undo the update.
+
+Save as DOCX to keep Word fields. In Word, select the document and press <kbd>F9</kbd> to update them. ODT uses sequences, bookmark references and illustration indexes.
