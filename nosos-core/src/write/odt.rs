@@ -310,8 +310,43 @@ impl Writer {
                 crate::PageField::Page => "page-number",
                 crate::PageField::NumPages => "page-count",
             });
+            let code = rf.field_code.as_deref().filter(|_| field.is_none());
+            let field = field.or_else(|| {
+                code.map(|c| {
+                    match c
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_ascii_uppercase()
+                        .as_str()
+                    {
+                        "DATE" => "date",
+                        "TIME" => "time",
+                        "FILENAME" => "file-name",
+                        "AUTHOR" => "author-name",
+                        "TITLE" => "title",
+                        "DOCPROPERTY" => "user-defined",
+                        _ => "span",
+                    }
+                })
+            });
             if let Some(tag) = field {
-                write!(out, "<text:{tag}>").unwrap()
+                write!(out, "<text:{tag}").unwrap();
+                if let Some(code) = code {
+                    write!(
+                        out,
+                        r#" xmlns:nosos="urn:nosos:fields:1" nosos:instruction="{}""#,
+                        attr(code)
+                    )
+                    .unwrap();
+                    if tag == "user-defined" {
+                        let name = code
+                            .split_once(char::is_whitespace)
+                            .map_or("", |(_, s)| s.trim().trim_matches('"'));
+                        write!(out, r#" text:name="{}""#, attr(name)).unwrap();
+                    }
+                }
+                out.push('>');
             }
             words(&r.text, out);
             if let Some(tag) = field {

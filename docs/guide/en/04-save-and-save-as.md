@@ -100,17 +100,17 @@ Contents lists and indexes keep their saved entries, links and page numbers as o
 
 ## Protect a Word document
 
-Press **F9** to check protection and signature status. Enter a password and choose **Set password**, then save. Use **Remove password** and save to stop encrypting the file. Keep the password somewhere safe. Nosos cannot recover it.
+Press **Alt+F9** to check protection and signature status. Enter a password and choose **Set password**, then save. Use **Remove password** and save to stop encrypting the file. Keep the password somewhere safe. Nosos cannot recover it.
 
 When opening an encrypted file, type the password and press **Enter**. Press **Esc** to cancel. Saving keeps the password. Automatic recovery is off while encrypted. Save regularly. Remove the password before exporting to a different format.
 
-Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press **F9** and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
+Choose **Read only**, **Comments only**, **Forms only** or **Tracked changes** and save. These editing limits do not encrypt the file. **Allow editing** removes a simple limit. In **Comments only**, press **Alt+F9** and choose **Add comment** to comment on the first paragraph. Save and reopen to see comments and resume recovery after changing limits. Use Word for password-locked limits and recording revisions. In forms, select text within one editable field and type its replacement.
 
 Nosos warns before a change removes a digital signature. Windows checks signed content against the embedded certificate when available. A valid signature alone does not establish the signer’s identity. On macOS and Linux, or when verification is unavailable, check the signature in Word. Changing the editing limit also removes signatures on save.
 
 ## Fill a Word form
 
-Press **F9** or click **Protect document**, then choose **Fill forms and insert fields**. Pick the field by number and title. Its hint appears below the list. Use Tab to move, arrow keys to choose a list item or change a date, and Space to toggle a checkbox. Choose **Apply answer** for each field, then save with **Ctrl+S**.
+Press **Alt+F9** or click **Protect document**, then choose **Fill forms and insert fields**. Pick the field by number and title. Its hint appears below the list. Use Tab to move, arrow keys to choose a list item or change a date, and Space to toggle a checkbox. Choose **Apply answer** for each field, then save with **Ctrl+S**.
 
 Choose **Gregorian calendar** or enter year, month and day in that order. For a Hijri date, select **Civil Hijri** and enter all three Hijri numbers. The civil calendar can differ from local moon sightings. Nosos saves the equivalent Gregorian date. Legacy Word checkboxes, lists and date fields appear alongside modern controls.
 
