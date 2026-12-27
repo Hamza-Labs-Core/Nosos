@@ -237,6 +237,7 @@ export component DocumentEditor inherits Rectangle {
     in-out property <bool> more-open;
     in-out property <string> dialog;
     in property <string> security-status;
+    in property <bool> tracking;
     in property <bool> can-comment;
     private property <bool> protecting: root.dialog == "protect" || root.dialog == "password-open";
     changed dialog => { secret.text = ""; }
@@ -949,6 +950,13 @@ export component DocumentEditor inherits Rectangle {
         { id: 204, ar: "زيادة المسافة البادئة", en: "Increase Indent", keys: "Ctrl+M" },
         { id: 205, ar: "إنقاص المسافة البادئة", en: "Decrease Indent", keys: "Ctrl+Shift+M" },
         { id: 206, ar: "جديد من قالب", en: "New from Template", keys: "Ctrl+Alt+N" },
+        { id: 207, ar: "إضافة تعليق", en: "Add Comment", keys: "Ctrl+Alt+M" },
+        { id: 208, ar: "التعليقات", en: "Comments" },
+        { id: 209, ar: "تعقّب التغييرات", en: "Track Changes", keys: "Ctrl+Shift+E" },
+        { id: 210, ar: "قبول التغيير", en: "Accept Change" },
+        { id: 211, ar: "رفض التغيير", en: "Reject Change" },
+        { id: 212, ar: "قبول كل التغييرات", en: "Accept All Changes" },
+        { id: 213, ar: "رفض كل التغييرات", en: "Reject All Changes" },
     ];
     // What each row of `commands` dispatches, in the same order.
     private property <[{ id: string, value: string }]> actions: [
@@ -1159,6 +1167,13 @@ export component DocumentEditor inherits Rectangle {
         { id: "indent", value: "" },
         { id: "outdent", value: "" },
         { id: "templates", value: "" },
+        { id: "new-comment", value: "" },
+        { id: "comments", value: "" },
+        { id: "track-changes", value: "" },
+        { id: "accept-change", value: "" },
+        { id: "reject-change", value: "" },
+        { id: "accept-all", value: "" },
+        { id: "reject-all", value: "" },
     ];
     Timer { interval: 550ms; running: keys.has-focus && root.dialog == ""; triggered => { root.blink = !root.blink; } }
     titlebar := TitleBar {
@@ -1680,6 +1695,12 @@ export component DocumentEditor inherits Rectangle {
                         }
                         let ctrl = e.modifiers.control;
                         let shift = e.modifiers.shift;
+                        if ctrl && !shift && e.modifiers.alt && root.letter(e.text) == "m" {
+                            if !e.repeat { root.dispatch("new-comment",""); } return accept;
+                        }
+                        if ctrl && shift && !e.modifiers.alt && root.letter(e.text) == "e" {
+                            if !e.repeat { root.dispatch("track-changes",""); } return accept;
+                        }
                         let extend = shift && e.modifiers.alt && !ctrl && Platform.os != OperatingSystemType.macos ? "rectangle" : shift ? "extend" : "";
                         if root.picture.shown && root.picture.floating && root.picture.body && !root.picture.locked && !ctrl && !e.modifiers.alt {
                             let step = shift ? 10 : 1;
@@ -2368,7 +2389,7 @@ export component DocumentEditor inherits Rectangle {
                 clicked => { root.dispatch(item.id,""); }
             }
             Text {
-                x: root.at(412px,self.width); width: min(305px, max(0px, root.width - 345px - 420px)); overflow: elide;
+                x: root.at(476px,self.width); width: min(305px, max(0px, root.width - 831px)); overflow: elide;
                 text: root.state.font + "  ·  " + root.state.size + " pt  ·  " + (root.state.rtl ? "RTL" : "LTR");
                 font-size: 13px; color: Tokens.ink-body; vertical-alignment: center;
                 horizontal-alignment: root.ar ? right : left;
@@ -2396,6 +2417,23 @@ export component DocumentEditor inherits Rectangle {
                 icon: NososIcons.ruler; text: root.ar ? "المساطر" : "Rulers";
                 shortcut: "Ctrl+Shift+R"; checked: root.rulers; accessible-checkable: true;
                 clicked => { root.dispatch("rulers",""); }
+            }
+            if root.width >= 830px: IconButton {
+                x: root.at(410px,self.width); y: 2px;
+                icon: NososIcons.comments; directional: true;
+                text: root.ar ? "التعليقات" : "Comments";
+                clicked => { root.dispatch("comments",""); }
+            }
+            if root.width >= 830px: IconButton {
+                x: root.at(440px,self.width); y: 2px;
+                icon: NososIcons.track-changes; directional: true;
+                text: root.ar ? "تعقّب التغييرات" : "Track Changes";
+                shortcut: "Ctrl+Shift+E";
+                checked: root.tracking; accessible-checkable: true;
+                accessible-live-region: polite;
+                accessible-value: root.tracking ? (root.ar ? "التعقّب مفعّل" : "Tracking on")
+                    : (root.ar ? "التعقّب متوقف" : "Tracking off");
+                clicked => { root.dispatch("track-changes",""); }
             }
             // The file is not saved over, and why.
             if root.state.protection != "": IconButton {
@@ -2595,7 +2633,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "templates" && root.dialog != "highlight-colors" && root.dialog != "typing-options" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "comments" && root.dialog != "bookmarks" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "style-edit" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2882,6 +2920,49 @@ export component DocumentEditor inherits Rectangle {
             }
         }
     }
+    if root.dialog == "comments": FocusScope {
+        y: 40px; height: root.height - 40px;
+        width: min(420px,root.width); x: root.ar ? 0px : root.width - self.width;
+        init => { draft.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dispatch("cancel",""); return accept; }
+            return reject;
+        }
+        Rectangle {
+            background: root.p.page;
+            TouchArea {}
+            VerticalLayout {
+                padding: 12px; spacing: 8px;
+                Text { text: (root.ar ? "التعليقات · " : "Comments · ") + root.review-items.length;
+                    horizontal-alignment: root.ar ? right : left; color: root.p.strong;
+                    accessible-role: text; accessible-label: self.text; }
+                HorizontalLayout {
+                    Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0; accessible-label: root.ar ? "التعليق السابق" : "Previous Comment"; clicked => { root.command("thread","prev"); } }
+                    Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length; accessible-label: root.ar ? "التعليق التالي" : "Next Comment"; clicked => { root.command("thread","next"); } }
+                }
+                TextEdit { read-only: true; wrap: word-wrap;
+                    text: root.review-items.length > 0 ? root.review-items[root.review-index] : (root.ar ? "لا تعليقات" : "No comments");
+                    horizontal-alignment: root.ar ? right : left;
+                    accessible-label: self.text; accessible-live-region: polite; }
+                draft := TextEdit { text <=> root.destination; wrap: word-wrap;
+                    horizontal-alignment: root.ar ? right : left;
+                    accessible-label: root.ar ? "نص التعليق" : "Comment text"; }
+                HorizontalLayout {
+                    Button { text: root.ar ? "إضافة تعليق" : "Add Comment"; enabled: draft.text != ""; clicked => { root.command("thread","add"); } }
+                    Button { text: root.ar ? "رد" : "Reply"; enabled: root.review-items.length > 0 && draft.text != ""; clicked => { root.command("thread","reply"); } }
+                }
+                HorizontalLayout {
+                    Button { text: root.ar ? "تحرير" : "Edit"; enabled: root.review-items.length > 0; clicked => { root.command("thread","load"); draft.focus(); } }
+                    Button { text: root.ar ? "حفظ التعديل" : "Save edit"; enabled: root.review-items.length > 0 && draft.text != ""; clicked => { root.command("thread","edit"); } }
+                }
+                HorizontalLayout {
+                    Button { text: root.ar ? "حل أو إعادة فتح" : "Resolve / Reopen"; enabled: root.review-items.length > 0; clicked => { root.command("thread","resolve"); } }
+                    Button { text: root.ar ? "حذف" : "Delete"; enabled: root.review-items.length > 0; clicked => { root.command("thread","delete"); } }
+                }
+                Button { text: root.ar ? "إغلاق" : "Close"; clicked => { root.dispatch("cancel",""); } }
+            }
+        }
+    }
     Rectangle {
         y: 40px; height: root.height - 40px;
         visible: root.dialog == "review"; background: root.p.stage;
@@ -2905,6 +2986,17 @@ export component DocumentEditor inherits Rectangle {
                         horizontal-alignment: root.ar ? right : left;
                         accessible-role: text; accessible-label: self.text;
                     }
+                    if root.dialog == "review": VerticalLayout {
+                        HorizontalLayout {
+                            Button { text: root.ar ? "قبول" : "Accept"; enabled: root.review-items.length > 0; clicked => { root.command("accept-change",""); } }
+                            Button { text: root.ar ? "رفض" : "Reject"; enabled: root.review-items.length > 0; clicked => { root.command("reject-change",""); } }
+                        }
+                        HorizontalLayout {
+                            Button { text: root.ar ? "قبول الكل" : "Accept all"; clicked => { root.command("accept-all",""); } }
+                            Button { text: root.ar ? "رفض الكل" : "Reject all"; clicked => { root.command("reject-all",""); } }
+                        }
+                        Button { text: root.ar ? "إضافة تعليق" : "Add Comment"; clicked => { root.dispatch("new-comment",""); } }
+                    }
                     review-mode-box := ComboBox {
                         model: root.ar ? ["كل التغييرات","مبسّط","نهائي","أصلي"] : ["All changes","Simple","Final","Original"];
                         accessible-label: root.ar ? "عرض التغييرات" : "Show changes";
@@ -2920,9 +3012,9 @@ export component DocumentEditor inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         Button { text: root.ar ? "السابق" : "Previous"; enabled: root.review-index > 0;
-                            clicked => { root.command("review","prev"); } }
+                            accessible-label: root.ar ? "التغيير السابق" : "Previous Change"; clicked => { root.command("review","prev"); } }
                         Button { text: root.ar ? "التالي" : "Next"; enabled: root.review-index + 1 < root.review-items.length;
-                            clicked => { root.command("review","next"); } }
+                            accessible-label: root.ar ? "التغيير التالي" : "Next Change"; clicked => { root.command("review","next"); } }
                     }
                     Text {
                         color: root.p.strong; wrap: word-wrap; overflow: elide; height: 108px;

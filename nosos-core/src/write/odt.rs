@@ -17,7 +17,7 @@ fn attr(s: &str) -> String {
     escaped
 }
 
-fn words(text: &str, out: &mut String) {
+pub(crate) fn words(text: &str, out: &mut String) {
     let mut rest = text;
     while let Some(i) = rest.find([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']) {
         escape_xml_text(&rest[..i], out);
@@ -76,7 +76,10 @@ fn edge_xml(s: &mut String, side: &str, b: crate::Border) {
     )
     .unwrap()
 }
-fn text_properties(f: &Format, fonts: &mut std::collections::BTreeSet<Arc<str>>) -> String {
+pub(crate) fn text_properties(
+    f: &Format,
+    fonts: &mut std::collections::BTreeSet<Arc<str>>,
+) -> String {
     let mut s = String::from("<style:text-properties");
     if let Some(b) = f.run_border {
         edge_xml(&mut s, "", b)
@@ -195,7 +198,7 @@ fn indent_keys(rtl: bool) -> [&'static str; 3] {
     }
 }
 
-fn paragraph_properties(f: &Format, rtl: bool) -> String {
+pub(crate) fn paragraph_properties(f: &Format, rtl: bool) -> String {
     let rtl = f.bidi.unwrap_or(rtl);
     let [start, end, first] = indent_keys(rtl);
     let mut s = format!(

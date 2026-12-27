@@ -1157,7 +1157,11 @@ impl<'a> Reader<'a> {
     /// every language. Zero for any other.
     fn heading_level(&self, id: &str) -> u8 {
         if id.to_lowercase().starts_with("heading") {
-            return id.chars().last().and_then(|c| c.to_digit(10)).unwrap_or(1) as u8;
+            return id
+                .chars()
+                .next_back()
+                .and_then(|c| c.to_digit(10))
+                .unwrap_or(1) as u8;
         }
         let style = self.styles.get(id).filter(|_| self.word && !id.is_empty());
         let name = style.map_or("", |s| value(*s, "name")).to_ascii_lowercase();
@@ -1460,12 +1464,12 @@ impl<'a> Reader<'a> {
             return 0;
         }
         // The selected branch and its fallback must move or disappear together.
-        let owner = n
-            .ancestors()
-            .take_while(|a| tag(*a) != "p")
-            .filter(|a| tag(*a) == "AlternateContent")
-            .last()
-            .unwrap_or(n);
+        let mut owner = n;
+        for ancestor in n.ancestors().take_while(|a| tag(*a) != "p") {
+            if tag(ancestor) == "AlternateContent" {
+                owner = ancestor;
+            }
+        }
         let id = owner.range().start;
         self.trace.graphics.insert(id);
         id
@@ -1813,7 +1817,7 @@ impl<'a> Reader<'a> {
                 "desc" | "title"
                     if !self.word && n.parent_element().is_some_and(|a| tag(a) == "frame") =>
                 {
-                    return Ok(())
+                    return Ok(());
                 }
                 "sequence" | "bookmark-ref" | "sequence-ref" | "note-ref" if !self.word => {
                     let seq = tag(n) == "sequence";
@@ -2930,6 +2934,11 @@ impl<'a> Reader<'a> {
         f.indent_set = [false; 3];
         f.mark = None;
         if let Some(pr) = prop {
+            if let Some(mark) = child(pr, "rPr")
+                .and_then(|r| r.children().find(|n| matches!(tag(*n), "ins" | "del")))
+            {
+                f.format_revision = Some(revision(mark));
+            }
             if let Some(change) = child(pr, "pPrChange") {
                 f.format_revision = Some(revision(change));
                 if let Some(old) = child(change, "pPr") {
@@ -2939,6 +2948,19 @@ impl<'a> Reader<'a> {
                 }
             }
             properties(pr, &mut f, &self.theme)
+        }
+        if !self.word {
+            if let Some(kind) = n
+                .children()
+                .filter(|x| matches!(tag(*x), "change" | "change-start"))
+                .filter_map(|x| self.revisions.get(attr(x, "change-id")))
+                .find(|r| {
+                    attr(**r, "paragraph-break") == "true" || attr(**r, "scope") == "paragraph"
+                })
+                .and_then(|r| r.children().find(|n| n.is_element()))
+            {
+                f.format_revision = Some(revision(kind));
+            }
         }
         // An ODF heading says its level, or is of the first one.
         let level = attr(n, "outline-level").parse().ok();
@@ -4194,11 +4216,19 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
         .collect::<Result<Vec<_>>>()?;
     // What one part read beside the held ones may take.
     let spare = (budget + package::RESERVE).min(package::PART);
+    if !word {
+        reader.doc.track_changes = child(body, "text")
+            .and_then(|t| child(t, "tracked-changes"))
+            .is_some_and(|n| on(attr(n, "track-changes")));
+    }
     if word {
         let settings = extras
             .iter()
             .map(|tree| tree.root_element())
             .find(|root| tag(*root) == "settings");
+        reader.doc.track_changes = settings
+            .and_then(|s| s.children().find(|n| tag(*n) == "trackRevisions"))
+            .is_some_and(|n| on(attr(n, "val")));
         let part = primary
             .iter()
             .flat_map(|rels| rels.descendants())

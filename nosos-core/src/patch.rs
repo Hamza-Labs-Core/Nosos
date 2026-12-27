@@ -24,7 +24,9 @@ pub(crate) mod bookmarks;
 pub mod controls;
 pub(crate) mod definition;
 pub(crate) mod design;
+pub(crate) mod odt_review;
 pub(crate) mod pages;
+pub(crate) mod revisions;
 mod styled;
 mod tables;
 use std::{
@@ -2477,12 +2479,16 @@ impl<'a> Saver<'a> {
                                     out.push_str(&with_id(wrapper.open, id))
                                 }
                                 tag if reopens(tag) => out.push_str(wrapper.open),
-                                "fldSimple" => return Err(
-                                    "this edit would split a field, such as a table of contents",
-                                ),
-                                _ => return Err(
-                                    "this edit would split a content control, such as a form field",
-                                ),
+                                "fldSimple" => {
+                                    return Err(
+                                        "this edit would split a field, such as a table of contents",
+                                    );
+                                }
+                                _ => {
+                                    return Err(
+                                        "this edit would split a content control, such as a form field",
+                                    );
+                                }
                             }
                         }
                     }
@@ -4085,7 +4091,7 @@ fn save_text(doc: &Document, origin: &Origin, story: bool) -> Result<(Vec<u8>, S
         Ok(tree) if has_kept(&tree, kept) => (),
         Ok(_) => return Err("the saved file would not read back as the edited document"),
         Err(roxmltree::Error::NodesLimitReached) => {
-            return Err("serialized document.xml exceeds reader XML node limit")
+            return Err("serialized document.xml exceeds reader XML node limit");
         }
         Err(_) => return Err("the saved file would not read back as the edited document"),
     }

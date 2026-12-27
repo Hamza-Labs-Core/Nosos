@@ -34,7 +34,7 @@ pub use parse::{
     styles::{Style, StyleKind, Styles, NO_STYLE},
 };
 pub use patch::pages::Story;
-pub use patch::pages::{add_document_comment, set_restriction};
+pub use patch::pages::{add_document_comment, set_restriction, Comment};
 use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -769,6 +769,7 @@ pub struct Document {
     pub theme_colors: Arc<[ThemeColor]>,
     /// The input contains tracked changes, including revisions with no visible run.
     pub has_revisions: bool,
+    pub track_changes: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     /// Imported running stories containing tables, in source order. Edits
