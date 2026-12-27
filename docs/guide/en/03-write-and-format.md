@@ -133,6 +133,12 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 - A **non-breaking hyphen** and a **non-breaking space** keep the words beside them on one line. An **optional hyphen** shows only where a line ends at it.
 - Symbols a file has from Wingdings, Webdings and Symbol are shown, even on a computer without those fonts. They stay as they are in the file when you save.
 
+## Edit a table inside a cell
+
+In a DOCX or ODT file, an inner table has its own borders, column widths and reading order. An Arabic table can start on the right inside a table that starts on the left.
+
+Click the text or press **Tab** to move into the inner table. Type to edit. **Tab** follows the cells in reading order and moves on to the text after the table. **Shift+Tab** goes back. A screen reader announces the outer cell and the row and column inside it. Row and column commands apply to the outer table.
+
 ## Insert a table
 
 1. Click **Insert table** in the **More** row.

@@ -2891,7 +2891,44 @@ impl EditorController {
         if matches!(cmd, "next" | "previous") {
             // Rows are drawn one visual line at a time across all columns.
             // Tab visits each logical cell once, including multi-paragraph cells.
-            let key = |s: &BodyLine| (s.block, s.cell.map(|(r, c, _, _)| (r, c)));
+            // Within this outer cell each change of owning cell starts a
+            // new Tab stop, including the return to text after the grid.
+            let mut stops = Vec::new();
+            if let Some((r, c, _, _)) = src.cell {
+                if let Some(cell) = self
+                    .edit
+                    .table(src.block)
+                    .and_then(|rows| rows.get(r)?.get(c))
+                {
+                    let mut last = None;
+                    let mut stop = 0;
+                    for (i, p) in cell.paragraphs.iter().enumerate() {
+                        if last != Some(p.format.inner) {
+                            stop = i;
+                        }
+                        stops.push(stop);
+                        last = Some(p.format.inner);
+                    }
+                }
+            }
+            let key = |s: &BodyLine| {
+                (
+                    s.block,
+                    s.cell.map(|(r, c, p, _)| {
+                        let same = s.block == src.block
+                            && src.cell.is_some_and(|(i, j, _, _)| (i, j) == (r, c));
+                        (
+                            r,
+                            c,
+                            if same {
+                                stops.get(p).copied().unwrap_or(0)
+                            } else {
+                                0
+                            },
+                        )
+                    }),
+                )
+            };
             let here = key(&src);
             // One cell may span many pages. Search the entire table in logical order.
             let candidates = (0..self.layout.pages().len()).flat_map(|p| {

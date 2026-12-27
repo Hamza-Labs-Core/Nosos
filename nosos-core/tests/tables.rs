@@ -763,3 +763,99 @@ fn a_new_table_is_edited_and_saved_too() {
         saved(&again, name);
     }
 }
+
+#[test]
+fn nested_cells_keep_their_geometry_text_and_direction() {
+    use nosos_core::{layout_for_editing, write::write_odt, Item};
+    for rtl in [false, true] {
+        let bidi = |on: bool| if on { "<w:bidiVisual/>" } else { "" };
+        let first = cell(
+            "أول",
+            r#"<w:tcBorders><w:top w:val="single" w:sz="16" w:color="227744"/></w:tcBorders>"#,
+        )
+        .replace("2000", "1000");
+        let grid_inner = format!(
+            r#"<w:tbl><w:tblPr>{}<w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{first}{}</w:tr></w:tbl>"#,
+            bidi(rtl),
+            cell("two", "")
+        );
+        let body = format!(
+            r#"<w:tbl><w:tblPr>{}</w:tblPr>{}<w:tr><w:tc><w:p><w:r><w:t>before</w:t></w:r></w:p>{grid_inner}<w:p><w:r><w:t>after</w:t></w:r></w:p></w:tc>{}</w:tr></w:tbl>"#,
+            bidi(!rtl),
+            grid(2),
+            cell("outside", "")
+        );
+        let mut edit = open(&body);
+        let (pages, lines) = layout_for_editing(edit.document()).unwrap();
+        let area = |col, para| {
+            lines
+                .iter()
+                .filter_map(|l| l.cell)
+                .find(|(r, c, p, _)| (*r, *c, *p) == (0, col, para))
+                .unwrap()
+                .3
+        };
+        let a = area(0, 1);
+        let b = area(0, 2);
+        assert_eq!(a.x > b.x, rtl);
+        assert_eq!(area(0, 0).x > area(1, 0).x, !rtl);
+        assert!((a.w - 50.).abs() < 0.1 && (b.w - 100.).abs() < 0.1);
+        assert_eq!(a.y, b.y);
+        assert!(area(0, 0).y < a.y && area(0, 3).y > b.y);
+        assert!(pages[0]
+            .items
+            .iter()
+            .any(|i| matches!(i,Item::Path{stroke:Some(line),..} if (line.width-2.).abs()<0.01)));
+        let block = lines.iter().find(|l| l.cell.is_some()).unwrap().block;
+        edit.replace_cell_text((block, Some((0, 0, 0))), 0..6, "changed", None)
+            .unwrap();
+        let saved = write_docx(edit.document()).unwrap();
+        assert!(main_xml(&saved).contains(&grid_inner));
+        edit.replace_cell_text((block, Some((0, 0, 2))), 0..3, "edited", None)
+            .unwrap();
+        for bytes in [
+            write_docx(edit.document()).unwrap(),
+            write_odt(edit.document()).unwrap(),
+        ] {
+            let reopened = EditSession::open(&bytes).unwrap();
+            let outer = &rows(reopened.document())[0][0];
+            assert_eq!(outer.inner_place(1), Some((1, 1)));
+            assert_eq!(outer.inner_place(2), Some((1, 2)));
+            assert_eq!(outer.inner_place(3), None);
+            assert!(text(outer).contains("edited"));
+            assert_eq!(outer.mirrored, !rtl);
+            let (pages, lines) = layout_for_editing(reopened.document()).unwrap();
+            assert!(pages[0].items.iter().any(
+                |i| matches!(i,Item::Path{stroke:Some(line),..} if (line.width-2.).abs()<0.01)
+            ));
+            let x = |n| {
+                lines
+                    .iter()
+                    .filter_map(|l| l.cell)
+                    .find(|(_, c, p, _)| *c == 0 && *p == n)
+                    .unwrap()
+                    .3
+                    .x
+            };
+            assert_eq!(x(1) > x(2), rtl);
+        }
+    }
+}
+
+#[test]
+fn wrapped_inner_rows_continue_across_pages_without_losing_the_outer_address() {
+    let long = cell(&"word ".repeat(1500), "");
+    let body=format!("<w:tbl>{}<w:tr><w:tc><w:tbl>{}<w:tr>{long}{}</w:tr></w:tbl><w:p><w:r><w:t>after</w:t></w:r></w:p></w:tc></w:tr></w:tbl>", grid(1),grid(2),cell("short",""));
+    let edit = open(&body);
+    let (pages, lines) = nosos_core::layout_for_editing(edit.document()).unwrap();
+    assert!(pages.len() > 1);
+    let in_cell = |p| {
+        lines
+            .iter()
+            .filter(move |l| l.cell.is_some_and(|(r, c, i, _)| (r, c, i) == (0, 0, p)))
+    };
+    assert_eq!(in_cell(0).next().unwrap().page, 0);
+    assert!(in_cell(0).next_back().unwrap().page > 0);
+    assert_eq!(in_cell(1).count(), 1);
+    assert!(in_cell(2).next().unwrap().page >= in_cell(0).next_back().unwrap().page);
+}
