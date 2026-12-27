@@ -393,6 +393,8 @@ pub struct EditChange {
     pub new_len: usize,
 }
 
+type CellDelta = (usize, usize, Vec<Paragraph>);
+
 type MarkerDelta = (usize, Option<(usize, usize, usize)>, String);
 
 #[derive(Clone, Debug)]
@@ -403,6 +405,14 @@ enum UndoPayload {
         old_blocks: Vec<Block>,
         new_len: usize,
         old_sections: Option<Vec<(usize, Section)>>,
+        old_text_bytes: usize,
+        old_word_count: usize,
+        markers: Vec<MarkerDelta>,
+    },
+    /// Only the paragraph streams replaced in a table with unchanged geometry.
+    Cells {
+        block: usize,
+        old: Vec<CellDelta>,
         old_text_bytes: usize,
         old_word_count: usize,
         markers: Vec<MarkerDelta>,
@@ -422,7 +432,9 @@ enum UndoPayload {
 impl UndoPayload {
     fn markers(&self) -> Option<&[MarkerDelta]> {
         match self {
-            UndoPayload::Blocks { markers, .. } => Some(markers),
+            UndoPayload::Blocks { markers, .. } | UndoPayload::Cells { markers, .. } => {
+                Some(markers)
+            }
             UndoPayload::Design(_)
             | UndoPayload::Paragraphs { .. }
             | UndoPayload::Pages(_)
@@ -451,6 +463,21 @@ impl UndoPayload {
                     total = total.saturating_add(32 + s.len());
                 }
                 total
+            }
+            UndoPayload::Cells { old, markers, .. } => {
+                let mut bytes = std::mem::size_of::<UndoPayload>()
+                    + old.capacity() * std::mem::size_of::<CellDelta>()
+                    + markers.capacity() * std::mem::size_of::<MarkerDelta>();
+                for (_, _, paragraphs) in old {
+                    bytes += (paragraphs.capacity() - paragraphs.len())
+                        * std::mem::size_of::<Paragraph>();
+                    for p in paragraphs {
+                        bytes = bytes.saturating_add(approx_para_bytes(p));
+                    }
+                }
+                markers
+                    .iter()
+                    .fold(bytes, |n, (_, _, label)| n.saturating_add(label.capacity()))
             }
             // At most what the document itself holds. Counted as no more than
             // half of the history, so that this step can always be undone.
@@ -2525,7 +2552,11 @@ impl EditSession {
         if after_block >= self.doc.blocks.len() {
             return Err("block index out of bounds");
         }
-        if self.doc.blocks.len().saturating_add(1) > MAX_BLOCKS {
+        let idx = after_block + 1;
+        let before = matches!(self.doc.blocks[after_block], Block::Table(_));
+        let after = matches!(self.doc.blocks.get(idx), Some(Block::Table(_)));
+        let count = 1 + usize::from(before) + usize::from(after);
+        if self.doc.blocks.len().saturating_add(count) > MAX_BLOCKS {
             return Err("document block limit exceeded");
         }
         let old_text_bytes = self.text_bytes;
@@ -2564,14 +2595,21 @@ impl EditSession {
             }
             table_rows.push(row);
         }
-        let idx = after_block + 1;
-        self.doc_mut().blocks.insert(idx, Block::Table(table_rows));
-        rebase_sections_insert(&mut self.doc_mut().sections, idx, 1);
+        // Word joins adjacent tables unless a paragraph separates them.
+        let separator = || Block::Paragraph(Box::default());
+        let blocks = before
+            .then(separator)
+            .into_iter()
+            .chain([Block::Table(table_rows)])
+            .chain(after.then(separator));
+        let doc = self.doc_mut();
+        doc.blocks.splice(idx..idx, blocks);
+        rebase_sections_insert(&mut doc.sections, idx, count);
         self.record_change(
             UndoPayload::Blocks {
                 start: idx,
                 old_blocks: Vec::new(),
-                new_len: 1,
+                new_len: count,
                 old_sections,
                 old_text_bytes,
                 old_word_count,
@@ -2579,7 +2617,7 @@ impl EditSession {
             },
             true,
         );
-        Ok(idx)
+        Ok(idx + usize::from(before))
     }
 
     /// Replace the text of cell `(row, col)` inside table block `block`.
@@ -2632,96 +2670,90 @@ impl EditSession {
         }
         let old_text_bytes = self.text_bytes;
         let old_word_count = self.word_count;
-        let old_blocks = vec![self.doc.blocks[block].clone()];
-        let old_block_bytes = block_text_bytes(&old_blocks[0]);
-        let old_block_words = block_word_count(&old_blocks[0]);
         self.last_typing_pos = None;
 
-        if let Some(Block::Table(rows)) = self.doc_mut().blocks.get_mut(block) {
-            let cell = &mut rows[row][col];
-            let mut fmt = cell
-                .paragraphs
-                .first()
-                .map(|p| p.format.clone())
-                .unwrap_or_default();
-            fmt.generated_marker = false;
-            let runs = if text.is_empty() {
-                Vec::new()
-            } else if let Some(para) = cell.paragraphs.first().filter(|p| {
-                cell.paragraphs.len() == 1
-                    && !p.runs.is_empty()
-                    && p.runs
-                        .iter()
-                        .all(|r| !r.format.generated_marker && r.picture.is_none())
-            }) {
-                let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
-                let prefix = old
-                    .char_indices()
-                    .zip(text.char_indices())
-                    .take_while(|((_, a), (_, b))| a == b)
-                    .last()
-                    .map_or(0, |((i, c), _)| i + c.len_utf8());
-                let suffix: usize = old[prefix..]
-                    .chars()
-                    .rev()
-                    .zip(text[prefix..].chars().rev())
-                    .take_while(|(a, b)| a == b)
-                    .map(|(c, _)| c.len_utf8())
-                    .sum();
-                let end = old.len() - suffix;
-                let inserted = &text[prefix..text.len() - (old.len() - end)];
-                let (mut left, mid_right) = split_runs_at(para, prefix);
-                let (_, right) = split_runs_at(para, end);
-                if !inserted.is_empty() {
-                    let mut run_fmt = inherited(
-                        [
-                            (prefix != end).then(|| mid_right.first()).flatten(),
-                            left.last(),
-                            mid_right.first(),
-                            right.first(),
-                        ],
-                        (&left, &right),
-                        &fmt,
-                    );
-                    if let Some(f) = format {
-                        run_fmt = authored(f.clone(), &fmt)
-                    } else if prefix == end {
-                        run_fmt = outside_link(run_fmt, &left, &right, &fmt)
-                    }
-                    left.push(Run {
-                        text: inserted.to_string(),
-                        format: run_fmt,
-                        picture: None,
-                    });
+        let Block::Table(rows) = &mut self.doc_mut().blocks[block] else {
+            return Err("table cell out of bounds");
+        };
+        let cell = &mut rows[row][col];
+        let mut fmt = cell
+            .paragraphs
+            .first()
+            .map(|p| p.format.clone())
+            .unwrap_or_default();
+        fmt.generated_marker = false;
+        let runs = if text.is_empty() {
+            Vec::new()
+        } else if let Some(para) = cell.paragraphs.first().filter(|p| {
+            cell.paragraphs.len() == 1
+                && !p.runs.is_empty()
+                && p.runs
+                    .iter()
+                    .all(|r| !r.format.generated_marker && r.picture.is_none())
+        }) {
+            let old: String = para.runs.iter().map(|r| r.text.as_str()).collect();
+            let prefix = old
+                .char_indices()
+                .zip(text.char_indices())
+                .take_while(|((_, a), (_, b))| a == b)
+                .last()
+                .map_or(0, |((i, c), _)| i + c.len_utf8());
+            let suffix: usize = old[prefix..]
+                .chars()
+                .rev()
+                .zip(text[prefix..].chars().rev())
+                .take_while(|(a, b)| a == b)
+                .map(|(c, _)| c.len_utf8())
+                .sum();
+            let end = old.len() - suffix;
+            let inserted = &text[prefix..text.len() - (old.len() - end)];
+            let (mut left, mid_right) = split_runs_at(para, prefix);
+            let (_, right) = split_runs_at(para, end);
+            if !inserted.is_empty() {
+                let mut run_fmt = inherited(
+                    [
+                        (prefix != end).then(|| mid_right.first()).flatten(),
+                        left.last(),
+                        mid_right.first(),
+                        right.first(),
+                    ],
+                    (&left, &right),
+                    &fmt,
+                );
+                if let Some(f) = format {
+                    run_fmt = authored(f.clone(), &fmt)
+                } else if prefix == end {
+                    run_fmt = outside_link(run_fmt, &left, &right, &fmt)
                 }
-                left.extend(right);
-                coalesce_runs(left)
-            } else {
-                let run_fmt = authored(format.unwrap_or(&fmt).clone(), &fmt);
-                vec![Run {
-                    text: text.to_string(),
+                left.push(Run {
+                    text: inserted.to_string(),
                     format: run_fmt,
                     picture: None,
-                }]
-            };
-            cell.paragraphs = vec![Paragraph { format: fmt, runs }];
-        }
-        let new_block_bytes = block_text_bytes(&self.doc.blocks[block]);
-        let new_block_words = block_word_count(&self.doc.blocks[block]);
-        self.text_bytes = self
-            .text_bytes
-            .saturating_sub(old_block_bytes)
-            .saturating_add(new_block_bytes);
-        self.word_count = self
-            .word_count
-            .saturating_sub(old_block_words)
-            .saturating_add(new_block_words);
+                });
+            }
+            left.extend(right);
+            coalesce_runs(left)
+        } else {
+            let run_fmt = authored(format.unwrap_or(&fmt).clone(), &fmt);
+            vec![Run {
+                text: text.to_string(),
+                format: run_fmt,
+                picture: None,
+            }]
+        };
+        let edited = Paragraph { format: fmt, runs };
+        let new_words = paragraph_word_count(&edited);
+        let previous = std::mem::replace(&mut cell.paragraphs, vec![edited]);
+        let old_words: usize = previous.iter().map(paragraph_word_count).sum();
+        let old = vec![(row, col, previous)];
+        self.text_bytes = next_doc_bytes;
+        self.word_count = old_word_count
+            .saturating_sub(old_words)
+            .saturating_add(new_words);
         self.record_change(
-            UndoPayload::Blocks {
-                start: block,
-                old_blocks,
-                new_len: 1,
-                old_sections: None,
+            UndoPayload::Cells {
+                block,
+                old,
                 old_text_bytes,
                 old_word_count,
                 markers: Vec::new(),
@@ -2926,6 +2958,19 @@ fn change_from_payload(payload: &UndoPayload) -> Option<EditChange> {
         // Every page can look different after it.
         UndoPayload::Design(_) | UndoPayload::Pages(_) | UndoPayload::Group(_) => return None,
         UndoPayload::Paragraphs { old, .. } => replace::paragraphs_change(old),
+        UndoPayload::Cells { block, markers, .. } => {
+            let mut start = *block;
+            let mut end = *block;
+            for (at, _, _) in markers {
+                start = start.min(*at);
+                end = end.max(*at);
+            }
+            EditChange {
+                start_block: start,
+                old_len: end + 1 - start,
+                new_len: end + 1 - start,
+            }
+        }
         UndoPayload::Blocks {
             start,
             old_blocks,
@@ -2979,6 +3024,35 @@ fn apply_undo_payload(
                 .map(|payload| apply_undo_payload(doc, text_bytes, word_count, payload).0)
                 .collect();
             (UndoPayload::Group(inverse), None)
+        }
+        UndoPayload::Cells {
+            block,
+            mut old,
+            old_text_bytes,
+            old_word_count,
+            mut markers,
+        } => {
+            if let Block::Table(rows) = &mut doc.blocks[block] {
+                for (r, c, paragraphs) in &mut old {
+                    std::mem::swap(&mut rows[*r][*c].paragraphs, paragraphs);
+                }
+            }
+            for (at, cell, label) in &mut markers {
+                if let Some(marker) = replace::paragraph_at_mut(doc, (*at, *cell))
+                    .and_then(|p| p.runs.iter_mut().find(|r| r.format.generated_marker))
+                {
+                    std::mem::swap(label, &mut marker.text);
+                }
+            }
+            let inverse = UndoPayload::Cells {
+                block,
+                old,
+                markers,
+                old_text_bytes: std::mem::replace(text_bytes, old_text_bytes),
+                old_word_count: std::mem::replace(word_count, old_word_count),
+            };
+            let change = change_from_payload(&inverse);
+            (inverse, change)
         }
         UndoPayload::Paragraphs {
             mut old,
@@ -3682,6 +3756,44 @@ fn relabel_list_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_thousand_cells_keep_small_independent_undo_steps() {
+        let mut edit = EditSession::new_blank(false);
+        let block = edit.insert_table(0, 200, 50).unwrap();
+        let snapshot =
+            std::mem::size_of::<UndoPayload>() + approx_block_bytes(&edit.doc.blocks[block]);
+        let initial = edit.history_bytes;
+        for step in 0..32 {
+            if step % 2 == 0 {
+                edit.set_cell_text(block, step, 49, "x").unwrap();
+            } else {
+                edit.edit_cell(block, (step, 49), |cell| {
+                    cell.insert_text(DocPos::new(0, 0), "x", None, false)
+                })
+                .unwrap();
+            }
+            let bytes = edit.undo_stack.back().unwrap().approx_bytes;
+            assert!(bytes <= 2048, "{bytes} bytes, full snapshot {snapshot}");
+            assert!(matches!(&edit.undo_stack.back().unwrap().payload,
+                UndoPayload::Cells { old, .. } if old.len() == 1));
+        }
+        assert!(edit.history_bytes - initial <= 64 * 1024);
+        for step in (0..32).rev() {
+            assert!(edit.undo());
+            assert!(edit.table(block).unwrap()[step][49].paragraphs[0]
+                .runs
+                .is_empty());
+            assert_eq!(edit.word_count(), step);
+        }
+        for step in 0..32 {
+            assert!(edit.redo());
+            assert_eq!(
+                edit.table(block).unwrap()[step][49].paragraphs[0].runs[0].text,
+                "x"
+            );
+        }
+    }
 
     #[test]
     fn blank_session_typing_arabic_bidi_split_merge_and_undo_redo() {
