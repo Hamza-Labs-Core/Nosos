@@ -103,6 +103,8 @@ fn editor() -> EditorWindow {
 }
 
 const EDITOR_EN: &[&str] = &[
+    "Format Painter",
+    "Clear All Formatting",
     "Undo",
     "Redo",
     "Bold",
@@ -137,6 +139,8 @@ const EDITOR_EN: &[&str] = &[
 ];
 
 const EDITOR_AR: &[&str] = &[
+    "نسخ التنسيق",
+    "مسح كل التنسيق",
     "تراجع",
     "إعادة",
     "غامق",
@@ -399,6 +403,38 @@ fn a_click_on_an_icon_button_runs_its_command() {
 }
 
 #[test]
+fn painter_clicks_arm_lock_and_cancel() {
+    let ui = editor();
+    ui.set_ui_rtl(false);
+    ui.invoke_dispatch("text".into(), "test".into());
+    let at = center(&button(ui.window(), "Format Painter"));
+    let click = || {
+        for event in [
+            WindowEvent::PointerMoved { position: at },
+            WindowEvent::PointerPressed {
+                position: at,
+                button: slint::platform::PointerEventButton::Left,
+            },
+            WindowEvent::PointerReleased {
+                position: at,
+                button: slint::platform::PointerEventButton::Left,
+            },
+        ] {
+            ui.window().dispatch_event(event);
+        }
+    };
+    click();
+    assert!(ui.get_state().painting && !ui.get_state().paint_locked);
+    wait(50);
+    click();
+    assert!(ui.get_state().paint_locked);
+    wait(1000);
+    click();
+    assert!(!ui.get_state().painting);
+    ui.hide().unwrap();
+}
+
+#[test]
 fn directional_icons_mirror_in_arabic_only() {
     let ui = editor();
     ui.set_more_open(true);
@@ -584,6 +620,13 @@ fn ribbon_preserves_quick_commands() {
                 "Lower heading level",
                 "Review tracked changes…",
                 "Fill forms and insert fields",
+                "Format Painter",
+                "Lock Format Painter",
+                "Copy Formatting",
+                "Apply Formatting",
+                "Clear Character Formatting",
+                "Clear Paragraph Formatting",
+                "Clear All Formatting",
                 "Bookmarks…",
             ]
         );

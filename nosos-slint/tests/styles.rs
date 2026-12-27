@@ -328,6 +328,80 @@ fn document_design_is_keyboard_accessible_and_undoable() {
 }
 
 #[test]
+fn painter_shortcuts_and_accessible_modes() {
+    for ar in [false, true] {
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "one two", None, false)
+            .unwrap();
+        let (ui, editor) = show(edit, ar);
+        send(&ui, "all", "");
+        send(&ui, "bold", "");
+        with(&ui, &[Key::Control, Key::Shift], "c");
+        with(&ui, &[Key::Control], " ");
+        assert!(!paragraph(&editor, 0).runs[0].format.bold);
+        with(&ui, &[Key::Control, Key::Shift], "v");
+        assert!(paragraph(&editor, 0).runs[0].format.bold);
+        send(&ui, "center", "");
+        with(&ui, &[Key::Control], "q");
+        let p = paragraph(&editor, 0);
+        assert_ne!(&*p.format.align, "center");
+        assert!(p.runs[0].format.bold);
+        send(&ui, "painter", "");
+        assert!(ui.get_state().painting);
+        let inner = WindowInner::from_pub(ui.window());
+        let name = if ar {
+            "نسخ التنسيق"
+        } else {
+            "Format Painter"
+        };
+        let notice = ui.get_notice();
+        assert!(
+            !notice.is_empty(),
+            "arming the painter must announce its state"
+        );
+        let mut checked = false;
+        let mut live = false;
+        ItemRc::new_root(inner.component()).visit_descendants(|item| {
+            let label = item
+                .accessible_string_property(AccessibleStringProperty::Label)
+                .unwrap_or_default();
+            // Dialogs can repeat the same notice without being live regions.
+            if item.accessible_role() == AccessibleRole::Button && label == name {
+                checked |= item
+                    .accessible_string_property(AccessibleStringProperty::Checked)
+                    .is_some_and(|v| v == "true");
+            }
+            if item.accessible_role() == AccessibleRole::Text && label == notice {
+                live |= item
+                    .accessible_string_property(AccessibleStringProperty::LiveRegion)
+                    .is_some();
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        assert!(checked, "{name} must expose its checked state");
+        assert!(live, "missing live region for {notice}");
+        send(&ui, "paint", "");
+        assert!(!ui.get_state().painting);
+        // Slint delivers two clicks followed by double-clicked.
+        for cmd in ["painter", "painter", "painter-lock"] {
+            send(&ui, cmd, "");
+        }
+        for _ in 0..2 {
+            send(&ui, "clear-characters", "");
+            send(&ui, "paint", "");
+            assert!(paragraph(&editor, 0).runs[0].format.bold);
+            assert!(ui.get_state().paint_locked);
+        }
+        key(&ui, Key::Escape);
+        assert!(!ui.get_state().painting);
+        send(&ui, "painter-lock", "");
+        send(&ui, "painter", "");
+        assert!(!ui.get_state().painting);
+        ui.hide().unwrap();
+    }
+}
+
+#[test]
 fn style_sheet_keyboard_labels_and_history_in_both_languages() {
     for (rtl, label, updated) in [
         (false, "Arabic font", "Style updated."),

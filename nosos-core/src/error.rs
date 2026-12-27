@@ -189,6 +189,7 @@ pub const ERROR_KINDS: &[(&str, ErrorKind)] = &[
         ErrorKind::Other,
     ),
     ("refusing to serialize truncated document", ErrorKind::Other),
+    ("select a paragraph", ErrorKind::Other),
     ("start position is not inside a paragraph", ErrorKind::Other),
     ("invalid style settings", ErrorKind::Other),
     ("style inheritance cycle", ErrorKind::Other),

@@ -375,7 +375,9 @@ fn same_box(a: &Paragraph, b: &Paragraph) -> bool {
 }
 fn thickness(border: &Border) -> f32 {
     border.width
-        * if border.style == BorderStyle::Double {
+        * if border.style == BorderStyle::Thick {
+            2.
+        } else if border.style == BorderStyle::Double {
             3.
         } else {
             1.
@@ -510,9 +512,96 @@ fn enclose(rows: &mut [OwnedRow], p: &Paragraph, around: Around<'_>, spaces: Spa
         }
     }
 }
+// Keep hatch geometry bounded even for very large imported page sizes.
+// Paths use the same ink and paper transformations as borders in dark mode.
+fn hatch(items: &mut Vec<Item>, r: Rect, p: &Pattern) {
+    if r.w <= 0. || r.h <= 0. {
+        return;
+    }
+    let kind = p.kind.to_ascii_lowercase();
+    let pct = kind.strip_prefix("pct").and_then(|s| s.parse::<u8>().ok());
+    let step = (if pct.is_some() { 2. } else { 4.0_f32 }).max((r.w + r.h) / 512.);
+    let width = step
+        * match pct {
+            Some(n) => (f32::from(n) / 100.).clamp(0.01, 1.).sqrt(),
+            None if kind.starts_with("thin") => 0.25,
+            None => 0.5,
+        };
+    let mut commands = Vec::new();
+    let mut segment = |x: f32, y: f32, u: f32, v: f32| {
+        commands.push(PathCommand::MoveTo([r.x + x, r.y + y]));
+        commands.push(PathCommand::LineTo([r.x + u, r.y + v]));
+    };
+    let cross = kind.ends_with("cross");
+    if kind.contains("diag") {
+        for mirror in [false, true] {
+            if !cross && mirror != kind.contains("reverse") {
+                continue;
+            }
+            let flip = |x: f32| if mirror { r.w - x } else { x };
+            for i in 1..((r.w + r.h) / step).ceil() as usize {
+                let d = i as f32 * step;
+                segment(
+                    flip((d - r.h).max(0.)),
+                    d.min(r.h),
+                    flip(d.min(r.w)),
+                    (d - r.w).max(0.),
+                );
+            }
+        }
+    } else {
+        if pct.is_some() || kind.contains("horz") {
+            for i in 0..(r.h / step).ceil() as usize {
+                let y = (i as f32 + 0.5) * step;
+                if y <= r.h {
+                    segment(0., y, r.w, y)
+                }
+            }
+        }
+        if cross || kind.contains("vert") {
+            for i in 0..(r.w / step).ceil() as usize {
+                let x = (i as f32 + 0.5) * step;
+                if x <= r.w {
+                    segment(x, 0., x, r.h)
+                }
+            }
+        }
+    }
+    if !commands.is_empty() {
+        items.push(Item::Path {
+            commands,
+            fill: None,
+            stroke: Some(StrokeStyle {
+                color: p.ink,
+                width,
+                dash: if pct.is_some() && width < step {
+                    vec![width, step - width]
+                } else {
+                    vec![]
+                },
+            }),
+        })
+    }
+}
+
+fn word_box(items: &mut Vec<Item>, r: Rect, b: Border) {
+    let gap = b.space + thickness(&b) / 2.;
+    let xs = [r.x - gap, r.x + r.w + gap];
+    let ys = [r.y - gap, r.y + r.h + gap];
+    for x in xs {
+        rule(items, [x, x], ys, &b);
+    }
+    for y in ys {
+        rule(items, xs, [y, y], &b);
+    }
+}
 /// Draw one straight line of a border, `x` and `y` from where to where along
 /// its middle, and say where its items start.
 fn rule(items: &mut Vec<Item>, x: [f32; 2], y: [f32; 2], b: &Border) -> usize {
+    let mut b = *b;
+    if b.style == BorderStyle::Thick {
+        b.width *= 2.;
+    }
     let at = items.len();
     // The middle of the line, or of each of the two of a double one.
     let shifts: &[f32] = if b.style == BorderStyle::Double {
@@ -1751,6 +1840,7 @@ impl<'a> Pager<'a> {
             page.text.push('\n')
         }
         let mut shaded = None;
+        let mut boxes: Vec<(Rect, Border)> = Vec::new();
         for group in line.glyphs.chunk_by(|a, b| a.span == b.span) {
             let run = &para.runs[group[0].span.ok_or("missing span")?];
             let f = &run.format;
@@ -1787,8 +1877,20 @@ impl<'a> Pager<'a> {
                 }
                 continue;
             }
+            if let Some(b) = f.run_border {
+                match boxes.last_mut() {
+                    Some((r, old)) if *old == b && (r.x + r.w - rect.x).abs() < 0.05 => {
+                        r.w += rect.w
+                    }
+                    _ => boxes.push((rect, b)),
+                }
+            }
             if let Some(bg) = f.highlight {
                 page.items.push(Item::Highlight(rect, bg))
+            } else if let Some(p) = &f.pattern {
+                shaded = None;
+                page.items.push(Item::Rect(rect, p.paper));
+                hatch(&mut page.items, rect, p);
             } else if let Some(shade) = f.shade {
                 // One rectangle for neighbours of one colour, so that no seam
                 // shows between them.
@@ -1836,6 +1938,9 @@ impl<'a> Pager<'a> {
                 glyphs: group.to_vec(),
                 color,
             })
+        }
+        for (r, b) in boxes {
+            word_box(&mut page.items, r, b)
         }
         page.lines.push(TextLine {
             bounds: Rect {
@@ -1942,7 +2047,16 @@ impl<'a> Pager<'a> {
             .map_or(start, |b| (from + b.after).min(start));
         let mut fill = None;
         let carried = earlier.as_ref().and_then(|b| b.fill);
-        if let Some(color) = frame.fill {
+        if let Some(p) = &frame.pattern {
+            let rect = Rect {
+                x: shaded,
+                y: from,
+                w: across[1] - shaded,
+                h: end - from,
+            };
+            items.push(Item::Rect(rect, p.paper));
+            hatch(items, rect, p);
+        } else if let Some(color) = frame.fill {
             fill = Some(match carried {
                 Some((at, c)) if c == color && !in_cell => {
                     if let Item::Rect(r, _) = &mut items[at] {
@@ -3107,11 +3221,16 @@ impl<'a> Pager<'a> {
                             .any(|r| r.format.field == Some(PageField::Page))
                     })
                 });
+            let mut whole = 0f32;
             let mut parts: Vec<Part<'_>> = vec![];
             let mut pending = 0;
             for (column, (cell, x, w)) in row_boxes(cells, self.left, self.width).enumerate() {
                 let pad = cell.cell_margins.unwrap_or([3., 5., 3., 5.]);
                 let left = self.cell_rows(cell, w - pad[1] - pad[3], &mut pending)?;
+                if first.origin.keep {
+                    whole =
+                        whole.max(pad[0] + pad[2] + left.iter().map(|r| r.height()).sum::<f32>());
+                }
                 parts.push(Part {
                     x,
                     w,
@@ -3167,13 +3286,20 @@ impl<'a> Pager<'a> {
                 }
                 need += over;
                 let left = row_height.map(|(rh, exact)| ((rh - row_used).max(1.), exact));
-                let fixed = left.filter(|(_, exact)| *exact && first_part && single);
+                let fixed = left.filter(|(_, exact)| *exact && first_part);
                 if let Some((rh, _)) = fixed {
                     need = rh
                 } else if let Some((rh, _)) = left.filter(|_| single) {
                     need = need.max(rh)
                 } else if let Some((rh, _)) = left.filter(|_| first_part) {
                     need = need.max(rh.min(self.bottom - self.top))
+                }
+                if first_part
+                    && first.origin.keep
+                    && whole + over + under <= self.bottom - self.top
+                    && fixed.is_none()
+                {
+                    need = need.max(whole + over + under);
                 }
                 let before_tbl_page = self.pages.len();
                 if parts.iter_mut().any(|p| {
@@ -4103,4 +4229,27 @@ pub fn layout_for_editing(doc: &Document) -> Result<(Vec<Page>, Vec<BodyLine>)> 
     engine.ensure_all(doc)?;
     let lines = engine.all_lines();
     Ok((engine.pages, lines))
+}
+
+/// Measure the paragraph with the same fonts, tabs and script shaping as the page.
+pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
+    let rows = lines(
+        p,
+        32000.,
+        doc.section.rtl,
+        [0.; 2],
+        4096,
+        doc.directed_runs,
+        false,
+        None,
+        doc.default_tab_stop.unwrap_or(36.),
+        None,
+        &[],
+    )
+    .ok()?;
+    Some(
+        rows.iter().map(|r| r.line.width).fold(0., f32::max)
+            + p.format.indent[0].max(0.)
+            + p.format.indent[1].max(0.),
+    )
 }

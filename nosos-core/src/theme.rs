@@ -299,6 +299,19 @@ impl Theme {
     fn line(&self, n: Node<'_>) -> Option<Color> {
         self.pick(n, "color", ["themeColor", "themeTint", "themeShade"])
     }
+    pub(crate) fn pattern(&self, n: Node<'_>) -> Option<Arc<crate::Pattern>> {
+        let kind = attr(n, "val");
+        if !(kind.ends_with("Stripe") || kind.ends_with("Cross") || kind.starts_with("pct")) {
+            return None;
+        }
+        Some(Arc::new(crate::Pattern {
+            kind: kind.into(),
+            ink: self.line(n).unwrap_or([0; 3]),
+            paper: self
+                .pick(n, "fill", ["themeFill", "themeFillTint", "themeFillShade"])
+                .unwrap_or([255; 3]),
+        }))
+    }
     /// The colour of `w:shd`. A pattern is drawn as the even mix of its two
     /// colours that it looks like from reading distance.
     pub(crate) fn shading(&self, n: Node<'_>) -> Option<Color> {
@@ -345,6 +358,7 @@ impl Theme {
             width: (size("sz").unwrap_or(4.) / 8.).clamp(0.25, 12.),
             space: size("space").unwrap_or(0.).min(31.),
             style: match attr(n, "val") {
+                "thick" => BorderStyle::Thick,
                 "dotted" => BorderStyle::Dotted,
                 "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" | "dashDotStroked" => {
                     BorderStyle::Dashed
