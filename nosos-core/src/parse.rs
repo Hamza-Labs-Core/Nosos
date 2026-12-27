@@ -2624,6 +2624,8 @@ impl<'a> Reader<'a> {
             .collect();
         // What the parts of the style say, for the cells to be told how they
         // look, also when they get another place.
+        let gallery =
+            crate::table::Gallery::read(props.map_or("", |v| value(v, "tblStyle")), &look);
         let look = Arc::new(TableLook {
             word: self.word,
             look,
@@ -2774,12 +2776,45 @@ impl<'a> Reader<'a> {
                 });
                 let odf = open_border(attr(pr, "border"));
                 cell.border = odf.map(|b| b.color);
-                let direct = sides(child(pr, "tcBorders"), &theme);
+                let mut direct = sides(child(pr, "tcBorders"), &theme);
+                if !self.word {
+                    for (i, key) in ["border-top", "border-right", "border-bottom", "border-left"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let line = attr(pr, key);
+                        if !line.is_empty() {
+                            direct[i] = Some(open_border(line));
+                        }
+                    }
+                    if mirrored {
+                        direct.swap(1, 3);
+                    }
+                }
                 let fill = match self.word {
                     true => child(pr, "shd").map(|sh| theme.shading(sh)),
                     false => Some(cell.fill),
                 };
                 cell.origin = CellOrigin {
+                    gallery,
+                    vertical: match if self.word {
+                        value(pr, "vAlign")
+                    } else {
+                        attr(pr, "vertical-align")
+                    } {
+                        "center" | "middle" => crate::table::Vertical::Center,
+                        "bottom" => crate::table::Vertical::Bottom,
+                        _ => crate::table::Vertical::Top,
+                    },
+                    turn: match if self.word {
+                        value(pr, "textDirection")
+                    } else {
+                        attr(pr, "rotation-angle")
+                    } {
+                        "tbRl" | "tbRlV" | "270" => crate::table::Turn::Down,
+                        "btLr" | "90" => crate::table::Turn::Up,
+                        _ => crate::table::Turn::Horizontal,
+                    },
                     look: Some(look.clone()),
                     dress: CellDress {
                         fill,

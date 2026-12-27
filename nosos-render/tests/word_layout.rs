@@ -642,3 +642,21 @@ fn a_passed_stop_is_skipped_and_a_grouped_integer_ends_at_the_decimal_stop() {
         }
     }
 }
+
+#[test]
+fn cells_align_inside_the_finished_row_and_turn_the_glyphs() {
+    use nosos_core::{table::Turn, Item};
+    let cells:String=[("top","lrTb"),("center","tbRl"),("bottom","btLr")].into_iter().map(|(v,t)|format!(r#"<w:tc><w:tcPr><w:textDirection w:val="{t}"/><w:vAlign w:val="{v}"/></w:tcPr><w:p><w:r><w:t>ABC</w:t></w:r></w:p></w:tc>"#)).collect();
+    let bytes = docx(&format!(
+        r#"<w:tbl><w:tr><w:trPr><w:trHeight w:val="2400"/></w:trPr>{cells}</w:tr></w:tbl>"#
+    ));
+    let pages = layout(&parse(&bytes).unwrap()).unwrap();
+    let lines = &pages[0].lines;
+    assert!(lines[0].bounds.y < lines[1].bounds.y && lines[1].bounds.y < lines[2].bounds.y);
+    for t in [Turn::Down, Turn::Up] {
+        assert!(pages[0]
+            .items
+            .iter()
+            .any(|item| matches!(item,Item::Glyphs{turn,..} if *turn==t)));
+    }
+}

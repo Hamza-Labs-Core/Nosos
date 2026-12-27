@@ -70,6 +70,7 @@ impl Equation {
             g.advance *= k;
         }
         items.push(Item::Glyphs {
+            turn: Default::default(),
             origin: [x, y],
             glyphs,
             color,

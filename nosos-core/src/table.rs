@@ -85,6 +85,9 @@ pub(crate) struct CellDress {
 /// the source, from one. Zero is for a table that the source does not have.
 #[derive(Clone, Debug, Default)]
 pub struct CellOrigin {
+    pub vertical: Vertical,
+    pub turn: Turn,
+    pub gallery: Option<Gallery>,
     pub(crate) look: Option<Arc<TableLook>>,
     pub(crate) dress: CellDress,
     /// The parts of the table whose word on the text its text has.
@@ -100,6 +103,11 @@ impl CellOrigin {
     pub(crate) fn same(&self, other: &Self) -> bool {
         let key = |o: &Self| (o.row, o.cell, o.new_row, o.new_cell);
         key(self) == key(other)
+            && self.vertical == other.vertical
+            && self.turn == other.turn
+            && self.gallery == other.gallery
+            && self.dress.fill == other.dress.fill
+            && self.dress.sides == other.dress.sides
     }
 }
 
@@ -608,4 +616,137 @@ pub(crate) fn columns_move(rows: &[Vec<Cell>]) -> bool {
 fn settle(rows: &mut Rows) {
     relink(rows);
     resolve(rows)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vertical {
+    #[default]
+    Top,
+    Center,
+    Bottom,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Turn {
+    #[default]
+    Horizontal,
+    Down,
+    Up,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Palette {
+    Ocean,
+    Sage,
+    Sand,
+}
+impl Palette {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Ocean => "NososOcean",
+            Self::Sage => "NososSage",
+            Self::Sand => "NososSand",
+        }
+    }
+    pub(crate) fn shades(self) -> [Color; 4] {
+        match self {
+            Self::Ocean => [
+                [227, 241, 253],
+                [190, 222, 249],
+                [140, 196, 240],
+                [174, 211, 243],
+            ],
+            Self::Sage => [
+                [231, 245, 236],
+                [191, 231, 211],
+                [140, 209, 177],
+                [172, 225, 199],
+            ],
+            Self::Sand => [
+                [255, 246, 225],
+                [255, 228, 176],
+                [248, 196, 119],
+                [255, 215, 151],
+            ],
+        }
+    }
+}
+pub(crate) const PALETTES: [Palette; 3] = [Palette::Ocean, Palette::Sage, Palette::Sand];
+pub(crate) const REGIONS: [&str; 4] = ["band1Horz", "firstCol", "firstRow", "lastRow"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gallery {
+    pub palette: Palette,
+    pub header: bool,
+    pub total: bool,
+    pub first: bool,
+    pub bands: bool,
+}
+impl Default for Gallery {
+    fn default() -> Self {
+        Self {
+            palette: Palette::Ocean,
+            header: true,
+            total: false,
+            first: false,
+            bands: true,
+        }
+    }
+}
+impl Gallery {
+    pub(crate) fn read(id: &str, look: &Look) -> Option<Self> {
+        Some(Self {
+            palette: PALETTES.into_iter().find(|p| p.id() == id)?,
+            header: look.rows[0],
+            total: look.rows[1],
+            first: look.columns[0],
+            bands: look.bands[0] != 0,
+        })
+    }
+    pub(crate) fn apply(self, rows: &mut Rows) {
+        let special = REGIONS
+            .into_iter()
+            .zip(self.palette.shades())
+            .map(|(name, color)| {
+                (
+                    name,
+                    Dress {
+                        shade: Some(Some(color)),
+                        ..Dress::default()
+                    },
+                    false,
+                )
+            })
+            .collect();
+        let look = Arc::new(TableLook {
+            word: true,
+            look: Look {
+                rows: [self.header, self.total],
+                columns: [self.first, false],
+                bands: [usize::from(self.bands), 0],
+            },
+            style: self.palette.id().into(),
+            borders: [None; 6],
+            ground: None,
+            whole: Dress::default(),
+            special,
+        });
+        for c in rows.iter_mut().flatten() {
+            if c.origin.gallery.is_none() {
+                c.origin.dress.fill = None;
+            }
+            c.origin.gallery = Some(self);
+            c.origin.look = Some(look.clone());
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum TableFormat {
+    Style(Gallery),
+    Direction(bool),
+    Shade(Option<Color>),
+    /// Physical edges in top, right, bottom, left order.
+    Lines([bool; 4], Option<Border>),
+    Align(Vertical, &'static str),
+    Rotate(Turn),
 }

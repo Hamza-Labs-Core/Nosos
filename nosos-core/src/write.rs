@@ -1102,6 +1102,89 @@ pub(crate) fn sign_xml(format: &Format, c: char) -> Option<String> {
     Some(xml)
 }
 
+pub(crate) fn gallery_styles(doc: &Document, mut exists: impl FnMut(&str) -> bool) -> String {
+    let mut out = String::new();
+    for palette in crate::table::PALETTES {
+        let id = palette.id();
+        let used = doc.blocks.iter().any(|block| {
+            let Block::Table(rows) = block else {
+                return false;
+            };
+            rows.iter()
+                .flatten()
+                .next()
+                .and_then(|c| c.origin.gallery)
+                .is_some_and(|g| g.palette == palette)
+        });
+        if !used || exists(id) {
+            continue;
+        }
+        out += &format!(
+            r#"<w:style w:type="table" w:customStyle="1" w:styleId="{id}"><w:name w:val="{id}"/><w:tblPr><w:tblStyleRowBandSize w:val="1"/></w:tblPr>"#
+        );
+        for (part, shade) in crate::table::REGIONS.into_iter().zip(palette.shades()) {
+            out += &format!(
+                r#"<w:tblStylePr w:type="{part}"><w:tcPr><w:shd w:val="clear" w:fill="{}"/></w:tcPr></w:tblStylePr>"#,
+                hex_color(shade)
+            );
+        }
+        out += "</w:style>";
+    }
+    out
+}
+pub(crate) fn gallery_tags(g: crate::table::Gallery) -> [String; 2] {
+    let bits = 0x400
+        | if g.header { 32 } else { 0 }
+        | if g.total { 64 } else { 0 }
+        | if g.first { 128 } else { 0 }
+        | if g.bands { 0 } else { 512 };
+    [
+        format!(r#"<w:tblStyle w:val="{}"/>"#, g.palette.id()),
+        format!(r#"<w:tblLook w:val="{bits:04X}"/>"#),
+    ]
+}
+pub(crate) fn cell_turn(c: &Cell) -> Option<String> {
+    use crate::table::Turn::*;
+    let val = match c.origin.turn {
+        Horizontal => return None,
+        Down => "tbRl",
+        Up => "btLr",
+    };
+    Some(format!(r#"<w:textDirection w:val="{val}"/>"#))
+}
+pub(crate) fn cell_vertical(c: &Cell) -> Option<String> {
+    use crate::table::Vertical::*;
+    let val = match c.origin.vertical {
+        Top => return None,
+        Center => "center",
+        Bottom => "bottom",
+    };
+    Some(format!(r#"<w:vAlign w:val="{val}"/>"#))
+}
+pub(crate) fn cell_fill(fill: Option<Color>) -> String {
+    let color = fill.map_or_else(|| "auto".to_owned(), hex_color);
+    format!(r#"<w:shd w:val="clear" w:fill="{color}"/>"#)
+}
+pub(crate) fn cell_edges(c: &Cell) -> String {
+    let mut out = String::from("<w:tcBorders>");
+    for (tag, i) in [("top", 0), ("left", 3), ("bottom", 2), ("right", 1)] {
+        match c.origin.dress.sides[i] {
+            Some(Some(b)) => {
+                out += &format!(
+                    r#"<w:{tag} w:val="{}" w:sz="{}" w:color="{}"/>"#,
+                    border_kind(&b),
+                    border_size(&b),
+                    hex_color(b.color)
+                )
+            }
+            Some(None) => out += &format!(r#"<w:{tag} w:val="nil"/>"#),
+            None => {}
+        }
+    }
+    out += "</w:tcBorders>";
+    out
+}
+
 /// A table in full. `paragraph` writes the paragraphs of its cells.
 pub(crate) fn table_xml<'p>(
     rows: &'p [Vec<Cell>],
@@ -1113,10 +1196,23 @@ pub(crate) fn table_xml<'p>(
         .and_then(|r| r.first())
         .is_some_and(|c| c.mirrored);
     out.push_str("<w:tbl><w:tblPr>");
+    let tags = rows
+        .iter()
+        .flatten()
+        .next()
+        .and_then(|c| c.origin.gallery)
+        .map(gallery_tags);
+    if let Some(tags) = &tags {
+        out.push_str(&tags[0]);
+    }
     if bidi_tbl {
         out.push_str("<w:bidiVisual/>");
     }
-    out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>");
+    out.push_str("<w:tblW w:w=\"0\" w:type=\"auto\"/>");
+    if let Some(tags) = tags {
+        out.push_str(&tags[1]);
+    }
+    out.push_str("</w:tblPr>");
     if let Some(first_row) = rows.first().filter(|r| r.iter().any(|c| c.width.is_some())) {
         out.push_str("<w:tblGrid>");
         for cell in first_row {
@@ -1179,11 +1275,21 @@ pub(crate) fn table_xml<'p>(
                 }
                 out.push_str("</w:tcBorders>");
             }
-            if let Some(fill) = cell.fill {
+            if cell.origin.gallery.is_some() {
+                if let Some(fill) = cell.origin.dress.fill {
+                    out.push_str(&cell_fill(fill));
+                }
+            } else if let Some(fill) = cell.fill {
                 out.push_str(&format!(
                     "<w:shd w:val=\"clear\" w:fill=\"{}\"/>",
                     hex_color(fill)
                 ));
+            }
+            if let Some(tag) = cell_turn(cell) {
+                out.push_str(&tag);
+            }
+            if let Some(tag) = cell_vertical(cell) {
+                out.push_str(&tag);
             }
             out.push_str("</w:tcPr>");
             if cell.paragraphs.is_empty() {
@@ -1474,6 +1580,7 @@ fn serialize(doc: &Document) -> Result<Vec<u8>> {
     doc_rels.push_str(&story_rels);
     link_relationships(&hyperlinks, &mut doc_rels);
     let mut added = num.sheet.added();
+    added += &gallery_styles(doc, |_| false);
     for ((kind, name), id) in num.odt_styles.take().into_iter().flatten() {
         added.push_str(&format!(
             r#"<w:style w:type="{kind}" w:customStyle="1" w:styleId="Odt{id}"><w:name w:val=""#

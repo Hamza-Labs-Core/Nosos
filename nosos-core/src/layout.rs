@@ -24,6 +24,8 @@ impl Rect {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Glyphs {
+        /// A quarter turn about the baseline origin, in screen coordinates.
+        turn: crate::table::Turn,
         origin: [f32; 2],
         glyphs: Vec<Glyph>,
         color: Color,
@@ -173,9 +175,55 @@ struct Edge {
     /// The paragraph whose box this row carries on: its own, or the one before.
     from: usize,
 }
+/// Rotate the run origins and decorations together. Glyph outlines are
+/// transformed by the screen and print backends about the new origins.
+fn turn_line(
+    items: &mut [Item],
+    turn: crate::table::Turn,
+    [x, y]: [f32; 2],
+    advance: f32,
+    height: f32,
+) {
+    let point = |[a, b]: [f32; 2]| {
+        if turn == crate::table::Turn::Down {
+            [x + height - (b - y), y + (a - x)]
+        } else {
+            [x + (b - y), y + advance - (a - x)]
+        }
+    };
+    for item in items {
+        match item {
+            Item::Glyphs {
+                origin,
+                turn: angle,
+                ..
+            } => {
+                *angle = turn;
+                *origin = point(*origin);
+            }
+            Item::TextLine(a, b, _) => {
+                *a = point(*a);
+                *b = point(*b);
+            }
+            Item::Highlight(r, _) | Item::Link(r, _) => {
+                let [a, b] = point([r.x, r.y]);
+                let [c, d] = point([r.x + r.w, r.y + r.h]);
+                *r = Rect {
+                    x: a.min(c),
+                    y: b.min(d),
+                    w: r.h,
+                    h: r.w,
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One line of a table cell, or the drawings of a paragraph without text.
 struct CellRow<'c> {
     row: Option<OwnedRow>,
+    turned: bool,
     paragraph: usize,
     graphics: &'c [Graphic],
     /// The height of the drawings that stand in the line.
@@ -183,7 +231,13 @@ struct CellRow<'c> {
 }
 impl CellRow<'_> {
     fn height(&self) -> f32 {
-        self.row.as_ref().map_or(0., |r| r.h) + self.inline
+        self.row.as_ref().map_or(0., |r| {
+            if self.turned {
+                r.line.width.max(r.h)
+            } else {
+                r.h
+            }
+        }) + self.inline
     }
     fn glyphs(&self) -> usize {
         self.row.as_ref().map_or(0, |r| r.line.glyphs.len())
@@ -1681,6 +1735,7 @@ impl<'a> Pager<'a> {
                 }
             }
             page.items.push(Item::Glyphs {
+                turn: crate::table::Turn::Horizontal,
                 origin: [x, baseline],
                 glyphs: group.to_vec(),
                 color,
@@ -2671,6 +2726,14 @@ impl<'a> Pager<'a> {
         pending: &mut usize,
     ) -> Result<Vec<CellRow<'c>>> {
         let mut content = vec![];
+        let turned = cell.origin.turn != crate::table::Turn::Horizontal;
+        let width = if turned {
+            cell.row_height
+                .map_or(180., |h| h.0 - 6.)
+                .clamp(12., (self.bottom - self.top).max(12.))
+        } else {
+            width
+        };
         for (paragraph, p) in cell.paragraphs.iter().enumerate() {
             let mut rows = self.flow(p, width.max(1.), [0.; 2], usize::MAX)?;
             self.place(&mut rows, p, around(paragraph, |i| cell.paragraphs.get(i)));
@@ -2686,6 +2749,7 @@ impl<'a> Pager<'a> {
                 .sum();
             if rows.is_empty() && !graphics.is_empty() {
                 content.push(CellRow {
+                    turned,
                     row: None,
                     paragraph,
                     graphics,
@@ -2702,6 +2766,7 @@ impl<'a> Pager<'a> {
                     (&[][..], 0.)
                 };
                 content.push(CellRow {
+                    turned,
                     row: Some(row),
                     paragraph,
                     graphics,
@@ -2991,24 +3056,58 @@ impl<'a> Pager<'a> {
                         rule(items, wide, [y + h + shift; 2], b);
                     }
                 }
-                for (part, here) in parts.iter().zip(here) {
+                for ((part, here), end) in parts.iter().zip(here).zip(ends) {
                     let (x, w, c, pad) = (part.x, part.w, part.cell, part.pad);
                     let count = here.len();
+                    let spare = if done && first_part {
+                        (y + h - under - pad[2] - end).max(0.)
+                    } else {
+                        0.
+                    };
+                    let shift = match c.origin.vertical {
+                        crate::table::Vertical::Top => 0.,
+                        crate::table::Vertical::Center => spare * 0.5,
+                        crate::table::Vertical::Bottom => spare,
+                    };
                     let mut top_edge = y;
                     for (n, (top, entry)) in here.into_iter().enumerate() {
+                        let top = top + shift;
                         let mut gy = top;
                         let below = if n + 1 == count {
                             y + h
                         } else {
                             top + entry.height()
                         };
-                        if let Some(r) = entry.row {
-                            gy += r.h;
+                        if let Some(mut r) = entry.row {
+                            let start = self.page().items.len();
+                            let turn = c.origin.turn;
+                            let turned = turn != crate::table::Turn::Horizontal;
+                            let advance = r.line.width;
+                            if turned {
+                                let room = (w - pad[1] - pad[3] - r.h).max(0.);
+                                r.dx = match c.paragraphs[entry.paragraph].format.align.as_ref() {
+                                    "center" => room / 2.,
+                                    "physical-right" | "right" => room,
+                                    _ => 0.,
+                                };
+                            }
+                            let corner = [x + pad[3] + r.dx, top];
+                            let line_height = r.h;
+                            gy += if turned { advance.max(r.h) } else { r.h };
                             self.cell = Some(([x, x + w], c.fill));
                             let drawn =
                                 self.draw(r, &c.paragraphs[entry.paragraph], x + pad[3], top);
                             self.cell = None;
                             drawn?;
+                            if turned {
+                                turn_line(
+                                    &mut self.page().items[start..],
+                                    turn,
+                                    corner,
+                                    advance,
+                                    line_height,
+                                );
+                            }
                             let around = Rect {
                                 x,
                                 y: top_edge,

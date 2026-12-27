@@ -20,7 +20,7 @@ import { FlowCanvas, PageTile, PageSpot, PaperMark, Paper, Mark, Wave, PageBar }
 import { FontRow, FontPanel, SizeField } from "fonts.slint";
 import { StyleRow, StylePanel } from "styles.slint";
 import { InkTile, ColorPanel } from "colors.slint";
-import { TableState, TablePanel, TableBar } from "tables.slint";
+import { TableState, TablePanel, TableBar, TableFormatPanel } from "tables.slint";
 
 export struct EditorState {
     name: string, dirty: bool, stored: bool, undo: bool, redo: bool,
@@ -688,6 +688,7 @@ export component DocumentEditor inherits Rectangle {
         else if root.dialog == "fonts" { font-panel.start(); }
         else if root.dialog == "styles" { style-panel.start(); }
         else if root.dialog == "colors" { color-panel.start(); }
+        else if root.dialog == "table-format" { table-format-panel.start(); }
         else if root.dialog == "table" { table-panel.start(); }
     }
     // Opens the command palette (Alt+Q).
@@ -1421,6 +1422,7 @@ export component DocumentEditor inherits Rectangle {
                             root.dispatch("picture-leave","");
                             return accept;
                         }
+                        if e.text == Key.Escape && root.table.drawing { root.dispatch("table-stop",""); return accept; }
                         if e.text == Key.Escape && self.preedit-text == "" && root.table.moving {
                             canvas.selecting = false;
                             root.dispatch("table-drop","cancel");
@@ -1452,6 +1454,7 @@ export component DocumentEditor inherits Rectangle {
                         else if e.modifiers.alt && !ctrl && (e.text == "u" || e.text == "U" || e.text == "ع") {
                             if !root.focus-update-banner() { return reject; }
                         }
+                        else if root.table.shown && e.text == Key.F4 && !e.modifiers.alt { root.dispatch("table-format",""); }
                         else if in-table && e.text == Key.UpArrow { root.dispatch("table-move-up",""); }
                         else if in-table && e.text == Key.DownArrow { root.dispatch("table-move-down",""); }
                         else if in-table && e.text == Key.LeftArrow { root.dispatch("table-move-left",""); }
@@ -1631,7 +1634,7 @@ export component DocumentEditor inherits Rectangle {
                             if root.flush-composition() { root.hit(to.page, to.x, to.y, true); }
                         }
                         x: 0px; y: 0px; width: scroll.content-width; height: scroll.content-height;
-                        mouse-cursor: root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
+                        mouse-cursor: root.table.drawing ? crosshair : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
                         pointer-event(e) => {
                             let spot = self.spot(self.mouse-x, self.mouse-y);
                             self.over = spot.inside;
@@ -2210,7 +2213,7 @@ export component DocumentEditor inherits Rectangle {
     Rectangle {
         // Under the title bar, so the window can still be moved and closed.
         y: 40px; height: root.height - 40px;
-        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table"; background: Tokens.scrim;
+        visible: root.dialog != "" && root.dialog != "controls" && root.dialog != "goto" && root.dialog != "review" && root.dialog != "lists" && root.dialog != "field" && root.dialog != "field-code" && root.dialog != "merge" && root.dialog != "accessibility" && root.dialog != "close" && root.dialog != "link-edit" && root.dialog != "page-setup" && root.dialog != "paragraph" && root.dialog != "symbols" && root.dialog != "fonts" && root.dialog != "styles" && root.dialog != "colors" && root.dialog != "table" && root.dialog != "table-format"; background: Tokens.scrim;
         // Getting work back is a question: no file name to type.
         private property <bool> asks: root.dialog == "recover" || root.dialog == "link";
         private property <bool> recover: root.dialog == "recover";
@@ -2722,7 +2725,7 @@ export component DocumentEditor inherits Rectangle {
     // The panels of the font, the style, the colour and a table, by the button that opens them.
     Rectangle {
         y: 40px; height: root.height - 40px;
-        visible: root.dialog == "fonts" || root.dialog == "styles" || root.dialog == "colors" || root.dialog == "table";
+        visible: root.dialog == "fonts" || root.dialog == "styles" || root.dialog == "colors" || root.dialog == "table" || root.dialog == "table-format";
         TouchArea { clicked => { root.dispatch("cancel",""); } }
         font-panel := FontPanel {
             fonts: root.font-rows;
@@ -2752,6 +2755,14 @@ export component DocumentEditor inherits Rectangle {
             show => { root.command("styles-show",""); }
             pick(key) => { root.dispatch("style",key); }
             clear => { root.dispatch("clear-format",""); }
+            cancel => { root.dispatch("cancel",""); }
+        }
+        table-format-panel := TableFormatPanel {
+            visible: root.dialog == "table-format";
+            open: self.visible && !root.update-installing;
+            x: (parent.width - self.width) / 2; y: max(0px, (parent.height - self.height) / 2);
+            table: root.table;
+            apply(value) => { root.dispatch("table-paint", value); }
             cancel => { root.dispatch("cancel",""); }
         }
         table-panel := TablePanel {

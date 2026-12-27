@@ -975,3 +975,30 @@ fn a_long_table_over_many_pages_is_changed_as_a_whole() {
     send(&ui, "undo", "");
     assert_eq!((texts(&editor).len(), ui.get_state().pages), (300, pages));
 }
+
+#[test]
+fn keyboard_reaches_table_styles_and_named_cell_tools() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    press(&ui, &[], Key::F4);
+    assert_eq!(ui.get_dialog(), "table-format");
+    for label in [
+        "Ocean",
+        "First column",
+        "Top left",
+        "Pencil",
+        "Eraser",
+        "Right to left",
+    ] {
+        assert!(
+            named(&ui, AccessibleRole::Button, label).is_some(),
+            "{label}"
+        );
+    }
+    press(&ui, &[], Key::Return);
+    assert_eq!(ui.get_dialog(), "");
+    assert!(editor_table(&editor).1[0][0].fill.is_some());
+    send(&ui, "table-paint", "direction");
+    assert!(editor_table(&editor).1[0][0].mirrored);
+    send(&ui, "undo", "");
+    assert!(!editor_table(&editor).1[0][0].mirrored);
+}

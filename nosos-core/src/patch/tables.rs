@@ -626,6 +626,18 @@ impl<'a> Saver<'a> {
                 (None, None) => (),
             }
         };
+        if old.origin.dress.sides != new.origin.dress.sides {
+            put("tcBorders", Some(crate::write::cell_edges(new)));
+        }
+        if old.origin.dress.fill != new.origin.dress.fill {
+            put("shd", new.origin.dress.fill.map(crate::write::cell_fill));
+        }
+        if old.origin.turn != new.origin.turn {
+            put("textDirection", crate::write::cell_turn(new));
+        }
+        if old.origin.vertical != new.origin.vertical {
+            put("vAlign", crate::write::cell_vertical(new));
+        }
         if (old.width, old.relative_width) != (new.width, new.relative_width) {
             if let Some(text) = width_xml("tcW", new.width, new.relative_width) {
                 put("tcW", Some(text))
@@ -730,7 +742,58 @@ impl<'a> Saver<'a> {
     fn table_head(&mut self, table: Node<'a>, read: &Rows, new: &Rows) {
         let head = find(table, "tblPr");
         let width = |rows: &Rows| rows.iter().flatten().next().and_then(|c| c.table_width);
-        if let Some(now) = width(new).filter(|now| Some(*now) != width(read)) {
+        let before = read.iter().flatten().next();
+        let after = new.iter().flatten().next();
+        let gallery = after.and_then(|c| c.origin.gallery);
+        let style_changed = gallery != before.and_then(|c| c.origin.gallery);
+        let rtl = after.is_some_and(|c| c.mirrored);
+        let direction_changed = rtl != before.is_some_and(|c| c.mirrored);
+        if style_changed || direction_changed {
+            let tags = gallery
+                .filter(|_| style_changed)
+                .map(crate::write::gallery_tags);
+            let mut kids = tags.as_ref().map_or_else(String::new, |t| t[0].clone());
+            let mut bidi = direction_changed && rtl;
+            let mut look = tags.map(|[_, look]| look);
+            for n in head
+                .into_iter()
+                .flat_map(|h| h.children())
+                .filter(Node::is_element)
+            {
+                let tag = name(n);
+                if style_changed && matches!(tag, "tblStyle" | "tblLook" | "shd")
+                    || direction_changed && tag == "bidiVisual"
+                {
+                    continue;
+                }
+                if bidi && !matches!(tag, "tblStyle" | "tblpPr" | "tblOverlap") {
+                    kids += "<w:bidiVisual/>";
+                    bidi = false;
+                }
+                if matches!(tag, "tblCaption" | "tblDescription" | "tblPrChange") {
+                    if let Some(text) = look.take() {
+                        kids += &text;
+                    }
+                }
+                if tag == "tblW" && width(new) != width(read) {
+                    if let Some(text) = width_xml("tblW", width(new), None) {
+                        kids += &text;
+                        continue;
+                    }
+                }
+                kids += self.slice(n);
+            }
+            if bidi {
+                kids += "<w:bidiVisual/>";
+            }
+            if let Some(text) = look {
+                kids += &text;
+            }
+            let at = table.range().start + element_head(self.slice(table));
+            let range = head.map_or(at..at, |h| h.range());
+            self.edits
+                .push((range, format!("<w:tblPr>{kids}</w:tblPr>")));
+        } else if let Some(now) = width(new).filter(|now| Some(*now) != width(read)) {
             let own = head.and_then(|h| find(h, "tblW"));
             if let Some((own, text)) = own.zip(width_xml("tblW", Some(now), None)) {
                 self.edits.push((own.range(), text))

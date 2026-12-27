@@ -381,6 +381,7 @@ pub fn render_display(
         }
         match item {
             Item::Glyphs {
+                turn,
                 origin,
                 glyphs,
                 color,
@@ -412,6 +413,13 @@ pub fn render_display(
                         (origin[0] + g.x - g.y * lean) * scale,
                         (origin[1] + g.y) * scale,
                     );
+                    let (ox, oy) = (origin[0] * scale, origin[1] * scale);
+                    use nosos_core::table::Turn;
+                    let (x, y) = match turn {
+                        Turn::Down => (ox - (y - oy), oy + (x - ox)),
+                        Turn::Up => (ox + (y - oy), oy - (x - ox)),
+                        Turn::Horizontal => (x, y),
+                    };
                     // Skip a glyph that cannot touch the pixmap before any
                     // path work, and charge the rest by the area they cover.
                     let b = path.bounds();
@@ -419,6 +427,17 @@ pub fn render_display(
                     let right = (x + (b.right() + b.bottom() * lean) * k).min(w as f32);
                     let top = (y - b.bottom() * k).max(0.);
                     let bottom = (y - b.top() * k).min(h as f32);
+                    let (left, right, top, bottom) = if *turn == Turn::Horizontal {
+                        (left, right, top, bottom)
+                    } else {
+                        let radius = k * (b.width() + b.height() + b.left().abs() + b.top().abs());
+                        (
+                            (x - radius).max(0.),
+                            (x + radius).min(w as f32),
+                            (y - radius).max(0.),
+                            (y + radius).min(h as f32),
+                        )
+                    };
                     if !(right > left && bottom > top) {
                         continue;
                     }
@@ -427,7 +446,11 @@ pub fn render_display(
                         canvas.partial = true;
                         continue;
                     }
-                    let transform = Transform::from_row(k, 0., k * lean, -k, x, y);
+                    let transform = match turn {
+                        Turn::Horizontal => Transform::from_row(k, 0., k * lean, -k, x, y),
+                        Turn::Down => Transform::from_row(0., k, k, k * lean, x, y),
+                        Turn::Up => Transform::from_row(0., -k, -k, -k * lean, x, y),
+                    };
                     canvas
                         .map
                         .fill_path(path, &p, FillRule::Winding, transform, None);

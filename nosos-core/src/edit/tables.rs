@@ -15,6 +15,86 @@ const NO_TABLE: &str = "expected table";
 pub const UNEVEN: &str = "columns of an uneven table do not move";
 
 impl EditSession {
+    /// Apply one undoable change to a rectangular selection of grid cells.
+    pub fn format_table(
+        &mut self,
+        block: usize,
+        down: Range<usize>,
+        wide: Range<usize>,
+        change: table::TableFormat,
+    ) -> Result<()> {
+        use table::TableFormat::*;
+        let rows = self.rows_at(block)?;
+        if down.is_empty()
+            || down.end > rows.len()
+            || wide.is_empty()
+            || wide.end > table::columns(rows)
+        {
+            return Err(TOO_LARGE);
+        }
+        self.change_table(block, |rows| {
+            for c in rows.iter_mut().flatten() {
+                if c.origin.look.is_none() {
+                    c.origin.dress.sides = c.sides.map(Some);
+                    if c.mirrored {
+                        c.origin.dress.sides.swap(1, 3);
+                    }
+                    c.origin.dress.fill = c.fill.map(Some);
+                }
+            }
+            if let Style(style) = change {
+                style.apply(rows);
+            }
+            for (i, row) in rows.iter_mut().enumerate() {
+                for c in row {
+                    let a = c.column;
+                    let b = a + c.span.max(1);
+                    let across = a < wide.end && b > wide.start;
+                    let inside = down.contains(&i) && across;
+                    match change {
+                        Direction(rtl) => c.mirrored = rtl,
+                        Shade(fill) if inside => c.origin.dress.fill = Some(fill),
+                        Rotate(turn) if inside => c.origin.turn = turn,
+                        Align(vertical, align) if inside => {
+                            c.origin.vertical = vertical;
+                            for p in &mut c.paragraphs {
+                                p.format.align = align.into();
+                            }
+                        }
+                        Lines(mut edges, line) => {
+                            if c.mirrored {
+                                edges.swap(1, 3)
+                            }
+                            // The other cell sharing a painted edge must agree, even
+                            // when it falls just outside the selection.
+                            let neighbor = [
+                                i > down.start && i <= down.end && across,
+                                down.contains(&i) && wide.contains(&b),
+                                down.contains(&(i + 1)) && across,
+                                down.contains(&i) && a > wide.start && a <= wide.end,
+                            ];
+                            for (side, shared) in neighbor.into_iter().enumerate() {
+                                if inside && edges[side] || shared && edges[(side + 2) % 4] {
+                                    c.origin.dress.sides[side] = Some(line);
+                                    c.border = None;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    if c.origin.look.is_none() {
+                        c.fill = c.origin.dress.fill.flatten();
+                        c.sides = c.origin.dress.sides.map(Option::flatten);
+                        if c.mirrored {
+                            c.sides.swap(1, 3)
+                        }
+                    }
+                }
+            }
+            table::resolve(rows);
+        })
+    }
+
     /// The rows of the table at `block`.
     pub fn table(&self, block: usize) -> Option<&[Vec<Cell>]> {
         match self.doc.blocks.get(block) {

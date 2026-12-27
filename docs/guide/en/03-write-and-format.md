@@ -159,6 +159,15 @@ While the caret is in a table, its tools are at the bottom of the window. They a
 
 Each of these is one step to undo. The commands are also in the command field: press <kbd>Alt+Q</kbd> and type **table**.
 
+### Format a table or selected cells
+
+Put the caret in a cell or select several cells. Press <kbd>F4</kbd> or choose **Format table** on the table toolbar. Use the arrow keys to hear and move between choices, <kbd>Enter</kbd> or Space to choose, and <kbd>Esc</kbd> to leave.
+
+- Choose **Ocean**, **Sage** or **Sand** for the whole table. Reopen the panel to toggle the header, total, banded rows or first column. **Right to left** puts the first column on the right. DOCX keeps the Word table style. ODT saves the visible colours of the cells.
+- Choose a fill, one of nine positions, or a text direction. **Horizontal** restores ordinary text.
+- Choose a line kind and ink, then an edge or **All edges**. To remove a single edge by keyboard, choose **Erase mode** and the edge. Choose a line kind to resume drawing.
+- **Pencil** and **Eraser** act on the edge nearest your next click inside a cell. Press <kbd>Esc</kbd> to cancel before clicking.
+
 ## Start a new page
 
 Click **Page break** in the **More** row, or press <kbd>Ctrl+Enter</kbd>, to start a new page. The break goes after the paragraph you are in, even when the caret is in the middle of it.
