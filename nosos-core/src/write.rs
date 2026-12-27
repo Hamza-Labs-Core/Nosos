@@ -111,7 +111,7 @@ pub(crate) fn bookmark_xml(name: &str, id: u64, out: &mut String, ends: &mut Str
     ends.push_str(&format!("<w:bookmarkEnd w:id=\"{id}\"/>"));
 }
 
-fn hex_color(c: Color) -> String {
+pub(crate) fn hex_color(c: Color) -> String {
     format!("{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
@@ -142,8 +142,9 @@ pub(crate) fn shading_xml(c: Color) -> String {
     )
 }
 
-fn border_kind(b: &crate::Border) -> &'static str {
+pub(crate) fn border_kind(b: &crate::Border) -> &'static str {
     match b.style {
+        crate::BorderStyle::Thick => "thick",
         crate::BorderStyle::Single => "single",
         crate::BorderStyle::Double => "double",
         crate::BorderStyle::Dotted => "dotted",
@@ -151,8 +152,20 @@ fn border_kind(b: &crate::Border) -> &'static str {
     }
 }
 /// In eighths of a point.
-fn border_size(b: &crate::Border) -> u32 {
+pub(crate) fn border_size(b: &crate::Border) -> u32 {
     (b.width.clamp(0.25, 12.) * 8.).round() as u32
+}
+fn painted_shading(c: Color, pattern: Option<&crate::Pattern>) -> String {
+    let Some(p) = pattern else {
+        return shading_xml(c);
+    };
+    let mut kind = String::new();
+    escape_xml_attr(&p.kind, &mut kind);
+    format!(
+        r#"<w:shd w:val="{kind}" w:color="{}" w:fill="{}"/>"#,
+        hex_color(p.ink),
+        hex_color(p.paper)
+    )
 }
 /// The borders and shading of a paragraph, in schema order.
 fn write_frame(frame: &crate::Frame, out: &mut String) {
@@ -178,7 +191,7 @@ fn write_frame(frame: &crate::Frame, out: &mut String) {
         out.push_str("</w:pBdr>")
     }
     if let Some(fill) = frame.fill {
-        out.push_str(&shading_xml(fill))
+        out.push_str(&painted_shading(fill, frame.pattern.as_deref()))
     }
 }
 
@@ -293,11 +306,20 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
         escape_xml_attr(f.underline_kind.as_deref().unwrap_or("single"), &mut inner);
         inner.push_str("\"/>");
     }
+    if let Some(b) = f.run_border {
+        inner.push_str(&format!(
+            r#"<w:bdr w:val="{}" w:sz="{}" w:space="{}" w:color="{}"/>"#,
+            border_kind(&b),
+            border_size(&b),
+            b.space.round(),
+            hex_color(b.color)
+        ))
+    }
     if let Some(shade) = f
         .shade
         .or_else(|| f.highlight.filter(|c| highlight_name(*c).is_none()))
     {
-        inner.push_str(&shading_xml(shade));
+        inner.push_str(&painted_shading(shade, f.pattern.as_deref()));
     }
     if f.script != Script::None {
         inner.push_str(&format!(

@@ -537,6 +537,7 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 }
             }
             "shd" if tag(n) == "rPr" => {
+                f.pattern = theme.pattern(prop);
                 f.shade = theme.shading(prop);
                 if f.shade.is_some() || f.theme.is_some() {
                     names(f).shade = f.shade.map(|c| (c, theme::attributes(prop)))
@@ -545,9 +546,11 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
             "shd" if tag(n) == "pPr" => {
                 let fill = theme.shading(prop);
                 if fill.is_some() || f.frame.is_some() {
+                    frame(f).pattern = theme.pattern(prop);
                     frame(f).fill = fill
                 }
             }
+            "bdr" if tag(n) == "rPr" => f.run_border = theme.border(prop),
             "pBdr" => {
                 for side in prop.children().filter(|c| c.is_element()) {
                     let i = match tag(side) {
@@ -619,9 +622,21 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                             b => b,
                         };
                         if !b.is_empty() {
-                            frame(f).borders[i] = open_border(b)
+                            frame(f).borders[i] = open_border(b).map(|mut line| {
+                                line.space = length(attr(prop, &side.replace("border", "padding")))
+                                    .or_else(|| length(attr(prop, "padding")))
+                                    .unwrap_or(0.)
+                                    .clamp(0., 31.);
+                                line
+                            })
                         }
                     }
+                }
+                if tag(prop) == "text-properties" && !attr(prop, "border").is_empty() {
+                    f.run_border = open_border(attr(prop, "border")).map(|mut b| {
+                        b.space = length(attr(prop, "padding")).unwrap_or(0.).clamp(0., 31.);
+                        b
+                    });
                 }
                 let named = |name, country| match (attr(prop, name), attr(prop, country)) {
                     (name, "" | "none") => tag_of(name),

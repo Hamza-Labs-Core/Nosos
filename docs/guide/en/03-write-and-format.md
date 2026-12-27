@@ -87,6 +87,16 @@ Press <kbd>F8</kbd> or choose **List levels and numbering** in the command palet
 - **Clear formatting**, at the top of the list, takes away what you set beside the style: from the selected text, or from the whole paragraph when nothing is selected.
 - The file keeps the name of the style. When someone changes that style in Word, your paragraph changes with it.
 
+## Borders and shading
+
+Select words or paragraphs. Press <kbd>Alt+Q</kbd>, open **Paragraph settings…** and choose **Borders and shading**. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to choose.
+
+Choose **Paragraph** for individual sides. **Left** and **Right** stay on those sides in Arabic. **Outside** surrounds matching paragraphs, **Between** separates them and **Box** does both. For a word, choose **Selected text** and **Box**.
+
+Choose a line style and enter its width and distance in points. Enter six hexadecimal digits for the line or fill colour, such as 224466. Choose **None** to remove borders or **Clear shading** to remove the fill. Choose **Apply**.
+
+On an empty line, type --- or === and press <kbd>Enter</kbd> for a single or double bottom border. Press <kbd>Ctrl+Z</kbd> to restore the characters.
+
 ## Set indents and exact spacing, and keep lines together
 
 1. Click in a paragraph, or select several.
