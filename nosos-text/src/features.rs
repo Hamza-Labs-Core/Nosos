@@ -1,43 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{ttf_parser::Tag, Feature};
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn optional_features_leave_required_ligatures_alone() {
-        for (mode, bits) in [
-            ("none", 0),
-            ("standard", 1),
-            ("contextual", 2),
-            ("historical", 4),
-            ("discretionary", 8),
-            ("all", 15),
-        ] {
-            let choices = Features {
-                ligatures: Some(bits),
-                old_style: Some(true),
-                tabular: Some(false),
-                sets: 1 << 19,
-            };
-            assert_eq!(choices.ligature_name(), Some(mode));
-            let mut features = Vec::new();
-            choices.append(&mut features);
-            let value = |tag: &[u8; 4]| {
-                features
-                    .iter()
-                    .find(|f| f.tag == Tag::from_bytes(tag))
-                    .map(|f| f.value)
-            };
-            assert_eq!(value(b"rlig"), None);
-            assert_eq!(value(b"liga"), Some(u32::from(bits & 1 != 0)));
-            for tag in [b"onum", b"pnum", b"ss20"] {
-                assert_eq!(value(tag), Some(1));
-            }
-        }
-    }
-}
-
 /// Optional OpenType switches. Required shaping features (rlig, init, medi,
 /// fina, etc.) always remain under the script shaper's control.
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
@@ -99,6 +62,43 @@ impl Features {
         for id in 1..=20u8 {
             if self.sets & (1 << (id - 1)) != 0 {
                 set(&[b's', b's', b'0' + id / 10, b'0' + id % 10], true);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn optional_features_leave_required_ligatures_alone() {
+        for (mode, bits) in [
+            ("none", 0),
+            ("standard", 1),
+            ("contextual", 2),
+            ("historical", 4),
+            ("discretionary", 8),
+            ("all", 15),
+        ] {
+            let choices = Features {
+                ligatures: Some(bits),
+                old_style: Some(true),
+                tabular: Some(false),
+                sets: 1 << 19,
+            };
+            assert_eq!(choices.ligature_name(), Some(mode));
+            let mut features = Vec::new();
+            choices.append(&mut features);
+            let value = |tag: &[u8; 4]| {
+                features
+                    .iter()
+                    .find(|f| f.tag == Tag::from_bytes(tag))
+                    .map(|f| f.value)
+            };
+            assert_eq!(value(b"rlig"), None);
+            assert_eq!(value(b"liga"), Some(u32::from(bits & 1 != 0)));
+            for tag in [b"onum", b"pnum", b"ss20"] {
+                assert_eq!(value(tag), Some(1));
             }
         }
     }

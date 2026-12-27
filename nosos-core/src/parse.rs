@@ -489,7 +489,7 @@ fn extension(prop: Node<'_>, f: &mut Format) {
         "reflection" => effects(f).reflection = Some(points("dist", 2.)),
         "textFill" | "gradFill" if prop.descendants().any(|n| tag(n) == "gradFill") => {
             if let Some(a) = colors.next() {
-                effects(f).gradient = Some([a, colors.last().unwrap_or(a)]);
+                effects(f).gradient = Some([a, colors.next_back().unwrap_or(a)]);
             }
         }
         _ => {}

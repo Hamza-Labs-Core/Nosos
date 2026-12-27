@@ -523,3 +523,52 @@ fn vertical_ruby_and_emphasis_do_not_enter_the_arabic_run() {
         assert!(saved(&edit).0.contains(ruby));
     }
 }
+
+#[test]
+fn number_styles_and_sets_survive_a_second_edit() {
+    use nosos_core::typography::Change;
+    let mut edit = EditSession::open(&docx("<w:p><w:r><w:t>1234</w:t></w:r></w:p>")).unwrap();
+    for change in [
+        Change::Ligatures(8),
+        Change::OldStyle(true),
+        Change::Tabular(true),
+        Change::Set(17),
+    ] {
+        edit.apply_run_format(
+            words(0, 4),
+            &RunFormatPatch {
+                typography: Some(change),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let (xml, doc) = saved(&edit);
+    assert!(
+        xml.contains("oldStyle") && xml.contains("tabular") && xml.contains("discretionary"),
+        "{xml}"
+    );
+    assert_eq!(
+        formats(&doc)[0].features,
+        nosos_text::Features {
+            ligatures: Some(8),
+            old_style: Some(true),
+            tabular: Some(true),
+            sets: 1 << 16
+        }
+    );
+}
+#[test]
+fn legacy_wordart_and_vertical_cells() {
+    let xml = r##"<w:p><w:r><w:pict xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t156"><v:textpath string="Title"/></v:shape></w:pict></w:r></w:p><w:tbl><w:tr><w:tc><w:tcPr><w:textDirection w:val="tbRlV"/></w:tcPr><w:p><w:r><w:rPr><w:em w:val="underDot"/></w:rPr><w:t>日本</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"##;
+    let document = parse(&docx(xml)).unwrap();
+    assert_eq!(
+        formats(&document)[0].art,
+        Some(nosos_core::typography::Warp::Wave)
+    );
+    let pages = layout(&document).unwrap();
+    assert!(pages[0]
+        .lines
+        .iter()
+        .any(|l| l.turn == nosos_core::table::Turn::Down));
+}

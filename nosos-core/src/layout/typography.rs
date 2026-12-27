@@ -195,7 +195,13 @@ pub(super) fn paint(
                 last: [0.; 2],
             },
         );
-        if commands.len() > *room {
+        let copies = f.effects.as_ref().map_or(1, |e| {
+            1 + usize::from(e.shadow.is_some())
+                + usize::from(e.reflection.is_some())
+                + 5 * usize::from(e.glow.is_some())
+                + 6 * usize::from(e.gradient.is_some())
+        });
+        if commands.len().saturating_mul(copies) > *room {
             return Err("layout limit");
         }
     }

@@ -379,3 +379,19 @@ Drag a margin at the edge of the white strip. The upper triangle sets the first 
 Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
 
 Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
+
+## Text effects and WordArt
+
+Open **More** and choose **Text effects, WordArt and OpenType**. Select text first, or pick a setting and type.
+
+- Choose **Outline**, **Shadow**, **Glow**, **Reflection** or **Gradient**. Choose the same effect again to remove it. **Clear all** removes the five effects.
+- Pick a WordArt shape, then type your title. Select the title to change its shape. **Remove** returns the letters to ordinary text.
+- Pick a ligature mode, choose lining or old-style numbers, then choose proportional or tabular spacing. To switch a stylistic set on or off, enter its number from 1 to 20 and choose **Toggle set**. The font determines which forms are available.
+
+Arabic letters keep their joined shapes. The same effects appear in a PDF. In Word documents, phonetic guides sit above the base characters or beside vertical text. Emphasis marks follow each character.
+
+## Dictate on this device
+
+Put the cursor where the text goes. Open **More** and choose **Read aloud and dictate**. Choose **Dictate Arabic** for Arabic, or leave it clear for English. Choose **Dictate** and speak a short phrase. Use the stop button to cancel.
+
+Dictation needs microphone permission and a local recognizer for the language. Windows uses installed desktop speech recognition. On a Mac, the Swift tools and on-device recognition must be available. Linux can use the local PocketSphinx continuous recognizer for English. If a local recognizer is unavailable, Nosos explains why and leaves the document alone.

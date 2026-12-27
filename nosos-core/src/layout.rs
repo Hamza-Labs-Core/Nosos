@@ -2184,7 +2184,9 @@ impl<'a> Pager<'a> {
                 img.is_none_or(|i| self.picture(w * i.height * w / i.width, i.data.is_some())),
             );
         }
-        let allowance = 400_000usize.saturating_sub(self.points);
+        let allowance = PAGE_BUDGET
+            .saturating_sub(self.points)
+            .min(DOCUMENT_BUDGET.saturating_sub(self.completed_cost + self.points));
         let mut remaining = allowance;
         let mut drawable = drawable.into_iter();
         let column = (self.column, self.columns.len(), self.left, self.width);
@@ -3300,11 +3302,11 @@ impl<'a> Pager<'a> {
         let length = (self.bottom - self.top).max(1.);
         let mut used = 0.;
         let mut height = 0f32;
-        let mut rows = self.flow(p, length, [0.; 2], usize::MAX)?;
+        let rows = self.flow(p, length, [0.; 2], usize::MAX)?;
         if let Some(first) = rows.first() {
             self.room(first.line.width.min(length))?;
         }
-        for mut row in rows.drain(..) {
+        for mut row in rows {
             self.crowded(row.line.glyphs.len())?;
             let w = row.h;
             let advance = row.line.width.max(1.);
@@ -3314,7 +3316,7 @@ impl<'a> Pager<'a> {
                 height = 0.;
             }
             let left = self.left + if down { self.width - used - w } else { used };
-            let top = if down { self.y } else { self.bottom - advance };
+            let top = self.y;
             row.dx = 0.;
             let at = self.page().items.len();
             self.draw(row, p, left, top)?;
@@ -3324,7 +3326,7 @@ impl<'a> Pager<'a> {
             height = height.max(advance);
             used += w;
         }
-        self.y += if down { height } else { length };
+        self.y += height;
         Ok(())
     }
     fn turn_last(

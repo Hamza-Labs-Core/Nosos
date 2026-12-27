@@ -851,3 +851,38 @@ fn local_links_have_pdf_destinations() {
     assert!(!text.contains("NOSOS.INVALID"));
     let _ = preview(&output);
 }
+
+#[test]
+fn decorated_arabic_uses_the_same_paths_on_paper() {
+    use nosos_core::typography::{Effects, Warp};
+    let paragraph = Paragraph {
+        runs: vec![Run {
+            text: "سلام".into(),
+            picture: None,
+            format: Format {
+                art: Some(Warp::Wave),
+                size: Some(32.),
+                cs_size: Some(32.),
+                effects: Some(Arc::new(Effects {
+                    gradient: Some([[220, 0, 0], [0, 0, 220]]),
+                    outline: Some(([30, 70, 160], 1.)),
+                    shadow: Some(([150; 3], [2., 2.])),
+                    reflection: Some(2.),
+                    glow: Some(([40, 120, 210], 2.)),
+                })),
+                ..Default::default()
+            },
+        }],
+        ..Default::default()
+    };
+    let doc = Document {
+        blocks: vec![Block::Paragraph(Box::new(paragraph))],
+        ..Default::default()
+    };
+    let job = to_pdf(doc, "Effects").unwrap();
+    let pixels = preview(&job).page(0, 2., &Cancel::default()).unwrap();
+    assert!(pixels
+        .rgba
+        .chunks_exact(4)
+        .any(|p| p[2] > 140 && p[0] < 100));
+}

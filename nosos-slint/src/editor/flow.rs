@@ -693,6 +693,21 @@ mod tests {
     }
 
     #[test]
+    fn split_keeps_both_visible_ranges_without_drawing_the_gap() {
+        let (spots, size) = spread(&[(300., 180.); 1000], 1, false);
+        let mut flow = Flow {
+            spots,
+            size,
+            view: (0., 320., 400.),
+            second: Some((100_000., 400.)),
+            ..Default::default()
+        };
+        assert!(flow.visible().contains(&500));
+        assert!(!flow.visible().contains(&250));
+        flow.second = Some((0., 400.));
+        assert_eq!(flow.visible(), flow.near().collect::<Vec<_>>());
+    }
+    #[test]
     fn what_is_out_of_view_is_let_go_in_time() {
         i_slint_backend_testing::init_no_event_loop();
         let mut flow = Flow::default();

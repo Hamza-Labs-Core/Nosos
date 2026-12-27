@@ -1696,6 +1696,10 @@ impl EditorController {
                     editor.speech_command(&ui, &cmd);
                     return;
                 }
+                if cmd == "pane-change" {
+                    editor.log_feature("window panes");
+                    return;
+                }
                 if cmd == "ruler-preview" {
                     ui.set_ruler_preview(editor.ruler_preview(&ui, &arg).unwrap_or_default());
                     return;
@@ -4889,6 +4893,33 @@ impl EditorController {
         Ok(())
     }
 
+    /// A bounded local diagnostics file. Only fixed event names are accepted,
+    /// so paths, document text, voice names and microphone data stay out.
+    fn log_feature(&self, event: &'static str) {
+        use std::{
+            fs,
+            io::Write,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        tracing::debug!(event, "editor feature");
+        let Some(folder) = self.settings.as_deref() else {
+            return;
+        };
+        let file = folder.join("editor.log");
+        if fs::create_dir_all(folder).is_err()
+            || file.metadata().is_ok_and(|m| m.len() >= 256 * 1024)
+        {
+            return;
+        }
+        if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(file) {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let _ = writeln!(log, "{timestamp} {event}");
+        }
+    }
+
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
         ui.set_reading(self.mode == views::ViewMode::Reading);
         ui.set_continuous(self.mode.continuous());
@@ -5286,14 +5317,15 @@ impl EditorController {
             let i = pieces.partition_point(|piece| piece.at < at);
             for piece in pieces[i..].iter().take_while(|piece| piece.at == at) {
                 for span in l.line.selection(piece.bytes.clone()) {
-                    let x = l.bounds.x + (span.start + span.end) / 2.;
-                    let y = l.bounds.y + l.bounds.h / 2.;
+                    let rect = l.segment(span);
+                    let x = rect.x + rect.w / 2.;
+                    let y = rect.y + rect.h / 2.;
                     marks.push(PaperMark {
                         deep: deep_at(x, y),
-                        x: l.segment(span.clone()).x,
-                        y: l.segment(span.clone()).y,
-                        w: l.segment(span.clone()).w,
-                        h: l.segment(span).h,
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
                         label: SharedString::default(),
                     });
                 }

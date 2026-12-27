@@ -2562,8 +2562,18 @@ impl<'a> Saver<'a> {
             }
             out.push_str(&run.map_or("<w:r>".into(), |r| start_tag(self.slice(r))));
             out.push_str(properties);
-            for part in group.chunk_by(|a, b| a.text && b.text) {
+            // A ruby base can share the source run with ordinary text.
+            // Preserve the complete subtree even when its neighbour changed.
+            let guided = |piece: &Out| piece.item.is_some_and(|i| name(items[i].node) == "ruby");
+            for part in group.chunk_by(|a, b| a.text && b.text && !guided(a) && !guided(b)) {
                 if part[0].text {
+                    if let Some(i) = part[0]
+                        .item
+                        .filter(|&i| name(items[i].node) == "ruby" && part[0].count == items[i].len)
+                    {
+                        out.push_str(self.slice(items[i].node));
+                        continue;
+                    }
                     if let Some(warp) = part[0].art {
                         let text: String = part.iter().map(|p| p.xml.as_str()).collect();
                         let id = self.drawing_id();

@@ -133,6 +133,7 @@ impl EditorController {
         self.change_view(mode, if reading { normal.max(140) } else { normal })?;
         self.before_reading = reading.then_some(normal);
         self.flow.single_column();
+        self.log_feature("view changed");
         Ok(())
     }
     pub(super) fn turn_reading(&mut self, ui: &EditorWindow, right: bool) -> Result<()> {
@@ -163,6 +164,7 @@ impl EditorController {
             ),
         };
         tracing::debug!(?change, "apply typography");
+        self.log_feature("typography");
         self.restyle(
             RunFormatPatch {
                 typography: Some(change),
@@ -178,8 +180,13 @@ mod tests {
     use super::*;
     #[test]
     fn arabic_turns_left_and_reflow_is_transient() {
-        let mut doc = Document::default();
-        doc.section.rtl = Some(true);
+        let mut doc = Document {
+            section: Section {
+                rtl: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         doc.blocks.push(Block::Break);
         let before = write_docx(&doc).unwrap();
         assert_eq!(turn(true, true), -1);
@@ -189,7 +196,10 @@ mod tests {
             let narrow = mode.project(&doc, 360.);
             let wide = mode.project(&doc, 640.);
             assert!(narrow.section.width < wide.section.width);
-            assert!(!matches!(narrow.blocks[0], Block::Break));
+            let Block::Paragraph(rule) = &narrow.blocks[0] else {
+                panic!("projected break")
+            };
+            assert_eq!(rule.format.frame.is_some(), mode == ViewMode::Draft);
             assert_eq!(doc.section.width, 612.);
             assert!(matches!(doc.blocks[0], Block::Break));
         }

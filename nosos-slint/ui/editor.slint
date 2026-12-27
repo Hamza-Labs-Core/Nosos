@@ -660,12 +660,14 @@ export component DocumentEditor inherits Rectangle {
             return;
         }
         if name == "split" {
+            root.command("pane-change","");
             root.split-mode = value == "horizontal" ? 1 : value == "compare" ? 2 : 0;
             root.dialog = "";
             root.focus-editor();
             return;
         }
         if name == "sync-scroll" {
+            root.command("pane-change","");
             if root.split-mode != 2 { root.split-mode = 2; }
             root.sync-scroll = !root.sync-scroll;
             return;
@@ -673,7 +675,7 @@ export component DocumentEditor inherits Rectangle {
         if name == "view" || name == "read-aloud" || name == "dictate" {
             root.dialog = "";
             if name == "view" && root.speech-active { root.command("speech-stop",""); }
-            if value == "reading" { root.nav-open = false; root.inspector-open = false; }
+            if value == "reading" { root.nav-open = false; root.inspector-open = false; root.rulers = false; }
         }
         if name == "rulers" { root.rulers = !root.rulers; root.focus-editor(); return; }
         if name == "tabs" { root.dialog = "tabs"; tabs-dialog.start(); return; }

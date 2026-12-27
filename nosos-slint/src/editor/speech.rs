@@ -199,10 +199,11 @@ impl Backend for Native {
                     return false;
                 };
                 let names = String::from_utf8_lossy(&list.stdout);
-                let Some(name) = names.lines().find_map(|line| {
-                    line.split_once(&format!(" {voice}_"))
-                        .map(|(name, _)| name.trim())
-                }) else {
+                let language = format!(" {voice}_");
+                let Some(name) = names
+                    .lines()
+                    .find_map(|line| line.split_once(&language).map(|(name, _)| name.trim()))
+                else {
                     return false;
                 };
                 name.to_owned()
@@ -281,6 +282,7 @@ pub(super) struct Session {
     stop: Arc<AtomicBool>,
     cursor: DocRange,
     revision: u64,
+    cell: Option<(usize, usize, usize)>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -303,9 +305,10 @@ impl EditorController {
         let dictate = cmd == "dictate";
         if dictate && (self.view_only.is_some() || self.restricted) {
             ui.set_speech_message(UNAVAILABLE.into());
+            ui.set_dialog("speech".into());
             return;
         }
-        let start = self.shown();
+        let start = self.shown().min(self.layout.pages().len());
         let pages = if dictate {
             vec![]
         } else {
@@ -324,6 +327,7 @@ impl EditorController {
         self.speech = Session::default();
         self.speech.rx = Some(rx);
         self.speech.cursor = self.cursor.range;
+        self.speech.cell = self.cursor.cell;
         self.speech.revision = self.edit.revision();
         let mut backend = Native {
             process: self.speech.process.clone(),
@@ -334,6 +338,11 @@ impl EditorController {
         ui.set_speech_active(true);
         ui.set_speech_message(SharedString::default());
         tracing::info!(dictate, speed, "starting local speech");
+        self.log_feature(if dictate {
+            "dictation started"
+        } else {
+            "read aloud started"
+        });
         std::thread::spawn(move || {
             if dictate {
                 let _ = tx.send(
@@ -363,7 +372,7 @@ impl EditorController {
         self.speech = Session::default();
         self.viewed = None;
         ui.set_speech_active(false);
-        tracing::debug!("local speech ended");
+        self.log_feature("speech ended");
         self.sync(ui, None);
     }
     fn poll_speech(&mut self, ui: &EditorWindow) {
@@ -371,7 +380,10 @@ impl EditorController {
             ui.set_speech_active(false);
             return;
         };
-        if self.edit.revision() != self.speech.revision || self.cursor.range != self.speech.cursor {
+        if self.edit.revision() != self.speech.revision
+            || self.cursor.range != self.speech.cursor
+            || self.cursor.cell != self.speech.cell
+        {
             self.end_speech(ui);
             return;
         }
@@ -396,6 +408,7 @@ impl EditorController {
             }
             Ok(Event::Failed(message)) => {
                 self.end_speech(ui);
+                self.log_feature("speech unavailable");
                 ui.set_speech_message(message.into());
                 ui.set_dialog("speech".into());
             }
@@ -417,6 +430,40 @@ mod tests {
         fn dictate(&mut self, _: bool) -> Option<String> {
             None
         }
+    }
+    #[test]
+    fn local_results_highlight_the_word_and_insert_only_at_the_original_cursor() {
+        i_slint_backend_testing::init_no_event_loop();
+        let ui = EditorWindow::new().unwrap();
+        let mut edit = EditSession::new_blank(false);
+        edit.insert_text(DocPos::new(0, 0), "Hello سلام", None, false)
+            .unwrap();
+        let mut editor = EditorController::new(edit, None).unwrap();
+        editor.settings = None;
+        let send = |editor: &mut EditorController, event| {
+            let (tx, rx) = mpsc::channel();
+            editor.speech.rx = Some(rx);
+            editor.speech.revision = editor.edit.revision();
+            editor.speech.cursor = editor.cursor.range;
+            assert!(tx.send(event).is_ok());
+            editor.poll_speech(&ui);
+        };
+        let before = editor.edit.revision();
+        send(&mut editor, Event::Word(0, 0..5));
+        assert_eq!(editor.viewed, Some((0, 0..5)));
+        assert_eq!(editor.edit.revision(), before);
+        send(&mut editor, Event::Failed(UNAVAILABLE));
+        assert_eq!(ui.get_speech_message(), UNAVAILABLE);
+        assert_eq!(editor.edit.revision(), before);
+        send(&mut editor, Event::Text("Word ".into()));
+        assert!(editor.edit.full_text().contains("Word "));
+        let (tx, rx) = mpsc::channel();
+        editor.speech.rx = Some(rx);
+        editor.speech.revision = editor.edit.revision();
+        editor.speech.cursor = DocRange::new(DocPos::new(0, 1), DocPos::new(0, 1));
+        assert!(tx.send(Event::Text("late".into())).is_ok());
+        editor.poll_speech(&ui);
+        assert!(!editor.edit.full_text().contains("late"));
     }
     #[test]
     fn word_boundaries_are_utf8_and_voices_follow_the_script() {
