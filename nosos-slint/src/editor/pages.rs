@@ -275,7 +275,7 @@ impl EditorController {
             open.page = page;
             layout
         } else {
-            init_visible(self.edit.document(), show)?
+            self.view_layout(self.mode, self.zoom, show)?
         };
         if layout.layout_stopped() {
             return Err("Edit exceeds layout limits. The document is unchanged.");
@@ -292,7 +292,7 @@ impl EditorController {
     pub(super) fn laid_out(&mut self) -> Result<DocumentLayout> {
         match &mut self.margins.open {
             Some(open) => open.lay(self.edit.document(), self.show_hidden),
-            None => super::init_visible(self.edit.document(), self.show_hidden),
+            None => self.view_layout(self.mode, self.zoom, self.show_hidden),
         }
     }
 

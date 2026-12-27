@@ -5,6 +5,8 @@ use std::ops::Range;
 
 mod backdrop;
 mod beside;
+#[path = "layout/typography.rs"]
+mod lettering;
 mod story;
 use beside::{sided, Band};
 pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
@@ -58,6 +60,7 @@ pub enum Item {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
+    pub turn: crate::table::Turn,
     /// Reading-order index, count, left edge and width of the body column.
     pub column: (usize, usize, f32, f32),
     pub bounds: Rect,
@@ -65,6 +68,37 @@ pub struct TextLine {
     pub start: usize,
 }
 impl TextLine {
+    pub fn along(&self, x: f32, y: f32) -> f32 {
+        use crate::table::Turn;
+        match self.turn {
+            Turn::Horizontal => x - self.bounds.x,
+            Turn::Down => y - self.bounds.y,
+            Turn::Up => self.bounds.y + self.bounds.h - y,
+        }
+    }
+    pub fn segment(&self, range: Range<f32>) -> Rect {
+        use crate::table::Turn;
+        let b = self.bounds;
+        let length = range.end - range.start;
+        match self.turn {
+            Turn::Horizontal => Rect {
+                x: b.x + range.start,
+                w: length,
+                ..b
+            },
+            Turn::Down => Rect {
+                y: b.y + range.start,
+                h: length,
+                ..b
+            },
+            Turn::Up => Rect {
+                y: b.y + b.h - range.end,
+                h: length,
+                ..b
+            },
+        }
+    }
+
     pub fn column_distance(&self, x: f32) -> f32 {
         let (_, count, left, width) = self.column;
         if count < 2 {
@@ -151,7 +185,7 @@ impl Page {
                     affinity: nosos_text::Affinity::Downstream,
                 },
                 |l| {
-                    let mut c = l.line.hit(x - l.bounds.x);
+                    let mut c = l.line.hit(l.along(x, y));
                     c.x += l.bounds.x;
                     c.byte = l.start + c.byte.saturating_sub(l.line.range.start);
                     c
@@ -164,11 +198,7 @@ impl Page {
             let offset =
                 |i: usize| i.saturating_sub(l.start).min(l.line.range.len()) + l.line.range.start;
             for x in l.line.selection(offset(r.start)..offset(r.end)) {
-                out.push(Rect {
-                    x: l.bounds.x + x.start,
-                    w: x.end - x.start,
-                    ..l.bounds
-                })
+                out.push(l.segment(x))
             }
         }
         out
@@ -238,6 +268,7 @@ fn turn_line(
                 *angle = turn;
                 *origin = point(*origin);
             }
+            Item::Path { commands, .. } => lettering::map(commands, point),
             Item::TextLine(a, b, _) => {
                 *a = point(*a);
                 *b = point(*b);
@@ -884,6 +915,7 @@ fn shown(f: &Format, p: &Format) -> Style {
         script: f.script,
         text_scale: f.text_scale,
         kern: f.kern,
+        features: f.features,
         raised: f.raised,
         mark: f.generated_marker,
         fixed_line: matches!(crate::edit::Pitch::of(p), crate::edit::Pitch::Exactly(_)),
@@ -1337,6 +1369,34 @@ fn lines_with(
             g.span = g.span.and_then(|i| runs.get(i).copied())
         }
         let mut size = 0f32;
+        let mut above = 0f32;
+        let mut below = 0f32;
+        for g in &line.glyphs {
+            let format = &p.runs[g.span.ok_or("missing span")?].format;
+            if let Some(r) = &format.ruby {
+                above = above.max(r.raise + r.size);
+            }
+            if let Some(mark) = format.emphasis {
+                if mark == crate::typography::Emphasis::UnderDot {
+                    below = below.max(g.size * 0.6);
+                } else {
+                    above = above.max(g.size * 1.35);
+                }
+            }
+            if format.art.is_some() {
+                above = above.max(g.size * 1.7);
+                below = below.max(g.size * 0.6);
+            }
+            if format
+                .effects
+                .as_ref()
+                .is_some_and(|e| e.reflection.is_some())
+            {
+                below = below.max(g.size);
+            }
+        }
+        line.metrics.ascent = line.metrics.ascent.max(above);
+        line.metrics.descent = line.metrics.descent.max(below);
         let mut h = if line.glyphs.is_empty() {
             let empty_size = f.para_mark_size.or(f.size).unwrap_or(12.);
             let empty_font_name = if !f.para_mark_font.is_empty() {
@@ -2124,6 +2184,8 @@ impl<'a> Pager<'a> {
                 img.is_none_or(|i| self.picture(w * i.height * w / i.width, i.data.is_some())),
             );
         }
+        let allowance = 400_000usize.saturating_sub(self.points);
+        let mut remaining = allowance;
         let mut drawable = drawable.into_iter();
         let column = (self.column, self.columns.len(), self.left, self.width);
         let page = self.page();
@@ -2255,17 +2317,33 @@ impl<'a> Pager<'a> {
                     ))
                 }
             }
-            page.items.push(Item::Glyphs {
-                turn: crate::table::Turn::Horizontal,
-                origin: [x, baseline],
-                glyphs: group.to_vec(),
-                color,
-            })
+            if f.effects.is_some() || f.art.is_some() {
+                lettering::paint(
+                    &mut page.items,
+                    group,
+                    f,
+                    [x, baseline],
+                    w,
+                    color,
+                    &mut remaining,
+                )?;
+            } else {
+                page.items.push(Item::Glyphs {
+                    turn: crate::table::Turn::Horizontal,
+                    origin: [x, baseline],
+                    glyphs: group.to_vec(),
+                    color,
+                });
+            }
+            if f.ruby.is_some() || f.emphasis.is_some() {
+                lettering::guides(&mut page.items, group, f, [x, baseline], w, color);
+            }
         }
         for (r, b) in boxes {
             word_box(&mut page.items, r, b)
         }
         page.lines.push(TextLine {
+            turn: crate::table::Turn::Horizontal,
             column,
             bounds: Rect {
                 x,
@@ -2276,6 +2354,7 @@ impl<'a> Pager<'a> {
             line,
             start,
         });
+        self.points += allowance - remaining;
         Ok(())
     }
     /// Fill the cells of a table row, each from where to how wide, for `h`
@@ -3213,12 +3292,74 @@ impl<'a> Pager<'a> {
             }
         })
     }
+    /// A vertical paragraph occupies a band of columns. The same rows that
+    /// map UTF-8 ranges to carets are used, with the inline axis turned.
+    fn vertical(&mut self, p: &Paragraph) -> Result<()> {
+        let turn = self.section.direction;
+        let down = turn == crate::table::Turn::Down;
+        let length = (self.bottom - self.top).max(1.);
+        let mut used = 0.;
+        let mut height = 0f32;
+        let mut rows = self.flow(p, length, [0.; 2], usize::MAX)?;
+        if let Some(first) = rows.first() {
+            self.room(first.line.width.min(length))?;
+        }
+        for mut row in rows.drain(..) {
+            self.crowded(row.line.glyphs.len())?;
+            let w = row.h;
+            let advance = row.line.width.max(1.);
+            if row.page_break || used + w > self.width || self.y + advance > self.bottom {
+                self.new_page()?;
+                used = 0.;
+                height = 0.;
+            }
+            let left = self.left + if down { self.width - used - w } else { used };
+            let top = if down { self.y } else { self.bottom - advance };
+            row.dx = 0.;
+            let at = self.page().items.len();
+            self.draw(row, p, left, top)?;
+            self.turn_last(at, turn, [left, top], advance, w, true);
+            self.record(None);
+            self.placed = true;
+            height = height.max(advance);
+            used += w;
+        }
+        self.y += if down { height } else { length };
+        Ok(())
+    }
+    fn turn_last(
+        &mut self,
+        at: usize,
+        turn: crate::table::Turn,
+        corner: [f32; 2],
+        advance: f32,
+        height: f32,
+        upright: bool,
+    ) {
+        let page = self.page();
+        turn_line(&mut page.items[at..], turn, corner, advance, height);
+        if upright {
+            lettering::upright(&mut page.items, at, turn);
+        }
+        if let Some(line) = page.lines.last_mut() {
+            line.turn = turn;
+            line.bounds = Rect {
+                x: corner[0],
+                y: corner[1],
+                w: height,
+                h: advance,
+            };
+        }
+    }
     fn paragraph(&mut self, p: &Paragraph, around: Around<'_>) -> Result<()> {
         self.in_clean_block_start = true;
         self.before_applied = false;
         if p.format.page_break && (self.y > self.top || self.column > 0) {
             self.new_page()?;
             self.maybe_stop_at_clean_page()?;
+        }
+        if self.section.direction != crate::table::Turn::Horizontal && lettering::cjk(p) {
+            return self.vertical(p);
         }
         // Word leaves no space above at the top of a page, except on the first
         // page of the document or of a section.
@@ -3723,12 +3864,13 @@ impl<'a> Pager<'a> {
             self.cell = None;
             drawn?;
             if turned {
-                turn_line(
-                    &mut self.page().items[start..],
+                self.turn_last(
+                    start,
                     turn,
                     corner,
                     advance,
                     line_height,
+                    lettering::cjk(para),
                 );
             }
             let around = Rect {
@@ -4244,6 +4386,29 @@ impl DocumentLayout {
         })
     }
 
+    /// Collapse unused paper below text in the editor's continuous view.
+    /// The raster tiles keep bounded sizes even for very long documents.
+    pub fn trim_continuous(&mut self) {
+        for page in &mut self.pages {
+            let bottom = page
+                .lines
+                .iter()
+                .map(|l| l.bounds.y + l.bounds.h)
+                .fold(1f32, f32::max);
+            let bottom = page.items.iter().fold(bottom, |y, item| match item {
+                Item::Rect(r, _) | Item::Image(r, _) | Item::Placeholder(r) => y.max(r.y + r.h),
+                Item::Line(a, b, _) => y.max(a[1]).max(b[1]),
+                Item::Path { commands, .. } => commands.iter().fold(y, |v, c| match c {
+                    PathCommand::MoveTo(p)
+                    | PathCommand::LineTo(p)
+                    | PathCommand::CubicTo(_, _, p) => v.max(p[1]),
+                    PathCommand::Close => v,
+                }),
+                _ => y,
+            });
+            page.height = page.height.min(bottom.ceil() + 1.);
+        }
+    }
     pub fn pages(&self) -> &[Page] {
         &self.pages
     }

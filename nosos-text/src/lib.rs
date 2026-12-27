@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Paragraph layout in caller units. Offsets are UTF-8 bytes in the original string.
+mod features;
 #[cfg(not(target_arch = "wasm32"))]
 mod installed;
 mod look;
+pub use features::Features;
 mod registry;
 mod symbols;
 #[cfg(not(target_arch = "wasm32"))]
@@ -224,6 +226,7 @@ impl Font {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
+    pub features: Features,
     pub font: Font,
     pub size: f32,
     pub rtl: bool,
@@ -264,6 +267,7 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             font: Font(0),
+            features: Features::default(),
             size: 12.,
             rtl: false,
             object_width: 0.,
@@ -479,6 +483,7 @@ type PlanKey = (
     usize,
     bool,
     Option<bool>,
+    Features,
 );
 thread_local! {
     /// Process-stable shaping plans reused across paragraphs on the current thread.
@@ -490,10 +495,11 @@ fn shape_with_cached_plan(
     language: Option<&'static str>,
     features: &'static [Feature],
     apart: bool,
-    kern: Option<bool>,
+    switches: (Option<bool>, Features),
     face: &'static Face<'static>,
     buf: UnicodeBuffer,
 ) -> rustybuzz::GlyphBuffer {
+    let (kern, choices) = switches;
     let key: PlanKey = (
         std::ptr::from_ref(face) as usize,
         rtl,
@@ -507,6 +513,7 @@ fn shape_with_cached_plan(
         features.len(),
         apart,
         kern,
+        choices,
     );
     SHAPE_PLANS.with(|cell| {
         let mut plans = cell.borrow_mut();
@@ -515,6 +522,7 @@ fn shape_with_cached_plan(
         }
         let plan = plans.entry(key).or_insert_with(|| {
             let mut all = features.to_vec();
+            choices.append(&mut all);
             if let Some(on) = kern {
                 all.push(Feature::new(
                     ttf_parser::Tag::from_bytes(b"kern"),
@@ -720,7 +728,15 @@ impl Paragraph<'_> {
                 .style
                 .kern
                 .map(|n| n != 0 && u.style.size * 2. >= f32::from(n));
-            let shaped = shape_with_cached_plan(rtl, language, features, apart, kern, face, buf);
+            let shaped = shape_with_cached_plan(
+                rtl,
+                language,
+                features,
+                apart,
+                (kern, u.style.features),
+                face,
+                buf,
+            );
             let mut advances = vec![0.; part.len()];
             let mut clusters = vec![false; part.len()];
             let infos = shaped.glyph_infos();

@@ -256,7 +256,15 @@ fn property_list<'a>(
         .filter(|n| n.is_element())
     {
         children.push((
-            (n.tag_name().namespace() == Some(namespace)).then(|| name(n)),
+            match n.tag_name().namespace() {
+                Some(crate::typography::W14) => Some(if name(n) == "shadow" {
+                    "w14:shadow"
+                } else {
+                    name(n)
+                }),
+                Some(ns) if ns == namespace => Some(name(n)),
+                _ => None,
+            },
             n,
             raw[n.range()].to_owned(),
         ))
@@ -437,6 +445,7 @@ enum Around {
 
 /// Content on its way out, in the order it is written.
 struct Out {
+    art: Option<crate::typography::Warp>,
     around: Vec<Around>,
     /// Close a generated caption bookmark immediately after its SEQ field.
     end_caption: bool,
@@ -2448,7 +2457,11 @@ impl<'a> Saver<'a> {
         }
         let mut stack: Vec<Around> = vec![];
         for group in content.chunk_by(|a, b| {
-            !a.end_caption && a.around == b.around && a.run.is_some() && a.run == b.run
+            a.art == b.art
+                && !a.end_caption
+                && a.around == b.around
+                && a.run.is_some()
+                && a.run == b.run
         }) {
             let around = &group[0].around;
             let shared = stack.iter().zip(around).take_while(|(a, b)| a == b).count();
@@ -2532,10 +2545,12 @@ impl<'a> Saver<'a> {
                 group[0].item.is_some_and(|first| {
                     let siblings = &items[first].siblings;
                     siblings.len() == group.len()
-                        && siblings
-                            .clone()
-                            .zip(group)
-                            .all(|(i, piece)| piece.item == Some(i) && piece.count == items[i].len)
+                        && siblings.clone().zip(group).all(|(i, piece)| {
+                            piece.item == Some(i)
+                                && piece.count == items[i].len
+                                && (!piece.text
+                                    || piece.art == self.trace.leaves[items[i].leaf].format.art)
+                        })
                 }) && find(*r, "rPr").map_or("", |p| self.slice(p)) == properties.as_str()
             });
             if let Some(run) = whole {
@@ -2547,6 +2562,12 @@ impl<'a> Saver<'a> {
             out.push_str(properties);
             for part in group.chunk_by(|a, b| a.text && b.text) {
                 if part[0].text {
+                    if let Some(warp) = part[0].art {
+                        let text: String = part.iter().map(|p| p.xml.as_str()).collect();
+                        let id = self.drawing_id();
+                        out.push_str(&crate::typography::drawing(warp, &text, id));
+                        continue;
+                    }
                     let deleted = around
                         .iter()
                         .any(|a| matches!(a, Around::Source(i) if wrappers[*i].tag == "del"));
@@ -2777,6 +2798,10 @@ impl<'a> Saver<'a> {
             return Err("this edit would damage an object in the text");
         }
         let id = self.image(picture)?;
+        let number = self.drawing_id();
+        Ok(crate::drawing::new(picture, &id, number, self.strict))
+    }
+    fn drawing_id(&mut self) -> u32 {
         if self.drawing == 0 {
             self.drawing = self
                 .tree
@@ -2788,7 +2813,7 @@ impl<'a> Saver<'a> {
                 .unwrap_or(0)
         }
         self.drawing += 1;
-        Ok(crate::drawing::new(picture, &id, self.drawing, self.strict))
+        self.drawing
     }
 
     /// The drawing of the source, changed to this picture.
@@ -2850,6 +2875,7 @@ impl<'a> Placing<'_, 'a> {
         let item = &self.items[i];
         let holder = matches!(item.kind, Kind::Holder);
         self.line.push(Out {
+            art: None,
             end_caption: false,
             around: Self::source(&item.path),
             run: item.run.map(|r| {
@@ -2939,7 +2965,8 @@ impl<'a> Placing<'_, 'a> {
             self.around(saver, &item.path, want.link.as_ref())
         };
         let run = item.run.map(|r| (Some(r.range().start), properties));
-        if object || item.len == 1 {
+        let special = have.art.is_some() || want.art.is_some() || have.ruby.is_some();
+        if object || (item.len == 1 && !special) {
             let changed = match (new.token, new.picture) {
                 (Token::Object(id), Some(now)) => {
                     let was = saver.pictures.get(&id).copied().filter(|was| *was != now);
@@ -2961,6 +2988,7 @@ impl<'a> Placing<'_, 'a> {
                 _ => None,
             };
             self.line.push(Out {
+                art: None,
                 end_caption: false,
                 around,
                 run,
@@ -2981,6 +3009,7 @@ impl<'a> Placing<'_, 'a> {
         if let Some(last) = self.line.last_mut() {
             if offset > 0
                 && last.text
+                && last.art == want.art
                 && last.item == Some(i)
                 && last.run == run
                 && last.around == around
@@ -2991,6 +3020,7 @@ impl<'a> Placing<'_, 'a> {
             }
         }
         self.line.push(Out {
+            art: want.art,
             end_caption: false,
             around,
             run,
@@ -3133,13 +3163,19 @@ impl<'a> Placing<'_, 'a> {
             }
         };
         if let Some(last) = self.line.last_mut() {
-            if text && last.text && last.item.is_none() && last.run == run && last.around == around
+            if text
+                && last.text
+                && last.art == new.format.art
+                && last.item.is_none()
+                && last.run == run
+                && last.around == around
             {
                 last.xml.push_str(&xml);
                 return Ok(());
             }
         }
         self.line.push(Out {
+            art: new.format.art,
             end_caption: matches!(new.format.reference, Some(crate::Reference::Sequence(_))),
             around,
             run,
@@ -3178,6 +3214,13 @@ fn cached_field(format: &Format, result: Option<&str>) -> String {
 /// are the paragraph it was in and the one it goes to, if they are not one.
 pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Format)>) -> Vec<Op> {
     let mut ops = vec![];
+    crate::typography::properties(have, want, |tag, xml| {
+        let key = if tag == "shadow" { "w14:shadow" } else { tag };
+        if key == "textFill" {
+            ops.push(Op::Remove("gradFill"));
+        }
+        ops.push(xml.map_or(Op::Remove(key), |xml| Op::Put(key, xml)));
+    });
     // Where the two paragraphs differ, the text says for itself what it is:
     // a style of its own may turn the paragraph's property the other way.
     macro_rules! set {

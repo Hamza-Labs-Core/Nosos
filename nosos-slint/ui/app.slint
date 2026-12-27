@@ -103,6 +103,19 @@ export component EditorWindow inherits Window {
     in property <bool> drawing <=> view.drawing;
     callback draw-next <=> view.draw-next;
     callback scrolled <=> view.scrolled;
+    callback second-scroll <=> view.second-scroll;
+    in property <bool> reading <=> view.reading;
+    in property <bool> continuous <=> view.continuous;
+    in property <bool> book-rtl <=> view.book-rtl;
+    in property <bool> speech-active <=> view.speech-active;
+    in property <string> speech-message <=> view.speech-message;
+    in-out property <string> english-voice <=> view.english-voice;
+    in-out property <string> arabic-voice <=> view.arabic-voice;
+    in-out property <int> speech-rate <=> view.speech-rate;
+    in-out property <bool> dictate-arabic <=> view.dictate-arabic;
+    in-out property <int> split-mode <=> view.split-mode;
+    in-out property <bool> sync-scroll <=> view.sync-scroll;
+
     pure callback page-at <=> view.page-at;
     public function scroll-canvas(y: float) { view.scroll-canvas(y); }
     in property <[OutlineItem]> outline <=> view.outline;

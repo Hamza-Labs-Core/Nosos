@@ -53,11 +53,12 @@ export struct PaperMark { x: float, y: float, w: float, h: float, label: string,
 
 // A page of paper, without what is on it.
 export component Paper inherits Rectangle {
-    drop-shadow-color: Tokens.dark ? #00000055 : #15254028;
+    in property <bool> flat;
+    drop-shadow-color: root.flat ? transparent : Tokens.dark ? #00000055 : #15254028;
     drop-shadow-blur: 20px;
     drop-shadow-offset-y: 7px;
     border-color: Tokens.dark ? Tokens.border-strong : Tokens.border-card;
-    border-width: 1px; border-radius: 10px; clip: true;
+    border-width: root.flat ? 0px : 1px; border-radius: root.flat ? 0px : 10px; clip: true;
 }
 
 export component Mark inherits Rectangle {

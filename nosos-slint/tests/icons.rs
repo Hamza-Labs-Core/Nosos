@@ -534,11 +534,13 @@ fn ribbon_preserves_quick_commands() {
             .collect();
         // Each command ID indexes the matching action in both ribbon states.
         for (index, (id, label)) in after.iter().enumerate() {
-            assert_eq!(*id as usize, index, "{label}");
+            assert_eq!(*id as usize, index + 1, "{label}");
         }
         for (id, label) in before {
             assert!(
-                after.iter().any(|(key, text)| *key == id && text == label),
+                after
+                    .iter()
+                    .any(|(key, text)| *key == id + 1 && text == label),
                 "{label}"
             );
         }
@@ -700,6 +702,19 @@ fn ribbon_preserves_quick_commands() {
                 "Table: Banded columns",
                 "Table: Fixed layout",
                 "Table: AutoFit",
+                "Text effects, WordArt and OpenType…",
+                "Print view",
+                "Reading view",
+                "Web view",
+                "Draft view",
+                "Split horizontally",
+                "Compare side by side",
+                "Sync scrolling",
+                "One pane",
+                "Read aloud",
+                "Dictate offline",
+                "Speech voices and speed…",
+                "Stop speech",
             ]
         );
     }

@@ -64,11 +64,13 @@ mod replace;
 mod review;
 mod security;
 mod selection;
+mod speech;
 mod spelling;
 mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod views;
 use super::matching::Query;
 use caret::Taken;
 
@@ -329,6 +331,9 @@ pub struct EditorController {
     photos: pictures::Photos,
     margins: pages::Margins,
     flow: flow::Flow,
+    mode: views::ViewMode,
+    before_reading: Option<i32>,
+    speech: speech::Session,
     spelling: spelling::Spelling,
     symbols: symbols::Symbols,
     merge: merge::Session,
@@ -981,6 +986,9 @@ impl EditorController {
             photos: Default::default(),
             margins: Default::default(),
             flow: Default::default(),
+            mode: Default::default(),
+            before_reading: None,
+            speech: Default::default(),
             spelling: Default::default(),
             symbols: Default::default(),
             merge: Default::default(),
@@ -1680,6 +1688,13 @@ impl EditorController {
                     }
                     return;
                 }
+                if matches!(
+                    cmd.as_str(),
+                    "speech-poll" | "speech-stop" | "read-aloud" | "dictate"
+                ) {
+                    editor.speech_command(&ui, &cmd);
+                    return;
+                }
                 if cmd == "review" {
                     if let Err(error) =
                         review
@@ -1887,6 +1902,13 @@ impl EditorController {
             // While a command runs it tells the window itself what to show.
             if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
                 editor.scrolled(&ui, y, width, height);
+            }
+        });
+        let c = shared.clone();
+        let weak = ui.as_weak();
+        ui.on_second_scroll(move |top, height| {
+            if let (Some(ui), Ok(mut editor)) = (weak.upgrade(), c.try_borrow_mut()) {
+                editor.second_scroll(&ui, top, height);
             }
         });
         let c = shared.clone();
@@ -2217,7 +2239,7 @@ impl EditorController {
             let change = self.edit.last_change();
             layout_touched = true;
             let keep_page = before_page;
-            if self.in_margin() {
+            if self.in_margin() || self.mode.continuous() {
                 self.layout = self.laid_out()?;
             } else {
                 self.layout
@@ -2845,7 +2867,8 @@ impl EditorController {
         let distance = |s: &BodyLine| {
             let b = s.cell.map_or(self.line(s).bounds, |v| v.3);
             let dy = (b.y - y).max(y - b.y - b.h).max(0.);
-            let dx = if s.cell.is_some() {
+            let dx = if s.cell.is_some() || self.line(s).turn != nosos_core::table::Turn::Horizontal
+            {
                 (b.x - x).max(x - b.x - b.w).max(0.)
             } else {
                 0.
@@ -2863,7 +2886,7 @@ impl EditorController {
         };
         let src = *src;
         let row = self.line(&src);
-        let x = x - row.bounds.x;
+        let x = row.along(x, y);
         self.go_near((page, li), x, extend)
     }
 
@@ -4342,6 +4365,9 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "typography" => self.typography(arg)?,
+            "view" => self.choose_view(arg)?,
+            "reading-turn" => self.turn_reading(ui, arg == "right")?,
             "formatting-marks" => {
                 let show = !ui.get_show_formatting();
                 if show != self.show_hidden {
@@ -4787,11 +4813,19 @@ impl EditorController {
                     self.move_cursor(cmd, arg == "extend")?;
                 }
             }
-            "zoom" => {
-                self.zoom =
-                    (self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)).clamp(30, 250)
+            "zoom" | "zoom-to" => {
+                let zoom = if cmd == "zoom" {
+                    self.zoom + arg.parse::<i32>().unwrap_or(0).clamp(-10, 10)
+                } else {
+                    arg.parse().unwrap_or(100)
+                }
+                .clamp(30, 250);
+                if self.mode.continuous() {
+                    self.change_view(self.mode, zoom)?;
+                } else {
+                    self.zoom = zoom;
+                }
             }
-            "zoom-to" => self.zoom = arg.parse::<i32>().unwrap_or(100).clamp(30, 250),
             "save-as" => {
                 self.closing = false;
                 self.ask_for_name(ui, "save")?
@@ -4850,6 +4884,9 @@ impl EditorController {
     }
 
     fn sync(&mut self, ui: &EditorWindow, error: Option<&str>) {
+        ui.set_reading(self.mode == views::ViewMode::Reading);
+        ui.set_continuous(self.mode.continuous());
+        ui.set_book_rtl(self.right_to_left());
         ui.set_can_comment(
             self.security.mode == "comments" && self.view_only.is_none() && !self.in_margin(),
         );
@@ -5125,9 +5162,11 @@ impl EditorController {
         let para = &self.paragraph()?.format;
         let run = self.run()?;
         state.block = src.block as i32;
-        state.x = row.bounds.x + self.caret_x();
-        state.y = row.bounds.y;
-        state.caret_height = row.bounds.h;
+        let caret = self.caret_x();
+        let point = row.segment(caret..caret + 1.);
+        state.x = point.x;
+        state.y = point.y;
+        state.caret_height = point.h.max(2.);
         state.column_number = row.column.0 as i32 + 1;
         state.column_count = row.column.1 as i32;
         state.bold = run.bold;
@@ -5244,10 +5283,10 @@ impl EditorController {
                     let y = l.bounds.y + l.bounds.h / 2.;
                     marks.push(PaperMark {
                         deep: deep_at(x, y),
-                        x: l.bounds.x + span.start,
-                        y: l.bounds.y,
-                        w: span.end - span.start,
-                        h: l.bounds.h,
+                        x: l.segment(span.clone()).x,
+                        y: l.segment(span.clone()).y,
+                        w: l.segment(span.clone()).w,
+                        h: l.segment(span).h,
                         label: SharedString::default(),
                     });
                 }

@@ -363,6 +363,11 @@ fn write_run_props(f: &Format, style: Option<usize>, out: &mut String) {
         }
         inner.push_str("/>");
     }
+    crate::typography::properties(&Format::default(), f, |_, xml| {
+        if let Some(xml) = xml {
+            inner.push_str(&xml);
+        }
+    });
     if !inner.is_empty() {
         out.push_str("<w:rPr>");
         out.push_str(&inner);
@@ -784,6 +789,14 @@ fn write_sect_pr_xml(s: &crate::Section, references: &str, out: &mut String) {
     if let Some(xml) = s.columns_xml("w") {
         out.push_str(&xml);
     }
+    if s.direction != crate::table::Turn::Horizontal {
+        let dir = if s.direction == crate::table::Turn::Up {
+            "btLr"
+        } else {
+            "tbRl"
+        };
+        out.push_str(&format!(r#"<w:textDirection w:val="{dir}"/>"#));
+    }
     if let Some(rtl) = s.rtl {
         out.push_str(if rtl {
             "<w:bidi/>"
@@ -1063,6 +1076,17 @@ fn write_para_xml(
             num.drawings += 1;
             let id = format!("rIdPicture{}", at + 1);
             out.push_str(&crate::drawing::new(picture, &id, num.drawings, false));
+            out.push_str("</w:r>");
+            if safe_link.is_some() {
+                out.push_str("</w:hyperlink>");
+            }
+            continue;
+        }
+        if let Some(warp) = run.format.art {
+            let mut escaped = String::new();
+            escape_xml_text(&run.text, &mut escaped);
+            num.drawings += 1;
+            out.push_str(&crate::typography::drawing(warp, &escaped, num.drawings));
             out.push_str("</w:r>");
             if safe_link.is_some() {
                 out.push_str("</w:hyperlink>");
