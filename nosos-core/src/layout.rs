@@ -7,7 +7,7 @@ mod backdrop;
 mod beside;
 mod story;
 use beside::{sided, Band};
-pub use story::{story_layout, STORY_TOO_TALL};
+pub use story::{story_layout, story_layout_visible, STORY_TOO_TALL};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -734,11 +734,54 @@ fn min_row(p: &Paragraph) -> f32 {
 /// that the source records a direction for every run.
 /// Refused for its spans alone, so that fewer of them can still do.
 const SPANS: &str = "paragraph spans";
+/// Use the same strokes in raster output, print and PDF.
+fn underline(page: &mut Page, x: f32, w: f32, y: f32, ink: Color, kind: &str) {
+    if w <= 0. {
+        return;
+    }
+    let mut stroke = |a: f32, b: f32, dy: f32, end: f32| {
+        page.items
+            .push(Item::TextLine([x + a, y + dy], [x + b, y + end], ink))
+    };
+    match kind {
+        "double" => {
+            stroke(0., w, 0., 0.);
+            stroke(0., w, 1.6, 1.6);
+        }
+        "thick" => {
+            for dy in [-0.55, 0., 0.55] {
+                stroke(0., w, dy, dy);
+            }
+        }
+        "dotted" | "dash" | "wave" => {
+            let (length, step) = match kind {
+                "dotted" => (0.8, 2.),
+                "dash" => (3.5, 5.5),
+                _ => (1.6, 1.6),
+            };
+            let mut a = 0.;
+            let mut dy = 0.65;
+            while a < w {
+                let b = (a + length).min(w);
+                if kind == "wave" {
+                    stroke(a, b, dy, -dy);
+                    dy = -dy;
+                } else {
+                    stroke(a, b, 0., 0.);
+                }
+                a += step;
+            }
+        }
+        _ => stroke(0., w, 0., 0.),
+    }
+}
 /// What the text asks for beyond its font: its height on the line, and its
 /// capitals. `p` is the format of its paragraph.
 fn shown(f: &Format, p: &Format) -> Style {
     Style {
         script: f.script,
+        text_scale: f.text_scale,
+        kern: f.kern,
         raised: f.raised,
         mark: f.generated_marker,
         fixed_line: matches!(crate::edit::Pitch::of(p), crate::edit::Pitch::Exactly(_)),
@@ -793,6 +836,7 @@ fn lines(
     max_lines: usize,
     directed: bool,
     editing: bool,
+    show_hidden: bool,
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
@@ -807,6 +851,7 @@ fn lines(
             max_lines,
             directed,
             editing,
+            show_hidden,
             page_num,
             default_tab_stop,
             total_pages,
@@ -845,6 +890,7 @@ fn lines_with(
     max_lines: usize,
     directed: bool,
     editing: bool,
+    show_hidden: bool,
     page_num: Option<usize>,
     default_tab_stop: f32,
     total_pages: Option<usize>,
@@ -882,7 +928,9 @@ fn lines_with(
     // Whether the last letter was a Latin one.
     let mut latin = false;
     for (idx, r) in p.runs.iter().enumerate() {
-        if r.picture.as_ref().is_some_and(|i| i.anchor.is_some()) {
+        if (r.format.hidden && !show_hidden)
+            || r.picture.as_ref().is_some_and(|i| i.anchor.is_some())
+        {
             gaps.push((text.len(), r.text.len()));
             continue;
         }
@@ -1188,6 +1236,11 @@ fn lines_with(
             lines.push(blank);
         }
     }
+    // Prefix sums avoid scanning every hidden run for every caret.
+    let mut omitted = vec![0usize];
+    for &(_, len) in &gaps {
+        omitted.push(omitted.last().copied().unwrap_or(0) + len);
+    }
     for mut line in lines {
         for g in &mut line.glyphs {
             g.span = g.span.and_then(|i| runs.get(i).copied())
@@ -1294,18 +1347,29 @@ fn lines_with(
                 }
             }
         }
-        let (final_line, row_text) = (
+        let (final_line, mut row_text) = (
             line.range.end == text.len(),
             text[line.range.clone()].to_owned(),
         );
         if editing && !gaps.is_empty() {
+            // The editor and PDF cluster offsets are in source bytes. Reserve
+            // those bytes without exposing the hidden text to either consumer.
+            let mut padded = String::new();
+            let mut from = line.range.start;
+            let start_gap = gaps.partition_point(|&(at, _)| at < line.range.start);
+            for &(at, len) in gaps[start_gap..]
+                .iter()
+                .take_while(|(at, _)| *at < line.range.end)
+            {
+                padded.push_str(&text[from..at]);
+                padded.extend(std::iter::repeat_n(' ', len));
+                from = at;
+            }
+            padded.push_str(&text[from..line.range.end]);
+            row_text = padded;
             // A caret at a floating picture stands before it.
             let shift = |byte: usize, after: bool| {
-                byte + gaps
-                    .iter()
-                    .filter(|(at, _)| *at < byte || after && *at == byte)
-                    .map(|(_, len)| len)
-                    .sum::<usize>()
+                byte + omitted[gaps.partition_point(|&(at, _)| at < byte || (after && at == byte))]
             };
             line.range = shift(line.range.start, false)..shift(line.range.end, false);
             for g in &mut line.glyphs {
@@ -1454,6 +1518,7 @@ pub struct BodyLine {
 }
 
 struct Pager<'a> {
+    show_hidden: bool,
     columns: Vec<(f32, f32)>,
     column: usize,
     deepest: f32,
@@ -1689,6 +1754,7 @@ impl<'a> Pager<'a> {
             max,
             self.doc.directed_runs,
             editing,
+            self.show_hidden,
             page_num,
             self.doc.default_tab_stop.unwrap_or(36.),
             self.total_pages,
@@ -1932,10 +1998,33 @@ impl<'a> Pager<'a> {
                     return Err("layout limit");
                 }
             }
-            let img = para.runs[group[0].span.ok_or("missing span")?]
-                .picture
-                .as_ref();
+            let run = &para.runs[group[0].span.ok_or("missing span")?];
+            let img = run.picture.as_ref();
             let w: f32 = group.iter().map(|g| g.advance).sum();
+            let f = &run.format;
+            // Patterned underlines emit multiple display-list strokes.
+            if f.underline || f.hidden {
+                let pattern = if f.underline {
+                    match f.underline_kind.as_deref() {
+                        Some("wave" | "dash" | "dotted") => (w / 1.6).ceil() as usize,
+                        Some("words") => group.len(),
+                        Some("double") => 2,
+                        Some("thick") => 3,
+                        _ => 1,
+                    }
+                } else {
+                    0
+                };
+                self.budget += pattern
+                    + if f.hidden {
+                        (w / 2.).ceil() as usize
+                    } else {
+                        0
+                    };
+                if self.over_budget() {
+                    return Err("layout limit");
+                }
+            }
             drawable.push(
                 img.is_none_or(|i| self.picture(w * i.height * w / i.width, i.data.is_some())),
             );
@@ -2026,9 +2115,39 @@ impl<'a> Pager<'a> {
             // superscript stays, and that of a subscript makes room for it.
             let size = group[0].size;
             let under = 2. - f.raised - (f.script.lift() * size).min(0.);
+            let kind = f.underline_kind.as_deref().unwrap_or("single");
+            if f.underline {
+                let ink = f.underline_color.unwrap_or(color);
+                if kind == "words" {
+                    let mut pen = rect.x;
+                    for g in group {
+                        let at = g.byte.saturating_sub(line.range.start);
+                        if text
+                            .get(at..)
+                            .and_then(|s| s.chars().next())
+                            .is_some_and(|c| !c.is_whitespace())
+                            && g.advance > 0.
+                        {
+                            underline(page, pen, g.advance, baseline + under, ink, "single");
+                        }
+                        pen += g.advance;
+                    }
+                } else {
+                    underline(page, rect.x, w, baseline + under, ink, kind);
+                }
+            }
+            if f.hidden {
+                underline(
+                    page,
+                    rect.x,
+                    w,
+                    baseline + under + if f.underline { 3. } else { 0. },
+                    color,
+                    "dotted",
+                );
+            }
             let through = -f.raised - (f.script.lift() + f.script.scale() * 0.3) * size;
             for (enabled, offset) in [
-                (f.underline, under),
                 (f.strike && !f.double_strike, through),
                 (f.double_strike, through - size * 0.05),
                 (f.double_strike, through + size * 0.05),
@@ -3915,6 +4034,7 @@ impl<'a> Pager<'a> {
 /// range after an edit, reusing cached shaped rows for untouched paragraphs
 /// and splicing the unchanged suffix as soon as page boundaries converge.
 pub struct DocumentLayout {
+    show_hidden: bool,
     editing: bool,
     pages: Vec<Page>,
     page_lines: Vec<Vec<BodyLine>>,
@@ -3956,6 +4076,10 @@ fn section_at(doc: &Document, idx: usize) -> (usize, usize, &Section) {
 impl DocumentLayout {
     /// Prepare a lazy layout for `doc` without shaping any pages yet.
     pub fn new(doc: &Document, editing: bool) -> Result<Self> {
+        Self::with_hidden(doc, editing, false)
+    }
+    /// Reveal hidden runs only for the editor view. Printing uses the default.
+    pub fn with_hidden(doc: &Document, editing: bool, show_hidden: bool) -> Result<Self> {
         for (_, s) in doc
             .sections
             .iter()
@@ -3966,6 +4090,7 @@ impl DocumentLayout {
         }
         Ok(Self {
             editing,
+            show_hidden,
             pages: Vec::new(),
             page_lines: Vec::new(),
             page_starts: Vec::new(),
@@ -4359,6 +4484,7 @@ impl DocumentLayout {
             deepest: 0.,
             body_bottom: 0.,
             editing: self.editing,
+            show_hidden: self.show_hidden,
             block: Some(self.frontier.block_idx),
             pages: std::mem::take(&mut self.pages),
             page_lines: std::mem::take(&mut self.page_lines),
@@ -4611,6 +4737,7 @@ pub(crate) fn content_width(doc: &Document, p: &Paragraph) -> Option<f32> {
         4096,
         doc.directed_runs,
         false,
+        false, // AutoFit measures the printed text, regardless of the editor view.
         None,
         doc.default_tab_stop.unwrap_or(36.),
         None,

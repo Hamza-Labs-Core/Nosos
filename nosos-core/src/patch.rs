@@ -3299,17 +3299,14 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
         let twips = (want.letter_spacing.clamp(-1584., 1584.) * 20.).round() as i64;
         ops.push(Op::val("spacing", &twips.to_string()))
     }
-    if set!(underline) || set!(underline_kind) {
-        let mut kind = String::new();
-        escape_xml_attr(
-            if want.underline {
-                want.underline_kind.as_deref().unwrap_or("single")
-            } else {
-                "none"
-            },
-            &mut kind,
-        );
-        ops.push(Op::val("u", &kind))
+    if set!(text_scale) {
+        ops.push(Op::val("w", &want.text_scale.unwrap_or(100).to_string()))
+    }
+    if set!(kern) {
+        ops.push(Op::val("kern", &want.kern.unwrap_or(0).to_string()))
+    }
+    if set!(underline) || set!(underline_kind) || set!(underline_color) {
+        ops.push(Op::Put("u", crate::write::underline_xml(want)))
     }
     if set!(color) || have.color_in_theme() != want.color_in_theme() {
         let named = want.theme.as_ref().and_then(|t| t.color.as_ref());

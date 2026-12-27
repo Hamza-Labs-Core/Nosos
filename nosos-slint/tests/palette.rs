@@ -23,7 +23,7 @@ fn palette_ids_index_the_actions_in_order() {
         .collect();
     assert_eq!(ids, (0..actions.len()).collect::<Vec<_>>());
     assert_eq!(
-        &actions[145..149],
+        &actions[176..180],
         ["toc", "toc-update", "footnote", "footnote-edit"]
     );
 }

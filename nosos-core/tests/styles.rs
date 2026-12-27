@@ -604,19 +604,24 @@ fn a_frame_on_the_page_stays_and_borders_go() {
     assert!(!xml.contains("w:pBdr") && !xml.contains("w:shd"), "{xml}");
 }
 
-/// Hidden text is not opened at all, so nothing here can select it, and a save
-/// leaves it as it was.
 #[test]
-fn hidden_text_stays_out_of_the_editable_stream() {
+fn hidden_text_stays_editable_but_out_of_plain_text() {
     let body = r#"<w:p><w:r><w:t>one</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>two</w:t></w:r><w:r><w:br w:type="column"/></w:r></w:p>"#;
     let edit = EditSession::open(&package(OWN, body)).unwrap();
     let p = paragraphs(edit.document())[0];
-    assert_eq!(
-        p.format.hidden_text.as_deref().unwrap().as_slice(),
-        &[(1, "two".to_string())]
-    );
+    assert!(p.runs.iter().any(|r| r.format.hidden && r.text == "two"));
     assert!(p.runs.last().unwrap().format.column_break);
     assert!(!edit.full_text().contains("two"));
+    use nosos_core::write::{export_text, ExportFormat};
+    for format in [
+        ExportFormat::PlainText,
+        ExportFormat::Markdown,
+        ExportFormat::Html,
+    ] {
+        let text = export_text(edit.document(), format).unwrap();
+        assert!(!text.contains("two"));
+        assert!(text.contains("one"));
+    }
 }
 
 #[test]
@@ -636,7 +641,9 @@ fn clearing_takes_what_is_not_on_the_page_too() {
         assert!(!seen.contains(gone), "{gone} in {xml}");
     }
     let runs = &paragraphs(again.document())[0].runs;
-    assert!(runs.len() == 1 && !runs[0].format.bold, "{xml}");
+    assert_eq!(runs.len(), 2, "{xml}");
+    assert!(!runs[0].format.bold);
+    assert!(runs[1].format.hidden && runs[1].format.bold);
 }
 
 #[test]
