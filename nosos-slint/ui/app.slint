@@ -102,6 +102,22 @@ export component EditorWindow inherits Window {
     public function scroll-canvas(y: float) { view.scroll-canvas(y); }
     in property <[OutlineItem]> outline <=> view.outline;
     in property <string> notice <=> view.notice;
+    // Word form fields and insertion settings.
+    in property <[string]> control-names <=> view.control-names;
+    in property <[string]> control-options <=> view.control-options;
+    in property <string> control-kind <=> view.control-kind;
+    in property <string> control-hint <=> view.control-hint;
+    in-out property <int> control-index <=> view.control-index;
+    in-out property <int> control-choice <=> view.control-choice;
+    in-out property <bool> control-checked <=> view.control-checked;
+    in-out property <bool> control-hijri <=> view.control-hijri;
+    in-out property <int> control-year <=> view.control-year;
+    in-out property <int> control-month <=> view.control-month;
+    in-out property <int> control-day <=> view.control-day;
+    in-out property <int> new-kind <=> view.new-kind;
+    in-out property <string> new-title <=> view.new-title;
+    in-out property <string> new-hint <=> view.new-hint;
+    in-out property <string> new-options <=> view.new-options;
     in property <bool> can-comment <=> view.can-comment;
     in property <string> security-status <=> view.security-status;
     in-out property <bool> ui-rtl <=> view.ui-rtl;
