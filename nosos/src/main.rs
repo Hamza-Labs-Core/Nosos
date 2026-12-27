@@ -363,6 +363,9 @@ fn open(
         pick: true,
         ..Desktop::default()
     });
+    if !cfg!(test) {
+        controller = controller.with_user_dictionary();
+    }
     if let Some(folder) = recovery {
         controller = controller.with_recovery(folder);
     }
@@ -387,6 +390,9 @@ fn run(args: Vec<OsString>) -> Result<(), Box<dyn std::error::Error>> {
     // with is never written into their files without being asked.
     let data = nosos_slint::settings_folder();
     if let Some(folder) = &data {
+        if !cfg!(test) {
+            nosos_slint::start_logging(folder);
+        }
         nosos_core::edit::set_author(&nosos_slint::author(folder));
         nosos_slint::move_page_view(folder);
     }

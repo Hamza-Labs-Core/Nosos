@@ -69,6 +69,7 @@ mod style_definition;
 mod styles;
 mod symbols;
 mod tables;
+mod writing;
 use super::matching::Query;
 use caret::Taken;
 
@@ -525,6 +526,11 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "تعذّر الحفظ هنا، والملف السابق كما هو. اختر مكانًا آخر.",
             "Could not save here. The file is as it was. Choose another place.",
         ),
+        writing::BAD_TAG=>("اكتب رمز لغة مثل en-GB أو ar-EG أو ja-JP.","Use a language tag such as en-GB, ar-EG or ja-JP."),
+        writing::BAD_CUSTOM=>("اكتب كل خاصية في سطر بالصيغة اسم=قيمة دون تكرار الأسماء.","Use one unique name=value per line."),
+        writing::CLEAN=>("لا توجد اقتراحات نحوية أخرى.","No grammar suggestions found."),
+        writing::NO_SYNONYM=>("ضع المؤشر على كلمة لها مرادفات في القاموس المضمّن.","No built-in synonyms found. Place the caret on a single word."),
+        writing::SCRUBBED=>("أُزيلت البيانات الشخصية من الخصائص. احفظ المستند قبل مشاركته.","Personal details removed from properties. Save before sharing."),
         spelling::NO_MISTAKES => (
             "لا توجد كلمات أخرى تحتاج إلى مراجعة إملائية.",
             "There are no more words to check for spelling.",
@@ -544,6 +550,10 @@ fn explained(message: &str, arabic: bool) -> Option<&'static str> {
             "This word can't be changed here.",
         ),
         autocorrect::NOT_KEPT => ("تعذّر حفظ خيارات الكتابة.", "Could not save typing options."),
+        crate::settings::WORDS_NOT_SHARED => (
+            "حُفظ التغيير في قاموس نصوص فقط. تعذّر تحديث قاموس مكتب المشترك.",
+            "Saved in Nosos only. The shared Maktab dictionary could not be updated.",
+        ),
         crate::settings::WORDS_NOT_KEPT => (
             "تعذّر حفظ قاموسك. يسري التغيير في هذه النافذة فقط.",
             "Your dictionary could not be saved. The change holds in this window only.",
@@ -4342,6 +4352,10 @@ impl EditorController {
             self.cursor.cells = None;
         }
         match cmd {
+            "text-language" | "language-save" | "grammar" | "thesaurus" | "suggestion-use"
+            | "word-count" | "properties" | "properties-save" | "remove-personal" => {
+                self.writing(ui, cmd)?
+            }
             "formatting-marks" => {
                 let show = !ui.get_show_formatting();
                 if show != self.show_hidden {

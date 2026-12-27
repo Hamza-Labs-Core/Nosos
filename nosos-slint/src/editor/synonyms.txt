@@ -1,0 +1,114 @@
+# SPDX-License-Identifier: CC0-1.0
+# Original synonym groups for offline lookup. One sense per line.
+quick fast swift rapid speedy
+slow unhurried leisurely
+happy glad joyful cheerful pleased
+sad unhappy sorrowful
+good fine excellent great
+bad poor awful
+big large huge enormous
+small little tiny
+beautiful lovely pretty
+easy simple straightforward
+hard difficult challenging
+important significant essential
+clear plain obvious
+smart clever intelligent
+new recent fresh
+old aged elderly
+strong powerful sturdy
+quiet silent still
+brave bold courageous
+kind caring gentle
+right correct accurate
+wrong incorrect mistaken
+help aid assist
+start begin commence
+end finish conclude
+stop halt cease
+say state express
+speak talk converse
+ask inquire question
+answer reply respond
+show display present
+tell inform notify
+write compose draft
+read study examine
+choose select pick
+make create produce
+buy purchase acquire
+get obtain receive
+need require
+use employ utilize
+change alter modify
+check inspect examine
+find discover locate
+work job task
+idea thought notion
+story tale narrative
+book volume publication
+word term expression
+home house dwelling
+friend companion
+problem issue difficulty
+result outcome consequence
+goal aim objective
+test trial examination
+way method approach
+example instance illustration
+سريع عاجل خاطف
+بطيء متأن متمهل
+سعيد فرح مسرور مبتهج
+حزين كئيب مهموم
+جيد حسن طيب
+سيئ رديء
+كبير ضخم عظيم
+صغير ضئيل
+جميل رائع بديع حسن
+جميلة رائعة بديعة حسنة
+سهل يسير بسيط
+صعب عسير شاق
+مهم أساسي جوهري
+واضح جلي بين
+ذكي فطن نبيه
+جديد حديث
+قديم عتيق
+قوي شديد متين
+هادئ ساكن
+شجاع جريء مقدام
+صحيح صائب سليم
+خطأ غلط هفوة
+ساعد أعان ساند
+بدأ شرع استهل
+انتهى اكتمل تم
+توقف وقف
+قال ذكر صرح
+تكلم تحدث
+سأل استفسر
+أجاب رد
+أظهر عرض أبرز
+كتب دون حرر
+اختار انتقى
+غير بدل عدل
+وجد عثر
+عمل شغل مهمة
+فكرة رأي تصور
+قصة حكاية
+كتاب مؤلف مصنف
+كلمة لفظ مفردة
+بيت منزل دار مسكن
+صديق رفيق صاحب
+مشكلة معضلة عقبة
+نتيجة حصيلة محصلة
+هدف غاية مقصد
+اختبار امتحان
+طريقة أسلوب نهج
+مثال نموذج
+علم معرفة
+حب مودة محبة
+سلام أمان سلم
+نور ضوء ضياء
+طريق سبيل درب
+وقت زمن حين
+لغة لسان
+نص فقرة مقطع

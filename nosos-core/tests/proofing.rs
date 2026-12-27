@@ -34,6 +34,7 @@ fn proof(latin: &str, complex: &str, off: bool) -> Proofing {
     Proofing {
         latin: Some(latin.into()),
         complex: Some(complex.into()),
+        east_asia: Some("en-US".into()),
         off,
     }
 }
@@ -76,4 +77,44 @@ fn languages_come_from_the_styles_and_stay_in_the_file() {
     new.blocks = nosos_core::parse(&bytes).unwrap().blocks;
     let copy = EditSession::open(&write_docx(&new).unwrap()).unwrap();
     assert_eq!(proofs(copy.document()), want);
+}
+
+#[test]
+fn selected_run_languages_survive_splitting_patch_and_odt_conversion() {
+    use nosos_core::{
+        edit::{DocPos, DocRange, RunFormatPatch},
+        write::write_odt,
+    };
+    let original = docx(
+        r#"<w:p><w:r><w:rPr><w:lang w:val="fr-FR" w:bidi="fa-IR" w:eastAsia="ko-KR"/></w:rPr><w:t>Aword نصZ</w:t></w:r></w:p>"#,
+        "",
+    );
+    let mut edit = EditSession::open(&original).unwrap();
+    let range = DocRange::new(DocPos::new(0, 1), DocPos::new(0, "Aword نص".len()));
+    let languages = Proofing {
+        latin: Some("en-GB".into()),
+        complex: Some("ar-EG".into()),
+        east_asia: Some("ja-JP".into()),
+        off: false,
+    };
+    edit.apply_run_format(
+        range,
+        &RunFormatPatch {
+            proofing: Some(languages.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for bytes in [
+        write_docx(edit.document()).unwrap(),
+        write_odt(edit.document()).unwrap(),
+    ] {
+        let reopened = EditSession::open(&bytes).unwrap();
+        let runs = proofs(reopened.document());
+        assert_eq!(runs[0].1.east_asia.as_deref(), Some("ko-KR"));
+        assert_eq!(runs[1], ("word نص".to_owned(), languages.clone()));
+        assert_eq!(runs.last().unwrap().1.latin.as_deref(), Some("fr-FR"));
+    }
+    assert!(edit.undo());
+    assert_eq!(proofs(edit.document()).len(), 1);
 }

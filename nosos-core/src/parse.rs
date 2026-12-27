@@ -41,7 +41,7 @@ fn edge<'a>(borders: Node<'a>, side: &str) -> Option<Node<'a>> {
 }
 /// The languages that change shaping or justification. Tags differ in case
 /// and separator between producers ("ur-PK", "UR_pk").
-fn language(tag: &str) -> Option<&'static str> {
+pub(crate) fn language(tag: &str) -> Option<&'static str> {
     let code = tag.split(['-', '_']).next().unwrap_or_default();
     ["fa", "ur", "ar"]
         .into_iter()
@@ -514,6 +514,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 if let Some(latin) = tag_of(v) {
                     proofing(f).latin = Some(latin)
                 }
+                if let Some(east) = tag_of(attr(prop, "eastAsia")) {
+                    proofing(f).east_asia = Some(east);
+                }
                 if let Some(complex) = tag_of(attr(prop, "bidi")) {
                     proofing(f).complex = Some(complex)
                 }
@@ -721,6 +724,9 @@ fn apply(n: Node<'_>, f: &mut Format, toggle: Option<&Format>, theme: &Theme) {
                 };
                 if let Some(latin) = named("language", "country") {
                     proofing(f).latin = Some(latin)
+                }
+                if let Some(east) = named("language-asian", "country-asian") {
+                    proofing(f).east_asia = Some(east);
                 }
                 if let Some(complex) = named("language-complex", "country-complex") {
                     proofing(f).complex = Some(complex)
@@ -3969,6 +3975,7 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
     reader.doc.truncated = truncated;
     reader.doc.directed_runs = word;
     if matches!(path, "word/document.xml" | "content.xml") {
+        reader.doc.properties = crate::properties::read(&parts, word);
         for name in [
             "docProps/core.xml",
             "docProps/app.xml",
@@ -4010,6 +4017,10 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
             }
         }
     }
+    reader
+        .doc
+        .properties
+        .index(&mut reader.doc.field_properties);
     if word && path == "word/document.xml" && crate::write::legacy_nosos(&parts) {
         reader.default.spacing = crate::edit::NEW_DOCUMENT_SPACING;
     }

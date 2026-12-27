@@ -117,3 +117,9 @@ Choose **Gregorian calendar** or enter year, month and day in that order. For a 
 To add a field, choose its type under **Insert at end of document**, enter a title and hint, and separate list choices with a vertical bar, for example `Yes|No`. Choose **Insert**. Add all fields before turning on **Forms only**. Save as DOCX to keep the controls. ODT does not support this workflow here.
 
 Nosos supports simple indexed XML element bindings. If an answer cannot be saved because its binding is unsupported, fill that field in Word.
+
+## Document properties and privacy
+
+Press <kbd>Alt+Q</kbd> and choose **Document properties**. Use <kbd>Tab</kbd> to review the title, author, subject, keywords, comments, company and manager. Enter each custom property on a separate line, for example Project=Atlas. Choose **Apply** and save in DOCX or ODT. The author here is separate from your name for tracked changes.
+
+Before sharing, choose **Remove personal details**. This clears the author, last editor, company, manager, revision, editing time and all custom properties. Check the remaining title, subject, comments and document text yourself, including comments in the margin and tracked changes. Press <kbd>Ctrl+Z</kbd> to undo, or use **Save as** to share a separate copy.

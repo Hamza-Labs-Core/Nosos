@@ -160,7 +160,7 @@ Nosos checks Arabic and English as you type, on this computer and without the in
 
 - Right-click the word, or put the caret in it and press <kbd>Shift+F10</kbd>. Choose the word you meant.
 - **Ignore in this document** leaves the word alone until you close the document.
-- **Add to my dictionary** keeps the word for all documents. To take it out, right-click it and choose **Remove from my dictionary**.
+- **Add to my dictionary** saves the word in both the local Nosos dictionary and the shared Maktab dictionary. Words in either list count. To remove a word from both, right-click it and choose **Remove from my dictionary**.
 - Press <kbd>F7</kbd>, or click **Check spelling** in the **More** row, to go from one marked word to the next. While a header or footer is open, only that one is checked.
 - Each text is checked in the language the file gives it: American or British English, or Arabic. Text in another language is left alone. So are web addresses, words in capitals and words with digits.
 - To hide the lines, press <kbd>Alt+Q</kbd> and run **Turn the lines under misspelled words on or off**.
@@ -369,3 +369,15 @@ At the start of a paragraph, type a hyphen or an asterisk and a space for bullet
 Try (c), (r), (tm), three periods, 1/2, 1/4 or 3/4. Finish a web or email address with a space or <kbd>Enter</kbd> to make a link. The file stores regular text, lists and links. Your correction table stays on this device.
 
 Press <kbd>Ctrl+Z</kbd> once or <kbd>Backspace</kbd> immediately to keep what you typed and undo only the automatic change. A second undo takes back the preceding edit.
+
+## Text language, grammar and synonyms
+
+Press <kbd>Alt+Q</kbd>, type a command name and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between fields, <kbd>Ctrl+Enter</kbd> to apply changes and <kbd>Esc</kbd> to cancel.
+
+- Select text and choose **Text language**. Enter en-GB or en-US for Latin text, ar-EG or ar-SA for Arabic and ja-JP for Japanese. Leave a field blank to keep the existing tags, including mixed languages. With no selection the tags apply to the next text you type. Save in DOCX or ODT to keep them.
+- Choose **Check grammar** to review repeated words, spacing, common English agreement errors and Arabic hamza and punctuation. Choose **Next** to skip or **Replace** to accept. Run the command again to continue.
+- Place the caret in a word such as quick or سريع and choose **Thesaurus and synonyms**. Select a suggestion with the arrow keys and choose **Replace**. Both tools use built-in English and Arabic rules and words offline. Press <kbd>Ctrl+Z</kbd> to undo a replacement.
+
+## Count text
+
+Choose **Word count** with <kbd>Alt+Q</kbd>. Compare words, characters with and without spaces, paragraphs and pages for the document and the selection. A page touched by two selected passages counts once. With no selection the selection column shows zero.

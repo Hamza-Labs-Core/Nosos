@@ -3333,6 +3333,7 @@ pub(crate) fn text_ops(have: &Format, want: &Format, moved: Option<(&Format, &Fo
         for (name, old, new) in [
             ("val", had.latin, proof.latin),
             ("bidi", had.complex, proof.complex),
+            ("eastAsia", had.east_asia, proof.east_asia),
         ] {
             if let Some(new) = new.filter(|new| old.as_ref() != Some(new)) {
                 let mut value = String::new();
@@ -3637,7 +3638,7 @@ fn setting_on(parts: &Parts, tag: &str) -> bool {
 
 /// The package without its digital signature: the parts of the signature,
 /// the relationship that leads to them and their content types.
-fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
+pub(crate) fn unsign(parts: &Parts, changed: &mut BTreeMap<String, Vec<u8>>) -> Result<()> {
     for (part, keep) in [
         (
             "_rels/.rels",

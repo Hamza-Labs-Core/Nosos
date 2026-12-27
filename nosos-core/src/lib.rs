@@ -16,6 +16,7 @@ mod parse;
 mod patch;
 pub use patch::controls;
 pub mod plain;
+pub mod properties;
 pub mod review;
 pub mod rtf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -70,6 +71,8 @@ pub struct Proofing {
     pub latin: Option<Arc<str>>,
     /// The language of Arabic and other complex text in it, such as `ar-SA`.
     pub complex: Option<Arc<str>>,
+    /// East Asian text (Word eastAsia, ODF language-asian).
+    pub east_asia: Option<Arc<str>>,
     /// It is not to be checked (`w:noProof`), such as a name or some code.
     pub off: bool,
 }
@@ -709,6 +712,9 @@ impl Default for Section {
 #[derive(Clone, Debug, Default)]
 pub struct Document {
     pub design: PageDesign,
+    pub properties: properties::Properties,
+    /// Also records clearing the last value in an imported file.
+    pub properties_edited: bool,
     /// Core, extended and custom properties, indexed case-insensitively.
     pub field_properties: std::collections::BTreeMap<String, String>,
     /// The colours the theme of the file offers for text, in the order Word

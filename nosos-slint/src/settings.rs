@@ -138,6 +138,79 @@ const PAUSE: Duration = Duration::from_millis(5);
 /// The choice to check spelling or not could not be kept.
 pub(crate) const SPELLING_NOT_KEPT: &str = "the choice of spelling cannot be kept";
 
+/// A word as the user's dictionary keeps it: vowel marks make no difference.
+pub(crate) fn dictionary_word(word: &str) -> String {
+    nosos_spell::letters(word)
+        .chars()
+        .filter(|c| !matches!(c, '\u{64b}'..='\u{652}' | '\u{670}' | '\u{640}'))
+        .map(|c| if c == '\u{2019}' { '\'' } else { c })
+        .collect()
+}
+/// The suite stores settings under roaming/config, while the old dictionary
+/// follows Nosos recovery data under local/state.
+pub(crate) fn shared_dictionary() -> Option<PathBuf> {
+    let absolute = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    if let Some(root) = absolute("MAKTAB_SETTINGS_DIR") {
+        return Some(root.join("Dictionary"));
+    }
+    let root = if cfg!(windows) {
+        absolute("APPDATA")?
+    } else if cfg!(target_os = "macos") {
+        absolute("HOME")?.join("Library/Application Support")
+    } else {
+        absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?
+    };
+    Some(root.join("Maktab/Dictionary"))
+}
+
+pub(crate) const WORDS_NOT_SHARED: &str = "the shared dictionary cannot be updated";
+
+pub(crate) fn both_words(local: &Path, shared: Option<&Path>) -> HashSet<String> {
+    let mut known = words(local);
+    if let Some(folder) = shared {
+        known.extend(words(folder));
+    }
+    known
+}
+
+/// Commit locally first. Retry a busy shared file with the existing pending
+/// changes. Never copy the union into either file, even during a retry.
+pub(crate) fn keep_both(
+    local: &Path,
+    shared: Option<&Path>,
+    changes: &[(String, bool)],
+    patience: Duration,
+) -> Result<Kept> {
+    let start = Instant::now();
+    let mut kept = keep_words(local, changes, patience)?;
+    if let Some(folder) = shared {
+        let other = keep_words(folder, changes, patience.saturating_sub(start.elapsed())).map_err(
+            |why| {
+                tracing::warn!(
+                    busy = why == WORDS_IN_USE,
+                    "shared dictionary update deferred or refused"
+                );
+                match why {
+                    WORDS_IN_USE | WORDS_DENIED => why,
+                    _ => WORDS_NOT_SHARED,
+                }
+            },
+        )?;
+        kept.words.extend(other.words);
+        kept.full |= other.full;
+    }
+    tracing::debug!(
+        shared = shared.is_some(),
+        full = kept.full,
+        "dictionary change committed"
+    );
+    Ok(kept)
+}
+
 /// The words the user added to the dictionary.
 pub fn words(folder: &Path) -> HashSet<String> {
     let path = folder.join(WORDS);
@@ -145,7 +218,14 @@ pub fn words(folder: &Path) -> HashSet<String> {
         return HashSet::new();
     }
     let text = fs::read_to_string(path).unwrap_or_default();
-    lines(&text).take(MOST_WORDS).collect()
+    if text.contains('\0') {
+        return HashSet::new();
+    }
+    lines(&text)
+        .take(MOST_WORDS)
+        .map(|word| dictionary_word(&word))
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 fn lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let lines = text.trim_start_matches('\u{feff}').lines();
@@ -176,8 +256,13 @@ pub(crate) fn keep_words(
     let _turn = turn(&folder.join(WORDS_LOCK), until)?;
     // What the others wrote until now is read again each time. A file that is
     // there but cannot be read is not written over.
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink() || m.len() > LONGEST_WORDS) {
+        return Err(WORDS_NOT_KEPT);
+    }
     let mut all: HashSet<String> = match again(until, || fs::read_to_string(&path)) {
-        Ok(text) if text.len() as u64 > LONGEST_WORDS => return Err(WORDS_NOT_KEPT),
+        Ok(text) if text.len() as u64 > LONGEST_WORDS || text.contains('\0') => {
+            return Err(WORDS_NOT_KEPT)
+        }
         Ok(text) => lines(&text).collect(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => HashSet::new(),
         Err(error) => return Err(refused(&error)),
@@ -185,7 +270,10 @@ pub(crate) fn keep_words(
     // What is taken out makes room for the others.
     for (word, _) in changes.iter().filter(|(_, keep)| !keep) {
         let small = word.to_lowercase();
-        all.retain(|w| w != word && *w != small);
+        all.retain(|w| {
+            let value = dictionary_word(w);
+            value != *word && value != small
+        });
     }
     let mut length: usize = all.iter().map(|w| w.len() + 1).sum();
     let mut full = false;
@@ -211,7 +299,10 @@ pub(crate) fn keep_words(
     }
     let left = until.saturating_duration_since(Instant::now());
     replace_file(text.as_bytes(), &path, left).map_err(|error| refused(&error))?;
-    Ok(Kept { words: all, full })
+    Ok(Kept {
+        words: all.into_iter().map(|word| dictionary_word(&word)).collect(),
+        full,
+    })
 }
 
 /// Whether another program holds the file at this moment: a sharing violation
@@ -249,8 +340,8 @@ fn turn(path: &Path, until: Instant) -> Result<fs::File> {
                 std::thread::sleep(PAUSE)
             }
             Err(fs::TryLockError::WouldBlock) => return Err(WORDS_IN_USE),
-            // Some file systems have no locks.
-            Ok(()) | Err(fs::TryLockError::Error(_)) => return Ok(file),
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::Error(error)) => return Err(refused(&error)),
         }
     }
 }
@@ -385,6 +476,85 @@ mod tests {
         keep_symbols(&folder, &many);
         assert_eq!(symbols(&folder), many[..MOST_SYMBOLS]);
         fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn dictionaries_keep_distinct_histories_and_share_only_explicit_changes() {
+        let base = std::env::temp_dir().join(format!("nosos-share-{}", std::process::id()));
+        let local = base.join("Nosos");
+        let shared = base.join("Maktab/Dictionary");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&local).unwrap();
+        fs::write(local.join(WORDS), "Older\n").unwrap();
+        let change = |word: &str, keep| {
+            keep_both(
+                &local,
+                Some(&shared),
+                &[(word.to_owned(), keep)],
+                Duration::ZERO,
+            )
+        };
+        change("كتاب", true).unwrap();
+        assert_eq!(fs::read_to_string(shared.join(WORDS)).unwrap(), "كتاب\n");
+        fs::write(shared.join(WORDS), "Other\nكتاب\n").unwrap();
+        assert_eq!(both_words(&local, Some(&shared)).len(), 3);
+        let kept = change("Across", true).unwrap();
+        assert_eq!(kept.words.len(), 4);
+        assert_eq!(
+            fs::read_to_string(local.join(WORDS)).unwrap(),
+            "Across\nOlder\nكتاب\n"
+        );
+        assert_eq!(
+            fs::read_to_string(shared.join(WORDS)).unwrap(),
+            "Across\nOther\nكتاب\n"
+        );
+        change("كتاب", false).unwrap();
+        assert!(!both_words(&local, Some(&shared)).contains("كتاب"));
+        fs::remove_dir_all(&local).unwrap();
+        assert_eq!(
+            both_words(&local, Some(&shared)),
+            HashSet::from(["Across".into(), "Other".into()])
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn busy_or_unreadable_shared_file_never_costs_local_words() {
+        let base = std::env::temp_dir().join(format!("nosos-busy-{}", std::process::id()));
+        let local = base.join("Nosos");
+        let shared = base.join("Maktab/Dictionary");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&shared).unwrap();
+        let change = |word: &str| {
+            keep_both(
+                &local,
+                Some(&shared),
+                &[(word.to_owned(), true)],
+                Duration::ZERO,
+            )
+        };
+        change("one").unwrap();
+        let held = turn(&shared.join(WORDS_LOCK), Instant::now()).unwrap();
+        assert_eq!(change("two"), Err(WORDS_IN_USE));
+        assert!(words(&local).contains("two"));
+        assert_eq!(words(&shared).len(), 1);
+        drop(held);
+        change("two").unwrap();
+        assert_eq!(words(&shared), words(&local));
+        for bytes in [
+            vec![0xff, 0xfe],
+            b"one\0two".to_vec(),
+            vec![b'a'; LONGEST_WORDS as usize + 1],
+        ] {
+            fs::write(shared.join(WORDS), &bytes).unwrap();
+            assert_eq!(change("three"), Err(WORDS_NOT_SHARED));
+            assert_eq!(fs::read(shared.join(WORDS)).unwrap(), bytes);
+            assert_eq!(
+                both_words(&local, Some(&shared)),
+                HashSet::from(["one".into(), "two".into(), "three".into()])
+            );
+        }
+        fs::remove_dir_all(base).unwrap();
     }
 
     /// Another program that looks at the file for a moment, as a virus scanner
