@@ -1276,3 +1276,82 @@ fn resizing_and_splitting_repeated_rows_preserves_header_and_pagination_flags() 
         assert_eq!(row[0].row_height, Some((28., false)));
     }
 }
+
+#[test]
+fn changing_look_keeps_imported_style_and_history() {
+    use nosos_core::table::TableFormat::Options;
+    let body = styled();
+    let mut edit = open(&body);
+    let mut options = rows(edit.document())[0][0].origin.options();
+    assert!(options.header && options.first && options.bands);
+    options.header = false;
+    options.last = true;
+    options.vertical_bands = true;
+    edit.format_table(0, 0..1, 0..1, Options(options)).unwrap();
+    let (again, xml) = saved(&edit, "imported-look");
+    assert!(xml.contains(r#"<w:tblStyle w:val="Bands"/>"#));
+    assert!(xml.contains(r#"<w:tblLook w:val="0180"/>"#));
+    let first = &rows(again.document())[0][1];
+    assert_eq!(first.origin.options(), options);
+    assert_eq!(first.fill, Some([0xdd, 0xee, 0xff]));
+    assert!(!first.paragraphs[0].runs[0].format.bold);
+    assert!(edit.undo());
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&body));
+    assert!(edit.redo());
+    assert_eq!(look(edit.document()), look(again.document()));
+}
+
+#[test]
+fn explicit_layout_uses_one_grid_and_preserves_look() {
+    use nosos_core::table::TableFormat::FixedLayout;
+    let body = styled()
+        .replace("a2", "WWWWWWWWWWWWWWWWWW")
+        .replace("<w:tblLook", r#"<w:tblLayout w:type="fixed"/><w:tblLook"#);
+    let mut edit = open(&body);
+    let widths = |doc: &Document| {
+        let (_, lines) = nosos_core::layout_for_editing(doc).unwrap();
+        [0, 1, 2].map(|col| {
+            lines
+                .iter()
+                .filter_map(|l| l.cell)
+                .find(|c| c.0 == 0 && c.1 == col)
+                .unwrap()
+                .3
+                .w
+        })
+    };
+    let fixed = widths(edit.document());
+    assert!((fixed[0] - 100.).abs() < 0.1);
+    edit.format_table(0, 0..1, 0..1, FixedLayout(false))
+        .unwrap();
+    let (again, xml) = saved(&edit, "autofit");
+    assert!(xml.contains(r#"<w:tblLayout w:type="autofit"/>"#));
+    assert_eq!(xml.matches("<w:tblLayout").count(), 1);
+    assert!(xml.contains(r#"<w:tblLook w:val="04A0" w:firstRow="1""#));
+    let auto = widths(again.document());
+    assert!(auto[0] > fixed[0]);
+    assert!((auto.iter().sum::<f32>() - 300.).abs() < 0.1);
+    assert!(edit.undo());
+    assert_eq!(widths(edit.document()), fixed);
+    assert!(edit.redo());
+    assert_eq!(widths(edit.document()), auto);
+}
+
+#[test]
+fn cell_and_paragraph_conditions_are_scoped() {
+    let body = styled()
+        .replace(
+            &cell("b3", ""),
+            &cell("b3", "").replace("<w:tcPr>", r#"<w:tcPr><w:cnfStyle w:val="100000000000"/>"#),
+        )
+        .replace(
+            "<w:p><w:r><w:t>c3",
+            r#"<w:p><w:pPr><w:cnfStyle w:firstRow="1"/></w:pPr><w:r><w:t>c3"#,
+        );
+    let edit = open(&body);
+    let row = &rows(edit.document())[2];
+    assert_eq!(row[1].fill, Some([0x22, 0x44, 0x66]));
+    assert_eq!(row[2].fill, None);
+    assert!(row[2].paragraphs[0].runs[0].format.bold);
+    assert_eq!(write_docx(edit.document()).unwrap(), file(&body));
+}

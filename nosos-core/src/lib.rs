@@ -262,6 +262,8 @@ pub struct Format {
     /// What the style of the table says of the text of this paragraph, which
     /// is in a cell of it.
     pub under: Option<Arc<Format>>,
+    /// Additional conditional table regions specified by this paragraph.
+    pub table_conditions: u16,
     /// The style of this text alone (`w:rStyle`), or nothing.
     pub char_style: Arc<str>,
     /// The paragraph, or this text, was given a style here. A save writes the

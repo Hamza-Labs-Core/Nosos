@@ -1049,7 +1049,8 @@ fn keyboard_merge_and_named_dimensions() {
             "{label}"
         );
     }
-    for _ in 0..4 {
+    // Wrap to Repeat header rows, then move up four rows to Merge cells.
+    for _ in 0..5 {
         press(&ui, &[], Key::UpArrow);
     }
     press(&ui, &[], Key::Return);
@@ -1132,4 +1133,33 @@ fn repeat_header_is_one_keyboard_edit_and_copies_ignore_clicks() {
     ui.invoke_hit(1, bounds.x + 20., bounds.y + 5., true);
     send(&ui, "text", "X");
     assert!(texts(&editor)[0].contains('X'));
+}
+
+#[test]
+fn table_look_and_layout_commands_are_individual_edits() {
+    let (ui, editor) = with_table(false, &["a b", "c d"]);
+    send(&ui, "table-paint", "last");
+    assert!(editor_table(&editor).1[0][0].origin.options().last);
+    send(&ui, "table-paint", "vertical-bands");
+    send(&ui, "table-paint", "fixed");
+    assert_eq!(
+        editor_table(&editor).1[0][0].origin.fixed_layout,
+        Some(true)
+    );
+    send(&ui, "undo", "");
+    assert_ne!(
+        editor_table(&editor).1[0][0].origin.fixed_layout,
+        Some(true)
+    );
+    assert!(
+        editor_table(&editor).1[0][0]
+            .origin
+            .options()
+            .vertical_bands
+    );
+    send(&ui, "redo", "");
+    assert_eq!(
+        editor_table(&editor).1[0][0].origin.fixed_layout,
+        Some(true)
+    );
 }
