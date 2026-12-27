@@ -47,6 +47,13 @@ pub(super) fn next_object(doc: &Document) -> u32 {
 
 impl EditSession {
     fn check_picture(&self, picture: &Picture, but: Option<&Picture>) -> Result<()> {
+        if picture.art.is_some()
+            && picture.data.is_none()
+            && (1. ..=crate::LONGEST_SIDE).contains(&picture.width)
+            && (1. ..=crate::LONGEST_SIDE).contains(&picture.height)
+        {
+            return Ok(());
+        }
         let data = picture.data.as_ref().ok_or(NOT_A_PICTURE)?;
         if crate::drawing::kind(data).is_none() {
             return Err(NOT_A_PICTURE);
@@ -170,7 +177,12 @@ impl EditSession {
         }
         if old.data != picture.data {
             self.check_picture(&picture, Some(old))?;
-            picture.cropped = false
+            if !picture.compressed {
+                picture.effects = Default::default();
+            }
+        }
+        if old.effects != picture.effects || old.data != picture.data {
+            picture.cropped = picture.effects.crop != [0; 4];
         }
         if at.1.is_some() && picture.side.is_some() && old.side != picture.side {
             return Err(NO_PICTURE_HERE);

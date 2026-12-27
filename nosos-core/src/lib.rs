@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded office package reader and paginated document model. Geometry is in points.
+pub mod artwork;
 mod drawing;
 pub mod edit;
 mod equation;
 mod error;
 mod layout;
 mod legacy;
+pub mod mail;
 mod mark;
 pub mod merge;
+mod text_frame;
+pub use text_frame::TextFrame;
 #[cfg(not(target_arch = "wasm32"))]
 mod new_name;
 mod numbering;
@@ -16,6 +20,7 @@ mod parse;
 mod patch;
 pub use patch::controls;
 pub mod plain;
+pub mod properties;
 pub mod review;
 pub mod rtf;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +40,7 @@ pub use parse::{
     styles::{Style, StyleKind, Styles, NO_STYLE},
 };
 pub use patch::pages::Story;
-pub use patch::pages::{add_document_comment, set_restriction};
+pub use patch::pages::{add_document_comment, set_restriction, Comment};
 use std::sync::Arc;
 pub use theme::{ThemeColor, ThemeNames};
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -71,6 +76,8 @@ pub struct Proofing {
     pub latin: Option<Arc<str>>,
     /// The language of Arabic and other complex text in it, such as `ar-SA`.
     pub complex: Option<Arc<str>>,
+    /// East Asian text (Word eastAsia, ODF language-asian).
+    pub east_asia: Option<Arc<str>>,
     /// It is not to be checked (`w:noProof`), such as a name or some code.
     pub off: bool,
 }
@@ -125,6 +132,10 @@ pub struct Format {
     /// (`w:beforeAutospacing`, `w:afterAutospacing`), whatever `spacing` says.
     pub auto_spacing: [bool; 2],
     pub note: Option<Arc<str>>,
+    /// A note with an editable plain body and a generated citation.
+    pub numbered_note: bool,
+    /// Cached heading index, distinct from a list of illustrations.
+    pub contents: bool,
     /// A comment reference in the body, in document order.
     pub comment_reference: bool,
     pub font: Arc<str>,
@@ -137,6 +148,8 @@ pub struct Format {
     pub pattern: Option<Arc<Pattern>>,
     /// Shading and borders of the paragraph (`w:pPr/w:shd`, `w:pPr/w:pBdr`).
     pub frame: Option<Arc<Frame>>,
+    /// Word paragraph positioning and drop capitals (w:framePr).
+    pub text_frame: Option<Arc<TextFrame>>,
     /// What the font, colour and shading of the text are called in the
     /// theme of the file, so that a save can name them the same way.
     pub theme: Option<Arc<ThemeNames>>,
@@ -171,6 +184,12 @@ pub struct Format {
     pub page_break: bool,
     pub break_after: bool,
     pub hyphenate: bool,
+    pub suppress_auto_hyphens: Option<bool>,
+    pub suppress_line_numbers: Option<bool>,
+    pub auto_space_de: Option<bool>,
+    pub auto_space_dn: Option<bool>,
+    /// Alignment in the hanging space, only on a generated marker.
+    pub marker_alignment: MarkerAlignment,
     pub eastern: bool,
     pub list: Arc<str>,
     /// The address a link leads to, or `#` and the name of a bookmark.
@@ -217,11 +236,13 @@ pub struct Format {
     /// The form field sits inside a link. The file writes the link around
     /// all of the field, so the link can change only on all of its text.
     pub control_in_link: bool,
-    /// The complex field of a DOCX file (`w:fldChar`) whose result this text
-    /// of the file is, numbered from one: the innermost one that ends in the
-    /// same paragraph. When all of that text is gone a save leaves out the
-    /// field too. Zero outside one, and for text typed inside one.
+    /// Independent of an enclosing structured document control.
+    pub simple_field: u32,
+    /// Innermost Word result, including text typed between its runs.
     pub complex_field: u32,
+    /// Fields crossing the paragraph boundaries, in nesting order.
+    pub fields_in: Option<Arc<[u32]>>,
+    pub fields_out: Option<Arc<[u32]>>,
     /// Written in the place of text of the same [`run`](Self::run) by a
     /// replacement: a field or a bookmark around that text stays around it.
     /// Text typed over all of a field takes the field away instead.
@@ -463,6 +484,7 @@ pub struct VectorPath {
 /// Reference coordinate origin for an anchored graphic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AnchorRef {
+    Line,
     Page,
     Margin,
     #[default]
@@ -571,6 +593,10 @@ pub enum Side {
 pub(crate) const LONGEST_SIDE: f32 = 1584.;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picture {
+    pub art: Option<Arc<artwork::Artwork>>,
+    pub effects: artwork::Effects,
+    /// Explicitly compressed media may replace its own original part.
+    pub compressed: bool,
     /// Floating drawing origin in page points. Excluded from text flow. For a
     /// picture at a side it is measured from the side and from the top of the
     /// paragraph.
@@ -636,8 +662,81 @@ pub enum Block {
     Table(Vec<Vec<Cell>>),
     Break,
 }
+/// Values in Word settings are kept in twips and retain the absence of a setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Hyphenation {
+    pub automatic: Option<bool>,
+    pub zone: Option<u32>,
+    pub limit: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compatibility {
+    pub mode: Option<u16>,
+    pub underline_trailing_spaces: bool,
+    pub shape_layout_like_ww8: bool,
+    pub do_not_expand_shift_return: bool,
+    pub balance_widths: bool,
+    pub character_spacing: Option<nosos_text::CharacterSpacing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineRestart {
+    Continuous,
+    #[default]
+    NewPage,
+    NewSection,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineNumbers {
+    pub count_by: u32,
+    /// Word stores the number of lines skipped before numbering starts.
+    pub start: u32,
+    /// Twips from the text column, or automatic.
+    pub distance: Option<u32>,
+    pub restart: LineRestart,
+}
+
+impl Default for LineNumbers {
+    fn default() -> Self {
+        Self {
+            count_by: 1,
+            start: 0,
+            distance: None,
+            restart: LineRestart::NewPage,
+        }
+    }
+}
+
+impl LineNumbers {
+    pub(crate) fn xml(self, p: &str) -> String {
+        let restart = match self.restart {
+            LineRestart::Continuous => "continuous",
+            LineRestart::NewPage => "newPage",
+            LineRestart::NewSection => "newSection",
+        };
+        let distance = self
+            .distance
+            .map_or_else(String::new, |d| format!(r#" {p}:distance="{d}""#));
+        format!(
+            r#"<{p}:lnNumType {p}:countBy="{}" {p}:start="{}"{distance} {p}:restart="{restart}"/>"#,
+            self.count_by, self.start
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MarkerAlignment {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
 #[derive(Clone, Debug)]
 pub struct Section {
+    pub line_numbers: Option<LineNumbers>,
     pub direction: table::Turn,
     pub first: bool,
     pub even: bool,
@@ -649,6 +748,10 @@ pub struct Section {
     pub rtl: Option<bool>,
     /// Continuous section break (`w:sectPr/w:type w:val="continuous"`): does not start a new page.
     pub continuous: bool,
+    pub parity: Option<bool>, // true for odd pages
+    pub page_start: Option<u32>,
+    pub page_format: Option<&'static str>,
+    pub vertical: &'static str,
     pub columns: Option<u16>,
     pub column_gap: Option<f32>,
     /// Width weights and trailing spaces in reading order (DOCX uses points).
@@ -660,8 +763,49 @@ pub struct Section {
     pub footer_distance: f32,
     /// The section was made here: the file has no end of one at its end.
     pub added: bool,
+    /// Original paragraph section index for byte-preserving edits after deletion.
+    pub source_section: Option<usize>,
 }
 impl Section {
+    pub const FORMATS: [&str; 8] = [
+        "decimal",
+        "lowerRoman",
+        "upperRoman",
+        "lowerLetter",
+        "upperLetter",
+        "arabicAlpha",
+        "arabicAbjad",
+        "hindiNumbers",
+    ];
+    pub const ALIGNMENTS: [&str; 4] = ["top", "center", "both", "bottom"];
+    pub fn break_type(&self) -> &'static str {
+        match (self.continuous, self.parity) {
+            (true, _) => "continuous",
+            (_, Some(true)) => "oddPage",
+            (_, Some(false)) => "evenPage",
+            _ => "nextPage",
+        }
+    }
+    pub(crate) fn numbering_xml(&self, p: &str) -> Option<String> {
+        let mut attrs = String::new();
+        if let Some(fmt) = self.page_format.filter(|v| Self::FORMATS.contains(v)) {
+            attrs += &format!(r#" {p}:fmt="{fmt}""#)
+        }
+        if let Some(n) = self.page_start {
+            attrs += &format!(r#" {p}:start="{n}""#)
+        }
+        (!attrs.is_empty()).then(|| format!("<{p}:pgNumType{attrs}/>"))
+    }
+    pub(crate) fn alignment_xml(&self, p: &str) -> Option<String> {
+        (self.vertical != "top" && Self::ALIGNMENTS.contains(&self.vertical))
+            .then(|| format!(r#"<{p}:vAlign {p}:val="{}"/>"#, self.vertical))
+    }
+    pub(crate) fn same_numbering(&self, b: &Self) -> bool {
+        self.page_format == b.page_format
+            && self.page_start == b.page_start
+            && self.vertical == b.vertical
+            && self.break_type() == b.break_type()
+    }
     pub(crate) fn same_columns(&self, other: &Self) -> bool {
         self.columns == other.columns
             && self.column_gap == other.column_gap
@@ -696,6 +840,7 @@ impl Section {
 impl Default for Section {
     fn default() -> Self {
         Self {
+            line_numbers: None,
             direction: table::Turn::Horizontal,
             first: false,
             even: false,
@@ -706,6 +851,10 @@ impl Default for Section {
             margins: [54.; 4],
             rtl: None,
             continuous: false,
+            parity: None,
+            page_start: None,
+            page_format: None,
+            vertical: "top",
             columns: None,
             column_gap: None,
             column_sizes: vec![],
@@ -713,12 +862,20 @@ impl Default for Section {
             header_distance: 36.,
             footer_distance: 36.,
             added: false,
+            source_section: None,
         }
     }
 }
 #[derive(Clone, Debug, Default)]
 pub struct Document {
+    pub compat: Compatibility,
+    pub hyphenation: Hyphenation,
     pub design: PageDesign,
+    pub properties: properties::Properties,
+    /// Also records clearing the last value in an imported file.
+    pub properties_edited: bool,
+    /// A malformed or oversized property part could not be inspected.
+    pub properties_unreadable: bool,
     /// Core, extended and custom properties, indexed case-insensitively.
     pub field_properties: std::collections::BTreeMap<String, String>,
     /// The colours the theme of the file offers for text, in the order Word
@@ -727,6 +884,7 @@ pub struct Document {
     pub theme_colors: Arc<[ThemeColor]>,
     /// The input contains tracked changes, including revisions with no visible run.
     pub has_revisions: bool,
+    pub track_changes: bool,
     pub truncated: bool,
     pub sections: Vec<(usize, Section)>,
     /// Imported running stories containing tables, in source order. Edits
@@ -832,6 +990,8 @@ pub struct PictureImage {
 /// `%1` to `%9` standing for the numbers of the levels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListLevel {
+    pub alignment: MarkerAlignment,
+    pub text_scale: Option<u16>,
     pub start: usize,
     pub format: Arc<str>,
     pub text: Arc<str>,
@@ -1024,7 +1184,9 @@ pub enum LinkScheme {
 }
 pub fn classify_link(target: &str) -> LinkScheme {
     let t = target.trim();
-    if t.starts_with(['\\', '/']) && t[1..].starts_with(['\\', '/']) {
+    if t.strip_prefix(['\\', '/'])
+        .is_some_and(|rest| rest.starts_with(['\\', '/']))
+    {
         return LinkScheme::Unc;
     }
     if t.chars().any(char::is_control) || t.contains('\\') {

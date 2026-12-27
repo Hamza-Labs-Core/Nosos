@@ -71,6 +71,7 @@ impl PageSetup {
 /// Everything about pages that a step can change.
 #[derive(Clone, Debug)]
 pub(super) struct Pages {
+    hyphenation: crate::Hyphenation,
     design: crate::PageDesign,
     sections: Vec<(usize, Section)>,
     section: Section,
@@ -80,6 +81,7 @@ pub(super) struct Pages {
 impl Pages {
     fn of(doc: &Document) -> Self {
         Self {
+            hyphenation: doc.hyphenation,
             design: doc.design.clone(),
             sections: doc.sections.clone(),
             section: doc.section.clone(),
@@ -88,6 +90,7 @@ impl Pages {
         }
     }
     pub(super) fn swap(&mut self, doc: &mut Document) {
+        std::mem::swap(&mut self.hyphenation, &mut doc.hyphenation);
         std::mem::swap(&mut self.design, &mut doc.design);
         std::mem::swap(&mut self.sections, &mut doc.sections);
         std::mem::swap(&mut self.section, &mut doc.section);
@@ -282,6 +285,39 @@ impl EditSession {
         }
         Ok(())
     }
+    /// Word stores automatic hyphenation on the document. Paragraphs may opt out.
+    pub fn set_hyphenation(&mut self, value: crate::Hyphenation) -> Result<()> {
+        self.ensure_editable()?;
+        if value != self.doc.hyphenation {
+            let mut now = Pages::of(&self.doc);
+            now.hyphenation = value;
+            self.change_pages(now);
+        }
+        Ok(())
+    }
+
+    pub fn set_line_numbers(
+        &mut self,
+        sections: std::ops::RangeInclusive<usize>,
+        value: Option<crate::LineNumbers>,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        if sections.is_empty() || *sections.end() >= now.count() {
+            return Err("invalid section");
+        }
+        let mut changed = false;
+        for index in sections {
+            let section = now.get_mut(index);
+            changed |= section.line_numbers != value;
+            section.line_numbers = value;
+        }
+        if changed {
+            self.change_pages(now);
+        }
+        Ok(())
+    }
+
     /// Apply a column preset (1–3 equal, 4 narrow left, 5 narrow right,
     /// or zero to retain the imported widths) as one undoable change.
     pub fn set_columns(
@@ -398,8 +434,49 @@ impl EditSession {
         let mut before = now.get(index).clone();
         before.added = true;
         now.sections.insert(index, (block, before));
-        now.get_mut(index + 1).continuous = false;
+        let next = now.get_mut(index + 1);
+        next.continuous = false;
+        next.parity = None;
+        next.page_start = None;
         index + 1
+    }
+
+    /// Change the start of this section, or remove its preceding boundary.
+    pub fn set_section_options(
+        &mut self,
+        index: usize,
+        kind: usize,
+        format: Option<&'static str>,
+        start: Option<u32>,
+        vertical: &'static str,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let mut now = Pages::of(&self.doc);
+        if index >= now.count() {
+            return Err("invalid section");
+        }
+        if kind == 4 && index > 0 {
+            let (_, previous) = now.sections.remove(index - 1);
+            let merged = now.get_mut(index - 1);
+            merged.continuous = previous.continuous;
+            merged.parity = previous.parity;
+            merged.page_start = previous.page_start;
+        } else {
+            let section = now.get_mut(index);
+            if index > 0 {
+                section.continuous = kind == 1;
+                section.parity = match kind {
+                    2 => Some(true),
+                    3 => Some(false),
+                    _ => None,
+                };
+            }
+            section.page_format = format;
+            section.page_start = start;
+            section.vertical = vertical;
+        }
+        self.change_pages(now);
+        Ok(())
     }
 
     /// Give the first page of a section headers and footers of its own.
@@ -505,6 +582,40 @@ impl EditSession {
         section_pages: usize,
     ) -> Result<(String, Arc<Story>)> {
         self.open_story_from(&OnceCell::new(), at, page, pages, section_pages)
+    }
+    /// Open the running text with the same numbering as the displayed page.
+    pub fn open_story_on(
+        &self,
+        at: StoryAt,
+        page: usize,
+        layout: &crate::DocumentLayout,
+    ) -> Result<(String, Arc<Story>)> {
+        let (name, mut story) = self.open_story(at, page + 1, layout.pages().len())?;
+        if let Some(numbers) = layout.numbers_on(&self.doc, page) {
+            let update = |p: &mut Paragraph| {
+                for r in &mut p.runs {
+                    if let Some(text) = r
+                        .format
+                        .field
+                        .and_then(|field| numbers.display(field, &r.text))
+                    {
+                        r.text = text
+                    }
+                }
+            };
+            for block in &mut Arc::make_mut(&mut story).doc.blocks {
+                match block {
+                    Block::Paragraph(p) => update(p),
+                    Block::Table(rows) => rows
+                        .iter_mut()
+                        .flatten()
+                        .flat_map(|c| &mut c.paragraphs)
+                        .for_each(update),
+                    Block::Break => {}
+                }
+            }
+        }
+        Ok((name, story))
     }
     /// The same, with the parts of the file kept for the next one.
     fn open_story_from(

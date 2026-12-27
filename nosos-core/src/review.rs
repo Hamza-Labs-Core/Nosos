@@ -44,6 +44,22 @@ impl Review {
         let mut authors = HashMap::new();
         let mut paragraph = |p: &mut Paragraph| {
             let para = p.format.format_revision.clone();
+            if p.runs.is_empty() {
+                if let Some(info) = &para {
+                    indices.entry(info.source).or_insert_with(|| {
+                        let n = authors.len();
+                        let color = *authors
+                            .entry(info.author.clone())
+                            .or_insert_with(|| author_color(n));
+                        entries.push(Entry {
+                            info: info.clone(),
+                            color,
+                            sample: "¶".into(),
+                        });
+                        entries.len() - 1
+                    });
+                }
+            }
             if view == View::Original {
                 if let Some(old) = &p.format.original_style {
                     p.format = (**old).clone();
