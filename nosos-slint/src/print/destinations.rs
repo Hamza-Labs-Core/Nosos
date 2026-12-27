@@ -126,8 +126,8 @@ fn actions(pdf: &[u8], targets: &Targets) -> Option<Changes> {
     objects.sort_unstable();
     let mut pages = vec![];
     let mut annotations = vec![];
-    for pair in objects.windows(2) {
-        let obj = pdf.get(pair[0]..pair[1])?;
+    for span in objects.windows(2) {
+        let obj = pdf.get(span[0]..span[1])?;
         let head = &obj[..obj.len().min(128)];
         if pair(head, b"/Type", b"/Pages").is_some() {
             let kids = &obj[pair(obj, b"/Kids", b"[")?.end..];
@@ -140,7 +140,7 @@ fn actions(pdf: &[u8], targets: &Targets) -> Option<Changes> {
                 }
             }
         } else if pair(head, b"/Type", b"/Annot").is_some() {
-            annotations.push((pair[0], obj));
+            annotations.push((span[0], obj));
         }
     }
     let lookup: HashMap<_, _> = targets.values().map(|t| (t.marker.as_str(), t)).collect();
