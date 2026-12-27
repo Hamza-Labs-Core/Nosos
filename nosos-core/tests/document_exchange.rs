@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-use nosos_core::{
-    automation::without_macros,
-    compare::{compare, Options},
-    edit::{DocPos, DocRange, EditSession},
-    parse,
-    write::write_docx,
-    Block,
-};
+use nosos_core::automation::without_macros;
+use nosos_core::compare;
+use nosos_core::compare::Options;
+use nosos_core::edit::{DocPos, DocRange, EditSession};
+use nosos_core::parse;
+use nosos_core::write::write_docx;
 use std::io::{Cursor, Read, Write};
-use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 const NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:v="urn:schemas-microsoft-com:vml""#;
 fn pack(parts: &[(&str, &[u8])]) -> Vec<u8> {
@@ -61,7 +60,7 @@ fn version(text: &str) -> Vec<u8> {
 }
 #[test]
 fn review_every_story_by_word_then_save_again() {
-    let out = compare(
+    let out = compare::compare(
         &version("one old three"),
         &version("one new three"),
         Options::default(),
@@ -99,11 +98,11 @@ fn normalization_is_opt_in_and_keeps_revised_spelling() {
     let a = doc(&para("مَـرْحَبًا هٰذا"));
     let b = doc(&para("مرحبا هذا"));
     assert!(
-        parse(&compare(&a, &b, Options::default()).unwrap())
+        parse(&compare::compare(&a, &b, Options::default()).unwrap())
             .unwrap()
             .has_revisions
     );
-    let out = compare(
+    let out = compare::compare(
         &a,
         &b,
         Options {
@@ -129,7 +128,7 @@ fn combine_keeps_independent_insertions_and_a_shared_deletion_once() {
             if first { "" } else { right }
         ))
     };
-    let out = compare(
+    let out = compare::compare(
         &tracked(true),
         &tracked(false),
         Options {
@@ -176,10 +175,8 @@ fn project_and_task_pane_survive_edit_but_are_absent_from_copy() {
     assert!(!parse(&clean).unwrap().has_automation());
     assert!(part(&clean, "word/document.xml").contains("test"));
     let z = ZipArchive::new(Cursor::new(&clean)).unwrap();
-    assert!(!z
-        .file_names()
-        .flatten()
-        .any(|s| s.contains("vba") || s.contains("webExtensions")));
+    let removed = |s: &str| s.contains("vba") || s.contains("webExtensions");
+    assert!(!z.file_names().flatten().any(|s| removed(&s)));
     for key in ["[Content_Types].xml", "word/_rels/document.xml.rels"] {
         let s = part(&clean, key).to_lowercase();
         for bad in ["vba", "macroenabled", "webextension"] {
@@ -213,7 +210,7 @@ fn embedded_package_has_locked_preview_or_file_card_and_round_trips() {
         ]);
         let mut e = EditSession::open(&data).unwrap();
         let d = e.document();
-        let Block::Paragraph(p) = &d.blocks[0] else {
+        let nosos_core::Block::Paragraph(p) = &d.blocks[0] else {
             panic!()
         };
         let run = p.runs.last().unwrap();
@@ -261,7 +258,9 @@ fn insert_formatted_document_and_utf8_into_a_paragraph_then_undo() {
             .blocks
             .iter()
             .find_map(|b| match b {
-                Block::Paragraph(p) if p.runs.iter().any(|r| r.text.contains("نص")) => Some(p),
+                nosos_core::Block::Paragraph(p) if p.runs.iter().any(|r| r.text.contains("نص")) => {
+                    Some(p)
+                }
                 _ => None,
             })
             .unwrap();
@@ -279,4 +278,172 @@ fn insert_formatted_document_and_utf8_into_a_paragraph_then_undo() {
         e.undo();
         assert_eq!(e.full_text(), "AB");
     }
+}
+
+#[test]
+fn real_word_package_and_scoped_diffs() {
+    let word = |text: &str| {
+        let mut session = EditSession::new_blank(false);
+        session
+            .insert_text(DocPos::new(0, 0), text, None, false)
+            .unwrap();
+        write_docx(session.document()).unwrap()
+    };
+    let out = compare::compare(
+        &word("one two three"),
+        &word("one four three"),
+        Options::default(),
+    )
+    .unwrap();
+    let saved = write_docx(&parse(&out).unwrap()).unwrap();
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(std::path::Path::new(&folder).join("compared.docx"), &saved).unwrap();
+    }
+    let scoped = compare::compare(
+        &version("old"),
+        &version("new"),
+        Options {
+            body: false,
+            notes: false,
+            headers_footers: false,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        part(&scoped, "word/document.xml")
+            .matches("<w:del ")
+            .count(),
+        1
+    );
+    for s in ["footnotes", "endnotes", "header1", "footer2"] {
+        assert!(!part(&scoped, &format!("word/{s}.xml")).contains("<w:ins "));
+    }
+}
+
+#[test]
+fn arabic_flags_are_independent_and_words_can_span_runs() {
+    for (left, right, marks) in [("حَبّ", "حب", true), ("حـب", "حب", false)] {
+        for ignore_marks in [true, false] {
+            let out = compare::compare(
+                &doc(&para(left)),
+                &doc(&para(right)),
+                Options {
+                    ignore_marks,
+                    ignore_tatweel: !ignore_marks,
+                    ..Options::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(parse(&out).unwrap().has_revisions, marks != ignore_marks);
+        }
+    }
+    let a = doc("<w:p><w:r><w:t>te</w:t></w:r><w:r><w:t>st</w:t></w:r></w:p>");
+    let b = doc(&para("tent"));
+    let out = compare::compare(&a, &b, Options::default()).unwrap();
+    assert!(part(&out, "word/document.xml").contains(">test</w:delText>"));
+}
+
+#[test]
+fn named_styles_and_mixed_directions_survive_import() {
+    let styles = format!(
+        r#"<w:styles {NS}><w:style w:type="paragraph" w:styleId="Article"><w:name w:val="Article"/><w:pPr><w:bidi/></w:pPr></w:style><w:style w:type="character" w:styleId="Quoted"><w:name w:val="Quoted"/><w:rPr><w:i/></w:rPr></w:style></w:styles>"#
+    );
+    let document = body(
+        r#"<w:p><w:pPr><w:pStyle w:val="Article"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>كتاب</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Quoted"/><w:rtl w:val="0"/></w:rPr><w:t>Book</w:t></w:r></w:p>"#,
+    );
+    let source = pack(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+    ]);
+    let mut e = EditSession::new_blank(false);
+    e.insert_file(DocRange::collapsed(DocPos::new(0, 0)), &source, "docx")
+        .unwrap();
+    let bytes = write_docx(e.document()).unwrap();
+    let sheet = part(&bytes, "word/styles.xml");
+    for name in ["Article", "Quoted"] {
+        assert!(sheet.contains(name), "{sheet}")
+    }
+    let d = parse(&bytes).unwrap();
+    let nosos_core::Block::Paragraph(p) = &d.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(p.format.bidi, Some(true));
+    assert!(p.runs[0].format.rtl);
+    assert!(!p.runs[1].format.rtl);
+    assert!(p.runs[1].format.italic);
+}
+
+#[test]
+fn notice_handles_templates_and_odt_scripts_independently() {
+    let word = body(&para("Hello"));
+    for (key, data) in [
+        ("word/vbaProject.bin", "macros"),
+        ("word/webExtensions/taskpanes.xml", "<panes/>"),
+    ] {
+        let bytes = pack(&[
+            ("word/document.xml", word.as_bytes()),
+            (key, data.as_bytes()),
+        ]);
+        let document = parse(&bytes).unwrap();
+        assert!(document.has_automation());
+        assert_eq!(document.has_macros(), key.ends_with(".bin"));
+        assert_eq!(part(&write_docx(&document).unwrap(), key), data);
+        let clean = without_macros(&document).unwrap();
+        assert!(!parse(&clean).unwrap().has_automation());
+    }
+    let basic=pack(&[("content.xml",br#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>text</text:p></office:text></office:body></office:document-content>"#),("Basic/Standard/Module1.xml",b"<script/>")]);
+    let document = parse(&basic).unwrap();
+    assert!(document.has_automation());
+    assert_eq!(
+        part(
+            &nosos_core::write::write_odt(&document).unwrap(),
+            "Basic/Standard/Module1.xml"
+        ),
+        "<script/>"
+    );
+    let clean = without_macros(&document).unwrap();
+    assert!(!parse(&clean).unwrap().has_automation());
+}
+
+#[test]
+fn deleting_a_story_preserves_its_words_as_deletions() {
+    use nosos_core::review::{Review, View};
+    let removed = compare::compare(
+        &version("removed"),
+        &doc(&para("still here")),
+        Options::default(),
+    )
+    .unwrap();
+    let d = parse(&removed).unwrap();
+    assert_eq!(d.running.len(), 2);
+    assert!(!d.footnotes.is_empty() && !d.endnotes.is_empty());
+    let all = Review::new(&d, View::All);
+    assert!(all.entries.iter().filter(|e| e.sample == "removed").count() >= 6);
+    for story in d.running.keys() {
+        let xml = part(&removed, story);
+        assert!(xml.contains("<w:del ") && xml.contains(">removed</w:delText>"));
+    }
+}
+
+#[test]
+fn repeated_paragraphs_align_around_a_new_paragraph() {
+    let left = doc(&format!(
+        "{}{}{}",
+        para("first"),
+        para("middle"),
+        para("last")
+    ));
+    let right = doc(&format!(
+        "{}{}{}{}",
+        para("first"),
+        para("extra"),
+        para("middle"),
+        para("last")
+    ));
+    let out = compare::compare(&left, &right, Options::default()).unwrap();
+    let xml = part(&out, "word/document.xml");
+    assert_eq!(xml.matches("<w:ins ").count(), 1);
+    assert!(!xml.contains("<w:del "));
 }

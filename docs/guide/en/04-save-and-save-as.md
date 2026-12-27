@@ -117,3 +117,11 @@ Choose **Gregorian calendar** or enter year, month and day in that order. For a 
 To add a field, choose its type under **Insert at end of document**, enter a title and hint, and separate list choices with a vertical bar, for example `Yes|No`. Choose **Insert**. Add all fields before turning on **Forms only**. Save as DOCX to keep the controls. ODT does not support this workflow here.
 
 Nosos supports simple indexed XML element bindings. If an answer cannot be saved because its binding is unsupported, fill that field in Word.
+
+## Keep or remove macros and add-ins
+
+A notice appears when a file contains VBA, OpenDocument scripts or Office add-ins. Nosos keeps them when you save in the original format and never runs them. Save a Word document with VBA as `.docm`. A `.dotm` template opens as a new document.
+
+To share a copy, choose **Save Copy Without Macros** in the notice, or press <kbd>Alt+Q</kbd> and search for the command. Choose a new `.docx` name. The copy contains your edits and excludes macros and web add-ins. The original stays open. Other embedded files can still be present.
+
+Nosos deliberately avoids programmable document macros and Office.js add-ins. This keeps editing predictable offline and prevents a file from running code. Use a template or a reusable block of text for recurring work.

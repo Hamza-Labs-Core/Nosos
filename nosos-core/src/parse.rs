@@ -1584,17 +1584,18 @@ impl<'a> Reader<'a> {
                         return Ok(());
                     }
                 }
-                "object"
-                    if self.word
-                        && n.descendants().any(|v| {
-                            tag(v) == "OLEObject"
-                                && (!attr(v, "id").is_empty() || !attr(v, "ProgID").is_empty())
-                        }) =>
-                {
-                    let ole = n.descendants().find(|v| tag(*v) == "OLEObject").unwrap();
+                "object" | "OLEObject" | "oleObject" if self.word => {
+                    let Some(ole) = n.descendants().find(|v| {
+                        matches!(tag(*v), "OLEObject" | "oleObject" | "objectEmbed")
+                            && (!attr(*v, "id").is_empty() || !attr(*v, "ProgID").is_empty())
+                    }) else {
+                        self.note_undrawn(UndrawnKind::EmbeddedObject);
+                        p.format.undrawn = true;
+                        return Ok(());
+                    };
                     let target = |id: &str| {
                         let (url, external) = self.rels.get(id)?;
-                        if *external || url.contains("..") || url.len() > 512 {
+                        if id.is_empty() || *external || url.contains("..") || url.len() > 512 {
                             return None;
                         }
                         let path = if url.starts_with('/') {
@@ -1658,7 +1659,7 @@ impl<'a> Reader<'a> {
                         text.push_str(&label);
                     }
                 }
-                "object" | "oleObject" | "control" if self.word => {
+                "control" if self.word => {
                     self.note_undrawn(UndrawnKind::EmbeddedObject);
                     p.format.undrawn = true;
                     return Ok(());
@@ -4337,6 +4338,9 @@ fn parse_inner(bytes: &[u8], record_trace: bool) -> Result<(Document, Trace)> {
                     }
                 }
             }
+            reader.doc.has_revisions |= tree
+                .descendants()
+                .any(|n| matches!(tag(n), "ins" | "del" | "moveTo" | "moveFrom"));
             inventory_fields(&tree, &mut reader.doc.external);
             let mut nodes = vec![];
             if running {

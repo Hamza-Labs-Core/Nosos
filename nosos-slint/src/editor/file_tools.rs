@@ -11,6 +11,30 @@ fn say(ui: &EditorWindow, en: &str, ar: &str) -> SharedString {
 }
 
 impl EditorController {
+    /// Never include a path, document text, reviewer name or object label.
+    pub(super) fn log_exchange(&self, action: &str, success: bool) {
+        let event = match action {
+            "compare" => "compare",
+            "combine" => "combine",
+            "clean" => "save_without_macros",
+            "insert" => "insert_file",
+            "extract" => "extract_file",
+            "warning" => "embedded_file_warning",
+            "automation" => "automation_disabled",
+            _ => return,
+        };
+        tracing::info!(event, success, "Document file command");
+        if let Some(folder) = &self.settings {
+            let path = folder.join("document-operations.log");
+            crate::update::append_event(
+                Some(&path),
+                if success { "INFO" } else { "WARN" },
+                event,
+                if success { "ok" } else { "refused" },
+            );
+        }
+    }
+
     pub(super) fn show_exchange(&mut self, ui: &EditorWindow, task: &str) -> Result<()> {
         ui.set_file_warning_accepted(false);
         ui.set_file_error("".into());
@@ -27,7 +51,7 @@ impl EditorController {
                     .collect::<Vec<_>>(),
             )));
             ui.set_embedded_index(0);
-            tracing::info!("Displayed security warning for embedded files");
+            self.log_exchange("warning", true);
         }
         ui.set_dialog("file-tools".into());
         Ok(())
@@ -134,7 +158,7 @@ impl EditorController {
         }
         let task = ui.get_file_task();
         let result = self.exchange(ui, &task);
-        tracing::info!(task=%task,success=result.is_ok(),"Document file command");
+        self.log_exchange(&task, result.is_ok());
         if let Err(error) = result {
             let message = match error {
                 "warning required" => say(
@@ -233,9 +257,6 @@ impl EditorController {
                 file.payload()?
             }
             "clean" => {
-                if self.in_margin() {
-                    self.close_margin()?;
-                }
                 let bytes = automation::without_macros(self.edit.document())?;
                 self.security.encode(bytes)?
             }

@@ -77,9 +77,22 @@ pub(super) fn clean(bytes: &[u8]) -> Result<Vec<u8>> {
             let ty = attribute(n, "ContentType");
             let target = attribute(n, "Target").replace('\\', "/");
             let path = attribute(n, "PartName").trim_start_matches('/');
-            if name(n) == "Override" && ty.to_ascii_lowercase().contains("macroenabled") {
-                let mut entry = raw[n.range()].to_owned();
-                entry=entry.replace(ty,"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
+            if name(n) == "Default"
+                && attribute(n, "Extension").eq_ignore_ascii_case("bin")
+                && automation_type(ty)
+                && parts
+                    .keys()
+                    .any(|s| s.starts_with("word/embeddings/") && s.ends_with(".bin"))
+            {
+                // A shared .bin default must still describe opaque OLE parts.
+                let entry = raw[n.range()].replace(
+                    ty,
+                    "application/vnd.openxmlformats-officedocument.oleObject",
+                );
+                edits.push((n.range(), entry));
+            } else if name(n) == "Override" && ty.to_ascii_lowercase().contains("macroenabled") {
+                const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
+                let entry = raw[n.range()].replace(ty, DOCX);
                 edits.push((n.range(), entry));
             } else if active(path)
                 || omitted.contains(path)

@@ -1,20 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-use nosos_slint::{
-    nosos_core::{edit::EditSession, parse},
-    EditorController, EditorWindow,
-};
-use slint::{
-    platform::{Key, WindowEvent},
-    ComponentHandle, Model,
-};
-use std::{
-    fs,
-    io::{Cursor, Write},
-};
-use zip::{write::SimpleFileOptions, ZipWriter};
+use nosos_slint::nosos_core::{edit::EditSession, parse};
+use nosos_slint::{EditorController, EditorWindow};
+use slint::platform::{Key, WindowEvent};
+use slint::{ComponentHandle, Model};
+use std::fs;
+use std::io::{Cursor, Write};
+use zip::write::SimpleFileOptions;
 
 fn package() -> Vec<u8> {
-    let mut zip = ZipWriter::new(Cursor::new(vec![]));
+    let mut zip = zip::ZipWriter::new(Cursor::new(vec![]));
     for (name, data) in [
         (
             "word/document.xml",
@@ -51,9 +45,8 @@ fn warning_gates_saving_and_escape_cancels_in_both_languages() {
     for ar in [false, true] {
         ui.set_ui_rtl(ar);
         ui.invoke_dispatch("refresh".into(), "".into());
-        assert!(ui
-            .get_automation_notice()
-            .contains(if ar { "أبدًا" } else { "never runs" }));
+        let notice = ui.get_automation_notice();
+        assert!(notice.contains(if ar { "أبدًا" } else { "never runs" }));
         open("extract");
         assert!(!ui.get_file_warning_accepted());
         assert_eq!(ui.get_embedded_names().row_count(), 1);
@@ -110,4 +103,46 @@ fn file_dialog_accessibility_and_ribbon_actions_are_wired() {
     ] {
         assert!(panel.contains(phrase), "{phrase}");
     }
+}
+
+#[test]
+fn compare_and_insert_do_not_replace_the_open_file() {
+    use nosos_slint::nosos_core::edit::DocPos;
+    use nosos_slint::nosos_core::write::write_docx;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = EditorWindow::new().unwrap();
+    let editor = EditorController::new(EditSession::new_blank(false), None)
+        .unwrap()
+        .attach(&ui);
+    ui.show().unwrap();
+    let dir = std::env::temp_dir().join(format!("nosos-compare-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("original.docx");
+    let revised = dir.join("revised.docx");
+    let output = dir.join("result.docx");
+    let mut session = EditSession::new_blank(false);
+    fs::write(&original, write_docx(session.document()).unwrap()).unwrap();
+    session
+        .insert_text(DocPos::new(0, 0), "revision", None, false)
+        .unwrap();
+    fs::write(&revised, write_docx(session.document()).unwrap()).unwrap();
+    let dispatch = |command: &str, arg: &str| ui.invoke_dispatch(command.into(), arg.into());
+    dispatch("file-tools", "compare");
+    ui.set_file_original(original.to_string_lossy().as_ref().into());
+    ui.set_file_revised(revised.to_string_lossy().as_ref().into());
+    ui.set_file_output(output.to_string_lossy().as_ref().into());
+    dispatch("file-apply", "");
+    assert_eq!(ui.get_dialog(), "", "{}", ui.get_file_error());
+    assert!(parse(&fs::read(&output).unwrap()).unwrap().has_revisions);
+    assert!(editor.borrow().session().full_text().is_empty());
+    dispatch("file-tools", "insert");
+    ui.set_file_original(revised.to_string_lossy().as_ref().into());
+    dispatch("file-apply", "");
+    assert_eq!(editor.borrow().session().full_text(), "revision");
+    dispatch("undo", "");
+    assert!(editor.borrow().session().full_text().is_empty());
+    for path in [original, revised, output] {
+        fs::remove_file(path).unwrap()
+    }
+    fs::remove_dir(dir).unwrap();
 }

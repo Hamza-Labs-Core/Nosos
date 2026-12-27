@@ -242,6 +242,11 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Save as", "حفظ باسم"),
             ("Open a document", "فتح مستند"),
             ("Find in document", "بحث في المستند"),
+            ("Compare documents", "مقارنة مستندين"),
+            ("Combine tracked changes", "دمج التغييرات المتعقّبة"),
+            ("Insert text from file", "إدراج نص من ملف"),
+            ("Save embedded file", "حفظ ملف مضمّن"),
+            ("Save Copy Without Macros", "حفظ نسخة بلا وحدات ماكرو"),
         ] {
             let label = if rtl { ar } else { en };
             assert_eq!(

@@ -1210,7 +1210,7 @@ impl EditorController {
         let doc = self.edit.document();
         self.automation = doc.has_automation();
         if self.automation {
-            tracing::info!("Document automation preserved and disabled");
+            self.log_exchange("automation", true);
         }
         self.security.signed = doc.is_signed();
         #[cfg(windows)]
@@ -1792,6 +1792,16 @@ impl EditorController {
                     editor.show_accessibility(&ui, cmd == "accessibility");
                 }
                 editor.sync(&ui, error);
+                if cmd == "file-apply"
+                    && error.is_none()
+                    && editor.desktop.pick
+                    && matches!(ui.get_file_task().as_str(), "compare" | "combine")
+                {
+                    let output = PathBuf::from(ui.get_file_output().trim());
+                    drop(editor);
+                    Self::open_files(&c, &ui, vec![output]);
+                    return;
+                }
                 if cmd == "file-tools" && arg == "clean" && error.is_none() && editor.desktop.pick {
                     drop(editor);
                     Self::browse_exchange(&c, &ui, "clean");

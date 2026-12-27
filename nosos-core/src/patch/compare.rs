@@ -50,6 +50,7 @@ struct Writer {
     author: Arc<str>,
     date: String,
     next: u32,
+    revisions: usize,
     remaining: usize,
 }
 
@@ -57,6 +58,7 @@ impl Writer {
     fn start(&mut self, stamp: Stamp<'_>, out: &mut String) -> Result<()> {
         let kind = if stamp.deleted { "del" } else { "ins" };
         self.next = self.next.checked_add(1).ok_or("comparison limit")?;
+        self.revisions += 1;
         let _ = write!(out, r#"<w:{kind} w:id="{}" w:author=""#, self.next);
         escape_xml_attr(
             if stamp.author.is_empty() {
@@ -293,6 +295,18 @@ fn alignment<T>(a: &[T], b: &[T], equal: impl Fn(&T, &T) -> bool) -> Vec<Option<
 
 impl Writer {
     fn paragraph(&mut self, a: Option<Node<'_>>, b: Option<Node<'_>>) -> Result<String> {
+        // Preserve an unchanged paragraph exactly, including run boundaries,
+        // language tags and drawings with their own namespace declarations.
+        if let (Some(left), Some(right)) = (a, b) {
+            if self.signature(left) == self.signature(right)
+                && ![left, right].into_iter().any(|p| {
+                    p.descendants()
+                        .any(|n| matches!(name(n), "ins" | "del" | "moveFrom" | "moveTo"))
+                })
+            {
+                return Ok(raw(right).to_owned());
+            }
+        }
         let old = Words::of(a, self.options)?;
         let new = Words::of(b, self.options)?;
         let inserted = |w: &Word<'_>| w.stamp.is_some_and(|s| !s.deleted);
@@ -439,7 +453,7 @@ impl Writer {
             }
         };
         let mut at = 0;
-        let mut j = 0;
+        let mut matches = matched.into_iter();
         let mut tail = String::new();
         for child in b
             .into_iter()
@@ -454,15 +468,15 @@ impl Writer {
                 }
                 continue;
             }
-            let before = matched[j].map(|i| left[i]);
-            if let Some(i) = matched[j] {
+            let index = matches.next().ok_or("invalid XML")?;
+            let before = index.map(|i| left[i]);
+            if let Some(i) = index {
                 for &deleted in &left[at..i] {
                     out.push_str(&self.block(Some(deleted), None)?)
                 }
                 at = i + 1;
             }
             out.push_str(&self.block(before, Some(child))?);
-            j += 1;
         }
         for &deleted in &left[at..] {
             out.push_str(&self.block(Some(deleted), None)?)
@@ -480,7 +494,7 @@ impl Writer {
     }
 }
 
-fn story<'a>(root: Node<'a>) -> Result<Node<'a>> {
+fn story(root: Node<'_>) -> Result<Node<'_>> {
     if name(root) == "document" {
         find(root, "body").ok_or("invalid XML")
     } else {
@@ -516,6 +530,9 @@ fn stories(parts: &Parts, opts: Options) -> Result<BTreeMap<String, String>> {
         }
     }
     let body = xml(&parts[&main])?;
+    if name(body.root_element()) != "document" {
+        return Err("comparison requires Word documents");
+    }
     let mut used = HashSet::new();
     if opts.headers_footers {
         for (i, section) in body
@@ -538,8 +555,9 @@ fn stories(parts: &Parts, opts: Options) -> Result<BTreeMap<String, String>> {
             }
         }
     }
+    let folder = directory(&main);
     for key in parts.keys() {
-        let Some(file) = key.strip_prefix(&directory(&main)) else {
+        let Some(file) = key.strip_prefix(folder.as_str()) else {
             continue;
         };
         if file.contains('/') || !file.ends_with(".xml") || used.contains(key) {
@@ -554,22 +572,166 @@ fn stories(parts: &Parts, opts: Options) -> Result<BTreeMap<String, String>> {
     Ok(result)
 }
 
+/// Give a removed header, footer or notes part a place for its deletions.
+/// Create only Word markup, never copy a relationship from the other file.
+fn removed_stories(
+    old: &BTreeMap<String, String>,
+    new: &mut BTreeMap<String, String>,
+    parts: &mut Parts,
+    changes: &mut BTreeMap<String, Vec<u8>>,
+) -> Result<()> {
+    if old.keys().all(|key| new.contains_key(key)) {
+        return Ok(());
+    }
+    let main = new["body"].clone();
+    let mut refs: BTreeMap<usize, String> = BTreeMap::new();
+    let rels = part_rels(&main);
+    let mut links = String::new();
+    let mut types = String::new();
+    let blank = format!(r#"<Relationships xmlns="{REL_NS}"/>"#);
+    let original_rels = parts.get(&rels).cloned();
+    let relationships = original_rels.as_deref().unwrap_or(blank.as_bytes());
+    let existing = xml(relationships)?;
+    let taken: HashSet<_> = existing
+        .descendants()
+        .map(|n| attribute(n, "Id").to_owned())
+        .collect();
+    let mut serial = 0;
+    let dir = directory(&main);
+    let body = with_prefix(&parts[&main])?;
+    let doc = xml(body.as_bytes())?;
+    let ns = doc
+        .root_element()
+        .tag_name()
+        .namespace()
+        .ok_or("invalid XML")?;
+    let rel_ns = if ns == crate::numbering::W_NS {
+        TRANSITIONAL
+    } else {
+        STRICT
+    };
+    for (key, path) in old {
+        if new.contains_key(key) || new.values().any(|v| v == path) {
+            continue;
+        }
+        let mut fields = key.split(':');
+        let section = fields.next().and_then(|s| s.parse::<usize>().ok());
+        let kind = match fields.next() {
+            Some("headerReference") => "header",
+            Some("footerReference") => "footer",
+            _ if key == "footnotes.xml" => "footnotes",
+            _ if key == "endnotes.xml" => "endnotes",
+            _ if key.starts_with("header") => "header",
+            _ if key.starts_with("footer") => "footer",
+            _ => continue,
+        };
+        let (id, file) = loop {
+            serial += 1;
+            let id = format!("rIdReview{serial}");
+            let file = if kind.ends_with("notes") {
+                format!("{kind}.xml")
+            } else {
+                format!("{kind}Review{serial}.xml")
+            };
+            if !taken.contains(&id) && !parts.contains_key(&format!("{dir}{file}")) {
+                break (id, file);
+            }
+            if kind.ends_with("notes") && parts.contains_key(&format!("{dir}{file}")) {
+                return Err("invalid XML");
+            }
+        };
+        let part = format!("{dir}{file}");
+        let root = match kind {
+            "header" => "hdr",
+            "footer" => "ftr",
+            _ => kind,
+        };
+        if !kind.ends_with("notes") {
+            let variant = match fields.next() {
+                Some("first") => "first",
+                Some("even") => "even",
+                _ => "default",
+            };
+            let entries = refs.entry(section.unwrap_or_default()).or_default();
+            let _ = write!(
+                entries,
+                r#"<w:{kind}Reference xmlns:r="{rel_ns}" w:type="{variant}" r:id="{id}"/>"#
+            );
+        }
+        let _ = write!(
+            links,
+            r#"<{{}}Relationship Id="{id}" Type="{rel_ns}/{kind}" Target="{file}"/>"#
+        );
+        let mut escaped = String::new();
+        escape_xml_attr(&part, &mut escaped);
+        let _ = write!(
+            types,
+            r#"<{{}}Override PartName="/{escaped}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
+        );
+        let empty = format!(r#"<w:{root} xmlns:w="{ns}"/>"#);
+        parts.insert(part.clone(), empty.into_bytes().into());
+        new.insert(key.clone(), part);
+    }
+    if !links.is_empty() {
+        changes.insert(rels, append(relationships, &links)?.into_bytes());
+        if let Some(data) = parts.get(TYPES) {
+            changes.insert(TYPES.into(), append(data, &types)?.into_bytes());
+        }
+    }
+    if !refs.is_empty() {
+        let mut edits = vec![];
+        for (i, n) in doc
+            .descendants()
+            .filter(|n| name(*n) == "sectPr")
+            .enumerate()
+        {
+            if let Some(entries) = refs.remove(&i) {
+                let mut content = start_tag(raw(n));
+                content.push_str(&entries);
+                for child in n.children().filter(|v| v.is_element()) {
+                    content.push_str(raw(child))
+                }
+                content.push_str(&end_tag(raw(n)));
+                edits.push((n.range(), content));
+            }
+        }
+        if !refs.is_empty() {
+            let b = story(doc.root_element())?;
+            let extra: String = refs.into_values().collect();
+            let section = format!("<w:sectPr>{extra}</w:sectPr>");
+            if let Some(last) = b.last_element_child() {
+                let at = last.range().end;
+                edits.push((at..at, section));
+            } else {
+                edits.push((
+                    b.range(),
+                    format!("{}{section}{}", start_tag(raw(b)), end_tag(raw(b))),
+                ));
+            }
+        }
+        parts.insert(main, splice(&body, edits).into_bytes().into());
+    }
+    Ok(())
+}
+
 /// A separate, macro-free DOCX with normal WordprocessingML revisions.
 /// Match running stories by section and kind, independent of relationship IDs.
 pub fn compare(original: &[u8], revised: &[u8], options: Options) -> Result<Vec<u8>> {
     let old = unpack(original)?;
     let old_paths = stories(&old, options)?;
     let clean = automation::clean(revised)?;
-    let new = unpack(&clean)?;
-    let new_paths = stories(&new, options)?;
+    let mut new = unpack(&clean)?;
+    let mut new_paths = stories(&new, options)?;
     let mut writer = Writer {
         options,
         author: crate::edit::author(),
         date: now().unwrap_or_else(|| "1970-01-01T00:00:00Z".into()),
         next: 0,
+        revisions: 0,
         remaining: 64 * 1024 * 1024,
     };
     let mut changes = BTreeMap::new();
+    removed_stories(&old_paths, &mut new_paths, &mut new, &mut changes)?;
     for (key, path) in new_paths {
         let previous = old_paths
             .get(&key)
@@ -583,6 +745,16 @@ pub fn compare(original: &[u8], revised: &[u8], options: Options) -> Result<Vec<
         let raw = with_prefix(&new[&path])?;
         let tree = xml(raw.as_bytes())?;
         let b = story(tree.root_element())?;
+        // Leave IDs already used by bookmarks, property revisions and
+        // unselected stories alone.
+        for id in tree
+            .descendants()
+            .flat_map(|n| n.attributes())
+            .filter(|a| a.name() == "id")
+            .filter_map(|a| a.value().parse::<u32>().ok())
+        {
+            writer.next = writer.next.max(id);
+        }
         let updated = writer.block(a, Some(b))?;
         let output = splice(&raw, vec![(b.range(), updated)]);
         xml(output.as_bytes())?;
@@ -594,7 +766,7 @@ pub fn compare(original: &[u8], revised: &[u8], options: Options) -> Result<Vec<
     }
     tracing::info!(
         combine = options.combine,
-        revisions = writer.next,
+        revisions = writer.revisions,
         "Word comparison completed"
     );
     Ok(out)

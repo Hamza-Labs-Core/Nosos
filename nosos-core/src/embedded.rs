@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! A package is data, never a program. Only the caller chooses a destination.
-use crate::{package::unpack, Document, Result};
+use crate::package::unpack;
+use crate::{Document, Result};
 use std::{
     io::{Cursor, Read},
     sync::Arc,
