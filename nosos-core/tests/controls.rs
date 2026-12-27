@@ -937,3 +937,116 @@ fn comments_keep_restrictions_and_previous_comments() {
         2
     );
 }
+
+#[test]
+fn fill_word_controls_and_reopen() {
+    let mut e = EditSession::new_blank(false);
+    for kind in ["check", "list", "date"] {
+        e.insert_control(kind, "A & B", "اختر", "First|ثان")
+            .unwrap();
+    }
+    e.fill_control(0, "1").unwrap();
+    e.fill_control(1, "1").unwrap();
+    assert!(e.fill_control(1, "2").is_err());
+    assert!(e.fill_control(2, "2023-02-29").is_err());
+    e.fill_control(2, "2024-02-29").unwrap();
+    let bytes = write_docx(e.document()).unwrap();
+    let xml = part(&bytes, "word/document.xml");
+    assert!(xml.contains("2024-02-29T00:00:00Z"));
+    let fields = EditSession::open(&bytes).unwrap().controls().unwrap();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0].value, "1");
+    assert_eq!(fields[1].title, "A & B");
+    assert_eq!(fields[1].hint, "اختر");
+    assert_eq!(fields[1].value, "1");
+    assert_eq!(fields[2].value, "2024-02-29");
+}
+
+#[test]
+fn protected_legacy_and_modern_forms_keep_codes_and_labels() {
+    let body = r#"<w:p><w:r><w:t>Fixed</w:t></w:r><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Agree"/><w:checkBox><w:sizeAuto/></w:checkBox></w:ffData></w:fldChar></w:r><w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:sdt><w:sdtPr><w:dropDownList><w:listItem w:displayText="Yes" w:value="Y"/><w:listItem w:displayText="No" w:value="N"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>Yes</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let bytes = package(
+        body,
+        Some(r#"<w:documentProtection w:edit="forms" w:enforcement="1"/>"#),
+        false,
+    );
+    let mut e = EditSession::open(&bytes).unwrap();
+    assert!(e.insert_control("check", "x", "", "").is_err());
+    e.fill_control(0, "1").unwrap();
+    e.fill_control(1, "1").unwrap();
+    let saved = write_docx(e.document()).unwrap();
+    let text = part(&saved, "word/document.xml");
+    for expected in ["Fixed", "FORMCHECKBOX", "checked", ">No<", r#"w:value="N""#] {
+        assert!(text.contains(expected));
+    }
+    assert_eq!(parse(&saved).unwrap().restriction(), Some("forms"));
+}
+
+#[test]
+fn mapped_choice_uses_machine_value_and_undo_restores_custom_xml() {
+    let body = r#"<w:p><w:sdt><w:sdtPr><w:dataBinding w:storeItemID="{ABC}" w:prefixMappings="xmlns:t='urn:test'" w:xpath="/t:form[1]/t:answer[1]"/><w:dropDownList><w:listItem w:value="Y" w:displayText="Yes"/><w:listItem w:value="N" w:displayText="No"/></w:dropDownList></w:sdtPr><w:sdtContent><w:r><w:t>Yes</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    let base = package(body, None, false);
+    let mut missing = EditSession::open(&base).unwrap();
+    assert!(missing.fill_control(0, "1").is_err());
+    assert_eq!(missing.full_text(), "Yes");
+    let paths = names(&base);
+    let mut parts: Vec<_> = paths.iter().map(|s| (s.as_str(), part(&base, s))).collect();
+    parts.push(("customXml/itemProps1.xml",r#"<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{ABC}"/>"#.into()));
+    parts.push((
+        "customXml/item1.xml",
+        r#"<form xmlns="urn:test"><answer>Y</answer></form>"#.into(),
+    ));
+    let mut edit = EditSession::open(&zip(&parts)).unwrap();
+    edit.fill_control(0, "1").unwrap();
+    let answer =
+        |edit: &EditSession| part(&write_docx(edit.document()).unwrap(), "customXml/item1.xml");
+    assert!(answer(&edit).contains(">N<"));
+    assert_eq!(edit.full_text(), "No");
+    assert!(edit.undo());
+    assert!(answer(&edit).contains(">Y<"));
+    assert!(edit.redo());
+    assert!(answer(&edit).contains(">N<"));
+}
+
+#[test]
+fn old_dropdown_and_date_results_preserve_field_instructions() {
+    let field = |props: &str, code: &str, text: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"><w:ffData>{props}</w:ffData></w:fldChar></w:r><w:r><w:instrText>{code}</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>{text}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        )
+    };
+    let list = field(
+        r#"<w:ddList><w:listEntry w:val="A"/><w:listEntry w:val="B"/></w:ddList>"#,
+        "FORMDROPDOWN",
+        "A",
+    );
+    let date = field(
+        r#"<w:textInput><w:type w:val="date"/><w:format w:val="dd/MM/yyyy"/></w:textInput>"#,
+        "FORMTEXT",
+        "01/01/2020",
+    );
+    let mut edit =
+        EditSession::open(&package(&format!("<w:p>{list}{date}</w:p>"), None, false)).unwrap();
+    edit.fill_control(0, "1").unwrap();
+    edit.fill_control(1, "2024-03-11").unwrap();
+    let xml = part(&write_docx(edit.document()).unwrap(), "word/document.xml");
+    for expected in ["FORMDROPDOWN", "FORMTEXT", ">B<", "11/03/2024"] {
+        assert!(xml.contains(expected));
+    }
+}
+
+#[test]
+fn locked_controls_are_skipped_and_empty_unlocked_dates_can_be_filled() {
+    let body = r#"<w:p><w:sdt><w:sdtPr><w:lock w:val="contentLocked"/><w:date/></w:sdtPr><w:sdtContent><w:r><w:t>Fixed</w:t></w:r></w:sdtContent></w:sdt><w:sdt><w:sdtPr><w:date/></w:sdtPr><w:sdtContent/></w:sdt></w:p>"#;
+    let mut e = EditSession::open(&package(body, None, false)).unwrap();
+    assert_eq!(e.controls().unwrap().len(), 1);
+    e.fill_control(0, "2024-02-29").unwrap();
+    assert_eq!(e.full_text(), "Fixed2024-02-29");
+    let mut locked = EditSession::open(&package(
+        body,
+        Some(r#"<w:documentProtection w:edit="readOnly" w:enforcement="1"/>"#),
+        false,
+    ))
+    .unwrap();
+    assert!(locked.fill_control(0, "2024-02-29").is_err());
+}

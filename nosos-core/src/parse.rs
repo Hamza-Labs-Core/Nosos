@@ -1664,6 +1664,24 @@ impl<'a> Reader<'a> {
                                 )
                             }),
                         });
+                    f.control_fixed |= tag(n) == "fldSimple"
+                        || child(n, "sdtPr").is_some_and(|pr| {
+                            pr.children().any(|c| {
+                                matches!(
+                                    tag(c),
+                                    "date"
+                                        | "dropDownList"
+                                        | "comboBox"
+                                        | "checkbox"
+                                        | "picture"
+                                        | "dataBinding"
+                                ) || (tag(c) == "lock"
+                                    && matches!(
+                                        attr(c, "val"),
+                                        "contentLocked" | "sdtContentLocked"
+                                    ))
+                            })
+                        });
                     if f.control == 0 {
                         self.control += 1;
                         f.control = self.control;

@@ -92,6 +92,7 @@ fn classes_follow_what_went_wrong() {
     assert_eq!(error_kind("invalid XML"), ErrorKind::Corrupt);
     assert_eq!(error_kind("DTD disabled"), ErrorKind::Unsupported);
     assert_eq!(error_kind("wrong root"), ErrorKind::Unsupported);
+    assert_eq!(error_kind("invalid form control"), ErrorKind::Unsupported);
     assert_eq!(
         error_kind("unsupported document design"),
         ErrorKind::Unsupported

@@ -1004,3 +1004,33 @@ fn keyboard_field_code_and_update() {
     save(&ui);
     assert!(text(&fs::read(&path).unwrap()).contains("letter.docx"));
 }
+
+#[test]
+fn protected_form_dialog_saves_an_answer_without_unlocking_the_body() {
+    i_slint_backend_testing::init_no_event_loop();
+    let folder = folder("fill-controls");
+    let path = folder.join("fields.docx");
+    let mut edit = EditSession::open(&document("Fixed")).unwrap();
+    edit.insert_control("check", "Agree", "Confirm the terms", "")
+        .unwrap();
+    let bytes =
+        nosos_core::set_restriction(&write_docx(edit.document()).unwrap(), "forms").unwrap();
+    fs::write(&path, bytes).unwrap();
+    let (ui, editor) = open(&path, false);
+    held(&ui, &[Key::Alt], Key::F9);
+    assert_eq!(ui.get_dialog(), "protect");
+    act(&ui, "controls", "");
+    assert_eq!(ui.get_control_hint(), "Confirm the terms");
+    ui.set_control_checked(true);
+    act(&ui, "control-save", "");
+    assert!(ui.get_state().dirty);
+    key(&ui, "X");
+    assert!(!editor.borrow().session().full_text().contains('X'));
+    save(&ui);
+    let saved = EditSession::open(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.document().restriction(), Some("forms"));
+    assert_eq!(saved.controls().unwrap()[0].value, "1");
+    assert!(saved.full_text().starts_with("Fixed"));
+    ui.hide().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}

@@ -590,6 +590,33 @@ impl EditSession {
         if next.block_count() != self.block_count() || next.full_text() != self.full_text() {
             return Err("unsupported document design");
         }
+        self.commit_package(next)
+    }
+
+    pub fn controls(&self) -> Result<Vec<crate::controls::Control>> {
+        crate::controls::read(&self.doc)
+    }
+
+    pub fn fill_control(&mut self, index: usize, value: &str) -> Result<()> {
+        self.ensure_editable()?;
+        let next = crate::controls::change(&self.doc, Some((index, value)), None)?;
+        self.commit_package(Self::from_document(next))
+    }
+
+    pub fn insert_control(
+        &mut self,
+        kind: &str,
+        title: &str,
+        hint: &str,
+        options: &str,
+    ) -> Result<()> {
+        self.ensure_editable()?;
+        let next = crate::controls::change(&self.doc, None, Some((kind, title, hint, options)))?;
+        self.commit_package(Self::from_document(next))
+    }
+
+    fn commit_package(&mut self, next: Self) -> Result<()> {
+        next.ensure_editable()?;
         self.break_typing_coalesce();
         self.word_count = next.word_count;
         self.text_bytes = next.text_bytes;
@@ -3299,6 +3326,7 @@ fn authored(mut f: Format, paragraph: &Format) -> Format {
             // Text typed in a form field stays in it.
             control: f.control,
             control_lines: f.control_lines,
+            control_fixed: f.control_fixed,
             control_in_link: f.control_in_link,
             size: if deleted { f.size } else { plain.size },
             ..plain

@@ -336,8 +336,9 @@ impl EditorController {
         {
             return Ok(false);
         }
-        Ok(parts(self.paragraph()?).iter().any(|(span, kind)| {
-            matches!(kind,Part::Text(id) if *id!=0)
+        let paragraph = self.paragraph()?;
+        Ok(parts(paragraph).iter().any(|(span, kind)| {
+            matches!(kind,Part::Text(id) if *id!=0 && !paragraph.runs.iter().any(|r|r.format.control==*id && r.format.control_fixed))
                 && span.start <= start.offset
                 && end.offset <= span.end
                 && (!range.is_collapsed() || (span.start < start.offset && start.offset < span.end))

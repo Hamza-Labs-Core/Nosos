@@ -20,6 +20,7 @@ use crate::{
     Block, Cell, Change, Document, Format, Origin, Paragraph, Picture, Result, Section, Sign,
     SymbolFont,
 };
+pub mod controls;
 pub(crate) mod design;
 pub(crate) mod pages;
 mod styled;
