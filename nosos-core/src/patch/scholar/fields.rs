@@ -5,6 +5,7 @@ use super::*;
 use crate::parse::{field_tokens, Token};
 use bibliography::key;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Listing {
@@ -124,6 +125,50 @@ impl<'a> Field<'a> {
             "TOA" => Some(Listing::Authorities),
             _ => None,
         }
+    }
+    // The first and last marker can share runs with other text in Word.
+    // Replace a complete run only when both markers own theirs exclusively.
+    fn isolated(&self) -> bool {
+        if name(self.first) == "fldSimple" {
+            return true;
+        }
+        let only_marker = |n: Node<'_>| {
+            let mut children = n.children().filter(|c| c.is_element() && name(*c) != "rPr");
+            name(n) == "r"
+                && children.next().is_some_and(|c| name(c) == "fldChar")
+                && children.next().is_none()
+        };
+        only_marker(self.first) && only_marker(self.last)
+    }
+    fn update_citation(&self, text: &str, rtl: bool) -> Result<(Range<usize>, String)> {
+        if self.first.parent_element() != self.last.parent_element() {
+            return Err(BAD);
+        }
+        if self.isolated() {
+            let result = run(text, false, rtl);
+            return Ok((
+                self.span(),
+                format!("{}{SEP}{result}{END}", begin(self.code.trim(), false)),
+            ));
+        }
+        // Preserve the part of a shared run on either side of the field.
+        let marker = |n: Node<'a>, value: &str| {
+            n.children()
+                .find(|c| name(*c) == "fldChar" && attribute(*c, "fldCharType") == value)
+                .ok_or(BAD)
+        };
+        let first = marker(self.first, "begin")?;
+        let last = marker(self.last, "end")?;
+        let range = first.range().start..last.range().end;
+        let head = start_tag(contents(self.last));
+        let tail = end_tag(contents(self.first));
+        let props = find(self.last, "rPr").map_or("", contents);
+        let code = begin(self.code.trim(), false);
+        let result = run(text, false, rtl);
+        Ok((
+            range,
+            format!("{tail}{code}{SEP}{result}{END}{head}{props}"),
+        ))
     }
     fn span(&self) -> Range<usize> {
         self.first.range().start..self.last.range().end
@@ -498,10 +543,10 @@ impl EditSession {
                     };
                     let number = marks.cited[&tag.to_lowercase()];
                     // Keep Word's switches (locators, prefix, suffix and locale).
-                    let result = run(&source.citation(style, number), false, source.arabic());
-                    let next = format!("{}{SEP}{result}{END}", begin(f.code.trim(), false));
-                    budget = budget.checked_sub(next.len()).ok_or("entry limit")?;
-                    pkg.edits.push((f.span(), next));
+                    let change =
+                        f.update_citation(&source.citation(style, number), source.arabic())?;
+                    budget = budget.checked_sub(change.1.len()).ok_or("entry limit")?;
+                    pkg.edits.push(change);
                     continue;
                 }
                 let Some(existing) = f.listing() else {
@@ -509,6 +554,9 @@ impl EditSession {
                 };
                 if wanted.is_some_and(|w| !existing.same(w)) {
                     continue;
+                }
+                if !f.isolated() {
+                    return Err(BAD);
                 }
                 let list = wanted.unwrap_or(existing);
                 let code = requested.as_deref().unwrap_or(f.code.trim());
@@ -562,4 +610,24 @@ impl EditSession {
             Ok(())
         })
     }
+}
+
+#[test]
+fn refresh_preserves_surrounding_text_in_shared_word_runs() {
+    let input = r#"<w:p xmlns:w="urn:word"><w:r><w:t>prefix</w:t><w:fldChar w:fldCharType="begin"/><w:instrText>CITATION tag \l 1033</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>old</w:t><w:fldChar w:fldCharType="end"/><w:t>suffix</w:t></w:r></w:p>"#;
+    let tree = xml(input.as_bytes()).unwrap();
+    let fields = scan(tree.root_element()).unwrap();
+    let updated = checked(
+        input,
+        vec![fields[0].update_citation("new", false).unwrap()],
+    )
+    .unwrap();
+    let doc = xml(updated.as_bytes()).unwrap();
+    let text = doc
+        .descendants()
+        .filter(|n| name(*n) == "t")
+        .filter_map(|n| n.text())
+        .collect::<String>();
+    assert_eq!(text, "prefixnewsuffix");
+    assert!(updated.contains(r"CITATION tag \l 1033"));
 }

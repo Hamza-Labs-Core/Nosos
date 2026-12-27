@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteOptions {
@@ -258,8 +259,8 @@ fn options_xml(root: Node<'_>, end: bool, opt: &NoteOptions, edits: &mut Edits) 
                             | "defaultImageDpi"
                     )
                 } else {
-                    !matches!(name(*c), "headerReference" | "footerReference")
-                        && !(end && name(*c) == "footnotePr")
+                    !(matches!(name(*c), "headerReference" | "footerReference")
+                        || end && name(*c) == "footnotePr")
                 }
         });
         let at = after.map_or(close(root)?, |n| n.range().start);
@@ -335,13 +336,27 @@ impl EditSession {
         if text.trim().is_empty() || text.len() > 65536 {
             return Err(BAD);
         }
-        self.research(|pkg|{
-            let kind=tag(end);
-            let (raw,id)=existing(pkg,kind)?;
-            let bidi=if text.chars().any(crate::is_arabic){"<w:pPr><w:bidi/></w:pPr>"}else{""};
-            let note=format!(r#"<w:{kind} w:id="{id}"><w:p>{bidi}<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {}</w:t></w:r></w:p></w:{kind}>"#,escaped(text));
-            pkg.word_part(&format!("{kind}s"),append_notes(&raw,&note)?)?;
-            pkg.inline(pos,reference(kind,id),false)
+        self.research(|pkg| {
+            let kind = tag(end);
+            let (raw, id) = existing(pkg, kind)?;
+            let bidi = if text.chars().any(crate::is_arabic) {
+                "<w:pPr><w:bidi/></w:pPr>"
+            } else {
+                ""
+            };
+            let note = format!(
+                concat!(
+                    r#"<w:{0} w:id="{1}"><w:p>{2}<w:r><w:rPr>"#,
+                    r#"<w:vertAlign w:val="superscript"/></w:rPr><w:{0}Ref/></w:r>"#,
+                    r#"<w:r><w:t xml:space="preserve"> {3}</w:t></w:r></w:p></w:{0}>"#
+                ),
+                kind,
+                id,
+                bidi,
+                escaped(text)
+            );
+            pkg.word_part(&format!("{kind}s"), append_notes(&raw, &note)?)?;
+            pkg.inline(pos, reference(kind, id), false)
         })
     }
     /// Move the original XML, including tables, styles and hyperlinks.
@@ -357,6 +372,7 @@ impl EditSession {
             let mut remove = vec![];
             let mut add = String::new();
             let mut rels = NoteLinks::new(pkg, from, to)?;
+            let ref_tag = format!("{from}Ref");
             for n in tree
                 .root_element()
                 .children()
@@ -374,7 +390,7 @@ impl EditSession {
                     let base = c.range().start;
                     let mut edits = vec![];
                     for node in c.descendants().filter(|n| n.is_element()) {
-                        if name(node) == format!("{from}Ref") {
+                        if name(node) == ref_tag {
                             edits.push((
                                 node.range().start - base..node.range().end - base,
                                 format!("<w:{to}Ref/>"),

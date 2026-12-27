@@ -1,9 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! DOCX transactions for notes, research fields and Office Math. Resolve
 //! offsets against the just-saved package. Never keep ranges across edits.
-use super::*;
+use super::{
+    append, attribute, element_head, end_tag, find, has_signature, name, repack, splice, start_tag,
+    unsign, with_prefix, Node, REL_NS, STRICT, TRANSITIONAL, TYPES,
+};
 use crate::edit::{DocPos, EditSession};
 use crate::numbering::W_NS;
+use crate::{
+    package::{unpack, xml, Parts},
+    parse::{main_part, parse_traced, part_rels, Trace},
+    write::{escape_xml_attr, escape_xml_text, MAX_XML_ENTRY_BYTES},
+    Block, Document, Format, Paragraph, Result, Section,
+};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+};
 
 mod bibliography;
 mod fields;

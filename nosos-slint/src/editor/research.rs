@@ -2,174 +2,359 @@
 //! Reference dialogs never log source text, file names or formulas.
 use super::*;
 use crate::ResearchForm;
-use nosos_core::scholar::{bibtex,equation_preview,CitationStyle,Listing,NoteOptions,Source};
+use nosos_core::scholar::{bibtex, equation_preview, CitationStyle, Listing, NoteOptions, Source};
 
-const BAD:&str="invalid reference or equation";
-const BIB:&str="invalid bibliography";
-const KINDS:[&str;5]=["Book","JournalArticle","Report","InternetSite","Misc"];
-const GALLERY:[&str;18]=[r"\frac{a}{b}",r"\sqrt{x}","x^2","x_i",r"\sum_{i=1}^n x_i",r"\int_0^1 x dx","■(a&b@c&d)","π","∞","±","≤","≥","جا(س)","جتا(س)","ظا(س)","لو(س)","نها_{س→0} س","س"];
+const BAD: &str = "invalid reference or equation";
+const BIB: &str = "invalid bibliography";
+const KINDS: [&str; 5] = ["Book", "JournalArticle", "Report", "InternetSite", "Misc"];
+const GALLERY: [&str; 18] = [
+    r"\frac{a}{b}",
+    r"\sqrt{x}",
+    "x^2",
+    "x_i",
+    r"\sum_{i=1}^n x_i",
+    r"\int_0^1 x dx",
+    "■(a&b@c&d)",
+    "π",
+    "∞",
+    "±",
+    "≤",
+    "≥",
+    "جا(س)",
+    "جتا(س)",
+    "ظا(س)",
+    "لو(س)",
+    "نها_{س→0} س",
+    "س",
+];
 
-fn sources(ui:&EditorWindow,form:&mut ResearchForm,entries:&[Source]){
-    let mut labels=vec![if ui.get_ui_rtl(){"مصدر جديد"}else{"New source"}.into()];
-    labels.extend(entries.iter().map(|s|SharedString::from(format!("{} · {}",s.tag,s.title))));
-    form.choice=form.choice.clamp(0,entries.len() as i32);
+fn sources(ui: &EditorWindow, form: &mut ResearchForm, entries: &[Source]) {
+    let mut labels = vec![if ui.get_ui_rtl() {
+        "مصدر جديد"
+    } else {
+        "New source"
+    }
+    .into()];
+    labels.extend(
+        entries
+            .iter()
+            .map(|s| SharedString::from(format!("{} · {}", s.tag, s.title))),
+    );
+    form.choice = form.choice.clamp(0, entries.len() as i32);
     ui.set_research_choices(model(labels));
-    let s=entries.get((form.choice-1) as usize).cloned().unwrap_or_default();
-    form.author=s.author.into();
-    form.title=s.title.into();
-    form.tag=s.tag.into();
-    form.year=s.year.into();
-    form.publisher=s.publisher.into();
-    form.journal=s.journal.into();
-    form.source_kind=if s.kind.is_empty(){0}else{KINDS.iter().position(|&k|k==s.kind).unwrap_or(4) as i32};
-}
-fn note_list(edit:&EditSession,end:bool)->Vec<(&str,String)>{
-    let d=edit.document();
-    let notes=if end{&d.endnotes}else{&d.footnotes};
-    let mut seen=std::collections::HashSet::new();
-    notes.iter().filter_map(|p|{
-        let id=p.format.note.as_deref()?;
-        seen.insert(id).then(||(id,p.runs.iter().flat_map(|r|r.text.chars()).take(80).collect()))
-    }).collect()
-}
-fn options(form:&ResearchForm)->Result<NoteOptions> {
-    let position=match (form.note_kind,form.place){
-        (0,0)=>"pageBottom",(0,1)=>"beneathText",(1,0)=>"docEnd",(1,1)=>"sectEnd",_=>return Err(BAD),
+    let s = entries
+        .get((form.choice - 1) as usize)
+        .cloned()
+        .unwrap_or_default();
+    form.author = s.author.into();
+    form.title = s.title.into();
+    form.tag = s.tag.into();
+    form.year = s.year.into();
+    form.publisher = s.publisher.into();
+    form.journal = s.journal.into();
+    form.source_kind = if s.kind.is_empty() {
+        0
+    } else {
+        KINDS.iter().position(|&k| k == s.kind).unwrap_or(4) as i32
     };
-    NoteOptions::new(NoteOptions::FORMATS.get(form.number_style as usize).ok_or(BAD)?,form.start as usize,NoteOptions::RESTARTS.get(form.restart as usize).ok_or(BAD)?,position)
 }
-pub(super) fn preview(ui:&EditorWindow,add:bool){
-    let mut form=ui.get_research();
-    if add{
-        if let Some(sample)=GALLERY.get(form.gallery as usize){
-            form.formula=format!("{}{sample}",form.formula).into();
+fn note_list(edit: &EditSession, end: bool) -> Vec<(&str, String)> {
+    let d = edit.document();
+    let notes = if end { &d.endnotes } else { &d.footnotes };
+    let mut seen = std::collections::HashSet::new();
+    notes
+        .iter()
+        .filter_map(|p| {
+            let id = p.format.note.as_deref()?;
+            seen.insert(id).then(|| {
+                (
+                    id,
+                    p.runs
+                        .iter()
+                        .flat_map(|r| r.text.chars())
+                        .take(80)
+                        .collect(),
+                )
+            })
+        })
+        .collect()
+}
+fn options(form: &ResearchForm) -> Result<NoteOptions> {
+    let position = match (form.note_kind, form.place) {
+        (0, 0) => "pageBottom",
+        (0, 1) => "beneathText",
+        (1, 0) => "docEnd",
+        (1, 1) => "sectEnd",
+        _ => return Err(BAD),
+    };
+    NoteOptions::new(
+        NoteOptions::FORMATS
+            .get(form.number_style as usize)
+            .ok_or(BAD)?,
+        form.start as usize,
+        NoteOptions::RESTARTS
+            .get(form.restart as usize)
+            .ok_or(BAD)?,
+        position,
+    )
+}
+pub(super) fn preview(ui: &EditorWindow, add: bool) {
+    let mut form = ui.get_research();
+    if add {
+        if let Some(sample) = GALLERY.get(form.gallery as usize) {
+            let start = form.anchor.min(form.caret) as usize;
+            let end = form.anchor.max(form.caret) as usize;
+            let mut expression = form.formula.to_string();
+            if expression.get(start..end).is_none() {
+                return;
+            }
+            expression.replace_range(start..end, sample);
+            form.caret = (start + sample.len()) as i32;
+            form.anchor = form.caret;
+            form.formula = expression.into();
             ui.set_research(form.clone());
         }
     }
-    let result=equation_preview(&form.formula,form.rtl).and_then(|page|{
-        let (image,_)=render(&page,1.5,1.,0)?;
-        Ok((image,page.text))
+    let result = equation_preview(&form.formula, form.rtl).and_then(|page| {
+        let (image, _) = render(&page, 1.5, 1., 0)?;
+        Ok((image, page.text))
     });
-    tracing::trace!(success=result.is_ok(),gallery=add,"Rendered math preview");
-    let (image,description)=result.unwrap_or_else(|_|(Image::default(),if ui.get_ui_rtl(){"أكمل المعادلة لمعاينتها"}else{"Complete the expression to preview it"}.to_owned()));
+    tracing::trace!(
+        success = result.is_ok(),
+        gallery = add,
+        "Rendered math preview"
+    );
+    let (image, description) = result.unwrap_or_else(|_| {
+        (
+            Image::default(),
+            if ui.get_ui_rtl() {
+                "أكمل المعادلة لمعاينتها"
+            } else {
+                "Complete the expression to preview it"
+            }
+            .to_owned(),
+        )
+    });
     ui.set_math_description(description.into());
     ui.set_math_preview(image);
 }
 
 impl EditorController {
-    fn note_choices(&self,ui:&EditorWindow,form:&mut ResearchForm){
-        let pos=self.cursor.range.focus;
-        let end=form.note_kind==1;
-        let opt=&self.edit.section(self.edit.section_of(pos.block)).notes[usize::from(end)];
-        form.number_style=NoteOptions::FORMATS.iter().position(|&k|k==opt.format).unwrap_or_default() as i32;
-        form.start=opt.start as i32;
-        form.restart=NoteOptions::RESTARTS.iter().position(|&k|k==opt.restart).unwrap_or_default() as i32;
-        form.place=i32::from(matches!(opt.position,"sectEnd"|"beneathText"));
-        let notes=note_list(&self.edit,end);
-        let active=self.run().ok().and_then(|f|f.note);
-        form.choice=notes.iter().position(|(id,_)|Some(*id)==active.as_deref()).unwrap_or_default() as i32;
-        ui.set_research_choices(model(notes.into_iter().map(|(_,label)|label.into()).collect()));
+    fn note_choices(&self, ui: &EditorWindow, form: &mut ResearchForm) {
+        let pos = self.cursor.range.focus;
+        let end = form.note_kind == 1;
+        let opt = &self.edit.section(self.edit.section_of(pos.block)).notes[usize::from(end)];
+        form.number_style = NoteOptions::FORMATS
+            .iter()
+            .position(|&k| k == opt.format)
+            .unwrap_or_default() as i32;
+        form.start = opt.start as i32;
+        form.restart = NoteOptions::RESTARTS
+            .iter()
+            .position(|&k| k == opt.restart)
+            .unwrap_or_default() as i32;
+        form.place = i32::from(matches!(opt.position, "sectEnd" | "beneathText"));
+        let notes = note_list(&self.edit, end);
+        let active = self.run().ok().and_then(|f| f.note);
+        form.choice = notes
+            .iter()
+            .position(|(id, _)| Some(*id) == active.as_deref())
+            .unwrap_or_default() as i32;
+        ui.set_research_choices(model(
+            notes.into_iter().map(|(_, label)| label.into()).collect(),
+        ));
     }
-    pub(super) fn research_command(&mut self,ui:&EditorWindow,open:bool,action:&str)->Result<()>{
-        if self.in_margin() || self.restricted || self.view_only.is_some() || self.cursor.cell.is_some(){return Err(RESTRICTED);}
-        let pos=self.cursor.range.focus;
+    pub(super) fn research_command(
+        &mut self,
+        ui: &EditorWindow,
+        open: bool,
+        action: &str,
+    ) -> Result<()> {
+        if self.in_margin()
+            || self.restricted
+            || self.view_only.is_some()
+            || self.cursor.cell.is_some()
+        {
+            return Err(RESTRICTED);
+        }
+        let pos = self.cursor.range.focus;
         if open {
             self.leave_picture();
-            let mut form=ResearchForm{mode:action.into(),columns:2,start:1,..Default::default()};
-            match action{
-                "notes"=>{
-                    form.note_kind=i32::from(self.run().ok().and_then(|f|f.note).is_some_and(|id|id.starts_with("end:")));
-                    self.note_choices(ui,&mut form);
+            let mut form = ResearchForm {
+                mode: action.into(),
+                columns: 2,
+                start: 1,
+                ..Default::default()
+            };
+            match action {
+                "notes" => {
+                    form.note_kind = i32::from(
+                        self.run()
+                            .ok()
+                            .and_then(|f| f.note)
+                            .is_some_and(|id| id.starts_with("end:")),
+                    );
+                    self.note_choices(ui, &mut form);
                 }
-                "sources"=>{
-                    let (entries,style)=self.edit.sources()?;
-                    form.style=style as i32;
-                    form.choice=i32::from(!entries.is_empty());
-                    sources(ui,&mut form,&entries);
+                "sources" => {
+                    let (entries, style) = self.edit.sources()?;
+                    form.style = style as i32;
+                    form.choice = i32::from(!entries.is_empty());
+                    sources(ui, &mut form, &entries);
                 }
-                "index"|"authorities"=>{
-                    let (a,b)=self.cursor.range.ordered();
-                    if a.block==b.block{
-                        form.title=self.text()?.get(a.offset..b.offset).unwrap_or_default().into();
+                "index" | "authorities" => {
+                    let (a, b) = self.cursor.range.ordered();
+                    if a.block == b.block {
+                        form.title = self
+                            .text()?
+                            .get(a.offset..b.offset)
+                            .unwrap_or_default()
+                            .into();
                     }
                 }
-                "equation"=>{
-                    let (formula,rtl,display)=self.edit.equation_at(pos).unwrap_or_else(||(String::new(),ui.get_state().rtl,false));
-                    form.formula=formula.into();form.rtl=rtl;form.display=display;
+                "equation" => {
+                    let (formula, rtl, display) = self
+                        .edit
+                        .equation_at(pos)
+                        .unwrap_or_else(|| (String::new(), ui.get_state().rtl, false));
+                    form.formula = formula.into();
+                    form.rtl = rtl;
+                    form.display = display;
                 }
-                _=>return Err(BAD),
+                _ => return Err(BAD),
             }
             ui.set_research(form);
-            if action=="equation"{preview(ui,false);}
+            if action == "equation" {
+                preview(ui, false);
+            }
             ui.set_dialog("research".into());
             return Ok(());
         }
-        let mut form=ui.get_research();
-        let end=form.note_kind==1;
-        let mut keep=false;
-        let before=self.text()?.len();
+        let mut form = ui.get_research();
+        let end = form.note_kind == 1;
+        let mut keep = false;
+        let before = self.text()?.len();
         match action {
-            "note-type"=>{self.note_choices(ui,&mut form);keep=true;}
-            "note-format"=>self.edit.set_note_options(end,options(&form)?)?,
-            "note-insert"=>self.edit.edit_together(|e|{
-                e.set_note_options(end,options(&form)?)?;
-                e.insert_note(pos,end,&form.title)
-            })?,
-            "note-one"|"note-all"=>{
-                let id=if action=="note-one" {Some(note_list(&self.edit,end).get(form.choice as usize).ok_or(BAD)?.0.to_owned())}else{None};
-                self.edit.convert_notes(end,id.as_deref())?;
+            "note-type" => {
+                self.note_choices(ui, &mut form);
+                keep = true;
             }
-            "source-select"|"source-save"|"source-delete"|"source-import"|"cite"|"bibliography"=>{
-                let (mut entries,old_style)=self.edit.sources()?;
-                let style=*CitationStyle::ALL.get(form.style as usize).ok_or(BIB)?;
-                let index=(form.choice-1) as usize;
-                match action{
-                    "source-save"=>{
-                        let mut source=entries.get(index).cloned().unwrap_or_default();
-                        source.tag=form.tag.trim().to_owned();
-                        source.author=form.author.trim().replace('،',",");
-                        source.title=form.title.trim().into();
-                        source.year=form.year.trim().into();
-                        source.publisher=form.publisher.trim().into();
-                        source.journal=form.journal.trim().into();
-                        if form.source_kind!=4 || source.kind.is_empty(){source.kind=KINDS.get(form.source_kind as usize).ok_or(BIB)?.to_string();}
-                        if let Some(old)=entries.get_mut(index){*old=source;}else{entries.push(source);form.choice=entries.len() as i32;}
+            "note-format" => self.edit.set_note_options(end, options(&form)?)?,
+            "note-insert" => self.edit.edit_together(|e| {
+                e.set_note_options(end, options(&form)?)?;
+                e.insert_note(pos, end, &form.title)
+            })?,
+            "note-one" | "note-all" => {
+                let id = if action == "note-one" {
+                    Some(
+                        note_list(&self.edit, end)
+                            .get(form.choice as usize)
+                            .ok_or(BAD)?
+                            .0
+                            .to_owned(),
+                    )
+                } else {
+                    None
+                };
+                self.edit.convert_notes(end, id.as_deref())?;
+            }
+            "source-select" | "source-save" | "source-delete" | "source-import" | "cite"
+            | "bibliography" => {
+                let (mut entries, old_style) = self.edit.sources()?;
+                let style = *CitationStyle::ALL.get(form.style as usize).ok_or(BIB)?;
+                let index = (form.choice - 1) as usize;
+                match action {
+                    "source-save" => {
+                        let mut source = entries.get(index).cloned().unwrap_or_default();
+                        source.tag = form.tag.trim().to_owned();
+                        source.author = form.author.trim().replace('،', ",");
+                        source.title = form.title.trim().into();
+                        source.year = form.year.trim().into();
+                        source.publisher = form.publisher.trim().into();
+                        source.journal = form.journal.trim().into();
+                        if form.source_kind != 4 || source.kind.is_empty() {
+                            source.kind =
+                                KINDS.get(form.source_kind as usize).ok_or(BIB)?.to_string();
+                        }
+                        if let Some(old) = entries.get_mut(index) {
+                            *old = source;
+                        } else {
+                            entries.push(source);
+                            form.choice = entries.len() as i32;
+                        }
                     }
-                    "source-delete"=>{if index>=entries.len(){return Err(BIB);}entries.remove(index);}
-                    "source-import"=>{
+                    "source-delete" => {
+                        if index >= entries.len() {
+                            return Err(BIB);
+                        }
+                        entries.remove(index);
+                    }
+                    "source-import" => {
                         use std::io::Read;
-                        let mut text=String::new();
-                        let path=Path::new(form.bib_file.trim().trim_matches('"'));
-                        if !has_extension(path,&["bib"]){return Err(BIB);}
-                        std::fs::File::open(path).map_err(|_|BIB)?.take(4*1024*1024+1).read_to_string(&mut text).map_err(|_|BIB)?;
-                        form.choice=entries.len() as i32+1;
+                        let mut text = String::new();
+                        let path = Path::new(form.bib_file.trim().trim_matches('"'));
+                        if !has_extension(path, &["bib"]) {
+                            return Err(BIB);
+                        }
+                        std::fs::File::open(path)
+                            .map_err(|_| BIB)?
+                            .take(4 * 1024 * 1024 + 1)
+                            .read_to_string(&mut text)
+                            .map_err(|_| BIB)?;
+                        form.choice = entries.len() as i32 + 1;
                         entries.extend(bibtex(&text)?);
                     }
-                    _=>(),
+                    _ => (),
                 }
-                if action!="source-select"{
-                    self.edit.edit_together(|e|{
-                        if old_style!=style || action.starts_with("source-"){e.save_sources(&entries,style)?;}
-                        if action=="cite" {e.cite(pos,&entries.get(index).ok_or(BIB)?.tag)?;}
-                        if action=="bibliography" {e.make_listing(Listing::Bibliography)?;}
+                if action != "source-select" {
+                    self.edit.edit_together(|e| {
+                        if old_style != style || action.starts_with("source-") {
+                            e.save_sources(&entries, style)?;
+                        }
+                        if action == "cite" {
+                            e.cite(pos, &entries.get(index).ok_or(BIB)?.tag)?;
+                        }
+                        if action == "bibliography" {
+                            e.make_listing(Listing::Bibliography)?;
+                        }
                         e.refresh_listings()
                     })?;
                 }
-                keep=action.starts_with("source-");
-                if keep{sources(ui,&mut form,&entries);}
+                keep = action.starts_with("source-");
+                if keep {
+                    sources(ui, &mut form, &entries);
+                }
             }
-            "mark-xe"=>self.edit.mark_index(pos,&form.title,&form.subentry,&form.cross)?,
-            "mark-ta"=>self.edit.mark_authority(pos,&form.title,(form.category+1) as u8)?,
-            "build-index"=>self.edit.make_listing(Listing::Index(form.columns as u8))?,
-            "toa"=>self.edit.make_listing(Listing::Authorities)?,
-            "apply-equation"=>self.edit.set_equation(pos,&form.formula,form.rtl,form.display)?,
-            _=>return Err(BAD),
+            "mark-xe" => self
+                .edit
+                .mark_index(pos, &form.title, &form.subentry, &form.cross)?,
+            "mark-ta" => self
+                .edit
+                .mark_authority(pos, &form.title, (form.category + 1) as u8)?,
+            "build-index" => self.edit.make_listing(Listing::Index(form.columns as u8))?,
+            "toa" => self.edit.make_listing(Listing::Authorities)?,
+            "apply-equation" => {
+                self.edit
+                    .set_equation(pos, &form.formula, form.rtl, form.display)?
+            }
+            _ => return Err(BAD),
         }
-        if keep {ui.set_research(form);}else{ui.set_dialog("".into());}
-        let after=self.text().unwrap_or_default();
-        let mut offset=(pos.offset+after.len().saturating_sub(before)).min(after.len());
-        while !after.is_char_boundary(offset){offset-=1;}
-        if !keep || !matches!(action,"source-select"|"note-type"){self.caret_at(DocPos::new(pos.block.min(self.edit.block_count()-1),offset));}
+        if keep {
+            ui.set_research(form);
+        } else {
+            ui.set_dialog("".into());
+        }
+        let after = self.text().unwrap_or_default();
+        let mut offset = (pos.offset + after.len().saturating_sub(before)).min(after.len());
+        while !after.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        if !keep || !matches!(action, "source-select" | "note-type") {
+            self.caret_at(DocPos::new(
+                pos.block.min(self.edit.block_count() - 1),
+                offset,
+            ));
+        }
         Ok(())
     }
 }

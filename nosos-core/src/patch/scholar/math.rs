@@ -3,6 +3,7 @@
 //! string is reconstructed from OMML, including equations authored in Word.
 use super::*;
 use crate::{Equation, Page};
+use std::fmt::Write as _;
 
 const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 struct Parser<'a> {
@@ -41,7 +42,7 @@ fn scripts(base: String, sub: String, sup: String) -> String {
     format!("{out}</m:{tag}>")
 }
 
-impl<'a> Parser<'a> {
+impl Parser<'_> {
     fn skip(&mut self) {
         self.rest = self.rest.trim_start();
     }
@@ -59,7 +60,11 @@ impl<'a> Parser<'a> {
         Ok(ch)
     }
     fn run(&self, text: &str) -> String {
-        let rtl = if self.rtl || text.chars().any(crate::is_arabic) {
+        let rtl = if self.rtl
+            || text
+                .chars()
+                .any(|c| crate::is_arabic(c) || matches!(c, '\u{1ee00}'..='\u{1eeff}'))
+        {
             "<w:rPr><w:rtl/></w:rPr>"
         } else {
             ""
@@ -88,15 +93,18 @@ impl<'a> Parser<'a> {
     }
     fn argument(&mut self, depth: usize) -> Result<String> {
         self.skip();
-        if self.take("{") || self.take("(") {
-            let body = self.series(depth, &['}', ')'])?;
-            if body.is_empty() || !(self.take("}") || self.take(")")) {
-                return Err(BAD);
-            }
-            Ok(body)
+        let end = if self.take("{") {
+            '}'
+        } else if self.take("(") {
+            ')'
         } else {
-            self.atom(depth + 1, false)
+            return self.atom(depth + 1, false);
+        };
+        let body = self.series(depth, &[end])?;
+        if body.is_empty() || self.bump()? != end {
+            return Err(BAD);
         }
+        Ok(body)
     }
     fn matrix(&mut self, depth: usize) -> Result<String> {
         if !self.take("(") {
@@ -229,9 +237,9 @@ impl<'a> Parser<'a> {
         if with_scripts {
             for _ in 0..2 {
                 self.skip();
-                if self.take("_") && sub.is_empty() {
+                if sub.is_empty() && self.take("_") {
                     sub = self.argument(depth)?;
-                } else if self.take("^") && sup.is_empty() {
+                } else if sup.is_empty() && self.take("^") {
                     sup = self.argument(depth)?;
                 } else {
                     break;
@@ -365,7 +373,7 @@ pub(crate) fn linear(n: Node<'_>) -> String {
             .map(linear)
             .collect::<Vec<_>>()
             .join("&"),
-        "func" => format!("{} {}", child("fName"), child("e")),
+        "func" => format!("{} {{{}}}", child("fName"), child("e")),
         _ => all(),
     }
 }

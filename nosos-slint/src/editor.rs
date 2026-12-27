@@ -61,9 +61,9 @@ mod pages;
 mod paragraphs;
 mod pictures;
 mod replace;
+mod research;
 mod review;
 mod ruler;
-mod research;
 mod security;
 mod selection;
 mod spelling;
@@ -4401,7 +4401,11 @@ impl EditorController {
             "access-go" | "access-fix" => self.access_action(ui, cmd == "access-fix")?,
             "research" | "research-action" => {
                 let result = self.research_command(ui, cmd == "research", arg);
-                tracing::info!(action = arg, success = result.is_ok(), "Word reference or equation command");
+                tracing::info!(
+                    action = arg,
+                    success = result.is_ok(),
+                    "Word reference or equation command"
+                );
                 result?;
             }
             "controls" | "control-select" | "control-save" | "control-insert" => {

@@ -7,7 +7,7 @@ export struct ResearchForm {
     tag: string, author: string, title: string, year: string, publisher: string,
     journal: string, source-kind: int, style: int, bib-file: string,
     subentry: string, cross: string, columns: int, category: int,
-    formula: string, rtl: bool, display: bool, gallery: int,
+    formula: string, caret: int, anchor: int, rtl: bool, display: bool, gallery: int,
 }
 
 component Label inherits Text {
@@ -29,9 +29,11 @@ component MathInput inherits VerticalLayout {
         : ["Fraction", "Square root", "Power", "Subscript", "Sum", "Integral", "Matrix", "Pi", "Infinity", "Plus or minus", "Less than or equal", "Greater than or equal", "Arabic sine", "Arabic cosine", "Arabic tangent", "Arabic logarithm", "Arabic limit", "Arabic x"];
     function add(index: int) {
         root.form.gallery = index;
+        root.form.caret = input.cursor-position-byte-offset;
+        root.form.anchor = input.anchor-position-byte-offset;
         root.run("gallery");
         input.focus();
-        input.set-selection-offsets(100000,100000);
+        input.set-selection-offsets(root.form.caret,root.form.caret);
     }
     spacing: 7px;
     Label { text: root.ar ? "اكتب بصيغة LaTeX أو UnicodeMath ثم اضغط ↓ لاختيار بنية" : "Type LaTeX or UnicodeMath. Press ↓ to browse structures."; }

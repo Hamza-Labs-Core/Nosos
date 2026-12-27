@@ -379,3 +379,29 @@ Drag a margin at the edge of the white strip. The upper triangle sets the first 
 Click the horizontal ruler to add a tab stop. Drag the stop to move it or pull it off the ruler to remove it. Press <kbd>Tab</kbd> in the paragraph to use it.
 
 Press <kbd>Alt+Q</kbd> and choose **Tabs, indents and margins…**. Use **Next** and **Previous** to inspect stops or **New** to add one. Enter a position in points. Choose Start, Center, End, Decimal or Bar and a leader. **Apply** saves one change. **Clear** removes the selected stop and **Clear all** removes every stop in the selected paragraphs. Choose **Indents…** or **Margins…** to type exact measurements. Use <kbd>Tab</kbd> to move and <kbd>Space</kbd> to select.
+
+## Footnotes and endnotes
+
+In a Word document, put the cursor where the note belongs. Press <kbd>Alt+Q</kbd>, search for **Footnotes and endnotes…** and press <kbd>Enter</kbd>. Use <kbd>Tab</kbd> to move between controls and the arrow keys to choose an option.
+
+Choose the note type. Footnotes can go below the text or at the bottom of the page. Endnotes go at the end of the section or document. Choose digits, Roman numbers, letters, symbols, Arabic digits, Abjad or Hijai letters. Set the first number and choose continuous numbering or restart by section or page.
+
+Enter the note and choose **Insert note**. Use **Apply to document** to change existing numbering and placement. To move a note, choose it in the list and use **Convert to endnote** or **Convert to footnote**. **Convert all** moves every note of the chosen type.
+
+## Sources, citations and a bibliography
+
+Press <kbd>Alt+Q</kbd> and choose **Sources and citations…**. Choose **New source**, enter a short unique tag without spaces, the title, author and publication details, then choose **Save source**. For several authors, enter Last, First and Last, First. To import a UTF-8 BibTeX file, paste its path and choose **Import BibTeX**. Each entry needs a unique key and a title.
+
+Choose a saved source to edit or delete it. Choose APA, MLA, Chicago or IEEE and **Insert citation** at the cursor. **Build or update bibliography** adds the list at the end or refreshes the existing one. MLA uses the heading Works Cited. IEEE follows citation order. Other styles sort by author. Save as DOCX to keep the sources editable in Word.
+
+## Index and table of authorities
+
+Select a term and use <kbd>Alt+Q</kbd> to find **Index entries…**. Enter an optional subentry or cross-reference and choose **Mark entry**. Repeat for other occurrences. Choose one to four columns and **Build or update list**. The index groups Arabic and Latin words under their letters.
+
+For a legal citation, choose **Table of authorities…**, select a category such as Cases, Statutes or Treatises, then choose **Mark entry**. Use **Build or update list** to group the authorities and their page numbers. After moving text, use **Update captions, references and lists** to refresh the lists.
+
+## Write or change an equation
+
+Press <kbd>Alt+Q</kbd> and choose **Insert or edit an equation…**. To edit a Word equation, first move to its edge. Type a/b or \frac{a}{b} for a fraction, \sqrt{x} for a root, x_i^2 for scripts or \sum_{i=1}^n x_i for a sum. Try ■(a&b@c&d) for a matrix. The preview and its spoken description change as you type.
+
+Press <kbd>Down</kbd> from the input to browse structures and symbols. Use the arrow keys and <kbd>Enter</kbd> to add one. Choose **Right to left** for Arabic math and try جا(س), جتا(س), ظا(س), لو(س) or نها_{س→0} س. Choose **Display equation** for a separate equation. Press <kbd>Enter</kbd> in the input to apply or <kbd>Esc</kbd> to cancel.

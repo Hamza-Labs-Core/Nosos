@@ -250,6 +250,11 @@ fn title_bar_and_ribbon_buttons_are_icons_named_without_shortcuts() {
             ("Undo", "تراجع"),
             ("Bold", "غامق"),
             ("Save as", "حفظ باسم"),
+            ("Footnotes and endnotes", "الحواشي السفلية والختامية"),
+            ("Sources and citations", "المصادر والاستشهادات"),
+            ("Index entries", "مدخلات الفهرس"),
+            ("Table of authorities", "جدول المراجع القانونية"),
+            ("Insert or edit an equation", "إدراج معادلة أو تحريرها"),
             ("Open a document", "فتح مستند"),
             ("Find in document", "بحث في المستند"),
         ] {
@@ -548,7 +553,9 @@ fn ribbon_preserves_quick_commands() {
         }
         for (id, label) in before {
             assert!(
-                after.iter().any(|(key, text)| *key == id + 1 && text == label),
+                after
+                    .iter()
+                    .any(|(key, text)| *key == id + 1 && text == label),
                 "{label}"
             );
         }

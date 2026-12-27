@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The document source list is a Word bibliography custom XML data store.
 use super::*;
+use std::fmt::Write as _;
 const NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/bibliography";
 const DS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/customXml";
 
@@ -48,7 +49,7 @@ fn names(author: &str) -> impl Iterator<Item = (&str, &str)> {
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(|name| {
-            if let Some((last, first)) = name.split_once(',') {
+            if let Some((last, first)) = name.split_once([',', '،']) {
                 (last.trim(), first.trim())
             } else if let Some((first, last)) = name.rsplit_once(' ') {
                 (last.trim(), first.trim())
@@ -169,7 +170,13 @@ impl Source {
         if let Some(ident) = old.and_then(|n| find(n, "Guid")) {
             out.push_str(contents(ident));
         }
-        if !self.author.is_empty() {
+        // Keep middle names, corporate authors and additional contributor roles.
+        if let Some(author) = old
+            .filter(|n| Self::read(*n).author == self.author)
+            .and_then(|n| find(n, "Author"))
+        {
+            out.push_str(contents(author));
+        } else if !self.author.is_empty() {
             out.push_str("<b:Author><b:Author><b:NameList>");
             for (last, first) in names(&self.author) {
                 write!(
@@ -370,6 +377,30 @@ pub(super) fn read(parts: &Parts) -> (Vec<Source>, CitationStyle) {
         style,
     )
 }
+fn new_store(pkg: &mut Package<'_>) -> Result<String> {
+    let id = (1..=1024)
+        .find(|i| {
+            !pkg.parts.contains_key(&format!("customXml/item{i}.xml"))
+                && !pkg
+                    .parts
+                    .contains_key(&format!("customXml/itemProps{i}.xml"))
+                && !pkg
+                    .parts
+                    .contains_key(&format!("customXml/_rels/item{i}.xml.rels"))
+        })
+        .ok_or(BIB)?;
+    let item = format!("customXml/item{id}.xml");
+    let props = format!("customXml/itemProps{id}.xml");
+    pkg.relate(pkg.path, "customXml", &format!("../{item}"))?;
+    pkg.relate(&item, "customXmlProps", &format!("itemProps{id}.xml"))?;
+    pkg.content_type(&props, "customXmlProperties")?;
+    let properties = format!(
+        r#"<ds:datastoreItem ds:itemID="{{4C6D5762-6C49-43EB-AE3B-{id:012X}}}" xmlns:ds="{DS}"><ds:schemaRefs><ds:schemaRef ds:uri="{NS}"/></ds:schemaRefs></ds:datastoreItem>"#
+    );
+    pkg.changed.insert(props, properties.into_bytes());
+    Ok(item)
+}
+
 impl EditSession {
     pub fn sources(&self) -> Result<(Vec<Source>, CitationStyle)> {
         match &self.document().origin {
@@ -388,38 +419,43 @@ impl EditSession {
                 return Err(BIB);
             }
         }
-        self.research(|pkg|{
-            let old=store(pkg.parts);
-            let path=if let Some((path,_))=&old {path.to_string()} else {
-                let id=(1..=1024).find(|i|!pkg.parts.contains_key(&format!("customXml/item{i}.xml")) && !pkg.parts.contains_key(&format!("customXml/itemProps{i}.xml")) && !pkg.parts.contains_key(&format!("customXml/_rels/item{i}.xml.rels"))).ok_or(BIB)?;
-                let item=format!("customXml/item{id}.xml");
-                let props=format!("customXml/itemProps{id}.xml");
-                pkg.relate(pkg.path,"customXml",&format!("../{item}"))?;
-                pkg.relate(&item,"customXmlProps",&format!("itemProps{id}.xml"))?;
-                pkg.content_type(&props,"customXmlProperties")?;
-                let properties=format!(r#"<ds:datastoreItem ds:itemID="{{4C6D5762-6C49-43EB-AE3B-{id:012X}}}" xmlns:ds="{DS}"><ds:schemaRefs><ds:schemaRef ds:uri="{NS}"/></ds:schemaRefs></ds:datastoreItem>"#);
-                pkg.changed.insert(props,properties.into_bytes());
-                item
+        self.research(|pkg| {
+            let old = store(pkg.parts);
+            let path = match &old {
+                Some((path, _)) => path.to_string(),
+                None => new_store(pkg)?,
             };
-            let (label,file)=style.names();
-            let mut extra=String::new();
-            let mut previous=HashMap::new();
-            if let Some((_,tree))=&old{
-                let root=tree.root_element();
-                for ns in root.namespaces().filter(|n|!matches!(n.name(),Some("b"|"xml"))) {
-                    let prefix=ns.name().map_or(String::new(),|p|format!(":{p}"));
-                    write!(extra,r#" xmlns{prefix}="{}""#,escaped(ns.uri())).unwrap();
+            let (label, file) = style.names();
+            let mut extra = String::new();
+            let mut previous = HashMap::new();
+            if let Some((_, tree)) = &old {
+                let root = tree.root_element();
+                for ns in root
+                    .namespaces()
+                    .filter(|n| !matches!(n.name(), Some("b" | "xml")))
+                {
+                    let prefix = ns.name().map_or(String::new(), |p| format!(":{p}"));
+                    write!(extra, r#" xmlns{prefix}="{}""#, escaped(ns.uri())).unwrap();
                 }
-                for n in root.children().filter(|n|name(*n)=="Source"){previous.insert(field(n,"Tag"),n);}
+                for n in root.children().filter(|n| name(*n) == "Source") {
+                    previous.insert(field(n, "Tag"), n);
+                }
             }
-            let mut data=format!(r#"<b:Sources xmlns:b="{NS}"{extra} SelectedStyle="\{file}" StyleName="{label}" Version="6">"#);
+            let mut data = format!(r#"<b:Sources xmlns:b="{NS}"{extra}"#);
+            write!(
+                data,
+                r#" SelectedStyle="\{file}" StyleName="{label}" Version="6">"#
+            )
+            .unwrap();
             for s in sources {
                 data.push_str(&s.xml(previous.get(&s.tag).copied()));
-                if data.len()>MAX_XML_ENTRY_BYTES {return Err(BIB);}
+                if data.len() > MAX_XML_ENTRY_BYTES {
+                    return Err(BIB);
+                }
             }
             data.push_str("</b:Sources>");
             xml(data.as_bytes())?;
-            pkg.changed.insert(path,data.into_bytes());
+            pkg.changed.insert(path, data.into_bytes());
             Ok(())
         })
     }
@@ -440,7 +476,7 @@ impl<'a> Bib<'a> {
         self.0 = &self.0[c.len_utf8()..];
         Ok(c)
     }
-    fn before(&mut self, end: impl Fn(char) -> bool) -> Result<&'a str> {
+    fn before(&mut self, end: &[char]) -> Result<&'a str> {
         let i = self.0.find(end).ok_or(BIB)?;
         let (s, rest) = self.0.split_at(i);
         self.0 = rest;
@@ -449,9 +485,7 @@ impl<'a> Bib<'a> {
     fn value(&mut self) -> Result<String> {
         self.space();
         if !self.0.starts_with(['"', '{']) {
-            return Ok(self
-                .before(|c| matches!(c, ',' | '}' | ')' | '#'))?
-                .to_owned());
+            return Ok(self.before(&[',', '}', ')', '#'])?.to_owned());
         }
         let quote = self.take()? == '"';
         let mut level = usize::from(!quote);
@@ -481,14 +515,14 @@ pub fn bibtex(text: &str) -> Result<Vec<Source>> {
     let mut entries = vec![];
     while let Some((_, rest)) = input.0.split_once('@') {
         input.0 = rest;
-        let kind = input.before(|c| matches!(c, '{' | '('))?.to_lowercase();
+        let kind = input.before(&['{', '('])?.to_lowercase();
         let end = if input.take()? == '{' { '}' } else { ')' };
         if matches!(kind.as_str(), "comment" | "string" | "preamble") {
-            input.before(|c| c == end)?;
+            input.before(&[end])?;
             input.take()?;
             continue;
         }
-        let tag = input.before(|c| c == ',')?.into();
+        let tag = input.before(&[','])?.into();
         input.take()?;
         let mut source = Source {
             tag,
@@ -510,7 +544,7 @@ pub fn bibtex(text: &str) -> Result<Vec<Source>> {
                 input.take()?;
                 break;
             }
-            let field = input.before(|c| c == '=')?.to_lowercase();
+            let field = input.before(&['='])?.to_lowercase();
             input.take()?;
             let mut value = input.value()?;
             input.space();
@@ -556,4 +590,25 @@ fn import_escapes_and_multiline_titles() {
     assert_eq!(v[0].title, "One, Two & Three");
     assert!(bibtex("@book{x,title={Oops}").is_err());
     assert_eq!(key("إِبـرة"), key("ابرة"));
+}
+
+#[test]
+fn title_edits_keep_word_contributor_metadata() {
+    let data = format!(
+        r#"<b:Source xmlns:b="{NS}"><b:Tag>Book</b:Tag><b:SourceType>Book</b:SourceType><b:Guid>123</b:Guid><b:Author><b:Author><b:Corporate>Lab Press</b:Corporate></b:Author><b:Editor><b:NameList/></b:Editor></b:Author><b:Title>Old</b:Title><b:City>Boston</b:City></b:Source>"#
+    );
+    let tree = xml(data.as_bytes()).unwrap();
+    let n = tree.root_element();
+    let mut source = Source::read(n);
+    source.title = "New".into();
+    let saved = source.xml(Some(n));
+    for expected in [
+        "<b:Title>New",
+        "<b:Corporate>Lab Press",
+        "<b:Editor>",
+        "<b:Guid>123",
+        "<b:City>Boston",
+    ] {
+        assert!(saved.contains(expected), "{saved}");
+    }
 }

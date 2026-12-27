@@ -15,6 +15,14 @@ fn part(edit: &EditSession, name: &str) -> String {
     roxmltree::Document::parse(&s).unwrap();
     s
 }
+// The CI Open XML SDK validator consumes these native Word packages.
+fn validate(edit: &EditSession, name: &str) {
+    if let Some(folder) = std::env::var_os("NOSOS_PACKAGES") {
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = std::path::Path::new(&folder).join(format!("scholar-{name}.docx"));
+        std::fs::write(path, write_docx(edit.document()).unwrap()).unwrap();
+    }
+}
 fn reopened(edit: &EditSession) -> EditSession {
     EditSession::open(&write_docx(edit.document()).unwrap()).unwrap()
 }
@@ -52,6 +60,7 @@ fn notes_are_numbered_by_reference_order_and_move_between_parts() {
     assert_eq!(edit.document().footnotes.len(), 1);
     assert_eq!(edit.document().endnotes.len(), 2);
     assert!(part(&edit, "word/endnotes.xml").contains("نص أول"));
+    validate(&edit, "converted-notes");
     edit.convert_notes(true, None).unwrap();
     assert_eq!(reopened(&edit).document().footnotes.len(), 3);
     assert!(edit.undo());
@@ -101,6 +110,7 @@ fn bibliography_is_a_word_data_store_and_updates_in_place() {
         edit.cite(end(&edit), key).unwrap();
     }
     edit.make_listing(Listing::Bibliography).unwrap();
+    validate(&edit, "sources");
     let store = part(&edit, "customXml/item1.xml");
     for marker in [
         "b:Sources",
@@ -180,6 +190,7 @@ fn word_marks_feed_an_arabic_index_and_categorized_authorities() {
     edit.make_listing(Listing::Authorities).unwrap();
     edit.refresh_listings().unwrap();
     let main = part(&edit, "word/document.xml");
+    validate(&edit, "index-and-authorities");
     for word in [" XE ", " TA ", " TOA ", "Case A", "Law A", "Treatise A"] {
         assert!(main.contains(word), "{word}");
     }
@@ -208,10 +219,11 @@ fn live_and_saved_math_share_structure_and_can_be_edited_again() {
     edit.set_equation(pos, r"\frac{س}{ص}", true, false).unwrap();
     let mut edit = reopened(&edit);
     assert_eq!(edit.paragraph_text(0).unwrap(), "أ\u{fffc}ب");
-    assert!(edit.equation_at(pos).unwrap().0.contains("س"));
+    assert!(edit.equation_at(pos).unwrap().0.contains('س'));
     edit.set_equation(pos, "جا(س)+جتا(س)+ظا(س)+لو(س)+نها_س", true, true)
         .unwrap();
     let main = part(&edit, "word/document.xml");
+    validate(&edit, "arabic-equation");
     assert!(main.contains("m:oMathPara") && main.contains("w:rtl") && main.contains("m:func"));
     assert!(!main.contains("<m:f>"));
     let Block::Paragraph(p) = &edit.document().blocks[0] else {
@@ -226,4 +238,51 @@ fn live_and_saved_math_share_structure_and_can_be_edited_again() {
     );
     assert!(equation_xml(r"\frac{x}", false, false).is_err());
     assert!(equation_xml(&"{".repeat(3000), false, false).is_err());
+}
+
+#[test]
+fn sections_reset_independently_and_endnotes_follow_the_requested_story() {
+    let mut e = EditSession::new_blank(false);
+    let next = e.split_paragraph(DocPos::default()).unwrap();
+    e.insert_text(next, "Second section", None, false).unwrap();
+    e.start_section(next.block).unwrap();
+    e.insert_note(DocPos::default(), true, "First story")
+        .unwrap();
+    e.insert_note(next, true, "Last story").unwrap();
+    for (position, restart, expected) in
+        [("sectEnd", "eachSect", "iv"), ("docEnd", "continuous", "v")]
+    {
+        e.set_note_options(
+            true,
+            NoteOptions::new("lowerRoman", 4, restart, position).unwrap(),
+        )
+        .unwrap();
+        let e = reopened(&e);
+        assert_eq!(e.document().endnotes[1].runs[0].text.trim(), expected);
+        let pages = nosos_core::layout(e.document()).unwrap();
+        assert_eq!(pages[0].text.contains("First story"), position == "sectEnd");
+        assert!(pages.last().unwrap().text.contains("Last story"));
+    }
+}
+#[test]
+fn updated_index_uses_the_page_of_each_mark_and_keeps_user_text() {
+    let mut e = EditSession::new_blank(false);
+    e.insert_text(DocPos::default(), "Blue", None, false)
+        .unwrap();
+    e.mark_index(end(&e), "Blue", "", "").unwrap();
+    let second = e.insert_page_break(0).unwrap();
+    let at = e
+        .insert_text(DocPos::new(second, 0), "Blue again", None, false)
+        .unwrap();
+    e.mark_index(at, "Blue", "", "").unwrap();
+    e.make_listing(Listing::Index(2)).unwrap();
+    assert!(e.full_text().contains("1, 2"), "{}", e.full_text());
+    let bytes = part(&e, "word/document.xml");
+    assert!(bytes.contains("w:cols w:num=\"2\""));
+    assert!(bytes.contains("<w:vanish/>"));
+    e.mark_index(DocPos::new(0, 2), "New", "", "").unwrap();
+    e.refresh_listings().unwrap();
+    let saved = reopened(&e);
+    assert_eq!(saved.paragraph_text(0).unwrap(), "Blue");
+    assert!(saved.full_text().contains("New"));
 }
