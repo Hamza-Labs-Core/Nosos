@@ -1948,7 +1948,14 @@ impl<'a> Reader<'a> {
                         f.color = Some([23, 95, 174]);
                     }
                 }
-                "drawing" | "image" | "pict" => {
+                "rect" | "ellipse"
+                    if self.word || matches!(attr(n, "anchor-type"), "" | "as-char") => {}
+                "drawing" | "image" | "pict" | "rect" | "ellipse" => {
+                    let odt_shape = matches!(tag(n), "rect" | "ellipse");
+                    if odt_shape && f.object == 0 {
+                        self.object += 1;
+                        f.object = self.object
+                    }
                     // The subtree is searched for text boxes, the picture,
                     // its extent and its anchor.
                     self.charge(4 * n.descendants().count())?;
@@ -2001,7 +2008,44 @@ impl<'a> Reader<'a> {
                     if boxes {
                         return Ok(());
                     }
-                    let (target, external, w, h) = if self.word {
+                    let shape = if self.word && !has_raster && child(n, "anchor").is_some() {
+                        n.descendants()
+                            .find(|v| tag(*v) == "wsp")
+                            .and_then(|v| child(v, "spPr"))
+                            .and_then(|props| {
+                                let geometry = attr(child(props, "prstGeom")?, "prst");
+                                if !matches!(geometry, "rect" | "ellipse" | "triangle" | "diamond")
+                                {
+                                    return None;
+                                }
+                                let paint = |v| {
+                                    child(v, "solidFill")
+                                        .and_then(|f| child(f, "srgbClr"))
+                                        .and_then(|c| color(attr(c, "val")))
+                                };
+                                Some(Preset {
+                                    geometry: geometry.into(),
+                                    fill: child(props, "noFill")
+                                        .is_none()
+                                        .then(|| paint(props).unwrap_or([68, 114, 196])),
+                                    stroke: child(props, "ln")
+                                        .filter(|v| child(*v, "noFill").is_none())
+                                        .map(|ln| StrokeStyle {
+                                            color: paint(ln).unwrap_or([0; 3]),
+                                            width: (num(attr(ln, "w")).unwrap_or(12700.) / 12700.)
+                                                .clamp(0.1, 100.),
+                                            dash: vec![],
+                                        }),
+                                })
+                            })
+                    } else {
+                        None
+                    };
+                    let (target, external, w, h) = if shape.is_some() {
+                        let size = n.descendants().find(|x| tag(*x) == "extent");
+                        let dim = |key| size.and_then(|s| num(attr(s, key))).map(|x| x / 12700.);
+                        (Arc::<str>::from(""), false, dim("cx"), dim("cy"))
+                    } else if self.word {
                         let Some(b) = n
                             .descendants()
                             .find(|x| matches!(tag(*x), "blip" | "imagedata"))
@@ -2048,7 +2092,11 @@ impl<'a> Reader<'a> {
                     } else {
                         let url = attr(n, "href");
                         let ext = outside(url);
-                        let parent = n.parent_element().unwrap_or(n);
+                        let parent = if odt_shape {
+                            n
+                        } else {
+                            n.parent_element().unwrap_or(n)
+                        };
                         (
                             Arc::<str>::from(url),
                             ext,
@@ -2082,17 +2130,22 @@ impl<'a> Reader<'a> {
                     let locked = !(self.word
                         && self.main
                         && factor == 1.
-                        && data.is_some()
-                        && crate::drawing::plain(n));
+                        && (shape.is_some()
+                            && !n.ancestors().any(|a| tag(a) == "AlternateContent")
+                            || data.is_some() && crate::drawing::plain(n)));
                     // Text wraps beside a picture in the body, not in a cell.
                     let side = Some(n)
                         .filter(|n| !locked && !n.ancestors().any(|a| tag(a) == "tc"))
                         .and_then(crate::drawing::side);
                     let alt = if !self.word {
-                        n.parent_element()
-                            .and_then(|a| child(a, "desc").or_else(|| child(a, "title")))
-                            .and_then(|n| n.text())
-                            .unwrap_or("")
+                        (if odt_shape {
+                            Some(n)
+                        } else {
+                            n.parent_element()
+                        })
+                        .and_then(|a| child(a, "desc").or_else(|| child(a, "title")))
+                        .and_then(|n| n.text())
+                        .unwrap_or("")
                     } else {
                         n.descendants()
                             .find(|x| tag(*x) == "docPr")
@@ -2115,8 +2168,192 @@ impl<'a> Reader<'a> {
                                 / 12700.
                         })
                     });
+                    let (floating, anchor) = if let Some(a) = child(n, "anchor") {
+                        let mut pos = anchor.unwrap_or_default();
+                        let mut fl = crate::Float {
+                            shape,
+                            z: attr(a, "relativeHeight").parse().unwrap_or_default(),
+                            behind: matches!(attr(a, "behindDoc"), "true" | "1" | "on"),
+                            ..Default::default()
+                        };
+                        let reference =
+                            |dir: &str| match child(a, dir).map(|v| attr(v, "relativeFrom")) {
+                                Some("margin") => AnchorRef::Margin,
+                                Some("column" | "paragraph" | "character" | "line") => {
+                                    AnchorRef::Paragraph
+                                }
+                                _ => AnchorRef::Page,
+                            };
+                        fl.horizontal = reference("positionH");
+                        fl.vertical = reference("positionV");
+                        fl.align = ["positionH", "positionV"].map(|dir| {
+                            child(a, dir)
+                                .and_then(|v| child(v, "align"))
+                                .and_then(|v| v.text())
+                                .map(|s| s.trim().into())
+                        });
+                        if matches!(attr(a, "simplePos"), "true" | "1" | "on") {
+                            if let Some(simple) = child(a, "simplePos") {
+                                pos = ["x", "y"]
+                                    .map(|k| num(attr(simple, k)).unwrap_or_default() / 12700.);
+                                fl.horizontal = AnchorRef::Page;
+                                fl.vertical = AnchorRef::Page;
+                                fl.align = Default::default();
+                            }
+                        }
+                        let wrap = a.children().find(|x| tag(*x).starts_with("wrap"));
+                        if let Some(v) = wrap {
+                            fl.wrap = match tag(v) {
+                                "wrapSquare" => WrapMode::Square,
+                                "wrapTopAndBottom" => WrapMode::TopAndBottom,
+                                "wrapTight" => WrapMode::Tight,
+                                "wrapThrough" => WrapMode::Through,
+                                _ => WrapMode::None,
+                            };
+                            fl.text = match attr(v, "wrapText") {
+                                "left" => crate::WrapSide::Left,
+                                "right" => crate::WrapSide::Right,
+                                "largest" => crate::WrapSide::Largest,
+                                _ => crate::WrapSide::Both,
+                            };
+                            if let Some(poly) = child(v, "wrapPolygon") {
+                                fl.polygon = poly
+                                    .children()
+                                    .filter(|n| matches!(tag(*n), "start" | "lineTo"))
+                                    .take(4096)
+                                    .map(|n| {
+                                        ["x", "y"]
+                                            .map(|k| num(attr(n, k)).unwrap_or_default() / 21600.)
+                                    })
+                                    .collect();
+                            }
+                        }
+                        fl.distance = ["distT", "distR", "distB", "distL"].map(|k| {
+                            wrap.and_then(|x| num(attr(x, k)))
+                                .or_else(|| num(attr(a, k)))
+                                .unwrap_or_default()
+                                .clamp(0., 12700000.)
+                                / 12700.
+                        });
+                        if fl.polygon.is_empty() {
+                            if let Some(shape) = &fl.shape {
+                                fl.polygon = shape.outline().into()
+                            }
+                        }
+                        (Some(Arc::new(fl)), Some(pos))
+                    } else if let Some(frame) = odt_shape.then_some(n).or_else(|| {
+                        n.parent_element().filter(|v| {
+                            !self.word
+                                && tag(*v) == "frame"
+                                && !matches!(attr(*v, "anchor-type"), "" | "as-char")
+                        })
+                    }) {
+                        let props = self
+                            .styles
+                            .get(attr(frame, "style-name"))
+                            .and_then(|v| child(*v, "graphic-properties"));
+                        let prop = |key: &str| props.map_or("", |v| attr(v, key));
+                        let reference = |key: &str| match prop(key) {
+                            "page" => AnchorRef::Page,
+                            "page-content" => AnchorRef::Margin,
+                            _ if attr(frame, "anchor-type") == "page" => AnchorRef::Page,
+                            _ => AnchorRef::Paragraph,
+                        };
+                        let mut fl = crate::Float {
+                            odt_anchor: Some(attr(frame, "anchor-type").into()),
+                            shape: odt_shape.then(|| Preset {
+                                geometry: tag(n).into(),
+                                fill: (prop("fill") != "none")
+                                    .then(|| color(prop("fill-color")).unwrap_or([68, 114, 196])),
+                                stroke: (prop("stroke") == "solid").then(|| StrokeStyle {
+                                    color: color(prop("stroke-color")).unwrap_or([0; 3]),
+                                    width: length(prop("stroke-width")).unwrap_or(1.),
+                                    dash: vec![],
+                                }),
+                            }),
+                            horizontal: reference("horizontal-rel"),
+                            vertical: reference("vertical-rel"),
+                            align: ["horizontal-pos", "vertical-pos"].map(|k| match prop(k) {
+                                s @ ("left" | "right" | "center" | "top" | "bottom" | "start"
+                                | "end") => Some(s.into()),
+                                _ => None,
+                            }),
+                            z: attr(frame, "z-index").parse().unwrap_or_default(),
+                            behind: prop("run-through") == "background",
+                            wrap: match prop("wrap") {
+                                "run-through" => WrapMode::None,
+                                "none" => WrapMode::TopAndBottom,
+                                _ if prop("wrap-contour") == "true" => {
+                                    if prop("wrap-contour-mode") == "full" {
+                                        WrapMode::Through
+                                    } else {
+                                        WrapMode::Tight
+                                    }
+                                }
+                                _ => WrapMode::Square,
+                            },
+                            text: match prop("wrap") {
+                                "left" => crate::WrapSide::Left,
+                                "right" => crate::WrapSide::Right,
+                                "dynamic" => crate::WrapSide::Largest,
+                                _ => crate::WrapSide::Both,
+                            },
+                            distance: [
+                                "margin-top",
+                                "margin-right",
+                                "margin-bottom",
+                                "margin-left",
+                            ]
+                            .map(|k| {
+                                length(prop(k))
+                                    .or_else(|| length(prop("margin")))
+                                    .unwrap_or_default()
+                            }),
+                            ..Default::default()
+                        };
+                        if let Some(shape) = &fl.shape {
+                            fl.polygon = shape.outline().into()
+                        }
+                        if let Some(poly) = child(frame, "contour-polygon") {
+                            let view: Vec<_> = attr(poly, "viewBox")
+                                .split_whitespace()
+                                .filter_map(num)
+                                .take(4)
+                                .collect();
+                            if let [x, y, w, h] = view.as_slice() {
+                                if *w > 0. && *h > 0. {
+                                    fl.polygon = poly
+                                        .attributes()
+                                        .find(|a| a.name() == "points")
+                                        .map_or("", |a| a.value())
+                                        .split_whitespace()
+                                        .take(4096)
+                                        .filter_map(|p| {
+                                            let (a, b) = p.split_once(',')?;
+                                            Some([(num(a)? - x) / w, (num(b)? - y) / h])
+                                        })
+                                        .collect()
+                                }
+                            }
+                        }
+                        (
+                            Some(Arc::new(fl)),
+                            Some(["x", "y"].map(|k| length(attr(frame, k)).unwrap_or_default())),
+                        )
+                    } else {
+                        (None, anchor)
+                    };
+                    let floating = floating.filter(|_| {
+                        (self.main || !self.word)
+                            && !n.ancestors().any(|v| {
+                                matches!(tag(v), "tc" | "table-cell" | "header" | "footer")
+                            })
+                    });
+                    let locked =
+                        locked && (self.word || floating.is_none() || !odt_shape && data.is_none());
                     picture = Some(Picture {
-                        anchor: side.map_or(anchor, |(_, down)| Some([0., down])),
+                        floating,
+                        anchor,
                         side: side.map(|(side, _)| side),
                         alt: alt.into(),
                         locked,
