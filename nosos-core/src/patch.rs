@@ -595,6 +595,12 @@ fn same_table_layout(a: &Rows, b: &Rows) -> bool {
             a.len() == b.len()
                 && a.iter().zip(b).all(|(a, b)| {
                     a.origin.same(&b.origin)
+                        && a.origin.tracks == b.origin.tracks
+                        && a.origin.keep == b.origin.keep
+                        && a.row_height == b.row_height
+                        && a.origin.table_margins == b.origin.table_margins
+                        && a.cell_margins == b.cell_margins
+                        && a.origin.custom_margins == b.origin.custom_margins
                         && a.span == b.span
                         && a.rows == b.rows
                         && a.continuation == b.continuation

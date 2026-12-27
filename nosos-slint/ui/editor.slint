@@ -1702,7 +1702,7 @@ export component DocumentEditor inherits Rectangle {
                             if root.flush-composition() { root.hit(to.page, to.x, to.y, true); }
                         }
                         x: 0px; y: 0px; width: scroll.content-width; height: scroll.content-height;
-                        mouse-cursor: root.table.drawing ? crosshair : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
+                        mouse-cursor: root.table.drawing ? crosshair : self.grip == 4 ? ew-resize : self.grip == 5 ? ns-resize : root.table.moving ? grabbing : self.grip == 3 ? grab : self.grip > 0 ? pointer : self.over ? text : default;
                         pointer-event(e) => {
                             let spot = self.spot(self.mouse-x, self.mouse-y);
                             self.over = spot.inside;
@@ -1740,7 +1740,8 @@ export component DocumentEditor inherits Rectangle {
                         moved => {
                             self.at-x = self.mouse-x + scroll.content-x;
                             self.at-y = self.mouse-y + scroll.content-y;
-                            if !root.update-installing && self.pressed && self.selecting { self.select(); }
+                            if !self.pressed { self.grip = self.spot(self.mouse-x, self.mouse-y).grip; }
+ if !root.update-installing && self.pressed && self.selecting { self.select(); }
                         }
                         scroll-event(e) => { root.wheel(e); return accept; }
                         // A drag past the edge of the window goes on with the

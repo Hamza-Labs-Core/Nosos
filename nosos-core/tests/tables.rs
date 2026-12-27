@@ -992,6 +992,86 @@ fn formatting_the_outer_table_preserves_inner_cell_formatting() {
 }
 
 #[test]
+fn rectangle_and_subdivision_survive_word_and_history() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.merge_cells(0, 0..2, 0..2).unwrap();
+    assert_eq!(texts(e.document())[0], "a1/b1/a2/b2+|c1");
+    assert!(e.undo());
+    assert_eq!(texts(e.document())[0], "a1|b1|c1");
+    assert!(e.redo());
+    let bytes = write_docx(e.document()).unwrap();
+    let mut e = EditSession::open(&bytes).unwrap();
+    assert_eq!(rows(e.document())[0][0].rows, 2);
+    assert_eq!(text(&rows(e.document())[0][0]), "a1/b1/a2/b2");
+    e.split_cell(0, 0, 0, 2, 2).unwrap();
+    assert!(!rows(e.document())[1][0].continuation);
+    e.split_cell(0, 2, 1, 2, 3).unwrap();
+    let r = rows(e.document());
+    assert_eq!(columns(r), 5);
+    assert_eq!(r[0][1].span, 3);
+    assert!(r[3][0].continuation);
+    for action in [
+        Content,
+        Page,
+        Columns,
+        Rows,
+        Width(55.),
+        Height(32., true),
+        Keep(true),
+        TableMargin(6.),
+        CellMargin(2.),
+    ] {
+        e.size_cells(0, 2..3, 1..2, action).unwrap();
+    }
+    let bytes = write_docx(e.document()).unwrap();
+    assert_eq!(main_xml(&bytes).matches("<w:gridCol ").count(), 5);
+    let e = EditSession::open(&bytes).unwrap();
+    let r = rows(e.document());
+    assert_eq!(r[2][1].width, Some(55.));
+    assert_eq!(r[2][1].row_height, Some((32., true)));
+    assert!(r[2][1].origin.keep);
+    assert_eq!(r[2][1].cell_margins, Some([2.; 4]));
+    assert_eq!(r[0][0].cell_margins, Some([6.; 4]));
+}
+
+#[test]
+fn fitting_preserves_ratios_and_distributing_equalizes_the_selection() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.size_cells(0, 0..1, 0..1, Width(200.)).unwrap();
+    e.size_cells(0, 0..1, 0..1, Page).unwrap();
+    let r = rows(e.document());
+    assert!((r[0][0].width.unwrap() - 234.).abs() < 1e-3);
+    assert!((r[0][0].table_width.unwrap() - 468.).abs() < 1e-3);
+    e.size_cells(0, 0..1, 0..3, Columns).unwrap();
+    assert!(rows(e.document())[0]
+        .iter()
+        .all(|c| (c.width.unwrap() - 156.).abs() < 1e-3));
+    e.size_cells(0, 0..1, 0..1, Content).unwrap();
+    assert!(rows(e.document())[0][0].table_width.unwrap() < 468.);
+    e.size_cells(0, 0..1, 0..1, Height(35., false)).unwrap();
+    e.size_cells(0, 0..2, 0..1, Rows).unwrap();
+    assert_eq!(rows(e.document())[1][0].row_height, Some((35., true)));
+}
+
+#[test]
+fn odt_covered_cells_recover_the_rectangular_span() {
+    use nosos_core::table::Sizing::*;
+    let mut e = open(&styled());
+    e.merge_cells(0, 0..2, 0..2).unwrap();
+    e.size_cells(0, 0..1, 0..2, Height(42., false)).unwrap();
+    e.size_cells(0, 0..1, 0..2, CellMargin(3.)).unwrap();
+    let bytes = nosos_core::write::write_odt(e.document()).unwrap();
+    let doc = nosos_core::parse(&bytes).unwrap();
+    let r = rows(&doc);
+    assert_eq!((r[0][0].rows, r[1][0].span), (2, 2));
+    assert_eq!(r[0][0].row_height, Some((42., false)));
+    assert_eq!(r[0][0].cell_margins, Some([3.; 4]));
+    assert!(r[0][0].origin.keep);
+}
+
+#[test]
 fn repeated_rows_are_paint_only_and_keep_their_grid() {
     use nosos_core::{layout_for_editing, Item};
     let mark = "<w:trPr><w:tblHeader/></w:trPr>";
@@ -1164,5 +1244,35 @@ fn inserting_next_to_a_table_keeps_two_tables_in_word_in_one_step() {
         assert_eq!(again.table(at).unwrap().len(), 1);
         assert_eq!(again.table(4 - at).unwrap().len(), 3);
         assert_eq!(again.paragraph_text(2).as_deref(), Some(""));
+    }
+}
+
+#[test]
+fn resizing_and_splitting_repeated_rows_preserves_header_and_pagination_flags() {
+    use nosos_core::table::{header_rows, Sizing};
+    let mut edit = open(&styled());
+    edit.toggle_table_header(0, 1..2).unwrap();
+    edit.size_cells(0, 1..2, 0..1, Sizing::Height(37., true))
+        .unwrap();
+    edit.size_cells(0, 1..2, 0..1, Sizing::Keep(true)).unwrap();
+    edit.split_cell(0, 1, 0, 2, 2).unwrap();
+    let bytes = write_docx(edit.document()).unwrap();
+    let mut again = EditSession::open(&bytes).unwrap();
+    assert_eq!(header_rows(rows(again.document())), 3);
+    for row in &rows(again.document())[1..3] {
+        assert!(row[0].header_row && row[0].origin.keep);
+        assert_eq!(row[0].row_height, Some((37., true)));
+    }
+    again.toggle_table_header(0, 1..2).unwrap();
+    again
+        .size_cells(0, 1..3, 0..1, Sizing::Height(28., false))
+        .unwrap();
+    let bytes = write_docx(again.document()).unwrap();
+    let restored = EditSession::open(&bytes).unwrap();
+    let table = rows(restored.document());
+    assert_eq!(header_rows(table), 1);
+    for row in &table[1..3] {
+        assert!(!row[0].header_row && row[0].origin.keep);
+        assert_eq!(row[0].row_height, Some((28., false)));
     }
 }

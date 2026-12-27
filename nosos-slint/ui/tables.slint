@@ -6,7 +6,7 @@ import { NososIcons } from "icons.slint";
 import { Length } from "pages.slint";
 
 export struct TableState {
-    repeating: bool, header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
+    keep: bool, repeating: bool, header: bool, total: bool, first: bool, bands: bool, rtl-table: bool, drawing: bool,
     // The caret is in a table that can be changed.
     shown: bool,
     // Cells are selected, not text.
@@ -256,11 +256,28 @@ export component TableFormatPanel inherits Rectangle {
         { id: "bottom-center", label: root.ar ? "أسفل الوسط" : "Bottom center" },
         { id: "bottom-right", label: root.ar ? "أسفل اليمين" : "Bottom right" },
         { id: "up", label: root.ar ? "نص لأعلى" : "Turn up" },
+        { id: "size-merge", label: root.ar ? "دمج الخلايا" : "Merge cells" },
+        { id: "size-content", label: root.ar ? "احتواء المحتوى" : "Fit to content" },
+        { id: "size-page", label: root.ar ? "احتواء الصفحة" : "Fit to page" },
+        { id: "size-columns", label: root.ar ? "تساوي الأعمدة" : "Equal columns" },
+        { id: "size-rows", label: root.ar ? "تساوي الصفوف" : "Equal rows" },
+        { id: root.table.keep ? "size-allow" : "size-keep", label: root.table.keep ? (root.ar ? "السماح بتقسيم الصف" : "Allow row split") : (root.ar ? "إبقاء الصف معًا" : "Keep row together") },
+        { id: "size-split", label: root.ar ? "تقسيم الخلايا" : "Split cells" },
+        { id: "size-width", label: root.ar ? "عرض العمود" : "Column width" },
+        { id: "size-minimum", label: root.ar ? "أدنى ارتفاع" : "Height at least" },
+        { id: "size-exact", label: root.ar ? "ارتفاع محدد" : "Exact height" },
+        { id: "size-table", label: root.ar ? "هوامش الجدول" : "Table margins" },
+        { id: "size-cell", label: root.ar ? "هوامش الخلية" : "Cell margins" },
         { id: "repeat", label: root.ar ? "تكرار صفوف العنوان" : "Repeat header rows" }
     ];
-    public function start() { keys.focus(); }
+    private property <bool> entering;
+    private property <bool> splitting: root.index == 46;
+    public function start() { root.entering = false; keys.focus(); }
+    function submit() {
+        root.apply(root.actions[root.index].id + "=" + amount.value + (root.splitting ? "x" + across-field.value : ""));
+    }
     pure function marked(i: int) -> bool {
-        return (i == 40 && root.table.repeating) || i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
+        return (i == 52 && root.table.repeating) || i == root.line || i == root.ink || (i == 3 && root.table.rtl-table)
             || (i == 4 && root.table.header) || (i == 5 && root.table.total)
             || (i == 6 && root.table.bands) || (i == 7 && root.table.first);
     }
@@ -268,9 +285,14 @@ export component TableFormatPanel inherits Rectangle {
         root.index = i;
         if (i >= 12 && i < 16) || i == 19 { root.line = i; }
         if i >= 16 && i < 19 { root.ink = i; }
-        root.apply(root.actions[i].id);
+        if i >= 46 && i < 52 {
+            root.entering = true;
+            amount.value = i == 46 ? "2" : i == 47 ? "72" : i >= 50 ? "5" : "24";
+            across-field.value = "2";
+            amount.start();
+        } else { root.apply(root.actions[i].id); }
     }
-    width: 464px; height: 437px;
+    width: 464px; height: 541px;
     background: Tokens.popover; border-color: Tokens.border-strong; border-width: 1px; border-radius: 8px;
     accessible-role: groupbox; accessible-label: root.ar ? "تنسيق الجدول" : "Format table";
     TouchArea {}
@@ -281,9 +303,9 @@ export component TableFormatPanel inherits Rectangle {
     }
     for action[i] in root.actions: Rectangle {
         private property <int> swatch-col: mod(i, 4);
-        x: i == 40 ? 10px : 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
+        x: i == 52 ? 10px : 10px + (root.ar ? 3 - self.swatch-col : self.swatch-col) * 112px;
         y: 40px + floor(i / 4) * 35px;
-        width: i == 40 ? 444px : 108px; height: 31px; border-radius: 4px;
+        width: i == 52 ? 444px : 108px; height: 31px; border-radius: 4px;
         background: touch.has-hover || root.marked(i) ? Tokens.accent-soft : Tokens.base;
         border-color: i == root.index ? Tokens.accent : Tokens.border-control;
         border-width: i == root.index ? 2px : 1px;
@@ -306,17 +328,45 @@ export component TableFormatPanel inherits Rectangle {
         }
         touch := TouchArea { enabled: root.open; clicked => { root.choose(i); } }
     }
+    Rectangle {
+        visible: root.entering;
+        background: Tokens.popover; border-radius: 8px;
+        TouchArea {}
+        amount := Length {
+            x: root.ar ? 240px : 32px; y: 192px; width: 192px;
+            enabled: root.open && root.entering;
+            label: root.splitting ? (root.ar ? "الصفوف" : "Rows") : root.actions[root.index].label;
+            unit: root.splitting ? "" : (root.ar ? "نقطة" : "pt");
+            unit-name: root.splitting ? "" : (root.ar ? "بالنقاط" : "in points");
+            accepted => { if root.splitting { across-field.start(); } else { root.submit(); } }
+            escaped => { root.cancel(); }
+        }
+        across-field := Length {
+            visible: root.splitting; enabled: root.open && root.entering && root.splitting;
+            x: root.ar ? 32px : 240px; y: 192px; width: 192px;
+            label: root.ar ? "الأعمدة" : "Columns"; unit: ""; unit-name: "";
+            accepted => { root.submit(); } escaped => { root.cancel(); }
+        }
+        Rectangle {
+            x: 160px; y: 270px; width: 144px; height: 36px;
+            background: Tokens.accent-soft; border-radius: 5px;
+            accessible-role: button; accessible-label: root.ar ? "تطبيق" : "Apply";
+            accessible-action-default => { root.submit(); }
+            Text { text: root.ar ? "تطبيق" : "Apply"; color: Tokens.ink; horizontal-alignment: center; vertical-alignment: center; }
+            TouchArea { clicked => { root.submit(); } }
+        }
+    }
     keys := FocusScope {
-        enabled: root.open; focus-on-click: false;
+        enabled: root.open && !root.entering; focus-on-click: false;
         accessible-role: list; accessible-label: root.actions[root.index].label;
         accessible-value: root.marked(root.index) ? (root.ar ? "محدد" : "Selected") : "";
         key-pressed(e) => {
             if e.text == Key.Escape { root.cancel(); return accept; }
             if e.text == Key.Return || e.text == " " { root.choose(root.index); return accept; }
-            if e.text == Key.DownArrow { root.index = mod(root.index + 4, 41); return accept; }
-            if e.text == Key.UpArrow { root.index = mod(root.index + 37, 41); return accept; }
-            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 41); return accept; }
-            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 40, 41); return accept; }
+            if e.text == Key.DownArrow { root.index = root.index == 52 ? 0 : root.index == 48 ? 52 : mod(root.index + 4, 52); return accept; }
+            if e.text == Key.UpArrow { root.index = root.index == 0 ? 52 : mod(root.index + 48, 52); return accept; }
+            if e.text == (root.ar ? Key.LeftArrow : Key.RightArrow) { root.index = mod(root.index + 1, 53); return accept; }
+            if e.text == (root.ar ? Key.RightArrow : Key.LeftArrow) { root.index = mod(root.index + 52, 53); return accept; }
             return reject;
         }
     }
